@@ -7,10 +7,7 @@
 #if defined(__EMSCRIPTEN_PTHREADS__)
 
 #include "rive/refcnt.hpp"
-#include "rive/renderer/cmd/replay_time.hpp"
 #include <GLES3/gl3.h>
-#include <algorithm>
-#include <atomic>
 #include <deque>
 #include <functional>
 #include <utility>
@@ -22,20 +19,15 @@ namespace rive::cmd
 
 // Frames the replay worker submitted that the GPU has yet to run. Replay only
 // queues GL commands, so a frame holds its slot until the GPU process has run
-// them, and how long that takes is what the page paces to. Worker only, except
-// replayMs.
+// them. Worker only.
 class WebGPUFrames : public RefCnt<WebGPUFrames>
 {
 public:
-  // How long recent frames took to finish, 0 before the third.
-  float replayMs() const { return m_replayMs.load(std::memory_order_relaxed); }
-
-  // Fences what the worker queued on contextGL since submitted and calls
-  // done once the GPU has run it. False when there is no fence, so the
-  // caller frees the slot itself.
+  // Fences what the worker queued on contextGL and calls done once the GPU
+  // has run it. False when there is no fence, so the caller frees the slot
+  // itself.
   bool fence(
       EMSCRIPTEN_WEBGL_CONTEXT_HANDLE contextGL,
-      double submitted,
       std::function<void()> done)
   {
     if (m_fenceTimeouts >= kMaxFenceTimeouts)
@@ -52,7 +44,7 @@ public:
     }
     glFlush();
     m_frames.push_back(
-        {contextGL, sync, submitted, emscripten_get_now(), std::move(done)});
+        {contextGL, sync, emscripten_get_now(), std::move(done)});
     if (m_frames.size() == 1)
     {
       schedulePoll();
@@ -75,7 +67,6 @@ private:
   {
     EMSCRIPTEN_WEBGL_CONTEXT_HANDLE contextGL;
     GLsync sync;
-    double submitted;
     double fenced;
     std::function<void()> done;
   };
@@ -132,29 +123,13 @@ private:
         // failing make slots free at replay instead.
         if (now - front.fenced > kFenceDeadlineMs)
         {
-          if (++self->m_fenceTimeouts >= kMaxFenceTimeouts)
-          {
-            self->m_replayMs.store(0, std::memory_order_relaxed);
-          }
+          ++self->m_fenceTimeouts;
           self->retireAll();
           return;
         }
-        self->m_lastPoll = now;
         self->schedulePoll();
         return;
       }
-      // The GPU ran frames back to back, so a frame's cost starts when
-      // the one before it finished, if that was after it was submitted.
-      const double start = std::max(front.submitted, self->m_lastDone);
-      // Polls are coarse, so it finished somewhere since the last one,
-      // and not before its fence.
-      const double done = (std::max({self->m_lastPoll, start, front.fenced}) +
-                           now) /
-                          2;
-      self->m_replayMs.store(
-          self->m_replayTime.note(done - start),
-          std::memory_order_relaxed);
-      self->m_lastDone = done;
       self->retireFront(makeCurrent.ok());
     }
   }
@@ -175,11 +150,7 @@ private:
   static constexpr uint32_t kMaxFenceTimeouts = 3;
 
   std::deque<Frame> m_frames;
-  std::atomic<float> m_replayMs{0};
-  double m_lastDone = 0;
-  double m_lastPoll = 0;
   uint32_t m_fenceTimeouts = 0;
-  ReplayTime m_replayTime;
 };
 
 } // namespace rive::cmd
