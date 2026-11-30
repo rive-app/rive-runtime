@@ -1379,7 +1379,8 @@ public:
   }
 
   // A sign-in's platform part is over, from any thread: `text` is the
-  // credential, or why not. One that cannot wait for its hello, or that
+  // credential, the provider's refusal (a credential with `error`), or why
+  // not. One that cannot wait for its hello, or that
   // comes back while a resolve's ticket or another sign-in's code waits,
   // fails instead, and leaves the session as it was.
   void signInReturned(RequestId id, bool ok, const std::string& text)
@@ -1412,8 +1413,8 @@ public:
       return;
     }
     std::string credential = "\"credential\":" + text;
-    const std::string& waiting = clouds.at(entry.cloudId).session.credential;
-    if (!waiting.empty() && waiting != credential)
+    CloudSession& session = clouds.at(entry.cloudId).session;
+    if (!session.credential.empty() && session.credential != credential)
     {
       deliverWhole(
           id,
@@ -1422,6 +1423,20 @@ public:
               entry,
               409,
               errorBody("sign_in_pending", kCredentialWaits)));
+      return;
+    }
+    std::string refused = jsonMember(members, "error");
+    if (!refused.empty())
+    {
+      // The player said no at the provider, so there is nothing to send: the
+      // refusal is the sign-in's result, as for a page that came back with
+      // one. It leaves no conflict to resolve.
+      session.identity = failedSignIn(refused, "");
+      session.linkTicket.clear();
+      deliverWhole(
+          id,
+          entry,
+          hostResponse(entry, 200, "{\"identity\":" + session.identity + "}"));
       return;
     }
     NetError refusal;

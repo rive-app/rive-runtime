@@ -1564,6 +1564,28 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a sign-in refused in the app after a conflict leaves nothing to resolve",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.conflicted();
+  auto signIn = host.signIn();
+  poll();
+  REQUIRE(host.signInDone);
+  size_t before = host.transport->starts.size();
+  host.signInDone(true, "{\"provider\":\"rive\",\"error\":\"access_denied\"}");
+  poll();
+  CHECK(signIn->body.find("access_denied") != std::string::npos);
+  // The conflict's ticket went with the refusal: no hello carries it.
+  auto resolve = host.resolve("account");
+  poll();
+  poll();
+  CHECK(resolve->status == 409);
+  CHECK(resolve->body.find("no_conflict") != std::string::npos);
+  CHECK(host.transport->starts.size() == before);
+}
+
+TEST_CASE(
     "a resolve whose hello failed can be tried again",
     "[scriptnet][cloud]")
 {
@@ -1838,6 +1860,22 @@ TEST_CASE(
       cancelled->body ==
       "{\"error\":\"sign_in_failed\",\"message\":\"the player closed the "
       "\\\"window\\\"\"}");
+  // One the player refuses at the provider answers with the refusal, as a
+  // page that came back with one does, and sends nothing.
+  size_t before = host.transport->starts.size();
+  auto refused = host.signIn();
+  poll();
+  host.signInDone(true, "{\"provider\":\"rive\",\"error\":\"access_denied\"}");
+  poll();
+  CHECK(host.transport->starts.size() == before);
+  CHECK(refused->status == 200);
+  CHECK(
+      refused->body == "{\"identity\":{\"provider\":\"rive\",\"result\":"
+                       "\"error\",\"error\":\"access_denied\"}}");
+  auto last = host.send("GET", "/v1/identity/last");
+  poll();
+  poll();
+  CHECK(last->body == refused->body);
   size_t sent = host.transport->starts.size();
   auto more = host.send("GET", "/v1/players/me/data/b");
   REQUIRE(host.transport->starts.size() == sent + 1);

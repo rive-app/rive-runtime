@@ -147,9 +147,12 @@ struct CloudEndpoint
   /// What startSignIn calls once the platform's part is over: ok with the
   /// credential for the next hello's `credential` member, as a JSON object
   /// such as {"provider":"rive","code":...,"code_verifier":...,
-  /// "redirect_uri":...}, or not, with why. A web page never calls it on
-  /// success, because the page has gone; it names the credential as
-  /// `credential` when it loads again.
+  /// "redirect_uri":...}, or not, with why. An ok credential with an `error`
+  /// member, such as {"provider":"rive","error":"access_denied"}, is the
+  /// provider's refusal, which the sign-in answers as its result, as for
+  /// `credential` below. A web page never calls it on success, because the
+  /// page has gone; it names the credential as `credential` when it loads
+  /// again.
   using SignInDone = std::function<void(bool ok, std::string text)>;
   /// Starts signing in with `provider`. From poll(), on the thread of the
   /// script that asked, with no lock held; `done` may be called from any
