@@ -10,6 +10,12 @@ std::vector<DataEnumValue*> ViewModelInstanceEnumRuntime::dataValues() const
   auto enumProperty = m_viewModelInstanceValue->viewModelProperty()
                           ->as<ViewModelPropertyEnum>();
   auto dataEnum = enumProperty->dataEnum();
+  // Null when the file's enum id resolves to nothing, or for a bare enum
+  // property.
+  if (dataEnum == nullptr)
+  {
+    return {};
+  }
   return dataEnum->values();
 }
 
@@ -68,6 +74,9 @@ std::string ViewModelInstanceEnumRuntime::enumType() const
                           ->as<ViewModelPropertyEnum>();
   assert(enumProperty);
   auto dataEnum = enumProperty->dataEnum();
-  assert(dataEnum);
+  if (dataEnum == nullptr)
+  {
+    return "";
+  }
   return dataEnum->enumName();
 }
