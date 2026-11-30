@@ -1,8 +1,6 @@
 #include "rive/assets/shader_asset.hpp"
 #include "rive/signed_content_header.hpp"
-// The script module's copy only reads bytes its host already admitted.
-#if defined(WITH_RIVE_SCRIPTING) && !defined(RIVE_WASM_MODULE)
-#define RIVE_SHADER_SIGNATURE_GATE
+#ifdef WITH_RIVE_SCRIPTING
 #include "rive/file.hpp"
 #include "rive/importers/text_asset_importer.hpp"
 #endif
@@ -21,7 +19,7 @@ bool rive::ShaderAsset::decode(Span<const uint8_t> data, Factory* factory)
     return false;
   }
   auto inner = envelope.content();
-#ifdef RIVE_SHADER_SIGNATURE_GATE
+#ifdef WITH_RIVE_SCRIPTING
   // Referenced shaders carry their own signature; in-band ones verify as a
   // group once the file reaches its signature.
   m_verified = envelope.isSigned() &&
@@ -43,7 +41,7 @@ bool rive::ShaderAsset::decode(Span<const uint8_t> data, Factory* factory)
 
 bool ShaderAsset::accepted() const
 {
-#ifdef RIVE_SHADER_SIGNATURE_GATE
+#ifdef WITH_RIVE_SCRIPTING
   return !m_imported || File::acceptsScript(m_verified, m_requireSignedScripts);
 #else
   return true;

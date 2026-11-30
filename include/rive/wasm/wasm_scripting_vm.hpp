@@ -37,11 +37,9 @@ class AudioSource;
 struct VMPollList;
 class SharedRegion;
 
-/// Executes a .riv's self contained wasm script module (VM + bindings +
-/// compiled scripts) under WAMR. One instance per file instance. The module
-/// needs no instantiation time wiring beyond emscripten's setjmp/longjmp glue,
-/// provided here as native symbols per the luau_wasm EH spike. Implements the
-/// ScriptBackend seam over the module's host_obj_* exports, whose bodies
+/// Executes a .riv's self contained wasm script module (runtime + bindings +
+/// compiled scripts) under WAMR. One instance per file instance. Implements
+/// the ScriptBackend seam over the module's host_obj_* exports, whose bodies
 /// mirror the Luau backend.
 class Factory;
 class File;
@@ -298,10 +296,6 @@ public:
   /// false with the error in lastError(). outResultRef, when set, receives
   /// a ref to the module's result (the generator for protocol scripts).
   bool requireModule(const std::string& name, int* outResultRef = nullptr);
-  /// Registers loose Luau bytecode under `name` for require, the dynamic
-  /// twin of the linker's embedded registry; lets bytecode-only files run
-  /// on a stock vm module.
-  bool registerBytecode(const std::string& name, Span<const uint8_t> bytecode);
 
   /// The scripted object whose hook is running, null outside one and in a
   /// value listener. A sound the script starts belongs to its artboard.
@@ -619,8 +613,8 @@ public:
 
 #ifdef WITH_RIVE_TOOLS
   /// Edit-time shader side-band, the wasm twin of ScriptingContext's RSTB
-  /// registry: requestWasmVM registers freshly compiled WGSL here and the
-  /// module's shader natives consult it before file assets.
+  /// registry: hosts register freshly compiled WGSL here and the module's
+  /// shader natives consult it before file assets.
   void registerShaderRstb(std::string name, std::vector<uint8_t> bytes);
   const std::vector<uint8_t>* findShaderRstb(const std::string& name) const;
   /// The wasm twin of ScriptingContext::isPlaying: hosts pause and resume
@@ -894,7 +888,7 @@ protected:
   bool m_advancedOnce = false;
   bool m_missingRequestedData = false;
   /// Module exports __riveUtf16Strings: its string arguments arrive as
-  /// UTF-16. Modules baked before that, and the Luau one, pass UTF-8.
+  /// UTF-16. Modules baked before that pass UTF-8.
   bool m_utf16Strings = false;
   /// Exports modules built before them lack, probed once at boot.
   bool m_rawAllocExport = false;

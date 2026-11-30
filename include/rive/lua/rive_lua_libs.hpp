@@ -2098,11 +2098,9 @@ public:
       const std::string& requiringModule,
       const std::string& missingModule);
 
-#if defined(WITH_RIVE_EDITOR) && !defined(RIVE_WASM_MODULE)
-  // Wasm modules proxy artboards through the host and do not link these
-  // hooks. Native editor hosts instantiate from their ID-preserving arenas
-  // instead of the runtime importer's object array. The default retains RIV
-  // behavior.
+#ifdef WITH_RIVE_EDITOR
+  // Native editor hosts instantiate from their ID-preserving arenas instead
+  // of the runtime importer's object array. The default retains RIV behavior.
   virtual std::unique_ptr<ArtboardInstance> instantiateArtboard(
       Artboard* source);
   virtual void releaseArtboard(ArtboardInstance*) {}

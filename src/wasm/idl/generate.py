@@ -31,7 +31,6 @@ ELEM_SIZES = {
     'float': 4,
 }
 WEB_HOST_PATH = PACKAGES / 'runtime/src/wasm/wasm_natives_web_gen.hpp'
-STUBS_PATH = PACKAGES / 'luau_wasm/tests/vm_host_stubs.mjs'
 AS_PATH = PACKAGES / 'rasc/animascript/std/rive/bindings.as'
 AS_NATIVES_PATH = PACKAGES / 'rasc/animascript/std/rive/natives.as'
 WEB_PATH = PACKAGES / 'runtime/src/wasm/web/rive_module_imports.mjs'
@@ -519,42 +518,6 @@ def emit_web_host():
         '} // extern "C"',
         '',
         '#endif // __EMSCRIPTEN__',
-        '',
-    ]
-    return '\n'.join(lines)
-
-
-def emit_stubs():
-    lines = [
-        '// %s' % GENERATED_NOTE,
-        '//',
-        '// Test lane import namespaces: handle returning ops mint counters,',
-        '// void ops are no-ops, hook ops delegate to the harness.',
-        'export function createRiveStubs(hooks = {}) {',
-        '    let nextHandle = 1;',
-        '    const mint = () => nextHandle++;',
-        '    const noop = () => {};',
-        '    const zero = () => 0;',
-        '    return {',
-    ]
-    for namespace in NAMESPACES:
-        lines.append('        %s: {' % namespace['module'])
-        for op in namespace['ops']:
-            if op['web_js'] is not None:
-                value = '() => %s' % op['web_js']
-            elif op['stub'] == 'hook':
-                value = 'hooks.%s ?? noop' % camel(op['name'])
-            elif op['stub'] == 'zero' or op['ret'] in ('f32', 'f64'):
-                value = 'zero'
-            elif op['ret'] is not None:
-                value = 'mint'
-            else:
-                value = 'noop'
-            lines.append('            %s: %s,' % (op['name'], value))
-        lines.append('        },')
-    lines += [
-        '    };',
-        '}',
         '',
     ]
     return '\n'.join(lines)
@@ -1666,8 +1629,8 @@ def emit_web_worklet_pre_js():
 # links. Sorted, so the order ops are written in never moves it.
 #
 # What it leaves out is everything that does not change linkage, such as an
-# op's stub behaviour or its web expression, so regenerating for one of those
-# does not tell anybody their build is out of date.
+# op's web expression, so regenerating for one of those does not tell anybody
+# their build is out of date.
 def contract_digest():
     signatures = []
     for namespace in NAMESPACES:
@@ -1698,7 +1661,6 @@ def main():
         HOST_PATH: emit_host(),
         CONTRACT_PATH: emit_contract(),
         WEB_HOST_PATH: emit_web_host(),
-        STUBS_PATH: emit_stubs(),
         WEB_PATH: web_imports,
         WEB_PRE_JS_PATH: emit_web_pre_js(web_imports),
         WEB_NRDP_BUNDLE_PATH: emit_web_nrdp_worklet(),

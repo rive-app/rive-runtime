@@ -2029,8 +2029,6 @@ bool validateVertexLayout(
         kMaxVertexBufferSlots);
     return scriptGuardFailed(message, outError);
   }
-  // A module cannot see the device; its host checks the slots against it.
-#ifndef RIVE_WASM_MODULE
   // Backends index a fixed attribute table by slot, so an unknown device
   // still gets the portable count rather than no check.
   const uint32_t maxAttributes = context != nullptr && context->featuresKnown()
@@ -2054,7 +2052,6 @@ bool validateVertexLayout(
       }
     }
   }
-#endif
   return true;
 }
 

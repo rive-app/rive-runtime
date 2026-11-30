@@ -1,9 +1,5 @@
--- WAMR for the wasm scripting backend. Flags proven by the luau_wasm EH
--- spike: sw-bounds artifacts must never unwind through hardware traps
--- (the longjmp skips the sjlj glue's native frames). Bounds checks are hw
--- where premake5_v2.lua's wasmHwBounds says so, else sw. libc-wasi stays on:
--- it makes WAMR leave the Luau blob's __wasm_call_ctors to the host, off it
--- also runs them at instantiate.
+-- WAMR for the wasm scripting backend. Bounds checks are hw where
+-- premake5_v2.lua's wasmHwBounds says so, else sw.
 local dependency = require('dependency')
 -- The patch set carries the rive fast-interp fixes (linear_mem_size
 -- refreshes around growth, gated OOB diagnostics); a clone without them is
@@ -24,7 +20,6 @@ local wamrConfigDefines = {
     'WASM_ENABLE_AOT=1',
     'WASM_ENABLE_JIT=0',
     'WASM_ENABLE_LIBC_BUILTIN=1',
-    'WASM_ENABLE_LIBC_WASI=1',
     'WASM_ENABLE_MODULE_INST_CONTEXT=1',
     'WASM_ENABLE_BULK_MEMORY=1',
     -- A host watchdog, not module fuel, bounds how long a call may run.
@@ -42,7 +37,7 @@ local wamrConfigDefines = {
 }
 -- Hw bounds serve AOT artifacts compiled --bounds-checks=0 only: patch 0009
 -- keeps the interpreter sw-checked, patch 0010 keeps sw artifacts unwinding
--- by checked returns, so the Luau lane never takes a hardware trap, and
+-- by checked returns, so a sw artifact never takes a hardware trap, and
 -- patch 0047 maps only hw artifacts' memories with guard pages. Native stack
 -- checks stay sw everywhere (artifacts must carry --stack-bounds-checks=1).
 if not wasmHwBounds then
@@ -253,10 +248,6 @@ do
         platformPath,
         wamr .. '/core/shared/platform/common/libc-util',
         wamr .. '/core/shared/mem-alloc',
-        -- wasm_runtime_common.h pulls the wasi primitives when libc-wasi is
-        -- on, which our config always is.
-        wamr .. '/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src',
-        wamr .. '/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/include',
         wamr .. '/core/shared/utils',
         wamr .. '/core/shared/utils/uncommon',
         simde,
@@ -270,7 +261,6 @@ do
         wamr .. '/core/iwasm/aot/*.c',
         aotReloc,
         wamr .. '/core/iwasm/libraries/libc-builtin/*.c',
-        wamr .. '/core/iwasm/libraries/libc-wasi/**.c',
         platformPath .. '/*.c',
         -- Windows replaces the posix layer wholesale; win_atomic is C++.
         (os.target() == 'windows' and not isNx)
@@ -322,10 +312,6 @@ return {
         -- platform_internal.h comes from the per-platform dir.
         platformPath,
         wamr .. '/core/shared/mem-alloc',
-        -- wasm_runtime_common.h pulls the wasi primitives when libc-wasi is
-        -- on, which our config always is.
-        wamr .. '/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/src',
-        wamr .. '/core/iwasm/libraries/libc-wasi/sandboxed-system-primitives/include',
         wamr .. '/core/shared/utils',
     },
 }

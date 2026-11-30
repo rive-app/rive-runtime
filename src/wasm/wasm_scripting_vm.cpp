@@ -179,8 +179,6 @@ using namespace rive;
 namespace
 {
 
-constexpr char kLongjmpTag[] = "rive-longjmp";
-
 #ifndef __EMSCRIPTEN__
 WasmScriptingVM* vmFromEnv(wasm_exec_env_t env)
 {
@@ -1511,8 +1509,7 @@ const char* WasmScriptingVMNatives::startRefusal(const WasmScriptingVM* vm)
   return vm->m_hostBudget
              ? nullptr
              : "this host runs only scripts it can bound, AnimaScript with "
-               "fuel or the watchdog, and dangerouslyFast bakes and Luau "
-               "wasm modules have neither";
+               "fuel or the watchdog, and a dangerouslyFast bake has neither";
 #endif
 }
 
@@ -1793,92 +1790,10 @@ void traceWrite(
 }
 
 #ifndef __EMSCRIPTEN__
-// --- emscripten setjmp/longjmp glue -----------------------------------------
-
-void throwLongjmpNative(wasm_exec_env_t env)
-{
-  wasm_runtime_set_exception(wasm_runtime_get_module_inst(env), kLongjmpTag);
-}
-
-void invokeViiNative(
-    wasm_exec_env_t env,
-    uint32_t index,
-    uint32_t a1,
-    uint32_t a2)
-{
-  WasmScriptingVM* vm = vmFromEnv(env);
-  wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
-  // Module start has no exec env yet to restore the stack through.
-  if (vm == nullptr)
-  {
-    wasm_runtime_set_exception(inst, "script module invoke at start");
-    return;
-  }
-  uint32_t sp = vm->callModule("emscripten_stack_get_current", 0, nullptr);
-  uint32_t argv[2] = {a1, a2};
-  if (wasm_runtime_call_indirect(env, index, 2, argv))
-  {
-    return;
-  }
-  const char* exception = wasm_runtime_get_exception(inst);
-  if (exception != nullptr && strstr(exception, kLongjmpTag) != nullptr)
-  {
-    wasm_runtime_clear_exception(inst);
-    uint32_t restoreArgs[1] = {sp};
-    vm->callModule("_emscripten_stack_restore", 1, restoreArgs);
-    uint32_t threwArgs[2] = {1, 0};
-    vm->callModule("setThrew", 2, threwArgs);
-    return;
-  }
-  // Genuine trap: leave the exception set so it propagates outward.
-}
-
-// --- remaining emscripten env imports ---------------------------------------
-
-// Module start reaches these too, before the exec env carries the vm, so
-// they resolve memory through the booting one and trap when there is none.
-WasmScriptingVM* envVm(wasm_exec_env_t env)
-{
-  WasmScriptingVM* vm = bootVmFromEnv(env);
-  if (vm == nullptr)
-  {
-    wasm_runtime_set_exception(
-        wasm_runtime_get_module_inst(env),
-        "script module import without a vm");
-  }
-  return vm;
-}
-
-void abortJs(wasm_exec_env_t env)
-{
-  wasm_runtime_set_exception(
-      wasm_runtime_get_module_inst(env),
-      "script module abort");
-}
-
-void memcpyJs(wasm_exec_env_t env, uint32_t dst, uint32_t src, uint32_t n)
-{
-  WasmScriptingVM* vm = envVm(env);
-  if (vm == nullptr)
-  {
-    return;
-  }
-  void* dstPtr = vm->resolveModulePtr(dst, n);
-  void* srcPtr = vm->resolveModulePtr(src, n);
-  if (dstPtr == nullptr || srcPtr == nullptr)
-  {
-    wasm_runtime_set_exception(
-        wasm_runtime_get_module_inst(env),
-        "script module memcpy out of bounds");
-    return;
-  }
-  memmove(dstPtr, srcPtr, n);
-}
-
 double rtNowImpl(WasmScriptingVM* vm)
 {
-  // Same dev hook as dateNow: clock() feeds Luau's default RNG seed. A
-  // pinned clock also parks the module's execution budget.
+  // Same dev hook as rtDateNowImpl. A pinned clock also parks the module's
+  // execution budget.
   static const bool fixed = getenv("RIVE_WASM_FIXED_DATE") != nullptr;
   if (fixed)
   {
@@ -1903,30 +1818,9 @@ double rtDateNowImpl(WasmScriptingVM* vm)
 
 uint32_t rtFeaturesImpl(WasmScriptingVM* vm) { return kHostFeatures; }
 
-// The Luau host module reads the same clocks under the names emscripten
-// gives them.
+// Where modules baked before rive_rt_v1.now read the clocks.
 double getNow(wasm_exec_env_t env) { return rtNowImpl(nullptr); }
 double dateNow(wasm_exec_env_t env) { return rtDateNowImpl(nullptr); }
-
-// sbrk's growth request: enlarge linear memory to cover `size` bytes.
-// The module's declared maximum still caps the growth.
-uint32_t resizeHeap(wasm_exec_env_t env, uint32_t size)
-{
-  wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
-  wasm_memory_inst_t memory = wasm_runtime_get_memory(inst, 0);
-  if (memory == nullptr)
-  {
-    return 0;
-  }
-  const uint64_t kPageSize = 65536;
-  uint64_t wantPages = ((uint64_t)size + kPageSize - 1) / kPageSize;
-  uint64_t curPages = wasm_memory_get_cur_page_count(memory);
-  if (wantPages <= curPages)
-  {
-    return 1;
-  }
-  return wasm_runtime_enlarge_memory(inst, wantPages - curPages) ? 1 : 0;
-}
 #endif
 
 static bool localTime(double epochSeconds, time_t& at, struct tm& local)
@@ -1950,331 +1844,6 @@ static int32_t utcOffsetOf(struct tm local, time_t at)
 }
 
 #ifndef __EMSCRIPTEN__
-// --- emscripten time imports: the Luau VM blob's os.date and os.time walk
-// through these, so they serve the host's real calendar. Without WASM_BIGINT
-// the module passes time_t as two i32 halves. struct tm is musl's wasm32
-// layout: nine ints, the gmtoff long, then tm_zone, which the module's own
-// libc fills.
-
-static time_t moduleTime(uint32_t low, uint32_t high)
-{
-  return (time_t)(((uint64_t)high << 32) | low);
-}
-
-static void writeTm(
-    wasm_exec_env_t env,
-    uint32_t tmPtr,
-    const struct tm& time,
-    int32_t gmtoff)
-{
-  WasmScriptingVM* vm = envVm(env);
-  int32_t* fields = vm != nullptr ? (int32_t*)vm->resolveModulePtr(tmPtr, 44)
-                                  : nullptr;
-  if (fields == nullptr)
-  {
-    return;
-  }
-  fields[0] = time.tm_sec;
-  fields[1] = time.tm_min;
-  fields[2] = time.tm_hour;
-  fields[3] = time.tm_mday;
-  fields[4] = time.tm_mon;
-  fields[5] = time.tm_year;
-  fields[6] = time.tm_wday;
-  fields[7] = time.tm_yday;
-  fields[8] = time.tm_isdst;
-  fields[9] = gmtoff;
-}
-
-void gmtimeJs(wasm_exec_env_t env, uint32_t low, uint32_t high, uint32_t tmPtr)
-{
-  time_t at = moduleTime(low, high);
-  struct tm utc;
-#ifdef _WIN32
-  if (gmtime_s(&utc, &at) != 0)
-#else
-  if (gmtime_r(&at, &utc) == nullptr)
-#endif
-  {
-    return;
-  }
-  writeTm(env, tmPtr, utc, 0);
-}
-
-void localtimeJs(
-    wasm_exec_env_t env,
-    uint32_t low,
-    uint32_t high,
-    uint32_t tmPtr)
-{
-  time_t at;
-  struct tm local;
-  if (!localTime((double)moduleTime(low, high), at, local))
-  {
-    return;
-  }
-  writeTm(env, tmPtr, local, utcOffsetOf(local, at));
-}
-
-// The module's tzset: seconds west of UTC, whether the zone observes
-// daylight saving, and the two zone names into its 17 byte buffers.
-void tzsetJs(
-    wasm_exec_env_t env,
-    uint32_t timezonePtr,
-    uint32_t daylightPtr,
-    uint32_t stdNamePtr,
-    uint32_t dstNamePtr)
-{
-  WasmScriptingVM* vm = envVm(env);
-  if (vm == nullptr)
-  {
-    return;
-  }
-#ifdef _WIN32
-  _tzset();
-  long west = 0;
-  int observesDst = 0;
-  _get_timezone(&west);
-  _get_daylight(&observesDst);
-  const char* names[2] = {_tzname[0], _tzname[1]};
-#elif defined(RIVE_NX)
-  // nnSdk's libc has no tz globals, so read the zone off January and July
-  // of this year, standard time being whichever sits further west.
-  long west = 0;
-  int observesDst = 0;
-  const char* names[2] = {"", ""};
-  time_t at;
-  struct tm probe[2];
-  if (localTime((double)time(nullptr), at, probe[0]))
-  {
-    int year = probe[0].tm_year;
-    int32_t offset[2];
-    bool ok = true;
-    for (int i = 0; i < 2 && ok; i++)
-    {
-      struct tm start{};
-      start.tm_year = year;
-      start.tm_mon = i * 6;
-      start.tm_mday = 1;
-      ok = localTime((double)timegm(&start), at, probe[i]);
-      offset[i] = utcOffsetOf(probe[i], at);
-    }
-    if (ok)
-    {
-      int std = offset[1] < offset[0] ? 1 : 0;
-      west = -offset[std];
-      observesDst = offset[0] != offset[1];
-      names[0] = probe[std].tm_zone;
-      names[1] = probe[observesDst ? 1 - std : std].tm_zone;
-    }
-  }
-#else
-  tzset();
-  long west = timezone;
-  int observesDst = daylight;
-  const char* names[2] = {tzname[0], tzname[1]};
-#endif
-  if (int32_t* out = (int32_t*)vm->resolveModulePtr(timezonePtr, 4))
-  {
-    *out = (int32_t)west;
-  }
-  if (int32_t* out = (int32_t*)vm->resolveModulePtr(daylightPtr, 4))
-  {
-    *out = observesDst;
-  }
-  uint32_t namePtrs[2] = {stdNamePtr, dstNamePtr};
-  for (int i = 0; i < 2; i++)
-  {
-    if (char* out = (char*)vm->resolveModulePtr(namePtrs[i], 17))
-    {
-      strncpy(out, names[i] != nullptr ? names[i] : "", 16);
-      out[16] = '\0';
-    }
-  }
-}
-
-uint32_t strftimeNative(
-    wasm_exec_env_t env,
-    uint32_t out,
-    uint32_t capacity,
-    uint32_t format,
-    uint32_t tmPtr)
-{
-  WasmScriptingVM* vm = envVm(env);
-  if (vm == nullptr)
-  {
-    return 0;
-  }
-  wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
-  char* outPtr = (char*)vm->resolveModulePtr(out, capacity);
-  const int32_t* fields = (const int32_t*)vm->resolveModulePtr(tmPtr, 44);
-  if (outPtr == nullptr || fields == nullptr ||
-      !wasm_runtime_validate_app_str_addr(inst, format))
-  {
-    return 0;
-  }
-  struct tm time = {};
-  time.tm_sec = fields[0];
-  time.tm_min = fields[1];
-  time.tm_hour = fields[2];
-  time.tm_mday = fields[3];
-  time.tm_mon = fields[4];
-  time.tm_year = fields[5];
-  time.tm_wday = fields[6];
-  time.tm_yday = fields[7];
-  time.tm_isdst = fields[8];
-#ifndef _WIN32
-  time.tm_gmtoff = fields[9];
-  // The zone name lives in module memory, so it must be translated before
-  // the host's %Z reads it.
-  uint32_t zone = (uint32_t)fields[10];
-  if (zone != 0 && wasm_runtime_validate_app_str_addr(inst, zone))
-  {
-    time.tm_zone = (char*)wasm_runtime_addr_app_to_native(inst, zone);
-  }
-#endif
-  return (uint32_t)strftime(
-      outPtr,
-      capacity,
-      (const char*)wasm_runtime_addr_app_to_native(inst, format),
-      &time);
-}
-
-// Older libc++ routes stream formatting through the locale variant.
-uint32_t strftimeLNative(
-    wasm_exec_env_t env,
-    uint32_t out,
-    uint32_t capacity,
-    uint32_t format,
-    uint32_t tmPtr,
-    uint32_t locale)
-{
-  return strftimeNative(env, out, capacity, format, tmPtr);
-}
-
-// A module assert would otherwise trap with no message.
-void assertFail(
-    wasm_exec_env_t env,
-    uint32_t message,
-    uint32_t file,
-    uint32_t line,
-    uint32_t function)
-{
-  WasmScriptingVM* vm = bootVmFromEnv(env);
-  auto text = [vm](uint32_t ptr) {
-    const char* str = ptr != 0 && vm != nullptr ? vm->resolveModuleString(ptr)
-                                                : nullptr;
-    return str != nullptr ? str : "?";
-  };
-  reportScriptError(
-      vm,
-      std::string("module assertion failed: ") + text(message) + " (" +
-          text(file) + ":" + std::to_string(line) + ", " + text(function) +
-          ")");
-  wasm_runtime_set_exception(
-      wasm_runtime_get_module_inst(env),
-      "module assertion failed");
-}
-
-// The blob's print goes through fd_write; intercept it so script output
-// reaches the host's sink instead of the process stdout. The signature must
-// match the libc-wasi builtin's "(i*i*)i": wamrc resolves WASI imports
-// against the builtin table at compile time and inlines the app-to-native
-// conversion for the '*' params, so an int-only registration receives
-// native pointers under AOT while the interpreter honors the raw ints.
-uint32_t fdWrite(
-    wasm_exec_env_t env,
-    uint32_t fd,
-    uint32_t* iovs,
-    uint32_t iovcnt,
-    uint32_t* nwritten)
-{
-  WasmScriptingVM* vm = envVm(env);
-  if (vm == nullptr)
-  {
-    return 28; // EINVAL
-  }
-  wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
-  if (!wasm_runtime_validate_native_addr(inst, iovs, (uint64_t)iovcnt * 8) ||
-      !wasm_runtime_validate_native_addr(inst, nwritten, 4))
-  {
-    return 28; // EINVAL
-  }
-  uint32_t total = 0;
-  auto lock = WasmScriptingVMNatives::lockPrint(vm);
-  for (uint32_t i = 0; i < iovcnt; i++)
-  {
-    uint32_t* io = iovs + i * 2;
-    uint32_t ptr = io[0], len = io[1];
-    const char* data = len != 0 ? (const char*)vm->resolveModulePtr(ptr, len)
-                                : nullptr;
-    if (data != nullptr)
-    {
-      // Module stderr carries script errors; keep it out of the print
-      // sink so a capturing harness cannot swallow them.
-      if (fd == 2)
-      {
-        fwrite(data, 1, len, stderr);
-      }
-      else
-      {
-        WasmScriptingVMNatives::print(vm, data, len);
-      }
-      total += len;
-    }
-  }
-  *nwritten = total;
-  return 0;
-}
-
-// vm_host externalizes a handful of rive C++ methods as env imports that
-// the runtime path never reaches (the live GPU path goes through the
-// rive_gpu_v1 natives, not these direct calls). The fast interpreter
-// tolerates an unresolved import, trapping only on an actual call, but
-// wamrc bakes a null call target into the AOT that faults the moment a
-// static initializer takes its address. Registering inert stubs gives the
-// AOT valid pointers. Signatures mirror vm_host's import types.
-uint32_t deadEnvImport_i_i(wasm_exec_env_t, uint32_t) { return 0; }
-void deadCoreBytesDeserialize(wasm_exec_env_t, uint32_t, uint32_t) {}
-void deadCoreStringDeserialize(wasm_exec_env_t, uint32_t, uint32_t) {}
-void deadBeginFrame(wasm_exec_env_t, uint32_t, uint32_t) {}
-void deadFlush(wasm_exec_env_t, uint32_t, uint32_t) {}
-void deadAddFileAsset(wasm_exec_env_t, uint32_t, uint32_t) {}
-uint32_t deadEnvImport_ii_i(wasm_exec_env_t, uint32_t, uint32_t) { return 0; }
-void deadEnvImport_iiii(wasm_exec_env_t, uint32_t, uint32_t, uint32_t, uint32_t)
-{}
-
-// __cxa_throw never returns; a no-op stub falls through to the module's
-// `unreachable` and corrupts the shadow stack under AOT. Trap instead so
-// the call unwinds like the interpreter's unlinked-import path, and name
-// the thrown type from its Itanium type_info (wasm32: __type_name at +4).
-// Registered with libc-builtin's "(**i)": wamrc knows that table and
-// inlines the pointer conversion, so an int-only registration would
-// receive native pointers under AOT.
-void cxaThrowNative(
-    wasm_exec_env_t env,
-    void* thrown,
-    void* tinfo,
-    uint32_t dest)
-{
-  (void)thrown;
-  (void)dest;
-  wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
-  const char* typeName = "?";
-  if (tinfo != nullptr && wasm_runtime_validate_native_addr(inst, tinfo, 8))
-  {
-    uint32_t nameApp = ((uint32_t*)tinfo)[1];
-    if (wasm_runtime_validate_app_str_addr(inst, nameApp))
-    {
-      typeName = (const char*)wasm_runtime_addr_app_to_native(inst, nameApp);
-    }
-  }
-  reportScriptError(
-      bootVmFromEnv(env),
-      std::string("[wasm] C++ exception thrown: ") + typeName);
-  wasm_runtime_set_exception(inst, "c++ exception");
-}
-
 // Math.random's seed. A deterministic run's seed comes first, so --seed
 // picks the same sequence here as in Luau; the fixed date env that pins
 // script time pins it too, to 1, the deterministic default.
@@ -2385,100 +1954,9 @@ NativeSymbol kEnvNatives[] = {
     {"console.timeLog", (void*)consoleTimeLog, "(i)", nullptr},
     {"console.timeEnd", (void*)consoleTimeEnd, "(i)", nullptr},
     {"trace", (void*)envTrace, "(iiFFFFF)", nullptr},
-    {"invoke_vii", (void*)invokeViiNative, "(iii)", nullptr},
     {"seed", (void*)envSeed, "()F", nullptr},
-    {"_ZN4rive12CoreUintType11deserializeERNS_12BinaryReaderE",
-     (void*)deadEnvImport_i_i,
-     "(i)i",
-     nullptr},
-    {"_ZN4rive13CoreBytesType11deserializeERNS_12BinaryReaderE",
-     (void*)deadCoreBytesDeserialize,
-     "(ii)",
-     nullptr},
-    {"_ZN4rive14CoreStringType11deserializeERNS_12BinaryReaderE",
-     (void*)deadCoreStringDeserialize,
-     "(ii)",
-     nullptr},
-    {"_ZN4rive3gpu13RenderContext24makeDeferredRenderCanvasEjj",
-     (void*)deadEnvImport_iiii,
-     "(iiii)",
-     nullptr},
-    {"_ZN4rive3gpu13RenderContext16makeRenderCanvasEjj",
-     (void*)deadEnvImport_iiii,
-     "(iiii)",
-     nullptr},
-    {"_ZN4rive3gpu13RenderContext10beginFrameERKNS1_15FrameDescriptorE",
-     (void*)deadBeginFrame,
-     "(ii)",
-     nullptr},
-    {"_ZN4rive12RiveRendererC1EPNS_3gpu13RenderContextE",
-     (void*)deadEnvImport_ii_i,
-     "(ii)i",
-     nullptr},
-    {"_ZN4rive3gpu13RenderContext5flushERKNS1_14FlushResourcesE",
-     (void*)deadFlush,
-     "(ii)",
-     nullptr},
-    {"_ZN4rive17BackboardImporter12addFileAssetENS_3rcpINS_9FileAssetEEE",
-     (void*)deadAddFileAsset,
-     "(ii)",
-     nullptr},
-    {"__cxa_throw", (void*)cxaThrowNative, "(**i)", nullptr},
-    {"_emscripten_throw_longjmp", (void*)throwLongjmpNative, "()", nullptr},
-    {"_abort_js", (void*)abortJs, "()", nullptr},
-    {"_emscripten_memcpy_js", (void*)memcpyJs, "(iii)", nullptr},
     {"emscripten_get_now", (void*)getNow, "()F", nullptr},
     {"emscripten_date_now", (void*)dateNow, "()F", nullptr},
-    {"emscripten_resize_heap", (void*)resizeHeap, "(i)i", nullptr},
-    {"strftime", (void*)strftimeNative, "(iiii)i", nullptr},
-    {"strftime_l", (void*)strftimeLNative, "(iiiii)i", nullptr},
-    {"_tzset_js", (void*)tzsetJs, "(iiii)", nullptr},
-    {"_localtime_js", (void*)localtimeJs, "(iii)", nullptr},
-    {"_gmtime_js", (void*)gmtimeJs, "(iii)", nullptr},
-    {"__assert_fail", (void*)assertFail, "(iiii)", nullptr},
-};
-
-// Module streams are not seekable. The blob imports the emscripten-legalized
-// form, offset i64 split across two i32s.
-uint32_t fdSeek(
-    wasm_exec_env_t env,
-    uint32_t fd,
-    uint32_t offsetLow,
-    uint32_t offsetHigh,
-    uint32_t whence,
-    uint32_t newOffsetPtr)
-{
-  return 70; // WASI ESPIPE
-}
-
-// The blob's libc asks for the environment at start and closes its streams
-// at exit; there is no environment and the streams are the log.
-uint32_t environSizesGet(wasm_exec_env_t env, uint32_t* count, uint32_t* size)
-{
-  wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
-  if (!wasm_runtime_validate_native_addr(inst, count, 4) ||
-      !wasm_runtime_validate_native_addr(inst, size, 4))
-  {
-    return 21; // WASI EFAULT
-  }
-  *count = 0;
-  *size = 0;
-  return 0;
-}
-
-uint32_t environGet(wasm_exec_env_t env, uint32_t* environ, char* buffer)
-{
-  return 0;
-}
-
-uint32_t fdClose(wasm_exec_env_t env, uint32_t fd) { return 0; }
-
-NativeSymbol kWasiNatives[] = {
-    {"fd_write", (void*)fdWrite, "(i*i*)i", nullptr},
-    {"fd_seek", (void*)fdSeek, "(iiiii)i", nullptr},
-    {"environ_sizes_get", (void*)environSizesGet, "(**)i", nullptr},
-    {"environ_get", (void*)environGet, "(**)i", nullptr},
-    {"fd_close", (void*)fdClose, "(i)i", nullptr},
 };
 
 #endif
@@ -3226,7 +2704,7 @@ static bool answersTo(
     std::string_view bare,
     std::string_view name)
 {
-  // All that a module baked before scopes sends, and Luau on this VM.
+  // All that a module baked before scopes sends.
   if (bare == name)
   {
     return true;
@@ -4021,8 +3499,8 @@ ore::ShaderModule* resolveShaderModule(WasmScriptingVM* vm, uint32_t handle)
 HostGpuPass* resolveLivePass(WasmScriptingVM* vm, uint32_t handle)
 {
   auto* host = resolveHostPass(vm, handle);
-  // The Luau module does not report misuse by trapping, so it and a module
-  // baked before the std's export have the finished pass drop the command.
+  // A module baked before the std's export has the finished pass drop the
+  // command.
   if (host == nullptr || !vm->utf16Strings())
   {
     return host;
@@ -5107,7 +4585,7 @@ static uint32_t copyShaderBytes(
     uint8_t* out,
     uint32_t outCount)
 {
-  // Only to a call giving no room, the std's: Luau's shim reads a length.
+  // Only to a size probe: a call with room reads the result as a length.
   if (rstb.empty() && outCount == 0 && !leadingScope(name).empty())
   {
     return UINT32_MAX;
@@ -5133,8 +4611,8 @@ uint32_t gpuShaderAssetBytesImpl(
   }
   std::string_view named(name, nameLength);
 #ifdef WITH_RIVE_TOOLS
-  // Editor path first, matching the Luau lane: RSTBs compiled during
-  // requestWasmVM shadow whatever a file asset carries.
+  // Editor path first, matching the Luau lane: RSTBs registered at edit
+  // time shadow whatever a file asset carries.
   {
     const std::vector<uint8_t>* rstb = vm->findShaderRstb(std::string(named));
     if (rstb != nullptr)
@@ -12289,10 +11767,6 @@ bool initRuntime()
       "env",
       kEnvNatives,
       sizeof(kEnvNatives) / sizeof(NativeSymbol));
-  wasm_runtime_register_natives(
-      "wasi_snapshot_preview1",
-      kWasiNatives,
-      sizeof(kWasiNatives) / sizeof(NativeSymbol));
   if (!registerRiveBindingNatives())
   {
     return false;
@@ -15745,26 +15219,15 @@ bool WasmScriptingVM::bootModule()
   m_layoutResizeV2 = hasExport("host_obj_layout_resize_v2");
   m_transitionManagesToExport = hasExport("host_obj_transition_manages_to");
 
+#ifdef __EMSCRIPTEN__
+  // WAMR runs a clang module's constructors at instantiate; a browser does not.
   callModule("__wasm_call_ctors", 0, nullptr);
+#endif
   m_L = callModule("host_newstate", 0, nullptr);
   if (m_L == 0)
   {
     m_lastError = "host_newstate failed";
     return false;
-  }
-  // The blob calls only what it was told the host has, so one built for a
-  // newer host still runs on an older one.
-  if (hasExport("host_features"))
-  {
-    uint32_t featureArgs[1] = {kHostFeatures};
-    callModule("host_features", 1, featureArgs);
-  }
-  // A deterministic run pins math.random, as ScriptingVM::init does for
-  // native Luau. Older blobs without the export stay clock-seeded.
-  if (File::deterministicMode && hasExport("host_randomseed"))
-  {
-    uint32_t seedArgs[2] = {m_L, (uint32_t)File::deterministicSeed};
-    callModule("host_randomseed", 2, seedArgs);
   }
   uint32_t largs[1] = {m_L};
   // Same execution budget as the Luau backend's timed pcall.
@@ -15772,13 +15235,9 @@ bool WasmScriptingVM::bootModule()
   callModule("host_set_timeout", 2, timeoutArgs);
   callModule("host_install_require", 1, largs);
   callModule("host_install_rive_math", 1, largs);
-  callModule("host_install_rive_input", 1, largs);
   callModule("host_install_rive_renderer", 1, largs);
   callModule("host_install_rive_data", 1, largs);
   callModule("host_install_rive_gpu", 1, largs);
-  // Last like the Luau backend's lualibs order, and before host_seal_env
-  // so the Promise/async/await globals do not clear the safe-env flag.
-  callModule("host_install_rive_promise", 1, largs);
   m_embeddedModules = (int)callModule("host_register_embedded", 1, largs);
   callModule("host_seal_env", 1, largs);
   return true;
@@ -16288,34 +15747,6 @@ const char* WasmScriptingVM::handleLeakWarning()
       kLeakWarnOffHint);
   m_leakWarning = buffer;
   return m_leakWarning.c_str();
-}
-
-bool WasmScriptingVM::registerBytecode(
-    const std::string& name,
-    Span<const uint8_t> bytecode)
-{
-  uint32_t nameSizeArgs[1] = {(uint32_t)name.size() + 1};
-  uint32_t namePtr = callModule("malloc", 1, nameSizeArgs);
-  uint32_t bcSizeArgs[1] = {(uint32_t)bytecode.size()};
-  uint32_t bcPtr = callModule("malloc", 1, bcSizeArgs);
-  if (namePtr == 0 || bcPtr == 0)
-  {
-    m_lastError = "bytecode allocation failed";
-    return false;
-  }
-  copyToModule(namePtr, name.c_str(), (uint32_t)name.size() + 1);
-  copyToModule(bcPtr, bytecode.data(), (uint32_t)bytecode.size());
-
-  uint32_t args[4] = {m_L, namePtr, bcPtr, (uint32_t)bytecode.size()};
-  callModule("host_register_module", 4, args);
-
-  uint32_t freeName[1] = {namePtr};
-  callModule("free", 1, freeName);
-  // The registry keeps its own copy via lua_pushlstring; the staging
-  // buffer frees.
-  uint32_t freeBc[1] = {bcPtr};
-  callModule("free", 1, freeBc);
-  return true;
 }
 
 #ifdef WITH_RIVE_TOOLS

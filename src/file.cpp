@@ -173,8 +173,7 @@ static bool registerWasmScriptOn(
   // A module-only script has no generator to bind, and an AnimaScript
   // module registers nothing at all (its imports resolve at compile time),
   // so its require failing is expected. Not printed: every build would
-  // otherwise report one line per module. A Luau module that really fails
-  // still reports through the protocol script requiring it.
+  // otherwise report one line per module.
   if (!required && !script->isModule())
   {
     fprintf(
@@ -189,6 +188,37 @@ static bool registerWasmScriptOn(
   }
   script->wasmBackend(vm);
   return required;
+}
+
+// The VM a module asset runs on, or null with the reason printed.
+static std::unique_ptr<WasmScriptingVM> startModule(
+    ScriptModuleAsset* module,
+    Factory* factory)
+{
+  // Booting a module of Luau compiled to wasm can fault under AOT.
+  if (module->language() == (uint32_t)ScriptModuleAsset::Language::luau)
+  {
+    fprintf(
+        stderr,
+        "%sLuau wasm modules are no longer supported\n",
+        WasmScriptingVM::kModuleStartFailed);
+    return nullptr;
+  }
+#ifdef __EMSCRIPTEN__
+  return BrowserScriptingVM::make(module->module(), factory);
+#else
+  std::string error;
+  auto vm = WasmScriptingVM::make(module->module(), factory, error);
+  if (vm == nullptr && !error.empty())
+  {
+    fprintf(
+        stderr,
+        "%s%s\n",
+        WasmScriptingVM::kModuleStartFailed,
+        error.c_str());
+  }
+  return vm;
+#endif
 }
 
 void File::adoptWasmScriptingVM(std::unique_ptr<WasmScriptingVM> vm)
@@ -1846,23 +1876,7 @@ void File::registerScripts()
   {
     if (asset->is<ScriptModuleAsset>())
     {
-      auto module = asset->as<ScriptModuleAsset>();
-#ifdef __EMSCRIPTEN__
-      std::unique_ptr<WasmScriptingVM> vm = BrowserScriptingVM::make(
-          module->module(),
-          m_factory);
-#else
-      std::string error;
-      auto vm = WasmScriptingVM::make(module->module(), m_factory, error);
-      if (vm == nullptr && !error.empty())
-      {
-        fprintf(
-            stderr,
-            "%s%s\n",
-            WasmScriptingVM::kModuleStartFailed,
-            error.c_str());
-      }
-#endif
+      auto vm = startModule(asset->as<ScriptModuleAsset>(), m_factory);
       orphaned = vm == nullptr;
       if (orphaned)
       {
@@ -1901,70 +1915,6 @@ void File::registerScripts()
       }
     }
   }
-#ifndef __EMSCRIPTEN__
-  // Bytecode-only files can still run on the wasm backend: with
-  // RIVE_WASM_VM naming a stock vm module, every script registers
-  // dynamically instead of arriving baked into a module asset. Dev and
-  // sweep-harness lane; bytecode is interpreted by the module's Luau VM.
-  // It registers bytecode without checking signatures, so a file that
-  // requires signed scripts drops its unsigned ones first.
-  if (m_requireSignedScripts)
-  {
-    pending.erase(
-        std::remove_if(
-            pending.begin(),
-            pending.end(),
-            [this](ScriptAsset* script) {
-              return !acceptsScript(script->verified());
-            }),
-        pending.end());
-  }
-  if (m_wasmVMs.empty() && !pending.empty())
-  {
-    if (const char* vmPath = getenv("RIVE_WASM_VM"))
-    {
-      FILE* vmFile = fopen(vmPath, "rb");
-      if (vmFile != nullptr)
-      {
-        fseek(vmFile, 0, SEEK_END);
-        long size = ftell(vmFile);
-        fseek(vmFile, 0, SEEK_SET);
-        std::vector<uint8_t> vmBytes(size);
-        size_t read = fread(vmBytes.data(), 1, size, vmFile);
-        fclose(vmFile);
-        std::string error;
-        auto vm = WasmScriptingVM::make(
-            Span<const uint8_t>(vmBytes.data(), read),
-            m_factory,
-            error);
-        if (vm == nullptr)
-        {
-          fprintf(
-              stderr,
-              "wasm bytecode lane failed to start: %s\n",
-              error.c_str());
-        }
-        else
-        {
-          vm->viewModels(&m_ViewModels);
-          vm->file(this);
-          current = vm.get();
-          m_wasmVMs.push_back(std::move(vm));
-          for (auto* script : pending)
-          {
-            current->registerBytecode(
-                script->moduleName(),
-                script->moduleBytecode());
-          }
-          for (auto* script : pending)
-          {
-            registerWasmScriptOn(current, script, script->moduleName());
-          }
-        }
-      }
-    }
-  }
-#endif
   if (!m_wasmVMs.empty())
   {
     return;

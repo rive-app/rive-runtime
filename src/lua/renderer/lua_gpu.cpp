@@ -2,9 +2,6 @@
 #if defined(RIVE_CANVAS) && defined(RIVE_ORE)
 #include "lualib.h"
 #include "rive/lua/rive_lua_libs.hpp"
-#ifdef RIVE_WASM_MODULE
-#include "rive/wasm/module_render.hpp"
-#endif
 #include "rive/renderer/ore/ore_bind_group_layout.hpp"
 #include "rive/renderer/ore/ore_deferred_bind_groups.hpp"
 #include "rive/renderer/ore/ore_draw_bindings.hpp"
@@ -566,11 +563,7 @@ static bool buildShaderEntries(
           uint32_t first,
           uint32_t count,
           const std::vector<RstbEntryView>& views) {
-#ifdef RIVE_WASM_MODULE
-        auto mod = wasmModuleShaderModule(desc, first);
-#else
         auto mod = oreCtx->makeShaderModule(desc);
-#endif
         if (!mod)
         {
           failed = true;
@@ -774,10 +767,6 @@ static int gpubuffer_construct(lua_State* L)
   rcp<ore::IndexBounds> indices;
   auto* ctx = getOreContext(L);
   ctx->clearLastError();
-#ifdef RIVE_WASM_MODULE
-  // The module's host bounds the draws.
-  auto buffer = ctx->makeBuffer(desc);
-#else
   // Luau makes no indirect buffer, so none keeps arguments.
   rcp<ore::BufferData> arguments;
   auto buffer = ore::makeScriptBuffer(
@@ -786,7 +775,6 @@ static int gpubuffer_construct(lua_State* L)
       ore::boundsScriptDraws(*ctx),
       &indices,
       &arguments);
-#endif
   if (!buffer)
   {
     if (!ctx->lastError().empty())
@@ -2215,19 +2203,6 @@ static void check_geometry_buffer(
 
 // Raises for a draw that would read past a buffer. `first` and `count` are
 // of indices when `indexed`, else of vertices.
-#ifdef RIVE_WASM_MODULE
-// The module's host bounds the draw.
-static void check_draw_bounds(
-    lua_State*,
-    ScriptedGPURenderPass*,
-    bool,
-    uint32_t,
-    uint32_t,
-    uint32_t,
-    int32_t,
-    uint32_t)
-{}
-#else
 static void check_draw_bounds(
     lua_State* L,
     ScriptedGPURenderPass* self,
@@ -2272,7 +2247,6 @@ static void check_draw_bounds(
     luaL_error(L, "%s", message);
   }
 }
-#endif
 
 static int gpurenderpass_setvertexbuffer(lua_State* L)
 {
@@ -3212,36 +3186,6 @@ static int gpucanvashandle_resize(lua_State* L)
   {
     return 0;
   }
-
-#ifdef RIVE_WASM_MODULE
-  // Module side the real canvas lives host side; recreate it through the
-  // seam and rewrap the view and presentable image.
-  if (self->canvas != nullptr)
-  {
-    auto resized = wasmModuleResizeCanvas(self->canvas, w, h);
-    if (resized.canvas == nullptr)
-    {
-      luaL_error(L, "GPUCanvas:resize() failed host side");
-    }
-    self->canvas = std::move(resized.canvas);
-    self->oreColorView = std::move(resized.colorView);
-    if (self->m_L != nullptr && self->m_imageRef != LUA_NOREF)
-    {
-      lua_unref(self->m_L, self->m_imageRef);
-      self->m_imageRef = LUA_NOREF;
-    }
-    uint32_t imageHandle = wasmModuleCanvasImageHandle(self->canvas);
-    if (imageHandle != 0)
-    {
-      auto* img = lua_newrive<ScriptedImage>(L);
-      img->image = makeWasmModuleRenderImage(imageHandle);
-      img->sourceCanvas = self->canvas;
-      self->m_imageRef = lua_ref(L, -1);
-      lua_pop(L, 1);
-    }
-    return 0;
-  }
-#endif
 
   // A generator resizes once, when layout hands it the real size. On web that
   // still precedes the render texture's attach, so the request is recorded

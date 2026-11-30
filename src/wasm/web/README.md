@@ -4,11 +4,6 @@ On native platforms script modules run on WAMR, which is compiled into
 librive. On the web they run on the browser's own wasm engine instead, and
 WAMR is not in the build at all. This folder holds the page side of that.
 
-The web supports AnimaScript modules. The Luau host module, which is the
-Luau VM compiled to wasm, also needs a libc, WASI and setjmp/longjmp from its
-host. The page does not provide those, so that module fails to link there.
-Nothing forbids it; it is just not supported.
-
 ## How a file loads on the web
 
 Loading is two steps, so that the browser can instantiate modules
@@ -127,10 +122,6 @@ in any build.
   It covers init and draw, a trap the page survives, an op the host lacks,
   browser image decodes, the collection at the end of each frame and the
   bridge counters. CI runs it.
-- `packages/luau_wasm/tests/check_web_imports.mjs`: every `rive_*` import of
-  the Luau host module resolves through the generated import object. It is
-  there because that module imports the whole rive surface, which makes it a
-  coverage check for the generator. It does not mean the web runs it.
 
 ## Rules the code depends on
 

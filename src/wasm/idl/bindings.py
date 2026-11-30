@@ -3,8 +3,8 @@
 generate.py projects this table into the public C import header
 (include/rive/wasm/rive_bindings_v1.h, the third party contract), the WAMR
 NativeSymbol tables with drift checked prototypes (wasm_natives_gen.hpp), and
-the node test stubs (luau_wasm/tests/vm_host_stubs.mjs). luau_wasm/test.sh
-fails when the generated files drift from this source.
+the AnimaScript std and web import objects. generate.py --check fails when
+the generated files drift from this source.
 """
 
 from lane_layout import LANE_KINDS
@@ -247,7 +247,7 @@ PODS = [
 LANES = tuple(kind for kind, _, _ in LANE_KINDS)
 
 
-def op(name, params=(), ret=None, stub=None, guard=None, boot=None,
+def op(name, params=(), ret=None, guard=None, boot=None,
        web_js=None, lanes=None, lane_refusal=None):
     # guard: the host only carries the op when this macro is defined. Modules
     # import what they call, so one that never calls it links anywhere.
@@ -258,7 +258,7 @@ def op(name, params=(), ret=None, stub=None, guard=None, boot=None,
     # into the web import object, so the call never enters librive.
     # lanes: the lane kinds that may import it, in place of its namespace's;
     # lane_refusal finishes "<kind> code ..." for the rest.
-    return {'name': name, 'params': list(params), 'ret': ret, 'stub': stub,
+    return {'name': name, 'params': list(params), 'ret': ret,
             'guard': guard, 'boot': boot, 'web_js': web_js, 'lanes': lanes,
             'lane_refusal': lane_refusal}
 
@@ -288,7 +288,7 @@ HOST_FEATURES = (1 << len(FEATURES)) - 1
 
 NAMESPACES = [
     ns('rive_rt_v1', 'rt', [
-        op('log', [i32('level'), string('message', 'length')], stub='hook'),
+        op('log', [i32('level'), string('message', 'length')]),
         op('mark_needs_update', [handle('object')]),
         # Raised by the module's fuel checks when the execution budget
         # passes; the host prints the timeout and traps the op.
@@ -308,21 +308,21 @@ NAMESPACES = [
         # shadow call stack, and each line asks whether to stop. line
         # returns nonzero when it did, so the module re-arms its budget.
         op('debug_enter', [u32('func'), u32('line')]),
-        op('debug_line', [u32('line')], ret='u32', stub='zero'),
+        op('debug_line', [u32('line')], ret='u32'),
         op('debug_leave'),
         # os.date local time at an epoch: the host's UTC offset in seconds,
         # signed, crossing as i32 bits; whether daylight saving is in
         # effect; the zone name under the retrying length contract.
-        op('utc_offset', [f64('epochSeconds')], ret='u32', stub='zero'),
-        op('is_dst', [f64('epochSeconds')], ret='u32', stub='zero'),
+        op('utc_offset', [f64('epochSeconds')], ret='u32'),
+        op('is_dst', [f64('epochSeconds')], ret='u32'),
         op('zone_name', [f64('epochSeconds'),
                          mutbuf('char', 'buffer', 'capacity')],
-           ret='u32', stub='zero'),
+           ret='u32'),
         # Context.arg: a value the host gave the run under name, with the
         # retrying length contract, or 0xffffffff when it gave none.
         op('arg', [string('name', 'nameLength'),
                    mutbuf('char', 'buffer', 'capacity')],
-           ret='u32', stub='zero', boot=True),
+           ret='u32', boot=True),
         # The frame collector's long idle free chunks: the host gives their
         # pages back to the system, which a browser cannot.
         op('release_pages', [u32('start'), u32('length')],
@@ -1113,7 +1113,7 @@ NAMESPACES = [
                         buf('uint8_t', 'b', 'bBytes')]),
         op('invert', [mutbuf('uint8_t', 'out', 'outBytes'),
                       buf('uint8_t', 'src', 'srcBytes')],
-           ret='u32', stub='zero'),
+           ret='u32'),
     ]),
     ns('rive_buffer_v1', 'buffer', [
         # type and flags are the RenderBufferType/RenderBufferFlags enums.
@@ -1168,7 +1168,7 @@ NAMESPACES = [
         # exports, keyed by the module-issued token. Returns 0 when the
         # host build carries no decoders.
         op('decode', [buf('uint8_t', 'bytes', 'byteCount'), u32('token')],
-           ret='u32', stub='hook'),
+           ret='u32'),
         op('decode_cancel', [u32('token')]),
         # Decodes encoded image bytes into a new image through the host's
         # factory, on the calling thread, for context:loadImage. Returns 0
@@ -1286,8 +1286,7 @@ NAMESPACES = [
     # the blob is missing or empty; outside test runs every blob is missing.
     ns('rive_test_v1', 'test', [
         op('blob', [string('name', 'nameLength'),
-                    mutbuf('uint8_t', 'out', 'outCount')], ret='u32',
-           stub='zero'),
+                    mutbuf('uint8_t', 'out', 'outCount')], ret='u32'),
     ]),
     # The children a Transition's changed and draw receive, valid for that
     # call only.

@@ -759,10 +759,10 @@ private:
 #endif
 #ifdef WITH_RIVE_SCRIPTING_WASM
 public:
-  // One VM per script module asset; mixed language files carry one per
-  // language and each ScriptAsset resolves through its own module's VM.
+  // One VM per script module asset; each ScriptAsset resolves through its
+  // own module's VM.
   /// Editor preview lane: replace the file's wasm VMs with one built
-  /// outside import (requestWasmVM), rebinding every ScriptAsset to it.
+  /// outside import, rebinding every ScriptAsset to it.
   /// Ownership transfers to the file, matching import-time VMs.
   void adoptWasmScriptingVM(std::unique_ptr<WasmScriptingVM> vm);
   /// Apply a module registration ref from the editor lane to the
