@@ -30,7 +30,7 @@ public:
       EMSCRIPTEN_WEBGL_CONTEXT_HANDLE contextGL,
       std::function<void()> done)
   {
-    if (m_fenceTimeouts >= kMaxFenceTimeouts)
+    if (m_fenceTimeouts >= kMaxFenceTimeouts && !probeSignaled(contextGL))
     {
       return false;
     }
@@ -52,13 +52,17 @@ public:
     return true;
   }
 
-  // Frees every slot now, for a context that is going away.
+  // Frees every slot and the probe now, for a context that is going away.
   void retireAll()
   {
     while (!m_frames.empty())
     {
       MakeCurrent makeCurrent(m_frames.front().contextGL);
       retireFront(makeCurrent.ok());
+    }
+    if (m_probe != nullptr)
+    {
+      deleteProbe(MakeCurrent(m_probeContextGL));
     }
   }
 
@@ -99,6 +103,50 @@ private:
     bool m_restore;
   };
 
+  // GL_WAIT_FAILED when the context is lost or gone.
+  static GLenum Status(const MakeCurrent& makeCurrent, GLsync sync)
+  {
+    return makeCurrent.ok() ? glClientWaitSync(sync, 0, 0) : GL_WAIT_FAILED;
+  }
+
+  // With fencing off, one fence that holds no slot shows when the GPU
+  // signals them again, which turns fencing back on.
+  bool probeSignaled(EMSCRIPTEN_WEBGL_CONTEXT_HANDLE contextGL)
+  {
+    if (m_probe != nullptr)
+    {
+      MakeCurrent makeCurrent(m_probeContextGL);
+      const GLenum status = Status(makeCurrent, m_probe);
+      if (status == GL_TIMEOUT_EXPIRED)
+      {
+        return false;
+      }
+      deleteProbe(makeCurrent);
+      if (status != GL_WAIT_FAILED)
+      {
+        m_fenceTimeouts = 0;
+        return true;
+      }
+    }
+    MakeCurrent makeCurrent(contextGL);
+    if (makeCurrent.ok())
+    {
+      m_probe = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+      m_probeContextGL = contextGL;
+      glFlush();
+    }
+    return false;
+  }
+
+  void deleteProbe(const MakeCurrent& makeCurrent)
+  {
+    if (makeCurrent.ok())
+    {
+      glDeleteSync(m_probe);
+    }
+    m_probe = nullptr;
+  }
+
   void schedulePoll()
   {
     ref();
@@ -115,12 +163,11 @@ private:
       const Frame& front = self->m_frames.front();
       MakeCurrent makeCurrent(front.contextGL);
       // A lost context fails the wait, which retires the frame too.
-      if (makeCurrent.ok() &&
-          glClientWaitSync(front.sync, 0, 0) == GL_TIMEOUT_EXPIRED)
+      const GLenum status = Status(makeCurrent, front.sync);
+      if (status == GL_TIMEOUT_EXPIRED)
       {
-        // A fence that never signals would hold its slot for good. A
-        // slow first frame trips this too, so only fences that keep
-        // failing make slots free at replay instead.
+        // A fence that never signals would hold its slot for good. A slow
+        // frame trips this too, so only timeouts in a row turn fencing off.
         if (now - front.fenced > kFenceDeadlineMs)
         {
           ++self->m_fenceTimeouts;
@@ -129,6 +176,10 @@ private:
         }
         self->schedulePoll();
         return;
+      }
+      if (status != GL_WAIT_FAILED)
+      {
+        self->m_fenceTimeouts = 0;
       }
       self->retireFront(makeCurrent.ok());
     }
@@ -151,6 +202,8 @@ private:
 
   std::deque<Frame> m_frames;
   uint32_t m_fenceTimeouts = 0;
+  GLsync m_probe = nullptr;
+  EMSCRIPTEN_WEBGL_CONTEXT_HANDLE m_probeContextGL = 0;
 };
 
 } // namespace rive::cmd
