@@ -27,13 +27,14 @@ static int vertex_buffer_reset(lua_State* L)
 static int vertex_buffer_add(lua_State* L)
 {
   auto vertexBuffer = lua_torive<ScriptedVertexBuffer>(L, 1);
+  // Dropped first: an argument that raises leaves values the old one lacks.
+  vertexBuffer->vertexBuffer = nullptr;
   int nargs = lua_gettop(L) - 1;
   for (int i = 0; i < nargs; i++)
   {
     auto vec = lua_checkvec2d(L, 2 + i);
     vertexBuffer->values.push_back(*vec);
   }
-  vertexBuffer->vertexBuffer = nullptr;
   return 0;
 }
 
@@ -78,6 +79,8 @@ static int index_buffer_reset(lua_State* L)
 static int index_buffer_add(lua_State* L)
 {
   auto indexBuffer = lua_torive<ScriptedTriangleBuffer>(L, 1);
+  // Dropped first: an index that raises leaves values the old one lacks.
+  indexBuffer->indexBuffer = nullptr;
   for (int i = 0; i < 3; i++)
   {
     auto index = luaL_checkunsigned(L, 2 + i);
@@ -95,7 +98,6 @@ static int index_buffer_add(lua_State* L)
     }
     indexBuffer->values.push_back((uint16_t)index);
   }
-  indexBuffer->indexBuffer = nullptr;
 
   return 0;
 }

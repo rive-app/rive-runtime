@@ -1116,7 +1116,8 @@ NAMESPACES = [
            ret='u32'),
     ]),
     ns('rive_buffer_v1', 'buffer', [
-        # type and flags are the RenderBufferType/RenderBufferFlags enums.
+        # type and flags are the RenderBufferType/RenderBufferFlags enums. An
+        # index buffer takes one update whatever its flags.
         op('new', [u32('bufferType'), u32('flags'), u32('sizeInBytes')],
            ret='u32'),
         op('update', [handle('buffer'),

@@ -1,5 +1,6 @@
 #ifdef WITH_RIVE_SCRIPTING
 #include "rive/lua/rive_lua_libs.hpp"
+#include "rive/scripted/scripted_mesh.hpp"
 #if defined(WITH_RIVE_TOOLS) && defined(RIVE_CANVAS) && defined(RIVE_ORE)
 #include "rive/renderer/cmd/deferred_canvas_host.hpp"
 #endif
@@ -127,6 +128,27 @@ static int renderer_drawImage(lua_State* L)
   return 0;
 }
 
+// Raises when a triangle names a vertex the mesh's buffers do not hold.
+static void check_mesh_indices(
+    lua_State* L,
+    const char* call,
+    const ScriptedVertexBuffer* vertices,
+    const ScriptedVertexBuffer* uvs,
+    const ScriptedTriangleBuffer* triangles)
+{
+  char error[128];
+  if (!triangles->values.empty() && !scriptedMeshHoldsIndices(
+                                        call,
+                                        triangles->max,
+                                        vertices->values.size(),
+                                        uvs->values.size(),
+                                        error,
+                                        sizeof(error)))
+  {
+    luaL_error(L, "%s", error);
+  }
+}
+
 static int renderer_drawImageMesh(lua_State* L)
 {
   auto scriptedRenderer = lua_torive<ScriptedRenderer>(L, 1);
@@ -137,6 +159,12 @@ static int renderer_drawImageMesh(lua_State* L)
   auto scriptedTriangleBuffer = lua_torive<ScriptedTriangleBuffer>(L, 6);
   auto blendMode = lua_toblendmode(L, 7);
   auto opacity = float(luaL_checknumber(L, 8));
+  check_mesh_indices(
+      L,
+      "drawImageMesh",
+      scriptedVertexBuffer,
+      scriptedUVBuffer,
+      scriptedTriangleBuffer);
 
   // Ensure the buffers are created before drawing
   ScriptingContext* context = static_cast<ScriptingContext*>(
@@ -171,6 +199,12 @@ static int renderer_drawImageMeshInstanced(lua_State* L)
   auto scriptedUVBuffer = lua_torive<ScriptedVertexBuffer>(L, 5);
   auto scriptedTriangleBuffer = lua_torive<ScriptedTriangleBuffer>(L, 6);
   auto scriptedInstances = lua_torive<ScriptedImageMeshInstances>(L, 7);
+  check_mesh_indices(
+      L,
+      "drawImageMeshInstanced",
+      scriptedVertexBuffer,
+      scriptedUVBuffer,
+      scriptedTriangleBuffer);
 
   // Ensure the buffers are created before drawing
   ScriptingContext* context = static_cast<ScriptingContext*>(

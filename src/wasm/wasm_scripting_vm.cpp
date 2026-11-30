@@ -80,6 +80,7 @@
 #include "rive/math/path_measure.hpp"
 #include "rive/renderer.hpp"
 #include "rive/scripted/decoded_file.hpp"
+#include "rive/scripted/scripted_mesh.hpp"
 #include "rive/scripted/scripted_node_bounds.hpp"
 #include "rive/scripted/scripted_object.hpp"
 #include "rive/scripted/transition_child_ref.hpp"
@@ -6264,6 +6265,8 @@ struct HostBuffer
 {
   rcp<RenderBuffer> buffer;
   bool spent = false;
+  // The highest index written to an index buffer, -1 before any is.
+  int32_t highestIndex = -1;
 };
 
 HostBuffer* resolveBuffer(WasmScriptingVM* vm, uint32_t handle)
@@ -6309,6 +6312,29 @@ uint32_t bufferNewImpl(
       new HostBuffer{std::move(buffer)});
 }
 
+// Copies a script's indices and gives the highest, -1 for none. Parts running
+// beside the call share its memory, so each byte is read once, as volatile.
+static int32_t copyIndices(void* to, const uint8_t* from, uint32_t byteCount)
+{
+  const volatile uint8_t* in = from;
+  uint8_t* out = static_cast<uint8_t*>(to);
+  int32_t highest = -1;
+  uint32_t at = 0;
+  for (; at + 1 < byteCount; at += 2)
+  {
+    const uint8_t low = in[at];
+    const uint8_t high = in[at + 1];
+    out[at] = low;
+    out[at + 1] = high;
+    highest = std::max<int32_t>(highest, low | (high << 8));
+  }
+  if (at < byteCount)
+  {
+    out[at] = in[at];
+  }
+  return highest;
+}
+
 void bufferUpdateImpl(
     WasmScriptingVM* vm,
     uint32_t handle,
@@ -6320,22 +6346,34 @@ void bufferUpdateImpl(
   {
     return;
   }
+  const bool indices = host->buffer->type() == RenderBufferType::index;
   if (host->spent)
   {
+    // A draw already checked against an index buffer's indices may still be
+    // waiting to read them.
     vm->raiseModuleError(
-        "RenderBuffer: a buffer mapped once at initialization takes one "
-        "update");
+        indices ? "RenderBuffer: an index buffer takes one update"
+                : "RenderBuffer: a buffer mapped once at initialization takes "
+                  "one update");
     return;
   }
-  host->spent = enums::is_flag_set(
-      host->buffer->flags(),
-      RenderBufferFlags::mappedOnceAtInitialization);
+  host->spent = indices || enums::is_flag_set(
+                               host->buffer->flags(),
+                               RenderBufferFlags::mappedOnceAtInitialization);
   void* data = host->buffer->map();
-  if (data != nullptr)
+  if (data == nullptr)
+  {
+    return;
+  }
+  if (indices)
+  {
+    host->highestIndex = copyIndices(data, bytes, byteCount);
+  }
+  else
   {
     memcpy(data, bytes, byteCount);
-    host->buffer->unmap();
   }
+  host->buffer->unmap();
 }
 
 void bufferReleaseImpl(WasmScriptingVM* vm, uint32_t handle)
@@ -6560,6 +6598,52 @@ void rendererDrawImageImpl(
       opacity);
 }
 
+// False, raising why, when the mesh's buffers are of the wrong kind or a
+// triangle names a vertex they do not hold.
+static bool meshDraws(
+    WasmScriptingVM* vm,
+    const char* call,
+    const HostBuffer* vertex,
+    const HostBuffer* uv,
+    const HostBuffer* index)
+{
+  char error[128];
+  if (vertex->buffer->type() != RenderBufferType::vertex ||
+      uv->buffer->type() != RenderBufferType::vertex ||
+      index->buffer->type() != RenderBufferType::index)
+  {
+    snprintf(
+        error,
+        sizeof(error),
+        "%s: a mesh takes two vertex buffers and an index buffer",
+        call);
+  }
+  else if (index->buffer->sizeInBytes() < sizeof(uint16_t))
+  {
+    return true;
+  }
+  else if (index->highestIndex < 0)
+  {
+    snprintf(
+        error,
+        sizeof(error),
+        "%s: the triangles were never written",
+        call);
+  }
+  else if (scriptedMeshHoldsIndices(
+               call,
+               static_cast<uint32_t>(index->highestIndex),
+               vertex->buffer->sizeInBytes() / sizeof(Vec2D),
+               uv->buffer->sizeInBytes() / sizeof(Vec2D),
+               error,
+               sizeof(error)))
+  {
+    return true;
+  }
+  vm->raiseModuleError(error);
+  return false;
+}
+
 void rendererDrawImageMeshImpl(
     WasmScriptingVM* vm,
     uint32_t rendererHandle,
@@ -6578,7 +6662,8 @@ void rendererDrawImageMeshImpl(
   auto index = resolveBuffer(vm, indexHandle);
   if (renderer == nullptr || image == nullptr || vertex == nullptr ||
       uv == nullptr || index == nullptr || !validSamplerKey(vm, samplerKey) ||
-      !validBlendMode(vm, blend))
+      !validBlendMode(vm, blend) ||
+      !meshDraws(vm, "drawImageMesh", vertex, uv, index))
   {
     return;
   }
@@ -6613,7 +6698,8 @@ void rendererDrawImageMeshInstancedImpl(
   auto instances = resolveMeshInstances(vm, instancesHandle);
   if (renderer == nullptr || image == nullptr || vertex == nullptr ||
       uv == nullptr || index == nullptr || instances == nullptr ||
-      !validSamplerKey(vm, samplerKey))
+      !validSamplerKey(vm, samplerKey) ||
+      !meshDraws(vm, "drawImageMeshInstanced", vertex, uv, index))
   {
     return;
   }

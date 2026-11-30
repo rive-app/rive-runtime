@@ -117,7 +117,221 @@ void render(lua_State* L, Renderer* renderer)
   REQUIRE(lua_pcall(L, 2, 0, 0) == LUA_OK);
   CHECK(scriptedRenderer->end());
 }
+// Keeps its bytes, so a draw can be read back.
+class KeptBuffer : public RenderBuffer
+{
+public:
+  KeptBuffer(RenderBufferType type, RenderBufferFlags flags, size_t size)
+      : RenderBuffer(type, flags, size)
+      , bytes(size)
+  {}
+
+  std::vector<uint8_t> bytes;
+
+protected:
+  void* onMap() override { return bytes.data(); }
+  void onUnmap() override {}
+};
+
+class KeepingFactory : public CountingFactory
+{
+public:
+  rcp<RenderBuffer> makeRenderBuffer(
+      RenderBufferType type,
+      RenderBufferFlags flags,
+      size_t size) override
+  {
+    return make_rcp<KeptBuffer>(type, flags, size);
+  }
+};
+
+// Counts the meshes that reach the renderer, and whether each read only
+// indices and vertices the buffers it was handed hold.
+class MeshCounter : public NoOpRenderer
+{
+public:
+  int meshes = 0;
+  bool held = true;
+
+  void drawImageMesh(
+      const RenderImage*,
+      ImageSampler,
+      rcp<RenderBuffer> vertices,
+      rcp<RenderBuffer> uvs,
+      rcp<RenderBuffer> indices,
+      uint32_t,
+      uint32_t indexCount,
+      BlendMode,
+      float) override
+  {
+    note(vertices, uvs, indices, indexCount);
+  }
+
+  void drawImageMeshInstanced(
+      const RenderImage*,
+      ImageSampler,
+      rcp<RenderBuffer> vertices,
+      rcp<RenderBuffer> uvs,
+      rcp<RenderBuffer> indices,
+      uint32_t,
+      uint32_t indexCount,
+      rcp<ImageMeshInstances>) override
+  {
+    note(vertices, uvs, indices, indexCount);
+  }
+
+private:
+  void note(
+      const rcp<RenderBuffer>& vertices,
+      const rcp<RenderBuffer>& uvs,
+      const rcp<RenderBuffer>& indices,
+      uint32_t indexCount)
+  {
+    ++meshes;
+    const std::vector<uint8_t>& bytes = static_cast<KeptBuffer*>(indices.get())
+                                            ->bytes;
+    const size_t vertexCount = std::min(
+                                   vertices->sizeInBytes(),
+                                   uvs->sizeInBytes()) /
+                               sizeof(Vec2D);
+    held = held && indexCount * sizeof(uint16_t) <= bytes.size();
+    for (uint32_t i = 0; held && i < indexCount; i++)
+    {
+      uint16_t index;
+      memcpy(&index, bytes.data() + i * sizeof(index), sizeof(index));
+      held = index < vertexCount;
+    }
+  }
+};
+
+// drawMesh draws a mesh of that many vertices and uvs whose one triangle
+// reaches `highest`, none when negative, and returns the error or ''.
+const char* meshBoundsSource =
+    R"(local sampler = ImageSampler('clamp', 'clamp', 'bilinear')
+local instances = MeshInstances(1)
+
+local function filled(count: number): VertexBuffer
+  local buffer = VertexBuffer()
+  for i = 1, count do
+    buffer:add(Vector.xy(i, 0))
+  end
+  return buffer
+end
+
+local function drawn(renderer: Renderer, image: Image, vertices: VertexBuffer, uvs: VertexBuffer, triangles: TriangleBuffer, instanced: boolean): string
+  local ok, message = pcall(function()
+    if instanced then
+      renderer:drawImageMeshInstanced(image, sampler, vertices, uvs, triangles, instances)
+    else
+      renderer:drawImageMesh(image, sampler, vertices, uvs, triangles, 'srcOver', 1)
+    end
+  end)
+  return if ok then '' else message
+end
+
+function drawMesh(renderer: Renderer, image: Image, vertexCount: number, uvCount: number, highest: number, instanced: boolean): string
+  local triangles = TriangleBuffer()
+  if highest >= 0 then
+    triangles:add(0, 0, highest)
+  end
+  return drawn(renderer, image, filled(vertexCount), filled(uvCount), triangles, instanced)
+end
+
+function drawAfterReset(renderer: Renderer, image: Image): string
+  local triangles = TriangleBuffer()
+  triangles:add(0, 1, 9)
+  triangles:reset()
+  triangles:add(0, 1, 2)
+  return drawn(renderer, image, filled(3), filled(3), triangles, false)
+end
+
+-- Each add raises partway, after the buffers were drawn once.
+function drawAfterFailedAdds(renderer: Renderer, image: Image): string
+  local vertices = filled(3)
+  local uvs = filled(3)
+  local triangles = TriangleBuffer()
+  triangles:add(0, 1, 2)
+  drawn(renderer, image, vertices, uvs, triangles, false)
+  local anyVertices: any = vertices
+  local anyUvs: any = uvs
+  pcall(function() anyVertices:add(Vector.xy(9, 9), false) end)
+  pcall(function() anyUvs:add(Vector.xy(9, 9), false) end)
+  pcall(function() triangles:add(0, 0, 70000) end)
+  drawn(renderer, image, vertices, uvs, triangles, false)
+  triangles:add(0, 1, 3)
+  return drawn(renderer, image, vertices, uvs, triangles, false)
+end
+)";
+
+// Calls `function` with a renderer, an image and `arguments`, for its error.
+std::string meshError(
+    lua_State* L,
+    Renderer* renderer,
+    const char* function,
+    std::initializer_list<int> arguments = {},
+    bool instanced = false)
+{
+  lua_getglobal(L, function);
+  auto scriptedRenderer = lua_newrive<ScriptedRenderer>(L, renderer);
+  ScriptedImage::luaNew(L)->image = make_rcp<TestImage>();
+  for (int argument : arguments)
+  {
+    lua_pushnumber(L, argument);
+  }
+  lua_pushboolean(L, instanced);
+  REQUIRE(lua_pcall(L, 3 + static_cast<int>(arguments.size()), 1, 0) == LUA_OK);
+  std::string error = lua_tostring(L, -1);
+  lua_pop(L, 1);
+  CHECK(scriptedRenderer->end());
+  return error;
+}
 } // namespace
+
+TEST_CASE(
+    "a mesh whose triangles name a vertex past its buffers is an error",
+    "[scripting]")
+{
+  KeepingFactory factory;
+  ScriptingTest vm(meshBoundsSource, 0, false, {}, true, &factory);
+  lua_State* L = vm.state();
+  MeshCounter counter;
+
+  CHECK(meshError(L, &counter, "drawMesh", {3, 3, 2}).empty());
+  CHECK(meshError(L, &counter, "drawMesh", {3, 3, 2}, true).empty());
+  // More uvs or vertices than the triangles reach are fine.
+  CHECK(meshError(L, &counter, "drawMesh", {3, 5, 2}).empty());
+  CHECK(meshError(L, &counter, "drawMesh", {5, 3, 2}).empty());
+  // So is a mesh with no triangles, whatever its buffers hold.
+  CHECK(meshError(L, &counter, "drawMesh", {0, 0, -1}).empty());
+  // A reset forgets the indices before it.
+  CHECK(meshError(L, &counter, "drawAfterReset").empty());
+  CHECK(counter.meshes == 6);
+  // An add that raises partway leaves no older, shorter buffer to draw.
+  CHECK(meshError(L, &counter, "drawAfterFailedAdds").empty());
+  CHECK(counter.meshes == 9);
+
+  auto contains = [](const std::string& error, const char* text) {
+    INFO(error);
+    return error.find(text) != std::string::npos;
+  };
+  CHECK(contains(
+      meshError(L, &counter, "drawMesh", {3, 3, 3}),
+      "drawImageMesh: a triangle names vertex 3, and the vertex buffer holds "
+      "3"));
+  CHECK(contains(
+      meshError(L, &counter, "drawMesh", {3, 2, 2}),
+      "drawImageMesh: a triangle names vertex 2, and the uv buffer holds 2"));
+  CHECK(contains(
+      meshError(L, &counter, "drawMesh", {0, 0, 0}),
+      "drawImageMesh: a triangle names vertex 0, and the vertex buffer holds "
+      "0"));
+  CHECK(contains(
+      meshError(L, &counter, "drawMesh", {3, 3, 3}, true),
+      "drawImageMeshInstanced: a triangle names vertex 3, and the vertex "
+      "buffer holds 3"));
+  CHECK(counter.meshes == 9);
+  CHECK(counter.held);
+}
 
 TEST_CASE("MeshInstances:set commits once per draw", "[scripting]")
 {
