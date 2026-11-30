@@ -105,9 +105,25 @@ private:
   // dynamic-offset UBOs fall back to whole-buffer binds.
   Microsoft::WRL::ComPtr<ID3D11DeviceContext1> m_d3d11Context1;
 
+  // HLSL counts vertex_index and instance_index from 0, so a draw whose
+  // vertex shader reads them leaves its first vertex and instance here.
+  void d3d11SetDrawBase(int32_t firstVertex, uint32_t firstInstance);
+  // The same, copied on the GPU from the four words of an indirect draw's
+  // arguments that start at `offset` and end with them.
+  void d3d11CopyDrawBase(ID3D11Buffer* args, uint32_t offset);
+  // The buffer they go in, bound. Null, with the last error set, when
+  // Direct3D made none.
+  ID3D11Buffer* d3d11DrawBaseBuffer();
+  Microsoft::WRL::ComPtr<ID3D11Buffer> m_d3d11DrawBase;
+  // What it holds, unknown once the GPU copied into it.
+  int32_t m_d3d11DrawBaseHeld[2] = {};
+  bool m_d3d11DrawBaseKnown = false;
+
   // HLSL has no workgroup count, so each dispatch writes it here and binds it
   // at the register the bake reserved.
   void d3d11BindWorkgroupCounts(uint32_t x, uint32_t y, uint32_t z);
+  // The buffer those counts go in, bound. Null when Direct3D made none.
+  ID3D11Buffer* d3d11WorkgroupCountsBuffer();
   Microsoft::WRL::ComPtr<ID3D11Buffer> m_d3d11WorkgroupCounts;
 
   // Writes a storage buffer in place, in command order. Refused while a pass
@@ -123,6 +139,16 @@ private:
   // no render pass may open inside.
   bool m_d3d11PassOpen = false;
   bool m_d3d11ComputeOpen = false;
+  // Counts frames, so a pass left over from an earlier one leaves this
+  // frame's pass open as it finishes.
+  uint64_t m_d3d11FrameSerial = 0;
+  void d3d11ClosePass(uint64_t frameSerial)
+  {
+    if (frameSerial != m_d3d11FrameSerial)
+      return;
+    m_d3d11PassOpen = false;
+    m_d3d11ComputeOpen = false;
+  }
 };
 
 } // namespace rive::ore

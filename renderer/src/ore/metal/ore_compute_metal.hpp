@@ -39,11 +39,14 @@ public:
 protected:
   void applyPipeline(ComputePipeline* pipeline) override;
   void dispatch(uint32_t x, uint32_t y, uint32_t z) override;
+  void dispatchIndirect(Buffer* counts, uint32_t offset) override;
   void end() override;
 
 private:
   // At the pipeline's compute slots.
   void applyBindGroup(uint32_t groupIndex);
+  // Every group set, and the sizes the kernel reads its arrays' lengths by.
+  void applyGroups();
 
   ContextMetal* m_metal;
   id<MTLComputeCommandEncoder> m_mtlEncoder = nil;

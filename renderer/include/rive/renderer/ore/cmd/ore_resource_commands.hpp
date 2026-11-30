@@ -36,9 +36,9 @@ struct BufferDescPOD
   BlobRef data;  // initial contents, or absent
   BlobRef label; // null-terminated, or absent
   uint32_t size;
+  uint16_t extraUsage;
   BufferUsage usage;
   bool immutable;
-  uint8_t pad[2];
 };
 static_assert(sizeof(BufferDescPOD) == 40, "wire POD must be padding-free");
 

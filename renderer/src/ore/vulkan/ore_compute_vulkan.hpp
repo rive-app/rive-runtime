@@ -45,9 +45,13 @@ public:
 protected:
   void applyPipeline(ComputePipeline* pipeline) override;
   void dispatch(uint32_t x, uint32_t y, uint32_t z) override;
+  void dispatchIndirect(Buffer* counts, uint32_t offset) override;
   void end() override;
 
 private:
+  // False, with the last error set, when a group's descriptor set fails.
+  bool bindGroups();
+
   ContextVulkan* m_vkContext;
   VkCommandBuffer m_vkCmdBuf;
 };

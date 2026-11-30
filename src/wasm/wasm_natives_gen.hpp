@@ -474,6 +474,8 @@ uint32_t gpuComputePipelineNewImpl(WasmScriptingVM* vm, uint32_t shaderModule, c
 uint32_t gpuComputePassBeginImpl(WasmScriptingVM* vm, const char* label, uint32_t labelLength);
 void gpuComputePassSetPipelineImpl(WasmScriptingVM* vm, uint32_t pass, uint32_t pipeline);
 void gpuComputePassDispatchImpl(WasmScriptingVM* vm, uint32_t pass, uint32_t x, uint32_t y, uint32_t z);
+void gpuPassDrawIndirectImpl(WasmScriptingVM* vm, uint32_t pass, uint32_t buffer, uint32_t offset, uint32_t indexed);
+void gpuComputePassDispatchIndirectImpl(WasmScriptingVM* vm, uint32_t pass, uint32_t buffer, uint32_t offset);
 void mat4MultiplyImpl(WasmScriptingVM* vm, uint8_t* out, uint32_t outBytes, const uint8_t* a, uint32_t aBytes, const uint8_t* b, uint32_t bBytes);
 uint32_t mat4InvertImpl(WasmScriptingVM* vm, uint8_t* out, uint32_t outBytes, const uint8_t* src, uint32_t srcBytes);
 uint32_t bufferNewImpl(WasmScriptingVM* vm, uint32_t bufferType, uint32_t flags, uint32_t sizeInBytes);
@@ -2161,6 +2163,16 @@ void gpuComputePassDispatch(wasm_exec_env_t env, uint32_t pass, uint32_t x, uint
     WasmScriptingVM* vm = vmFromEnv(env);
     gpuComputePassDispatchImpl(vm, pass, x, y, z);
 }
+void gpuPassDrawIndirect(wasm_exec_env_t env, uint32_t pass, uint32_t buffer, uint32_t offset, uint32_t indexed)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    gpuPassDrawIndirectImpl(vm, pass, buffer, offset, indexed);
+}
+void gpuComputePassDispatchIndirect(wasm_exec_env_t env, uint32_t pass, uint32_t buffer, uint32_t offset)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    gpuComputePassDispatchIndirectImpl(vm, pass, buffer, offset);
+}
 void mat4Multiply(wasm_exec_env_t env, uint8_t* out, uint32_t outBytes, const uint8_t* a, uint32_t aBytes, const uint8_t* b, uint32_t bBytes)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -3241,6 +3253,8 @@ NativeSymbol kGpuNatives[] = {
     {"compute_pass_begin", (void*)gpuComputePassBegin, "(*~)i", nullptr},
     {"compute_pass_set_pipeline", (void*)gpuComputePassSetPipeline, "(ii)", (void*)&wasm_runtime_rive_leaf_native},
     {"compute_pass_dispatch", (void*)gpuComputePassDispatch, "(iiii)", (void*)&wasm_runtime_rive_leaf_native},
+    {"pass_draw_indirect", (void*)gpuPassDrawIndirect, "(iiii)", (void*)&wasm_runtime_rive_leaf_native},
+    {"compute_pass_dispatch_indirect", (void*)gpuComputePassDispatchIndirect, "(iii)", (void*)&wasm_runtime_rive_leaf_native},
 };
 
 NativeSymbol kMat4Natives[] = {

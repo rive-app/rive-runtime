@@ -37,7 +37,22 @@ enum class BufferUsage : uint8_t
   uniform,
   upload,
   storage,
+  indirect,
 };
+
+// One bit per usage, for a buffer used in more than one way.
+constexpr uint16_t bufferUsageBit(BufferUsage usage)
+{
+  return static_cast<uint16_t>(1u << static_cast<uint8_t>(usage));
+}
+
+// A shader writes it or a draw takes its arguments from it, so it keeps one
+// backing on the GPU and takes updates as ordered copies of whole words.
+constexpr bool gpuOwnedUsages(uint16_t usages)
+{
+  return (usages & (bufferUsageBit(BufferUsage::storage) |
+                    bufferUsageBit(BufferUsage::indirect))) != 0;
+}
 
 enum class ShaderLanguage : uint8_t
 {
@@ -234,6 +249,30 @@ enum class VertexFormat : uint8_t
   uint32,
 };
 
+// Bytes one attribute of `format` reads from its vertex buffer.
+constexpr uint32_t vertexFormatSize(VertexFormat format)
+{
+  switch (format)
+  {
+    case VertexFormat::float2:
+    case VertexFormat::uint16x4:
+    case VertexFormat::sint16x4:
+    case VertexFormat::float16x4:
+      return 8;
+    case VertexFormat::float3:
+      return 12;
+    case VertexFormat::float4:
+      return 16;
+    default:
+      return 4;
+  }
+}
+
+constexpr uint32_t indexFormatSize(IndexFormat format)
+{
+  return format == IndexFormat::uint32 ? 4 : 2;
+}
+
 enum class VertexStepMode : uint8_t
 {
   vertex,
@@ -350,7 +389,14 @@ struct BufferDesc
   bool immutable = false; // GPU-only allocation; data must be non-null; no
                           // update() calls allowed after creation.
   const char* label = nullptr;
+  // The other ways it is used, as bufferUsageBit bits.
+  uint16_t extraUsage = 0;
 };
+
+constexpr uint16_t bufferUsages(const BufferDesc& desc)
+{
+  return bufferUsageBit(desc.usage) | desc.extraUsage;
+}
 
 struct TextureDesc
 {
@@ -808,6 +854,13 @@ struct Features
   bool textureArrays = false;
   bool computeShaders = false;
   bool storageBuffers = false;
+  // drawIndirect and drawIndexedIndirect.
+  bool indirectDraw = false;
+  // dispatchWorkgroupsIndirect.
+  bool indirectDispatch = false;
+  // The device keeps a draw's reads inside its vertex and index buffers
+  // itself, whatever its indices or indirect arguments hold.
+  bool boundsDraws = false;
   // GLSL ES 3.00 has no sampler2DMS, so WebGL2 and GLES 3.0 cannot.
   bool multisampledTextureRead = false;
 

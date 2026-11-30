@@ -9,6 +9,7 @@
 // author reads the same cause on either lane.
 namespace rive::ore
 {
+class Buffer;
 class Context;
 struct PipelineDesc;
 struct SamplerDesc;
@@ -18,6 +19,10 @@ constexpr char
     kGuardSetPipelineBeforeDraw[] = "setPipeline must be called before draw";
 constexpr char kGuardDynamicOffsetCountFormat
     [] = "setBindGroup: dynamicOffsets count %u exceeds maximum of %u";
+constexpr char
+    kGuardHeldIndexWrite[] = "an open pass already drew from this index "
+                             "buffer, and the write would take one of its "
+                             "draws past a vertex buffer";
 constexpr char kGuardVertexSlotRangeFormat
     [] = "setVertexBuffer: slot must be 0-%u (got %u)";
 constexpr char kGuardVertexLayoutCountFormat
@@ -57,5 +62,14 @@ bool validateSamplerDesc(
 bool validateVertexLayout(
     const Context* context,
     const PipelineDesc& desc,
+    std::string* outError);
+
+// A buffer a pass draws from was made with `usage`, and `offset` is inside
+// it on a multiple of `alignment`.
+bool validateGeometryBuffer(
+    const Buffer* buffer,
+    BufferUsage usage,
+    uint32_t offset,
+    uint32_t alignment,
     std::string* outError);
 } // namespace rive::ore

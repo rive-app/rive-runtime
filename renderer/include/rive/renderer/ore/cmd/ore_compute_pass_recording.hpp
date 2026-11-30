@@ -75,6 +75,18 @@ protected:
         DispatchWorkgroupsCmd{x, y, z});
   }
 
+  void dispatchIndirect(Buffer* counts, uint32_t offset) override
+  {
+    settlePass(m_context, this, *m_cmd);
+    // Held from an update until the pass finishes, like a storage buffer.
+    m_context->noteIndirectBuffer(this, counts);
+    m_cmd->append(
+        CommandType::dispatchWorkgroupsIndirect,
+        DispatchIndirectCmd{
+            recordedHandle<DeferredBuffer>(*m_cmd, counts),
+            offset});
+  }
+
   void end() override
   {
     if (m_context != nullptr)

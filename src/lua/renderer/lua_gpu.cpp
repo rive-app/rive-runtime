@@ -771,9 +771,22 @@ static int gpubuffer_construct(lua_State* L)
         "buffer is GPU-only after creation)");
   }
 
+  rcp<ore::IndexBounds> indices;
   auto* ctx = getOreContext(L);
   ctx->clearLastError();
+#ifdef RIVE_WASM_MODULE
+  // The module's host bounds the draws.
   auto buffer = ctx->makeBuffer(desc);
+#else
+  // Luau makes no indirect buffer, so none keeps arguments.
+  rcp<ore::BufferData> arguments;
+  auto buffer = ore::makeScriptBuffer(
+      *ctx,
+      desc,
+      ore::boundsScriptDraws(*ctx),
+      &indices,
+      &arguments);
+#endif
   if (!buffer)
   {
     if (!ctx->lastError().empty())
@@ -784,6 +797,7 @@ static int gpubuffer_construct(lua_State* L)
   auto* scripted = lua_newrive<ScriptedGPUBuffer>(L);
   scripted->buffer = std::move(buffer);
   scripted->immutable = desc.immutable;
+  scripted->indices = std::move(indices);
   return 1;
 }
 
@@ -845,10 +859,14 @@ static int gpubuffer_write(lua_State* L)
         self->buffer->size());
   }
 
-  self->buffer->update(
-      static_cast<const uint8_t*>(data) + srcOffset,
-      byteLength,
-      dstOffset);
+  const uint8_t* bytes = static_cast<const uint8_t*>(data) + srcOffset;
+  // An index buffer's bounds take the write first, since they may refuse it.
+  if (self->indices != nullptr &&
+      !self->indices->write(bytes, byteLength, dstOffset))
+  {
+    luaL_error(L, "GPUBuffer:write: %s", ore::kGuardHeldIndexWrite);
+  }
+  self->buffer->update(bytes, byteLength, dstOffset);
   return 0;
 }
 
@@ -2101,7 +2119,10 @@ static bool validate_render_pass(lua_State* L, ScriptedGPURenderPass* self)
 static ore::DrawBindings& draw_bindings(ScriptedGPURenderPass* self)
 {
   if (self->drawBindings == nullptr)
+  {
     self->drawBindings = std::make_unique<ore::DrawBindings>();
+    self->drawBindings->setPass(self->pass.get());
+  }
   return *self->drawBindings;
 }
 
@@ -2163,6 +2184,96 @@ static int gpurenderpass_setpipeline(lua_State* L)
   return 0;
 }
 
+// Raises for a buffer a pass cannot draw from.
+static void check_geometry_buffer(
+    lua_State* L,
+    const ScriptedGPUBuffer* buffer,
+    const char* call,
+    ore::BufferUsage usage,
+    uint32_t alignment)
+{
+  // luaL_error longjmps past destructors, so the message leaves the
+  // std::string before raising.
+  char message[256] = {};
+  {
+    std::string err;
+    if (!ore::validateGeometryBuffer(
+            buffer->buffer.get(),
+            usage,
+            0,
+            alignment,
+            &err))
+    {
+      snprintf(message, sizeof(message), "%s: %s", call, err.c_str());
+    }
+  }
+  if (message[0] != '\0')
+  {
+    luaL_error(L, "%s", message);
+  }
+}
+
+// Raises for a draw that would read past a buffer. `first` and `count` are
+// of indices when `indexed`, else of vertices.
+#ifdef RIVE_WASM_MODULE
+// The module's host bounds the draw.
+static void check_draw_bounds(
+    lua_State*,
+    ScriptedGPURenderPass*,
+    bool,
+    uint32_t,
+    uint32_t,
+    uint32_t,
+    int32_t,
+    uint32_t)
+{}
+#else
+static void check_draw_bounds(
+    lua_State* L,
+    ScriptedGPURenderPass* self,
+    bool indexed,
+    uint32_t count,
+    uint32_t instanceCount,
+    uint32_t first,
+    int32_t baseVertex,
+    uint32_t firstInstance)
+{
+  char message[256] = {};
+  {
+    std::string err;
+    ore::DrawBindings& bindings = draw_bindings(self);
+    const bool bounded = indexed
+                             ? bindings.boundsDrawIndexed(
+                                   count,
+                                   instanceCount,
+                                   first,
+                                   baseVertex,
+                                   firstInstance,
+                                   ore::boundsScriptDraws(*getOreContext(L)),
+                                   &err)
+                             : bindings.boundsDraw(
+                                   count,
+                                   instanceCount,
+                                   first,
+                                   firstInstance,
+                                   &err);
+    if (!bounded)
+    {
+      snprintf(
+          message,
+          sizeof(message),
+          "%s: %s",
+          indexed ? "drawIndexed" : "draw",
+          err.c_str());
+    }
+  }
+  if (message[0] != '\0')
+  {
+    luaL_error(L, "%s", message);
+  }
+}
+#endif
+
 static int gpurenderpass_setvertexbuffer(lua_State* L)
 {
   auto* self = lua_torive<ScriptedGPURenderPass>(L, 1);
@@ -2183,7 +2294,14 @@ static int gpurenderpass_setvertexbuffer(lua_State* L)
         slot);
   }
   auto* buffer = lua_torive<ScriptedGPUBuffer>(L, 3);
+  check_geometry_buffer(
+      L,
+      buffer,
+      "setVertexBuffer",
+      ore::BufferUsage::vertex,
+      1);
   self->pass->setVertexBuffer(slot, buffer->buffer.get());
+  draw_bindings(self).setVertexBuffer(slot, buffer->buffer.get(), 0);
   return 0;
 }
 
@@ -2202,7 +2320,15 @@ static int gpurenderpass_setindexbuffer(lua_State* L)
     if (strcmp(s, "uint32") == 0)
       fmt = IndexFormat::uint32;
   }
+  check_geometry_buffer(
+      L,
+      buffer,
+      "setIndexBuffer",
+      ore::BufferUsage::index,
+      ore::indexFormatSize(fmt));
   self->pass->setIndexBuffer(buffer->buffer.get(), fmt);
+  draw_bindings(self)
+      .setIndexBuffer(buffer->buffer.get(), buffer->indices.get(), fmt, 0);
   return 0;
 }
 
@@ -2375,6 +2501,15 @@ static int gpurenderpass_draw(lua_State* L)
   {
     luaL_error(L, ore::kGuardFirstInstanceFormat, "draw", firstInstance);
   }
+  check_draw_bounds(
+      L,
+      self,
+      false,
+      vertexCount,
+      instanceCount,
+      firstVertex,
+      0,
+      firstInstance);
   self->pass->draw(vertexCount, instanceCount, firstVertex, firstInstance);
   self->drawCallCount++;
   return 0;
@@ -2413,6 +2548,16 @@ static int gpurenderpass_drawindexed(lua_State* L)
   {
     luaL_error(L, ore::kGuardFirstInstanceFormat, "drawIndexed", firstInstance);
   }
+  check_draw_bounds(
+      L,
+      self,
+      true,
+      indexCount,
+      instanceCount,
+      firstIndex,
+      baseVertex,
+      firstInstance);
+  draw_bindings(self).refreshIndexBuffer(*self->pass);
   self->pass->drawIndexed(
       indexCount,
       instanceCount,

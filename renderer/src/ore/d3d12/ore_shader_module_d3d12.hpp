@@ -20,5 +20,7 @@ private:
   friend class ContextD3D12;
   std::vector<uint8_t> m_d3dBytecode;
   bool m_d3dIsVertex = false;
+  // A vertex entry addHlslDrawBase rewrote, whose draws write that cbuffer.
+  bool m_d3dReadsDrawBase = false;
 };
 } // namespace rive::ore

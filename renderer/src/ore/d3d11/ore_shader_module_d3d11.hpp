@@ -52,6 +52,8 @@ private:
   // HLSL source compiled at first pipeline use via ensureD3DShaders.
   std::string m_hlslSource;
   std::string m_hlslEntryPoint;
+  // A vertex entry addHlslDrawBase rewrote, whose draws fill that cbuffer.
+  bool m_readsDrawBase = false;
   Microsoft::WRL::ComPtr<ID3D11VertexShader> m_d3dVertexShader;
   Microsoft::WRL::ComPtr<ID3D11PixelShader> m_d3dPixelShader;
   Microsoft::WRL::ComPtr<ID3D11ComputeShader> m_d3dComputeShader;

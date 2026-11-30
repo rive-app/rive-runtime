@@ -67,6 +67,9 @@ public:
   RenderPassD3D12(ContextD3D12* context) : RenderPass(context) {}
   ~RenderPassD3D12() override;
 
+protected:
+  void drawIndirectImpl(Buffer* args, uint32_t offset, bool indexed) override;
+
 private:
   void applyVertexBuffer(uint32_t slot);
 
@@ -76,6 +79,9 @@ private:
   // Applies what's pending for the pipeline's groups. False when a draw
   // can't run.
   bool d3d12FlushBindGroups();
+  // Hands a vertex shader that reads them the draw's first vertex and
+  // instance, which HLSL leaves out of its indices.
+  void d3d12SetDrawBase(int32_t firstVertex, uint32_t firstInstance);
   static uint8_t groupBit(uint32_t groupIndex)
   {
     return static_cast<uint8_t>(1u << groupIndex);
@@ -98,6 +104,8 @@ private:
   ID3D12RootSignature* m_d3dCurrentRootSig = nullptr;
   // The context's heap generation when this pass last set a table.
   uint32_t m_d3dHeapGeneration = 0;
+  // The context's frame as this pass began.
+  uint64_t m_d3dFrameSerial = 0;
   // Pending descriptor state (accumulated per setPipeline/setBindGroup).
   D3D12_GPU_VIRTUAL_ADDRESS m_d3dPendingUBOs[8] = {};
   D3D12_CPU_DESCRIPTOR_HANDLE m_d3dPendingSrvHandles[8] = {};

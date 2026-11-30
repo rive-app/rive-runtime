@@ -45,6 +45,9 @@ struct VulkanFeatures
   bool textureCompressionBC = false;       // BC1/BC2/BC3/BC7
   bool textureCompressionASTC_LDR = false; // ASTC LDR
   bool textureCompressionETC2 = false;     // ETC2
+
+  // VkPhysicalDeviceFeatures. An indirect draw may name a first instance.
+  bool drawIndirectFirstInstance = false;
 };
 
 // Wraps a VkDevice, function dispatch table, and VMA library instance.
@@ -106,8 +109,11 @@ public:
   F(CmdCopyBuffer)                                                             \
   F(CmdCopyBufferToImage)                                                      \
   F(CmdDispatch)                                                               \
+  F(CmdDispatchIndirect)                                                       \
   F(CmdDraw)                                                                   \
   F(CmdDrawIndexed)                                                            \
+  F(CmdDrawIndexedIndirect)                                                    \
+  F(CmdDrawIndirect)                                                           \
   F(CmdEndRenderPass)                                                          \
   F(CmdFillBuffer)                                                             \
   F(CmdNextSubpass)                                                            \

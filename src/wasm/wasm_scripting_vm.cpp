@@ -3506,6 +3506,7 @@ struct HostGpuPass
   ore::DeferredBindGroups deferredBindGroups;
   ore::DrawBindings drawBindings;
   bool pipelineSet = false;
+  bool indexBufferSet = false;
 };
 
 struct HostGpuBuffer
@@ -3513,6 +3514,10 @@ struct HostGpuBuffer
   rcp<ore::Buffer> buffer;
   // Ore allows no update to an immutable buffer.
   bool immutable;
+  // What bounds the draws that read it, where they are bounded here: an
+  // index buffer's indices, or the bytes of draw arguments no shader writes.
+  rcp<ore::IndexBounds> indices;
+  rcp<ore::BufferData> arguments;
 };
 
 struct HostGpuTexture
@@ -3825,7 +3830,14 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
   out[26] = f.maxComputeInvocationsPerWorkgroup;
   out[27] = f.maxComputeWorkgroupStorageSize;
   out[28] = f.maxComputeWorkgroupsPerDimension;
-  return 29;
+  // Guests built before indirect draws and dispatches ask for 29.
+  if (outCount < 31)
+  {
+    return 29;
+  }
+  out[29] = f.indirectDraw ? 1 : 0;
+  out[30] = f.indirectDispatch ? 1 : 0;
+  return 31;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -3922,9 +3934,9 @@ uint32_t gpuPassBeginImpl(
                ? 0
                : gpuRejected(vm, oreContext, "beginRenderPass");
   }
-  return vm->handles().mint(
-      WasmScriptingVM::HandleTable::Tag::gpuPass,
-      new HostGpuPass{std::move(pass)});
+  auto* host = new HostGpuPass{std::move(pass)};
+  host->drawBindings.setPass(host->pass.get());
+  return vm->handles().mint(WasmScriptingVM::HandleTable::Tag::gpuPass, host);
 }
 
 uint32_t gpuImageViewImpl(
@@ -4139,7 +4151,7 @@ bool refusesStorageGeometry(
     const HostGpuBuffer* buffer,
     const char* call)
 {
-  if (buffer->buffer->usage() != ore::BufferUsage::storage)
+  if (!buffer->buffer->gpuOwned())
   {
     return false;
   }
@@ -4147,9 +4159,49 @@ bool refusesStorageGeometry(
   snprintf(
       message,
       sizeof(message),
-      "%s: a storage buffer binds through a bind group only",
+      buffer->buffer->hasUsage(ore::BufferUsage::storage)
+          ? "%s: a storage buffer binds through a bind group only"
+          : "%s: an indirect buffer holds draw arguments only",
       call);
   vm->raiseModuleError(message);
+  return true;
+}
+
+// Returns true after raising for a buffer a pass cannot draw from at `offset`.
+bool refusesGeometry(
+    WasmScriptingVM* vm,
+    const HostGpuBuffer* buffer,
+    const char* call,
+    ore::BufferUsage usage,
+    uint32_t offset,
+    uint32_t alignment)
+{
+  std::string error;
+  if (ore::validateGeometryBuffer(
+          buffer->buffer.get(),
+          usage,
+          offset,
+          alignment,
+          &error))
+  {
+    return false;
+  }
+  vm->raiseModuleError((std::string(call) + ": " + error).c_str());
+  return true;
+}
+
+// Returns true after raising `error` as `call`'s.
+bool raisesDrawError(
+    WasmScriptingVM* vm,
+    const char* call,
+    bool bounded,
+    const std::string& error)
+{
+  if (bounded)
+  {
+    return false;
+  }
+  vm->raiseModuleError((std::string(call) + ": " + error).c_str());
   return true;
 }
 
@@ -4160,8 +4212,8 @@ void gpuPassSetVertexBufferImpl(
     uint32_t bufferHandle,
     uint32_t offset)
 {
-  auto* pass = resolvePass(vm, passHandle);
-  if (pass == nullptr)
+  auto* host = resolveLivePass(vm, passHandle);
+  if (host == nullptr || host->pass == nullptr)
   {
     return;
   }
@@ -4169,7 +4221,14 @@ void gpuPassSetVertexBufferImpl(
       bufferHandle,
       WasmScriptingVM::HandleTable::Tag::gpuBuffer));
   if (buffer == nullptr ||
-      refusesStorageGeometry(vm, buffer, "setVertexBuffer"))
+      refusesStorageGeometry(vm, buffer, "setVertexBuffer") ||
+      refusesGeometry(
+          vm,
+          buffer,
+          "setVertexBuffer",
+          ore::BufferUsage::vertex,
+          offset,
+          1))
   {
     return;
   }
@@ -4185,7 +4244,8 @@ void gpuPassSetVertexBufferImpl(
     vm->raiseModuleError(message);
     return;
   }
-  pass->setVertexBuffer(slot, buffer->buffer.get(), offset);
+  host->pass->setVertexBuffer(slot, buffer->buffer.get(), offset);
+  host->drawBindings.setVertexBuffer(slot, buffer->buffer.get(), offset);
 }
 
 void gpuPassSetIndexBufferImpl(
@@ -4195,8 +4255,8 @@ void gpuPassSetIndexBufferImpl(
     uint32_t indexFormat,
     uint32_t offset)
 {
-  auto* pass = resolvePass(vm, passHandle);
-  if (pass == nullptr)
+  auto* host = resolveLivePass(vm, passHandle);
+  if (host == nullptr || host->pass == nullptr)
   {
     return;
   }
@@ -4210,14 +4270,27 @@ void gpuPassSetIndexBufferImpl(
           indexFormat,
           indexFormat == (uint32_t)ore::IndexFormat::uint16 ||
               indexFormat == (uint32_t)ore::IndexFormat::uint32,
-          "IndexFormat"))
+          "IndexFormat") ||
+      refusesGeometry(
+          vm,
+          buffer,
+          "setIndexBuffer",
+          ore::BufferUsage::index,
+          offset,
+          ore::indexFormatSize((ore::IndexFormat)indexFormat)))
   {
     return;
   }
-  pass->setIndexBuffer(
+  host->pass->setIndexBuffer(
       buffer->buffer.get(),
       (ore::IndexFormat)indexFormat,
       offset);
+  host->drawBindings.setIndexBuffer(
+      buffer->buffer.get(),
+      buffer->indices.get(),
+      (ore::IndexFormat)indexFormat,
+      offset);
+  host->indexBufferSet = true;
 }
 
 void gpuPassSetBindGroupImpl(
@@ -4372,6 +4445,20 @@ void gpuPassDrawImpl(
   {
     return;
   }
+  std::string error;
+  if (raisesDrawError(
+          vm,
+          "draw",
+          host->drawBindings.boundsDraw(
+              vertexCount,
+              instanceCount,
+              firstVertex,
+              firstInstance,
+              &error),
+          error))
+  {
+    return;
+  }
   host->pass->draw(vertexCount, instanceCount, firstVertex, firstInstance);
 }
 
@@ -4390,12 +4477,175 @@ void gpuPassDrawIndexedImpl(
   {
     return;
   }
+  ore::Context* oreContext = gpuOreContext(vm);
+  std::string error;
+  if (raisesDrawError(
+          vm,
+          "drawIndexed",
+          host->drawBindings.boundsDrawIndexed(
+              indexCount,
+              instanceCount,
+              firstIndex,
+              baseVertex,
+              firstInstance,
+              oreContext == nullptr || ore::boundsScriptDraws(*oreContext),
+              &error),
+          error))
+  {
+    return;
+  }
+  host->drawBindings.refreshIndexBuffer(*host->pass);
   host->pass->drawIndexed(
       indexCount,
       instanceCount,
       firstIndex,
       baseVertex,
       firstInstance);
+}
+
+// Why `host`'s pass cannot make this indirect draw, empty when it can.
+static std::string indirectDrawRefusal(
+    ore::Context* oreContext,
+    HostGpuPass* host,
+    ore::Buffer* args,
+    uint32_t offset,
+    bool indexed)
+{
+  std::string error;
+  if (!ore::validateDrawIndirect(oreContext, args, offset, indexed, &error))
+  {
+    return error;
+  }
+  // Without one some devices abort and others draw nothing.
+  if (indexed && !host->indexBufferSet)
+  {
+    return "no index buffer is set";
+  }
+  host->drawBindings.joinIndirect(args, &error);
+  return error;
+}
+
+// Where `host`'s pass reads the arguments of an indirect draw it may make,
+// or a null buffer with why not in `outError`. Arguments a script wrote are
+// checked here. A shader's are checked on the GPU, and read from where that
+// check copies them.
+static ore::IndirectDrawBounds::Checked checkedIndirectDraw(
+    ore::Context* oreContext,
+    HostGpuPass* host,
+    const HostGpuBuffer* buffer,
+    uint32_t offset,
+    bool indexed,
+    std::string* outError)
+{
+  ore::Buffer* args = buffer != nullptr ? buffer->buffer.get() : nullptr;
+  *outError = indirectDrawRefusal(oreContext, host, args, offset, indexed);
+  if (!outError->empty())
+  {
+    return {};
+  }
+  ore::IndirectDrawBounds::Checked checked = {args, offset};
+  // Where the device bounds a draw itself, the arguments go to it as they
+  // are.
+  if (!ore::boundsScriptDraws(*oreContext))
+  {
+    if (indexed)
+    {
+      host->drawBindings.refreshIndexBuffer(*host->pass);
+    }
+    return checked;
+  }
+  if (buffer->arguments != nullptr)
+  {
+    uint32_t words[5] = {};
+    memcpy(
+        words,
+        buffer->arguments->bytes() + offset,
+        (indexed ? 5 : 4) * sizeof(uint32_t));
+    const bool bounded = indexed ? host->drawBindings.boundsDrawIndexed(
+                                       words[0],
+                                       words[1],
+                                       words[2],
+                                       static_cast<int32_t>(words[3]),
+                                       words[4],
+                                       true,
+                                       outError)
+                                 : host->drawBindings.boundsDraw(
+                                       words[0],
+                                       words[1],
+                                       words[2],
+                                       words[3],
+                                       outError);
+    if (!bounded)
+    {
+      return {};
+    }
+  }
+  else
+  {
+    oreContext->clearLastError();
+    checked = oreContext->boundIndirectDraw(
+        host->pass.get(),
+        args,
+        offset,
+        host->drawBindings.indirectLimits(indexed));
+    if (checked.buffer == nullptr)
+    {
+      *outError = oreContext->lastError().empty()
+                      ? "the arguments cannot be checked on this device"
+                      : oreContext->lastError();
+      return {};
+    }
+  }
+  if (indexed)
+  {
+    host->drawBindings.refreshIndexBuffer(*host->pass);
+  }
+  return checked;
+}
+
+void gpuPassDrawIndirectImpl(
+    WasmScriptingVM* vm,
+    uint32_t passHandle,
+    uint32_t bufferHandle,
+    uint32_t offset,
+    uint32_t indexed)
+{
+  const char* call = indexed != 0 ? "drawIndexedIndirect" : "drawIndirect";
+  auto* host = resolveLivePass(vm, passHandle);
+  if (host == nullptr || host->pass == nullptr ||
+      !gpuPassDrawAllowed(vm, host, call, 0, 0))
+  {
+    return;
+  }
+  auto buffer = static_cast<HostGpuBuffer*>(vm->handles().resolve(
+      bufferHandle,
+      WasmScriptingVM::HandleTable::Tag::gpuBuffer));
+  ore::Context* oreContext = gpuOreContext(vm);
+  if (oreContext == nullptr)
+  {
+    return;
+  }
+  std::string error;
+  const ore::IndirectDrawBounds::Checked checked = checkedIndirectDraw(
+      oreContext,
+      host,
+      buffer,
+      offset,
+      indexed != 0,
+      &error);
+  if (checked.buffer == nullptr)
+  {
+    vm->raiseModuleError((std::string(call) + ": " + error).c_str());
+    return;
+  }
+  if (indexed != 0)
+  {
+    host->pass->drawIndexedIndirect(checked.buffer, checked.offset);
+  }
+  else
+  {
+    host->pass->drawIndirect(checked.buffer, checked.offset);
+  }
 }
 
 void gpuPassFinishImpl(WasmScriptingVM* vm, uint32_t handle)
@@ -4419,12 +4669,29 @@ void gpuPassFinishImpl(WasmScriptingVM* vm, uint32_t handle)
   {
     host->compute->finish();
   }
-  host->drawBindings = {};
+  host->drawBindings.clear();
 }
 
 void gpuPassReleaseImpl(WasmScriptingVM* vm, uint32_t handle)
 {
   releaseHostHandle(vm, handle, WasmScriptingVM::HandleTable::Tag::gpuPass);
+}
+
+// Parts running beside a call share the script's memory, so bytes a draw will
+// be bounded by are read once, here. False when there is no memory for them.
+static bool readOnce(
+    const uint8_t** data,
+    uint32_t size,
+    std::unique_ptr<uint8_t[]>* once)
+{
+  once->reset(new (std::nothrow) uint8_t[size]);
+  if (*once == nullptr)
+  {
+    return false;
+  }
+  memcpy(once->get(), *data, size);
+  *data = once->get();
+  return true;
 }
 
 uint32_t gpuBufferNewImpl(
@@ -4436,6 +4703,10 @@ uint32_t gpuBufferNewImpl(
     uint32_t dataCount)
 {
   ore::Context* oreContext = gpuOreContext(vm);
+  // The low byte is the usage, and the bits above it name the others of a
+  // buffer made with several, one per usage.
+  const uint32_t extraUsage = usage >> 8;
+  usage &= 0xff;
   // upload is the host's own, between the usages a script may name.
   if (oreContext == nullptr || sizeInBytes == 0 ||
       (dataCount != 0 && dataCount != sizeInBytes) ||
@@ -4443,32 +4714,58 @@ uint32_t gpuBufferNewImpl(
           vm,
           usage,
           usage <= (uint32_t)ore::BufferUsage::uniform ||
-              usage == (uint32_t)ore::BufferUsage::storage,
-          "BufferUsage"))
+              usage == (uint32_t)ore::BufferUsage::storage ||
+              usage == (uint32_t)ore::BufferUsage::indirect,
+          "BufferUsage") ||
+      !validOrdinal(vm, extraUsage, extraUsage <= 0xffff, "BufferUsage"))
   {
-    return 0;
-  }
-  // WGSL sizes every storage type in whole words, and so does each update.
-  if (usage == (uint32_t)ore::BufferUsage::storage && (sizeInBytes & 3) != 0)
-  {
-    vm->raiseModuleError(
-        "GPUBuffer: a storage buffer's size must be a multiple of 4 bytes");
     return 0;
   }
   ore::BufferDesc desc;
   desc.usage = (ore::BufferUsage)usage;
+  desc.extraUsage = static_cast<uint16_t>(extraUsage);
+  // WGSL sizes every storage type in whole words, as each update and each
+  // draw argument is.
+  if (ore::gpuOwnedUsages(ore::bufferUsages(desc)) && (sizeInBytes & 3) != 0)
+  {
+    vm->raiseModuleError(
+        usage == (uint32_t)ore::BufferUsage::storage
+            ? "GPUBuffer: a storage buffer's size must be a multiple of 4 bytes"
+            : "GPUBuffer: an indirect buffer's size must be a multiple of 4 "
+              "bytes");
+    return 0;
+  }
   desc.size = sizeInBytes;
   desc.immutable = immutable != 0;
+  const bool bounded = ore::boundsScriptDraws(*oreContext);
+  std::unique_ptr<uint8_t[]> once;
+  if (dataCount != 0 && bounded && usage == (uint32_t)ore::BufferUsage::index &&
+      !readOnce(&data, dataCount, &once))
+  {
+    vm->raiseModuleError("GPUBuffer: out of memory");
+    return 0;
+  }
   desc.data = dataCount != 0 ? data : nullptr;
+  rcp<ore::IndexBounds> indices;
+  rcp<ore::BufferData> arguments;
   oreContext->clearLastError();
-  auto buffer = oreContext->makeBuffer(desc);
+  auto buffer = ore::makeScriptBuffer(
+      *oreContext,
+      desc,
+      bounded,
+      &indices,
+      &arguments);
   if (buffer == nullptr)
   {
     return gpuRejected(vm, oreContext, "GPUBuffer");
   }
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::gpuBuffer,
-      new HostGpuBuffer{std::move(buffer), desc.immutable});
+      new HostGpuBuffer{
+          std::move(buffer),
+          desc.immutable,
+          std::move(indices),
+          std::move(arguments)});
 }
 
 void gpuBufferUpdateImpl(
@@ -4490,7 +4787,7 @@ void gpuBufferUpdateImpl(
   {
     return;
   }
-  const bool storage = host->buffer->usage() == ore::BufferUsage::storage;
+  const bool storage = host->buffer->gpuOwned();
   // WebGPU copies whole words, so every backend holds a script to them.
   if (storage && ((dstOffset | dataCount) & 3) != 0)
   {
@@ -4505,10 +4802,32 @@ void gpuBufferUpdateImpl(
   {
     oreContext->clearLastError();
   }
+  // An index buffer's bounds take the bytes first, since they may refuse.
+  // Draw arguments go to the device first, since it may.
+  std::unique_ptr<uint8_t[]> once;
+  if (((host->indices != nullptr && host->indices->bounded()) ||
+       host->arguments != nullptr) &&
+      !readOnce(&data, dataCount, &once))
+  {
+    vm->raiseModuleError("Buffer.update: out of memory");
+    return;
+  }
+  if (host->indices != nullptr &&
+      !host->indices->write(data, dataCount, dstOffset))
+  {
+    vm->raiseModuleError(
+        (std::string("Buffer.update: ") + ore::kGuardHeldIndexWrite).c_str());
+    return;
+  }
   host->buffer->update(data, dataCount, dstOffset);
   if (oreContext != nullptr && !oreContext->lastError().empty())
   {
     vm->raiseModuleError(oreContext->lastError().c_str());
+    return;
+  }
+  if (host->arguments != nullptr)
+  {
+    host->arguments->write(data, dataCount, dstOffset);
   }
 }
 
@@ -5855,6 +6174,42 @@ void gpuComputePassDispatchImpl(
     vm->raiseModuleError(oreContext->lastError().c_str());
   }
 }
+
+void gpuComputePassDispatchIndirectImpl(
+    WasmScriptingVM* vm,
+    uint32_t passHandle,
+    uint32_t bufferHandle,
+    uint32_t offset)
+{
+  auto* host = resolveLivePass(vm, passHandle);
+  if (host == nullptr || host->compute == nullptr)
+  {
+    return;
+  }
+  auto buffer = static_cast<HostGpuBuffer*>(vm->handles().resolve(
+      bufferHandle,
+      WasmScriptingVM::HandleTable::Tag::gpuBuffer));
+  ore::Context* oreContext = gpuOreContext(vm);
+  if (oreContext == nullptr)
+  {
+    return;
+  }
+  ore::Buffer* counts = buffer != nullptr ? buffer->buffer.get() : nullptr;
+  std::string error;
+  if (!host->drawBindings.validate(&error) ||
+      !ore::validateDispatchIndirect(oreContext, counts, offset, &error) ||
+      !host->drawBindings.mayDispatchFrom(counts, &error))
+  {
+    vm->raiseModuleError(("dispatchWorkgroupsIndirect: " + error).c_str());
+    return;
+  }
+  oreContext->clearLastError();
+  host->compute->dispatchWorkgroupsIndirect(counts, offset);
+  if (!oreContext->lastError().empty())
+  {
+    vm->raiseModuleError(oreContext->lastError().c_str());
+  }
+}
 #else
 // Builds without the canvas renderer keep the namespace linkable; scripts
 // see the same nil/no-op surface the Luau backend presents there.
@@ -5954,6 +6309,13 @@ void gpuPassDrawIndexedImpl(
     uint32_t,
     uint32_t,
     int32_t,
+    uint32_t)
+{}
+void gpuPassDrawIndirectImpl(
+    WasmScriptingVM*,
+    uint32_t,
+    uint32_t,
+    uint32_t,
     uint32_t)
 {}
 void gpuPassFinishImpl(WasmScriptingVM*, uint32_t) {}
@@ -6168,6 +6530,12 @@ void gpuComputePassSetPipelineImpl(WasmScriptingVM*, uint32_t, uint32_t) {}
 void gpuComputePassDispatchImpl(
     WasmScriptingVM*,
     uint32_t,
+    uint32_t,
+    uint32_t,
+    uint32_t)
+{}
+void gpuComputePassDispatchIndirectImpl(
+    WasmScriptingVM*,
     uint32_t,
     uint32_t,
     uint32_t)

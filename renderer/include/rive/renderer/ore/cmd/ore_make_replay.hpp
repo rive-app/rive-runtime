@@ -353,6 +353,7 @@ inline bool replayOreLifecycle(
       }
       BufferDesc d{};
       d.usage = pod.usage;
+      d.extraUsage = pod.extraUsage;
       d.size = pod.size;
       d.immutable = pod.immutable;
       d.data = bytesOf(pod.data);

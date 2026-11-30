@@ -53,10 +53,14 @@ public:
   RenderPassWGPU(RenderPassWGPU&& other) noexcept;
   RenderPassWGPU& operator=(RenderPassWGPU&&) noexcept;
 
+protected:
+  void drawIndirectImpl(Buffer* args, uint32_t offset, bool indexed) override;
+
 private:
   friend class ContextWGPU;
 
-  void applyBindGroup(uint32_t groupIndex);
+  bool applyBindGroup(uint32_t groupIndex);
+  bool applyBindGroups();
 
   ContextWGPU* m_wgpuContext = nullptr; // weak ref
   rcp<Pipeline> m_currentPipeline;

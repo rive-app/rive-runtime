@@ -452,7 +452,7 @@ static D3D12_PRIMITIVE_TOPOLOGY_TYPE oreTopologyTypeToD3D12(PrimitiveTopology t)
 // ore_context_d3d11_d3d12.cpp file provides these methods with dispatch.
 // ============================================================================
 
-ContextD3D12::~ContextD3D12() {}
+ContextD3D12::~ContextD3D12() { m_dispatchBounds = {}; }
 
 // ============================================================================
 // ContextD3D12::Make
@@ -560,6 +560,8 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
   f.texture3D = true;
   f.textureArrays = true;
   f.multisampledTextureRead = true;
+  // Direct3D reads zeros past the end of a buffer.
+  f.boundsDraws = true;
   // Both or neither. The first binding tier holds too few writable views.
   D3D12_FEATURE_DATA_D3D12_OPTIONS options = {};
   if (SUCCEEDED(device->CheckFeatureSupport(
@@ -570,6 +572,8 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
   {
     f.computeShaders = true;
     f.storageBuffers = true;
+    f.indirectDraw = true;
+    f.indirectDispatch = true;
     f.maxComputeWorkgroupSizeX = D3D12_CS_THREAD_GROUP_MAX_X;
     f.maxComputeWorkgroupSizeY = D3D12_CS_THREAD_GROUP_MAX_Y;
     f.maxComputeWorkgroupSizeZ = D3D12_CS_THREAD_GROUP_MAX_Z;
@@ -660,6 +664,7 @@ void ContextD3D12::beginFrame(const FrameDescriptor& desc)
   // Root sig is bound by `RenderPass::setPipeline` at the first pipeline
   // use — every pipeline ships with its own (RFC v5 §3.2.2).
   d3d12SetGpuHeaps();
+  ++m_d3dFrameSerial;
   m_d3dPassOpen = false;
   m_d3dComputeOpen = false;
 
@@ -780,6 +785,16 @@ static void d3d12MoveStorage(
   list->ResourceBarrier(1, &barrier);
 }
 
+void ContextD3D12::d3d12ClosePass(uint64_t frameSerial)
+{
+  if (frameSerial != m_d3dFrameSerial)
+    return;
+  if (m_d3dCmdList != nullptr)
+    d3d12RestStorage();
+  m_d3dPassOpen = false;
+  m_d3dComputeOpen = false;
+}
+
 void ContextD3D12::d3d12QueueStorageCopy(
     BufferD3D12* buffer,
     const void* data,
@@ -788,18 +803,32 @@ void ContextD3D12::d3d12QueueStorageCopy(
 {
   if (size == 0)
     return;
-  BufferDesc stagingDesc;
-  stagingDesc.usage = BufferUsage::upload;
-  stagingDesc.size = size;
-  stagingDesc.data = data;
-  rcp<Buffer> staging = d3d12MakeBuffer(stagingDesc);
-  if (staging == nullptr)
+  // A used region is never written again, since a list may still read it.
+  constexpr uint32_t kStagingBytes = 64 * 1024;
+  if (m_d3dStorageStaging == nullptr ||
+      m_d3dStorageStaging->size() - m_d3dStorageStagingUsed < size)
   {
-    setLastError("Buffer.update: no memory to stage a storage buffer's bytes");
-    return;
+    BufferDesc stagingDesc;
+    stagingDesc.usage = BufferUsage::upload;
+    stagingDesc.size = std::max(size, kStagingBytes);
+    rcp<Buffer> staging = d3d12MakeBuffer(stagingDesc);
+    if (staging == nullptr)
+    {
+      setLastError(
+          "Buffer.update: no memory to stage a storage buffer's bytes");
+      return;
+    }
+    m_d3dStorageStaging = std::move(staging);
+    m_d3dStorageStagingUsed = 0;
   }
+  m_d3dStorageStaging->update(data, size, m_d3dStorageStagingUsed);
   m_d3dPendingStorageCopies.push_back(
-      {ref_rcp(buffer), std::move(staging), offset, size});
+      {ref_rcp(buffer),
+       m_d3dStorageStaging,
+       offset,
+       size,
+       m_d3dStorageStagingUsed});
+  m_d3dStorageStagingUsed += size;
 }
 
 void ContextD3D12::d3d12WriteStorageBuffer(
@@ -837,7 +866,7 @@ void ContextD3D12::d3d12FlushPendingStorageCopies()
         resource,
         copy.offset,
         staging->m_d3dBuffer.Get(),
-        0,
+        copy.stagingOffset,
         copy.size);
     d3d12MoveStorage(m_d3dCmdList, resource, buffer->m_d3dState, before);
   }
@@ -852,11 +881,74 @@ void ContextD3D12::d3d12UseStorage(
   d3d12FlushPendingStorageCopies();
   if (buffer->m_d3dState == D3D12_RESOURCE_STATE_COMMON)
     m_d3dStorageInUse.push_back(ref_rcp(buffer));
+  // A draw may read or copy its arguments from a buffer its shaders read too.
+  const D3D12_RESOURCE_STATES reads = kD3D12ShaderResourceStates |
+                                      D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT |
+                                      D3D12_RESOURCE_STATE_COPY_SOURCE;
+  if (((buffer->m_d3dState | state) & ~reads) == 0)
+    state |= buffer->m_d3dState;
   d3d12MoveStorage(
       m_d3dCmdList,
       buffer->m_d3dBuffer.Get(),
       buffer->m_d3dState,
       state);
+}
+
+ID3D12CommandSignature* ContextD3D12::d3d12DrawSignature(
+    PipelineD3D12& pipeline,
+    bool indexed)
+{
+  static_assert(
+      kHlslDrawBaseFirstWord + kD3D12DrawBaseWords == kHlslDrawBaseWords,
+      "the first vertex and instance end the cbuffer");
+  // One that sets root constants belongs to its pipeline's root signature.
+  const bool based = pipeline.m_d3dDrawBaseParam >= 0;
+  ComPtr<ID3D12CommandSignature>&
+      signature = based ? pipeline.m_d3dDrawBaseSignatures[indexed]
+                        : m_d3dDrawSignatures[indexed];
+  if (signature == nullptr)
+  {
+    D3D12_INDIRECT_ARGUMENT_DESC arguments[2] = {};
+    arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
+    arguments[0].Constant.RootParameterIndex = static_cast<UINT>(
+        pipeline.m_d3dDrawBaseParam);
+    arguments[0].Constant.DestOffsetIn32BitValues = kHlslDrawBaseFirstWord;
+    arguments[0].Constant.Num32BitValuesToSet = kD3D12DrawBaseWords;
+    arguments[1].Type = indexed ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED
+                                : D3D12_INDIRECT_ARGUMENT_TYPE_DRAW;
+    const uint32_t first = based ? 0 : 1;
+    D3D12_COMMAND_SIGNATURE_DESC desc = {};
+    desc.ByteStride = d3d12DrawArgumentsSize(indexed) +
+                      (based ? kD3D12DrawBaseWords * sizeof(uint32_t) : 0);
+    desc.NumArgumentDescs = 2 - first;
+    desc.pArgumentDescs = arguments + first;
+    if (FAILED(m_d3dDevice->CreateCommandSignature(
+            &desc,
+            based ? pipeline.m_d3dRootSigOwned.Get() : nullptr,
+            IID_PPV_ARGS(signature.GetAddressOf()))))
+    {
+      setLastError("drawIndirect: Direct3D 12 made no command signature");
+    }
+  }
+  return signature.Get();
+}
+
+BufferD3D12* ContextD3D12::d3d12DrawBaseScratch()
+{
+  if (m_d3dDrawBaseScratch == nullptr)
+  {
+    BufferDesc desc{};
+    desc.usage = BufferUsage::indirect;
+    desc.size = kD3D12DrawBaseWords * sizeof(uint32_t) +
+                d3d12DrawArgumentsSize(true);
+    m_d3dDrawBaseScratch = makeBuffer(desc);
+    if (m_d3dDrawBaseScratch == nullptr)
+    {
+      setLastError("drawIndirect: Direct3D 12 made no buffer for the draw's "
+                   "first vertex and instance");
+    }
+  }
+  return lite_rtti_cast<BufferD3D12*>(m_d3dDrawBaseScratch.get());
 }
 
 void ContextD3D12::d3d12RestStorage()
@@ -995,8 +1087,9 @@ rcp<Buffer> ContextD3D12::d3d12MakeBuffer(const BufferDesc& desc)
 #if defined(ORE_BACKEND_D3D12)
   auto buffer = rcp<BufferD3D12>(
       new BufferD3D12(m_manager, desc.size, desc.usage));
+  buffer->m_usages |= desc.extraUsage;
 
-  if (desc.usage == BufferUsage::storage)
+  if (buffer->gpuOwned())
   {
     // A shader writes it, which an upload heap does not allow. Direct3D
     // hands a committed resource over zeroed.
@@ -1448,15 +1541,15 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
                           ? desc.hlslEntryPoint
                           : "main";
   module->m_d3dIsVertex = (desc.stage == ShaderStage::vertex);
+  module->applyBindingMapFromDesc(desc);
+  module->m_d3dReadsDrawBase = module->m_d3dIsVertex &&
+                               addHlslDrawBase(source, module->m_bindingMap);
 
   // Identical source compiles to identical bytecode, so a source this context
   // already compiled is served from the cache instead of running fxc again.
   const std::string cacheKey = oreD3DShaderCacheKey(target, entry, source);
   if (m_d3dShaderCache->lookup(cacheKey, &module->m_d3dBytecode))
-  {
-    module->applyBindingMapFromDesc(desc);
     return module;
-  }
 
   ComPtr<ID3DBlob> compiled;
   ComPtr<ID3DBlob> errors;
@@ -1493,7 +1586,6 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
       cacheKey,
       module->m_d3dBytecode,
       module->m_d3dBytecode.size());
-  module->applyBindingMapFromDesc(desc);
   return module;
 #else
   (void)desc;
@@ -1534,14 +1626,18 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
 
   // Per-pipeline root sig: composed from user-supplied BindGroupLayouts.
   HRESULT rootSigHr = S_OK;
-  const char* rootSigErrMsg = nullptr;
+  std::string rootSigErrMsg = "(none)";
+  auto vertexModule = lite_rtti_cast<ShaderModuleD3D12*>(desc.vertexModule);
   pipeline->m_d3dRootSigOwned = buildPerPipelineRootSig(
       m_d3dDevice.Get(),
       desc.bindGroupLayouts,
       desc.bindGroupLayoutCount,
       pipeline->m_d3dGroupParams,
       &rootSigHr,
-      &rootSigErrMsg);
+      &rootSigErrMsg,
+      nullptr,
+      vertexModule->m_d3dReadsDrawBase ? &pipeline->m_d3dDrawBaseParam
+                                       : nullptr);
   if (!pipeline->m_d3dRootSigOwned)
   {
     // D3D12SerializeRootSignature/CreateRootSignature returned a
@@ -1558,7 +1654,7 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
         "deviceRemovedReason=0x%08lX)",
         desc.label ? desc.label : "(none)",
         static_cast<unsigned long>(rootSigHr),
-        rootSigErrMsg ? rootSigErrMsg : "(none)",
+        rootSigErrMsg.c_str(),
         static_cast<unsigned long>(removedReason));
     if (outError)
       *outError = lastError();
@@ -1674,7 +1770,6 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
   // --- Build PSO ---
   D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = {};
   psoDesc.pRootSignature = pipeline->m_d3dRootSigOwned.Get();
-  auto vertexModule = lite_rtti_cast<ShaderModuleD3D12*>(desc.vertexModule);
   auto fragmentModule = lite_rtti_cast<ShaderModuleD3D12*>(desc.fragmentModule);
   psoDesc.VS.pShaderBytecode = vertexModule->m_d3dBytecode.data();
   psoDesc.VS.BytecodeLength = vertexModule->m_d3dBytecode.size();
@@ -1765,8 +1860,8 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
 
   // Native HLSL register slot per binding comes from the layout's
   // pre-resolved native slots (D3D12 root tables are stage-shared, so
-  // whichever stage reads the resource names it). Uniform buffers, textures
-  // and samplers sit in tables of `kD3D12GroupSlots`.
+  // whichever stage reads the resource names it). Uniform buffers and
+  // samplers sit in tables of `kD3D12GroupSlots`.
   auto nativeSlot = [&](uint32_t binding,
                         BindingKind expected,
                         uint32_t* outSlot,
@@ -1855,12 +1950,17 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     auto view = lite_rtti_cast<TextureViewD3D12*>(entry.view);
     assert(view != nullptr);
     uint32_t slot = 0;
-    if (!nativeSlot(entry.slot, BindingKind::sampledTexture, &slot))
+    if (!nativeSlot(
+            entry.slot,
+            BindingKind::sampledTexture,
+            &slot,
+            BindGroupD3D12::kTextureSlots))
+    {
       continue;
-    assert(slot < 8);
+    }
     bg->m_d3dSrvHandles[slot] = view->m_d3dSrvHandle;
     bg->m_d3dSrvTextures[slot] = view->texture();
-    bg->m_d3dSrvSlotMask |= static_cast<uint8_t>(1u << slot);
+    bg->m_d3dSrvSlotMask |= 1u << slot;
     bg->m_retainedViews.push_back(ref_rcp(view));
   }
 
@@ -2039,8 +2139,11 @@ void ContextD3D12::d3d12SetGroupTables(
     for (uint8_t i = 0; i < gp.srvCount; ++i)
     {
       uint8_t globalSlot = gp.srvBaseGlobalSlot + i;
-      if (globalSlot >= 8 || !(bg->m_d3dSrvSlotMask & (1u << globalSlot)))
+      if (globalSlot >= BindGroupD3D12::kTextureSlots ||
+          !(bg->m_d3dSrvSlotMask & (1u << globalSlot)))
+      {
         continue;
+      }
       TextureD3D12* tex = lite_rtti_cast<TextureD3D12*>(
           bg->m_d3dSrvTextures[globalSlot]);
       if (tex == nullptr)
@@ -2070,7 +2173,7 @@ void ContextD3D12::d3d12SetGroupTables(
                                       : gp.srvBaseGlobalSlot + i;
       D3D12_CPU_DESCRIPTOR_HANDLE src = writable ? m_d3dNullUavSlot.handle()
                                                  : m_d3dNullSrvSlot.handle();
-      if (!writable && globalSlot < 8 &&
+      if (!writable && globalSlot < BindGroupD3D12::kTextureSlots &&
           (bg->m_d3dSrvSlotMask & (1u << globalSlot)))
       {
         src = bg->m_d3dSrvHandles[globalSlot];
@@ -2239,6 +2342,7 @@ std::unique_ptr<RenderPass> ContextD3D12::d3d12BeginRenderPass(
   pass->m_d3dCmdList = m_d3dCmdList;
   pass->m_d3dDevice = m_d3dDevice.Get();
   pass->m_d3dContext = this;
+  pass->m_d3dFrameSerial = m_d3dFrameSerial;
   // `m_d3dCurrentRootSig` starts nullptr; the first `setPipeline`
   // calls `SetGraphicsRootSignature` with the pipeline's sig (every
   // pipeline ships with its own per RFC v5 §3.2.2).
@@ -2664,11 +2768,8 @@ rcp<TextureView> ContextD3D12::d3d12WrapRiveTexture(
 
 rcp<Buffer> ContextD3D12::makeBuffer(const BufferDesc& desc)
 {
-  if (desc.usage == BufferUsage::storage && !m_features.storageBuffers)
-  {
-    setLastError("makeBuffer: this device has no storage buffers");
+  if (refusesBuffer(desc))
     return nullptr;
-  }
   return d3d12MakeBuffer(desc);
 }
 

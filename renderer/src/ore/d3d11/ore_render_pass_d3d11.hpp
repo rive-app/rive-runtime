@@ -64,6 +64,9 @@ public:
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   };
 
+protected:
+  void drawIndirectImpl(Buffer* args, uint32_t offset, bool indexed) override;
+
 private:
   friend class ContextD3D11;
 
@@ -93,5 +96,7 @@ private:
   uint32_t m_d3d11UAVCount = 0;
   uint32_t m_d3d11ResolveCount = 0;
   D3D11ResolveEntry m_d3d11Resolves[4];
+  // The context's frame as this pass began.
+  uint64_t m_d3d11FrameSerial = 0;
 };
 } // namespace rive::ore

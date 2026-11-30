@@ -4,6 +4,7 @@
 
 #include "ore_compute_vulkan.hpp"
 #include "ore_bind_group_vulkan.hpp"
+#include "ore_buffer_vulkan.hpp"
 #include "rive/renderer/ore/ore_context_vulkan.hpp"
 
 namespace rive::ore
@@ -37,7 +38,7 @@ void ComputePassVulkan::applyPipeline(ComputePipeline* pipeline)
       vulkan->m_vkPipeline);
 }
 
-void ComputePassVulkan::dispatch(uint32_t x, uint32_t y, uint32_t z)
+bool ComputePassVulkan::bindGroups()
 {
   auto* pipeline = static_cast<ComputePipelineVulkan*>(m_pipeline.get());
   for (uint32_t g = 0; g < kMaxBindGroups; ++g)
@@ -52,7 +53,7 @@ void ComputePassVulkan::dispatch(uint32_t x, uint32_t y, uint32_t z)
       m_vkContext->setLastError(
           "ore: Vulkan descriptor set allocation failed for group %u",
           g);
-      return;
+      return false;
     }
     group->markUBOsBound();
     m_vkContext->m_vk->CmdBindDescriptorSets(
@@ -65,10 +66,52 @@ void ComputePassVulkan::dispatch(uint32_t x, uint32_t y, uint32_t z)
         m_groupOffsetCounts[g],
         m_groupOffsets[g]);
   }
+  return true;
+}
+
+void ComputePassVulkan::dispatch(uint32_t x, uint32_t y, uint32_t z)
+{
+  if (!bindGroups())
+    return;
   m_vkContext->m_vk->CmdDispatch(m_vkCmdBuf, x, y, z);
   // The next dispatch, draw or copy may touch what this one read and wrote.
   m_vkContext->vkBarrierAfter(
       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+      VK_ACCESS_SHADER_WRITE_BIT);
+}
+
+void ComputePassVulkan::dispatchIndirect(Buffer* counts, uint32_t offset)
+{
+  DispatchBounds& bounds = m_vkContext->m_dispatchBounds;
+  if (!bounds.prepare(*m_vkContext))
+    return;
+  const VkBuffer scratch = lite_rtti_cast<BufferVulkan*>(bounds.scratch.get())
+                               ->current();
+  VkBufferCopy asked{};
+  asked.srcOffset = offset;
+  asked.dstOffset = DispatchBounds::kAsked;
+  asked.size = 3 * sizeof(uint32_t);
+  m_vkContext->m_vk->CmdCopyBuffer(
+      m_vkCmdBuf,
+      lite_rtti_cast<BufferVulkan*>(counts)->current(),
+      scratch,
+      1,
+      &asked);
+  m_vkContext->vkBarrierAfter(
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_ACCESS_TRANSFER_WRITE_BIT);
+
+  boundCounts(bounds);
+  if (!bindGroups())
+    return;
+  m_vkContext->m_vk->CmdDispatchIndirect(
+      m_vkCmdBuf,
+      scratch,
+      DispatchBounds::kCounts);
+  // The next copy into the scratch buffer waits for this read of it too.
+  m_vkContext->vkBarrierAfter(
+      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+          VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
       VK_ACCESS_SHADER_WRITE_BIT);
 }
 

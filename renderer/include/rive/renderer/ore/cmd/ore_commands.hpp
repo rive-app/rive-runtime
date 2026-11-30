@@ -55,6 +55,9 @@ enum class CommandType : uint32_t
   setComputePipeline,
   dispatchWorkgroups,
   makeComputePipeline,
+
+  drawIndirect,
+  dispatchWorkgroupsIndirect,
 };
 
 // Precedes each make descriptor; the consumer stores the real resource at
@@ -254,6 +257,14 @@ struct DrawIndexedCmd
   uint32_t firstInstance;
 };
 
+// A draw whose arguments the GPU reads from `buffer` at `offset`.
+struct DrawIndirectCmd
+{
+  ResourceHandle buffer;
+  uint32_t offset;
+  uint32_t indexed; // 0 or 1
+};
+
 struct BeginComputePassCmd
 {
   BlobRef label; // absent when the pass carries none
@@ -264,6 +275,13 @@ struct DispatchWorkgroupsCmd
   uint32_t x;
   uint32_t y;
   uint32_t z;
+};
+
+// A dispatch whose counts the GPU reads from `buffer` at `offset`.
+struct DispatchIndirectCmd
+{
+  ResourceHandle buffer;
+  uint32_t offset;
 };
 
 // Intentionally no union node type; readers switch on CommandType and memcpy
@@ -301,7 +319,9 @@ struct DispatchWorkgroupsCmd
   X(beginComputePass, BeginComputePassCmd, void)                               \
   X(setComputePipeline, SetPipelineCmd, void)                                  \
   X(dispatchWorkgroups, DispatchWorkgroupsCmd, void)                           \
-  X(makeComputePipeline, MakeResourcePOD, ComputePipelineDescPOD)
+  X(makeComputePipeline, MakeResourcePOD, ComputePipelineDescPOD)              \
+  X(drawIndirect, DrawIndirectCmd, void)                                       \
+  X(dispatchWorkgroupsIndirect, DispatchIndirectCmd, void)
 
 namespace detail
 {
@@ -346,6 +366,8 @@ constexpr bool isPassCommand(CommandType c)
     case CommandType::beginComputePass:
     case CommandType::setComputePipeline:
     case CommandType::dispatchWorkgroups:
+    case CommandType::drawIndirect:
+    case CommandType::dispatchWorkgroupsIndirect:
       return true;
     default:
       return false;

@@ -9,6 +9,7 @@
 #include "ore_sampler_d3d11.hpp"
 #include "ore_pipeline_d3d11.hpp"
 #include "ore_shader_module_d3d11.hpp"
+#include "../ore_hlsl_draw_base.hpp"
 #include "rive/renderer/ore/ore_context_d3d11.hpp" // for RenderPassD3D11 inline bodies
 #include "rive/rive_types.hpp"
 
@@ -83,6 +84,7 @@ RenderPassD3D11::RenderPassD3D11(RenderPassD3D11&& other) noexcept
     , m_d3d11IndexOffset(other.m_d3d11IndexOffset)
     , m_d3d11StencilRef(other.m_d3d11StencilRef)
     , m_d3d11ResolveCount(other.m_d3d11ResolveCount)
+    , m_d3d11FrameSerial(other.m_d3d11FrameSerial)
 {
   m_d3d11BlendFactor[0] = other.m_d3d11BlendFactor[0];
   m_d3d11BlendFactor[1] = other.m_d3d11BlendFactor[1];
@@ -114,6 +116,7 @@ RenderPassD3D11& RenderPassD3D11::operator=(RenderPassD3D11&& other) noexcept
     m_d3d11ResolveCount = other.m_d3d11ResolveCount;
     for (uint32_t i = 0; i < m_d3d11ResolveCount; ++i)
       m_d3d11Resolves[i] = other.m_d3d11Resolves[i];
+    m_d3d11FrameSerial = other.m_d3d11FrameSerial;
     other.m_d3d11Context = nullptr;
   }
   return *this;
@@ -528,6 +531,12 @@ void RenderPassD3D11::draw(
   flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
   applyUAVs();
   flushVertexBufferSlots([this](uint32_t slot) { applyVertexBuffer(slot); });
+  if (m_currentPipeline->m_readsDrawBase)
+  {
+    static_cast<ContextD3D11*>(m_context)->d3d11SetDrawBase(
+        static_cast<int32_t>(firstVertex),
+        firstInstance);
+  }
   if (instanceCount > 1 || firstInstance != 0)
   {
     m_d3d11Context
@@ -537,6 +546,33 @@ void RenderPassD3D11::draw(
   {
     m_d3d11Context->Draw(vertexCount, firstVertex);
   }
+}
+
+void RenderPassD3D11::drawIndirectImpl(
+    Buffer* args,
+    uint32_t offset,
+    bool indexed)
+{
+  validate();
+  if (m_currentPipeline == nullptr) // dropped under a straddling frame
+    return;
+  flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
+  applyUAVs();
+  flushVertexBufferSlots([this](uint32_t slot) { applyVertexBuffer(slot); });
+  ID3D11Buffer* buffer = lite_rtti_cast<BufferD3D11*>(args)
+                             ->m_d3d11Buffer.Get();
+  if (m_currentPipeline->m_readsDrawBase)
+  {
+    // Either kind of arguments ends with the base vertex and first instance.
+    const uint32_t words = indexed ? 5 : 4;
+    static_cast<ContextD3D11*>(m_context)->d3d11CopyDrawBase(
+        buffer,
+        offset + (words - kHlslDrawBaseWords) * sizeof(uint32_t));
+  }
+  if (indexed)
+    m_d3d11Context->DrawIndexedInstancedIndirect(buffer, offset);
+  else
+    m_d3d11Context->DrawInstancedIndirect(buffer, offset);
 }
 
 void RenderPassD3D11::drawIndexed(
@@ -552,6 +588,12 @@ void RenderPassD3D11::drawIndexed(
   flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
   applyUAVs();
   flushVertexBufferSlots([this](uint32_t slot) { applyVertexBuffer(slot); });
+  if (m_currentPipeline->m_readsDrawBase)
+  {
+    static_cast<ContextD3D11*>(m_context)->d3d11SetDrawBase(
+        baseVertex,
+        firstInstance);
+  }
   if (instanceCount > 1 || firstInstance != 0 || baseVertex != 0)
   {
     m_d3d11Context->DrawIndexedInstanced(
@@ -573,8 +615,13 @@ void RenderPassD3D11::finish()
     return;
   m_finished = true;
   releaseBoundResources();
-  if (m_context != nullptr)
-    static_cast<ContextD3D11*>(m_context)->m_d3d11PassOpen = false;
+  if (auto* context = static_cast<ContextD3D11*>(m_context))
+  {
+    // Once a later frame began, what is bound belongs to its pass.
+    if (context->m_d3d11FrameSerial != m_d3d11FrameSerial)
+      return;
+    context->d3d11ClosePass(m_d3d11FrameSerial);
+  }
   if (m_d3d11Context != nullptr)
   {
     unbindStorage();

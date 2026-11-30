@@ -78,7 +78,7 @@ void ComputePassMetal::applyBindGroup(uint32_t groupIndex)
   }
 }
 
-void ComputePassMetal::dispatch(uint32_t x, uint32_t y, uint32_t z)
+void ComputePassMetal::applyGroups()
 {
   for (uint32_t g = 0; g < kMaxBindGroups; ++g)
   {
@@ -92,9 +92,45 @@ void ComputePassMetal::dispatch(uint32_t x, uint32_t y, uint32_t z)
                     length:m_sizes.size() * sizeof(uint32_t)
                    atIndex:kMetalReservedBufferSlot];
   }
+}
+
+void ComputePassMetal::dispatch(uint32_t x, uint32_t y, uint32_t z)
+{
+  applyGroups();
   const uint32_t* size = m_pipeline->workgroup().size;
   [m_mtlEncoder dispatchThreadgroups:MTLSizeMake(x, y, z)
                threadsPerThreadgroup:MTLSizeMake(size[0], size[1], size[2])];
+}
+
+void ComputePassMetal::dispatchIndirect(Buffer* counts, uint32_t offset)
+{
+  DispatchBounds& bounds = m_metal->m_dispatchBounds;
+  if (!bounds.prepare(*m_metal))
+    return;
+  id<MTLBuffer> scratch = lite_rtti_cast<BufferMetal*>(bounds.scratch.get())
+                              ->current();
+  // A compute encoder copies no buffer, so the copy goes between two.
+  NSString* label = m_mtlEncoder.label;
+  [m_mtlEncoder endEncoding];
+  id<MTLBlitCommandEncoder>
+      blit = [m_metal->m_mtlCommandBuffer blitCommandEncoder];
+  [blit copyFromBuffer:lite_rtti_cast<BufferMetal*>(counts)->current()
+           sourceOffset:offset
+               toBuffer:scratch
+      destinationOffset:DispatchBounds::kAsked
+                   size:3 * sizeof(uint32_t)];
+  [blit endEncoding];
+  m_mtlEncoder = [m_metal->m_mtlCommandBuffer computeCommandEncoder];
+  m_mtlEncoder.label = label;
+
+  boundCounts(bounds);
+  applyGroups();
+  const uint32_t* size = m_pipeline->workgroup().size;
+  [m_mtlEncoder
+      dispatchThreadgroupsWithIndirectBuffer:scratch
+                        indirectBufferOffset:DispatchBounds::kCounts
+                       threadsPerThreadgroup:MTLSizeMake(
+                                                 size[0], size[1], size[2])];
 }
 
 void ComputePassMetal::end()

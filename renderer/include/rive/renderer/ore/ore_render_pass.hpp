@@ -70,6 +70,18 @@ public:
       int32_t baseVertex = 0,
       uint32_t firstInstance = 0) = 0;
 
+  // Draws with the arguments of draw, or of drawIndexed, read on the GPU from
+  // `args` at `offset` as uint32 words in that order. Refused, with the
+  // context's last error set, where validateDrawIndirect says so.
+  void drawIndirect(Buffer* args, uint32_t offset = 0)
+  {
+    drawIndirect(args, offset, false);
+  }
+  void drawIndexedIndirect(Buffer* args, uint32_t offset = 0)
+  {
+    drawIndirect(args, offset, true);
+  }
+
   // Populate attachment metadata from the descriptor. Called by every
   // backend's beginRenderPass() immediately after constructing the
   // RenderPass; defined inline because it only reads cross-backend
@@ -78,6 +90,13 @@ public:
   virtual void validate() const {};
 
 protected:
+  inline void drawIndirect(Buffer* args, uint32_t offset, bool indexed);
+  // Receives arguments validateDrawIndirect accepted. Refuses by default.
+  inline virtual void drawIndirectImpl(
+      Buffer* args,
+      uint32_t offset,
+      bool indexed);
+
   RenderPass() = default;
   RenderPass(Context* context) : Pass(context) {}
 
@@ -138,6 +157,19 @@ protected:
           apply(g);
       }
     }
+  }
+
+  // For an apply that can fail. False when a group did not apply, and that
+  // group waits for the next draw.
+  template <typename Apply> bool tryFlushBindGroups(Apply&& apply)
+  {
+    uint8_t failed = 0;
+    flushBindGroups([&](uint32_t g) {
+      if (!apply(g))
+        failed |= static_cast<uint8_t>(1u << g);
+    });
+    m_unappliedGroups = failed;
+    return failed == 0;
   }
 
   // Vertex buffers may bind before the pipeline whose layout they need, so

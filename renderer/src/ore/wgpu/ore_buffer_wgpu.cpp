@@ -62,7 +62,7 @@ void BufferWGPU::update(const void* data, uint32_t size, uint32_t offset)
   assert(offset + size <= m_size);
   // The GPU writes it, so it cannot move to a fresh backing: the update is a
   // copy among the frame's commands.
-  if (usage() == BufferUsage::storage)
+  if (gpuOwned())
   {
     m_ctx->writeStorageBuffer(this, data, size, offset);
     return;

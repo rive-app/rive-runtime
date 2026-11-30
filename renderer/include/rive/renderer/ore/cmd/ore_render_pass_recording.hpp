@@ -237,6 +237,17 @@ public:
             firstInstance});
   }
 
+  void drawIndirectImpl(Buffer* args, uint32_t offset, bool indexed) override
+  {
+    if (!settle())
+      return;
+    // Held from an update until the pass finishes, like a storage buffer.
+    m_context->noteIndirectBuffer(this, args);
+    m_cmd->append(
+        CommandType::drawIndirect,
+        DrawIndirectCmd{idOf(args), offset, indexed ? 1u : 0u});
+  }
+
   void finish() override
   {
     if (m_finished)

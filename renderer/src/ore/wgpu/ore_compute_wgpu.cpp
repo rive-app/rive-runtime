@@ -4,6 +4,7 @@
 
 #include "ore_compute_wgpu.hpp"
 #include "ore_bind_group_wgpu.hpp"
+#include "ore_buffer_wgpu.hpp"
 #include "rive/renderer/ore/ore_context_wgpu.hpp"
 
 namespace rive::ore
@@ -25,7 +26,7 @@ void ComputePassWGPU::applyPipeline(ComputePipeline* pipeline)
       static_cast<ComputePipelineWGPU*>(pipeline)->m_wgpuPipeline);
 }
 
-void ComputePassWGPU::dispatch(uint32_t x, uint32_t y, uint32_t z)
+bool ComputePassWGPU::bindGroups()
 {
   for (uint32_t g = 0; g < kMaxBindGroups; ++g)
   {
@@ -39,13 +40,30 @@ void ComputePassWGPU::dispatch(uint32_t x, uint32_t y, uint32_t z)
       m_wgpuContext->setLastError(
           "ore: WGPU bind group creation failed for group %u",
           g);
-      return;
+      return false;
     }
     group->markUBOsBound();
     m_wgpuPassEncoder
         .SetBindGroup(g, native, m_groupOffsetCounts[g], m_groupOffsets[g]);
   }
-  m_wgpuPassEncoder.DispatchWorkgroups(x, y, z);
+  return true;
+}
+
+void ComputePassWGPU::dispatch(uint32_t x, uint32_t y, uint32_t z)
+{
+  if (bindGroups())
+    m_wgpuPassEncoder.DispatchWorkgroups(x, y, z);
+}
+
+void ComputePassWGPU::dispatchIndirect(Buffer* counts, uint32_t offset)
+{
+  // WebGPU bounds the counts itself.
+  if (bindGroups())
+  {
+    m_wgpuPassEncoder.DispatchWorkgroupsIndirect(
+        lite_rtti_cast<BufferWGPU*>(counts)->current(),
+        offset);
+  }
 }
 
 void ComputePassWGPU::end()

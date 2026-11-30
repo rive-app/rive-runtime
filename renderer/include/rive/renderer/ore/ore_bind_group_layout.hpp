@@ -278,6 +278,23 @@ bool validateDispatch(
     uint32_t z,
     std::string* outError);
 
+// A buffer made with indirect usage that holds a draw's arguments, 16 bytes
+// or 20 when `indexed`, at `offset` in whole words. The counts in them are
+// the GPU's to read, so nothing checks those.
+bool validateDrawIndirect(
+    const Context* context,
+    const Buffer* args,
+    uint32_t offset,
+    bool indexed,
+    std::string* outError);
+
+// As validateDrawIndirect, for the 12 bytes of a dispatch's three counts.
+bool validateDispatchIndirect(
+    const Context* context,
+    const Buffer* counts,
+    uint32_t offset,
+    std::string* outError);
+
 // Every backend's `makePipeline` runs the same checks on the pipeline's
 // `m_bindingMap`; only `scope` and `layoutSlots` differ.
 bool validatePipelineDesc(

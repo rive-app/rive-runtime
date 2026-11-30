@@ -27,5 +27,8 @@ private:
   // Keep modules alive so that m_d3dVS / m_d3dPS remain valid.
   rcp<ShaderModuleD3D11> m_vsModule;
   rcp<ShaderModuleD3D11> m_psModule;
+  // The vertex shader reads vertex_index or instance_index, so each draw
+  // hands it its first vertex and instance.
+  bool m_readsDrawBase = false;
 };
 } // namespace rive::ore

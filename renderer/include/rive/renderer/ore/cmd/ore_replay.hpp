@@ -258,6 +258,23 @@ inline bool replayPassCommand(
       }
       break;
     }
+    case CommandType::drawIndirect:
+    {
+      auto c = reader.read<DrawIndirectCmd>();
+      auto* buffer = static_cast<Buffer*>(resolve(c.buffer, OreKind::buffer));
+      if (buffer == nullptr)
+      {
+        churned("indirect buffer", c.buffer);
+      }
+      else if (pass && !dropDraws)
+      {
+        if (c.indexed != 0)
+          pass->drawIndexedIndirect(buffer, c.offset);
+        else
+          pass->drawIndirect(buffer, c.offset);
+      }
+      break;
+    }
     case CommandType::finish:
     {
       if (pass)
@@ -302,6 +319,20 @@ inline bool replayPassCommand(
       if (computePass && !dropDraws)
       {
         computePass->dispatchWorkgroups(c.x, c.y, c.z);
+      }
+      break;
+    }
+    case CommandType::dispatchWorkgroupsIndirect:
+    {
+      auto c = reader.read<DispatchIndirectCmd>();
+      auto* buffer = static_cast<Buffer*>(resolve(c.buffer, OreKind::buffer));
+      if (buffer == nullptr)
+      {
+        churned("indirect buffer", c.buffer);
+      }
+      else if (computePass && !dropDraws)
+      {
+        computePass->dispatchWorkgroupsIndirect(buffer, c.offset);
       }
       break;
     }

@@ -61,10 +61,14 @@ public:
   RenderPassVulkan(RenderPassVulkan&& other) noexcept;
   RenderPassVulkan& operator=(RenderPassVulkan&&) noexcept;
 
+protected:
+  void drawIndirectImpl(Buffer* args, uint32_t offset, bool indexed) override;
+
 private:
   friend class ContextVulkan;
 
-  void applyBindGroup(uint32_t groupIndex);
+  bool applyBindGroup(uint32_t groupIndex);
+  bool applyBindGroups();
 
   ContextVulkan* m_vkContext = nullptr; // weak ref
   rcp<PipelineVulkan> m_currentPipeline;
@@ -98,5 +102,6 @@ private:
   // Opening timestamp query when profiled; finish() writes the closing one.
   uint32_t m_vkProfileQuery = UINT32_MAX;
   bool m_vkBoundStorage = false;
+  bool m_vkDrewIndirect = false;
 };
 } // namespace rive::ore

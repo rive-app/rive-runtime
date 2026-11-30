@@ -17,6 +17,7 @@ namespace rive::ore
 {
 class BindGroupD3D12;
 class BufferD3D12;
+class PipelineD3D12;
 class D3D12DescriptorSlots;
 struct D3D12GroupRootParams;
 
@@ -278,6 +279,7 @@ private:
     rcp<Buffer> staging;
     uint32_t offset;
     uint32_t size;
+    uint32_t stagingOffset;
   };
   void d3d12QueueStorageCopy(
       BufferD3D12* buffer,
@@ -296,6 +298,15 @@ private:
   // Buffers fall back to the common state whenever the host executes the
   // list, so a pass leaves the ones it used there.
   void d3d12RestStorage();
+  // What ExecuteIndirect reads one of `pipeline`'s draws by: its arguments,
+  // after its first vertex and instance when the vertex shader reads them.
+  // Null, with the last error set, when Direct3D makes none.
+  ID3D12CommandSignature* d3d12DrawSignature(
+      PipelineD3D12& pipeline,
+      bool indexed);
+  // Where such a draw's first vertex and instance are copied ahead of its
+  // arguments. Null, with the last error set, when it cannot be made.
+  BufferD3D12* d3d12DrawBaseScratch();
   // Writes a group's descriptor tables at slots already taken and sets them
   // for a draw, or for a dispatch when `compute`.
   void d3d12SetGroupTables(
@@ -322,9 +333,19 @@ private:
   std::vector<D3D12PendingTextureUpload> m_d3dPendingUploads;
   std::vector<D3D12PendingStorageCopy> m_d3dPendingStorageCopies;
   std::vector<rcp<Buffer>> m_d3dStorageInUse;
+  Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_d3dDrawSignatures[2];
+  rcp<Buffer> m_d3dDrawBaseScratch;
+  // The upload buffer the next storage copies stage their bytes in, and how
+  // much of it earlier ones took. Shared, rather than one buffer a copy.
+  rcp<Buffer> m_d3dStorageStaging;
+  uint32_t m_d3dStorageStagingUsed = 0;
   // A compute pass cannot share the list with another pass.
   bool m_d3dPassOpen = false;
   bool m_d3dComputeOpen = false;
+  // Counts frames, so a pass left over from an earlier one leaves this
+  // frame's pass open as it finishes.
+  uint64_t m_d3dFrameSerial = 0;
+  void d3d12ClosePass(uint64_t frameSerial);
   // resource-creation time.
   // Destroyed views and samplers give their slots back.
   rcp<D3D12DescriptorSlots> m_d3dCpuSrvSlots;

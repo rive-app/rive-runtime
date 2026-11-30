@@ -76,7 +76,9 @@ Pipeline* LayerMaskCompositor::pipelineFor(Context& ore, LayerMaskMode mode)
           }
         }
         return true;
-      });
+      },
+      true,
+      false);
   if (!built || vertex == nullptr || fragment == nullptr)
   {
     return nullptr;

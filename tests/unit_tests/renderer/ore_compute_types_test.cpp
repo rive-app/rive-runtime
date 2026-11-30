@@ -105,9 +105,14 @@ struct TestComputePass : ComputePass
   {
     dispatched.push_back({x, y, z});
   }
+  void dispatchIndirect(Buffer* counts, uint32_t offset) override
+  {
+    indirect.push_back({counts, offset});
+  }
   void end() override { ended++; }
 
   std::vector<std::vector<uint32_t>> dispatched;
+  std::vector<std::pair<Buffer*, uint32_t>> indirect;
   int ended = 0;
 };
 
@@ -120,6 +125,7 @@ public:
       , m_backendBuilds(backendBuilds)
   {
     m_features.computeShaders = true;
+    m_features.indirectDispatch = true;
     m_features.maxComputeWorkgroupSizeX = 256;
     m_features.maxComputeWorkgroupSizeY = 256;
     m_features.maxComputeWorkgroupSizeZ = 64;
@@ -825,6 +831,30 @@ TEST_CASE("a storage buffer is written from one place", "[ore][compute]")
     CHECK(bindings.validate(&error));
   }
 
+  SECTION("nor read by the dispatch for its counts")
+  {
+    DrawBindings bindings;
+    bindings.setPipeline(pipeline.get());
+    bindings.setBindGroup(0, storagePair(ctx, first, whole(a), whole(b)).get());
+    bindings.setBindGroup(
+        1,
+        storagePair(ctx, second, whole(a), whole(c)).get());
+    // The dispatch may read what a group reads, or binds not at all.
+    CHECK(bindings.mayDispatchFrom(a.get(), &error));
+    CHECK(bindings.mayDispatchFrom(d.get(), &error));
+    CHECK(!bindings.mayDispatchFrom(c.get(), &error));
+    CHECK(contains(
+        error,
+        "@group(1) @binding(1): a dispatch cannot read its counts from a "
+        "buffer it binds read_write"));
+
+    // A group the pipeline has no layout for stays out of the dispatch.
+    desc.bindGroupLayoutCount = 1;
+    auto single = make_rcp<TestComputePipeline>(desc);
+    bindings.setPipeline(single.get());
+    CHECK(bindings.mayDispatchFrom(c.get(), &error));
+  }
+
   SECTION("in a render pass, over every group it sets")
   {
     DrawBindings pass;
@@ -910,7 +940,10 @@ namespace
 {
 struct StubBuffer : Buffer
 {
-  explicit StubBuffer(const BufferDesc& desc) : Buffer(desc.size, desc.usage) {}
+  explicit StubBuffer(const BufferDesc& desc) : Buffer(desc.size, desc.usage)
+  {
+    m_usages |= desc.extraUsage;
+  }
   void update(const void*, uint32_t, uint32_t) override {}
 };
 
@@ -1029,6 +1062,12 @@ struct LoggedComputePass : ComputePass
     m_calls->push_back(
         "dispatch " + std::to_string(x) + " " + std::to_string(y) + " " +
         std::to_string(z));
+  }
+  void dispatchIndirect(Buffer* counts, uint32_t offset) override
+  {
+    m_calls->push_back(
+        "dispatch indirect " + std::to_string(counts->size()) + ":" +
+        std::to_string(offset));
   }
   void end() override { m_calls->push_back("end"); }
 
@@ -2104,4 +2143,212 @@ TEST_CASE("a compute stream's silver tells dispatches apart", "[ore][compute]")
   };
   CHECK(ore::cmd::silverMatch(silver(4), silver(4)));
   CHECK(!ore::cmd::silverMatch(silver(4), silver(5)));
+}
+
+TEST_CASE(
+    "a compute pass refuses an indirect dispatch it cannot make",
+    "[ore][compute]")
+{
+  Shader shader;
+  ComputeContext ctx;
+  ComputePipelineDesc desc;
+  desc.module = &shader;
+  desc.entryPoint = "cs_main";
+  auto pipeline = make_rcp<TestComputePipeline>(desc);
+  BufferDesc bufferDesc{};
+  bufferDesc.usage = BufferUsage::indirect;
+  bufferDesc.size = 32;
+  auto counts = make_rcp<StubBuffer>(bufferDesc);
+  bufferDesc.usage = BufferUsage::storage;
+  auto storage = make_rcp<StubBuffer>(bufferDesc);
+  TestComputePass pass(&ctx);
+
+  auto refusal = [&](Buffer* buffer, uint32_t offset) {
+    ctx.clearLastError();
+    const size_t before = pass.indirect.size();
+    pass.dispatchWorkgroupsIndirect(buffer, offset);
+    CHECK((pass.indirect.size() == before) == !ctx.lastError().empty());
+    return ctx.lastError();
+  };
+
+  CHECK(contains(
+      refusal(counts.get(), 0),
+      "dispatchWorkgroupsIndirect: no pipeline is set"));
+  pass.setPipeline(pipeline.get());
+  CHECK(refusal(counts.get(), 0).empty());
+  // 12 bytes from 20 end at the buffer's 32.
+  CHECK(refusal(counts.get(), 20).empty());
+  REQUIRE(pass.indirect.size() == 2);
+  CHECK(pass.indirect[1].first == counts.get());
+  CHECK(pass.indirect[1].second == 20);
+
+  CHECK(contains(
+      refusal(storage.get(), 0),
+      "dispatchWorkgroupsIndirect: the buffer was made without indirect "
+      "usage"));
+  CHECK(contains(refusal(nullptr, 0), "made without indirect usage"));
+  CHECK(contains(refusal(counts.get(), 6), "offset 6 is not a multiple of 4"));
+  CHECK(contains(
+      refusal(counts.get(), 24),
+      "the arguments take 12 bytes at offset 24, past the buffer's 32"));
+
+  ctx.editableFeatures().indirectDispatch = false;
+  CHECK(contains(
+      refusal(counts.get(), 0),
+      "indirect dispatches are not supported on this device"));
+  // A device not met yet says so at replay.
+  ctx.deviceKnown = false;
+  CHECK(refusal(counts.get(), 0).empty());
+
+  // A backend that overrides nothing has no indirect dispatch to make.
+  ComputeContext plain;
+  std::vector<std::string> calls;
+  struct PlainPass : LoggedComputePass
+  {
+    using LoggedComputePass::LoggedComputePass;
+    void dispatchIndirect(Buffer* buffer, uint32_t offset) override
+    {
+      ComputePass::dispatchIndirect(buffer, offset);
+    }
+  } plainPass(&plain, &calls);
+  plainPass.setPipeline(pipeline.get());
+  plainPass.dispatchWorkgroupsIndirect(counts.get(), 0);
+  CHECK(contains(plain.lastError(), "this backend has no indirect dispatches"));
+}
+
+TEST_CASE(
+    "a recorded indirect dispatch replays as it was made",
+    "[ore][compute]")
+{
+  RecordedCompute scene;
+  BufferDesc countsDesc{};
+  countsDesc.usage = BufferUsage::storage;
+  countsDesc.extraUsage = bufferUsageBit(BufferUsage::indirect);
+  countsDesc.size = 32;
+  rcp<Buffer> counts = scene.ctx.makeBuffer(countsDesc);
+  REQUIRE(counts != nullptr);
+
+  auto pass = scene.ctx.beginComputePass({});
+  REQUIRE(pass != nullptr);
+  pass->setPipeline(scene.pipeline.get());
+  pass->setBindGroup(0, scene.bindGroup.get());
+  pass->dispatchWorkgroupsIndirect(counts.get(), 8);
+  CHECK(scene.ctx.lastError().empty());
+  // Refused as it is recorded, so the stream holds no dispatch for it.
+  pass->dispatchWorkgroupsIndirect(counts.get(), 24);
+  CHECK(contains(scene.ctx.lastError(), "past the buffer's 32"));
+  // An update of the counts would run ahead of the open pass that reads them.
+  scene.ctx.clearLastError();
+  const uint32_t word = 3;
+  counts->update(&word, sizeof(word), 0);
+  CHECK(contains(
+      scene.ctx.lastError(),
+      "cannot be updated while a pass that binds it is open"));
+  pass->finish();
+  CHECK(scene.recorded(Command::dispatchWorkgroupsIndirect) == 1);
+
+  const Calls dispatched =
+      {"begin", "pipeline cs_main", "group 0", "dispatch indirect 32:8", "end"};
+  ComputeTarget target;
+  CHECK(scene.replayOn(target) == dispatched);
+  CHECK(target.lastError().empty());
+
+  // A device that turns out to have none drops the dispatch and says so.
+  ComputeTarget without;
+  without.editableFeatures().indirectDispatch = false;
+  CHECK(
+      scene.replayOn(without) ==
+      Calls{"begin", "pipeline cs_main", "group 0", "end"});
+  CHECK(contains(
+      without.lastError(),
+      "indirect dispatches are not supported on this device"));
+}
+
+TEST_CASE(
+    "a compute stream's silver tells indirect dispatches apart",
+    "[ore][compute]")
+{
+  using namespace rive::ore::cmd;
+  auto silver = [](uint32_t offset) {
+    OreCommandBuffer stream;
+    stream.append(
+        CommandType::dispatchWorkgroupsIndirect,
+        DispatchIndirectCmd{kInvalidHandle, offset});
+    std::vector<uint8_t> out;
+    serializeSilver(stream, out);
+    return out;
+  };
+  CHECK(silverMatch(silver(8), silver(8)));
+  CHECK(!silverMatch(silver(8), silver(12)));
+}
+
+TEST_CASE(
+    "the bounds kernel runs with the pass's own state set aside",
+    "[ore][compute]")
+{
+  Shader shader;
+  ComputeContext ctx;
+  ComputePipelineDesc desc;
+  desc.module = &shader;
+  desc.entryPoint = "cs_main";
+  auto mine = make_rcp<TestComputePipeline>(desc);
+  desc.entryPoint = "cs_empty";
+  DispatchBounds bounds;
+  bounds.pipeline = make_rcp<TestComputePipeline>(desc);
+  bounds.group = make_rcp<StubBindGroup>();
+  auto first = make_rcp<StubBindGroup>();
+  auto second = make_rcp<StubBindGroup>();
+  BufferDesc countsDesc{};
+  countsDesc.usage = BufferUsage::indirect;
+  countsDesc.size = 16;
+  auto counts = make_rcp<StubBuffer>(countsDesc);
+
+  // Logs what each dispatch finds set: the pipeline, whether group 0 is the
+  // kernel's, whether group 1 is set, and group 0's dynamic offsets.
+  struct BoundingPass : ComputePass
+  {
+    BoundingPass(Context* context, const DispatchBounds& bounds)
+        : ComputePass(context)
+        , bounds(bounds)
+    {}
+    std::string found() const
+    {
+      return m_pipeline->entryPoint() +
+             (m_groups[0] == bounds.group ? " kernel" : " mine") +
+             (m_groups[1] != nullptr ? " second " : " alone ") +
+             std::to_string(m_groupOffsetCounts[0]);
+    }
+    void applyPipeline(ComputePipeline* pipeline) override
+    {
+      calls.push_back("pipeline " + pipeline->entryPoint());
+    }
+    void dispatch(uint32_t x, uint32_t y, uint32_t z) override
+    {
+      calls.push_back(
+          "dispatch " + std::to_string(x * y * z) + " with " + found());
+    }
+    void dispatchIndirect(Buffer*, uint32_t) override
+    {
+      boundCounts(bounds);
+      calls.push_back("indirect with " + found());
+    }
+    void end() override {}
+
+    const DispatchBounds& bounds;
+    Calls calls;
+  } pass(&ctx, bounds);
+
+  const uint32_t offset = 256;
+  pass.setPipeline(mine.get());
+  pass.setBindGroup(0, first.get(), &offset, 1);
+  pass.setBindGroup(1, second.get());
+  pass.dispatchWorkgroupsIndirect(counts.get(), 0);
+  CHECK(ctx.lastError().empty());
+  CHECK(
+      pass.calls == Calls{
+                        "pipeline cs_main",
+                        "pipeline cs_empty",
+                        "dispatch 1 with cs_empty kernel alone 0",
+                        "pipeline cs_main",
+                        "indirect with cs_main mine second 1"});
 }

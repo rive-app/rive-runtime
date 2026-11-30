@@ -11,12 +11,14 @@
 #include "ore_shader_module_d3d11.hpp"
 #include "ore_pipeline_d3d11.hpp"
 #include "ore_render_pass_d3d11.hpp"
+#include "../ore_hlsl_draw_base.hpp"
 #include "rive/renderer/render_canvas.hpp"
 #include "rive/renderer/d3d11/render_context_d3d_impl.hpp"
 #include "rive/rive_types.hpp"
 
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <cstring>
 #include <string>
 
 using Microsoft::WRL::ComPtr;
@@ -450,9 +452,10 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
   }
 
   auto buffer = rcp<BufferD3D11>(new BufferD3D11(desc.size, desc.usage));
+  buffer->m_usages |= desc.extraUsage;
   buffer->m_d3d11Context = m_d3d11Context.Get();
   buffer->m_ctx = this;
-  const bool storage = desc.usage == BufferUsage::storage;
+  const bool storage = buffer->gpuOwned();
   // A later partial update rewrites the whole buffer, so it needs these. The
   // GPU writes a storage buffer, so no mirror of it stays true.
   if (!desc.immutable && desc.data != nullptr && !storage)
@@ -491,8 +494,10 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
       bd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
       break;
     case BufferUsage::storage:
+    case BufferUsage::indirect:
       // Shaders reach it through raw views, in whole 4 byte words, and
-      // UpdateSubresource writes it where the GPU does.
+      // UpdateSubresource writes it where the GPU does. One made for draw
+      // arguments alone takes the same form, which Direct3D accepts.
       bd.ByteWidth = (desc.size + 3u) & ~3u;
       bd.Usage = D3D11_USAGE_DEFAULT;
       bd.CPUAccessFlags = 0;
@@ -500,6 +505,8 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
       bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
       break;
   }
+  if (buffer->hasUsage(BufferUsage::indirect))
+    bd.MiscFlags |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
 
   D3D11_SUBRESOURCE_DATA initData{};
   initData.pSysMem = desc.data;
@@ -857,6 +864,10 @@ rcp<ShaderModule> ContextD3D11::d3d11MakeShaderModule(
     module->m_hlslEntryPoint = desc.hlslEntryPoint;
 
   module->applyBindingMapFromDesc(desc);
+  module->m_readsDrawBase = desc.stage == ShaderStage::vertex &&
+                            addHlslDrawBase(
+                                module->m_hlslSource,
+                                module->m_bindingMap);
   return module;
 }
 
@@ -894,6 +905,7 @@ rcp<Pipeline> ContextD3D11::d3d11MakePipeline(
   auto vertexModule = lite_rtti_cast<ShaderModuleD3D11*>(desc.vertexModule);
   auto fragmentModule = lite_rtti_cast<ShaderModuleD3D11*>(desc.fragmentModule);
   pipeline->m_vsModule = ref_rcp(vertexModule);
+  pipeline->m_readsDrawBase = vertexModule->m_readsDrawBase;
   if (fragmentModule != nullptr)
     pipeline->m_psModule = ref_rcp(fragmentModule);
 
@@ -1327,13 +1339,69 @@ void ContextD3D11::d3d11WriteStorageBuffer(
   m_d3d11Context->UpdateSubresource(buffer, 0, &box, data, 0, 0);
 }
 
-void ContextD3D11::d3d11BindWorkgroupCounts(uint32_t x, uint32_t y, uint32_t z)
+ID3D11Buffer* ContextD3D11::d3d11DrawBaseBuffer()
 {
-  const uint32_t counts[4] = {x, y, z, 0};
+  if (m_d3d11DrawBase == nullptr)
+  {
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = kHlslDrawBaseWords * sizeof(int32_t);
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(m_d3d11Device->CreateBuffer(
+            &desc,
+            nullptr,
+            m_d3d11DrawBase.GetAddressOf())))
+    {
+      setLastError("draw: Direct3D 11 made no buffer for the draw's first "
+                   "vertex and instance");
+      return nullptr;
+    }
+  }
+  ID3D11Buffer* buffer = m_d3d11DrawBase.Get();
+  m_d3d11Context->VSSetConstantBuffers(kHlslDrawBaseRegister, 1, &buffer);
+  return buffer;
+}
+
+void ContextD3D11::d3d11SetDrawBase(int32_t firstVertex, uint32_t firstInstance)
+{
+  ID3D11Buffer* buffer = d3d11DrawBaseBuffer();
+  if (buffer == nullptr)
+    return;
+  const int32_t base[2] = {firstVertex, static_cast<int32_t>(firstInstance)};
+  if (m_d3d11DrawBaseKnown &&
+      memcmp(base, m_d3d11DrawBaseHeld, sizeof(base)) == 0)
+  {
+    return;
+  }
+  int32_t words[kHlslDrawBaseWords] = {};
+  memcpy(words + kHlslDrawBaseFirstWord, base, sizeof(base));
+  m_d3d11Context->UpdateSubresource(buffer, 0, nullptr, words, 0, 0);
+  memcpy(m_d3d11DrawBaseHeld, base, sizeof(base));
+  m_d3d11DrawBaseKnown = true;
+}
+
+void ContextD3D11::d3d11CopyDrawBase(ID3D11Buffer* args, uint32_t offset)
+{
+  ID3D11Buffer* buffer = d3d11DrawBaseBuffer();
+  if (buffer == nullptr)
+    return;
+  const D3D11_BOX words = {
+      offset,
+      0,
+      0,
+      offset + kHlslDrawBaseWords * static_cast<UINT>(sizeof(uint32_t)),
+      1,
+      1};
+  m_d3d11Context->CopySubresourceRegion(buffer, 0, 0, 0, 0, args, 0, &words);
+  m_d3d11DrawBaseKnown = false;
+}
+
+ID3D11Buffer* ContextD3D11::d3d11WorkgroupCountsBuffer()
+{
   if (m_d3d11WorkgroupCounts == nullptr)
   {
     D3D11_BUFFER_DESC desc{};
-    desc.ByteWidth = sizeof(counts);
+    desc.ByteWidth = 4 * sizeof(uint32_t);
     desc.Usage = D3D11_USAGE_DEFAULT;
     desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(m_d3d11Device->CreateBuffer(
@@ -1341,18 +1409,19 @@ void ContextD3D11::d3d11BindWorkgroupCounts(uint32_t x, uint32_t y, uint32_t z)
             nullptr,
             m_d3d11WorkgroupCounts.GetAddressOf())))
     {
-      return;
+      return nullptr;
     }
   }
-  m_d3d11Context->UpdateSubresource(
-      m_d3d11WorkgroupCounts.Get(),
-      0,
-      nullptr,
-      counts,
-      0,
-      0);
   ID3D11Buffer* buffer = m_d3d11WorkgroupCounts.Get();
   m_d3d11Context->CSSetConstantBuffers(kHlslWorkgroupCountRegister, 1, &buffer);
+  return buffer;
+}
+
+void ContextD3D11::d3d11BindWorkgroupCounts(uint32_t x, uint32_t y, uint32_t z)
+{
+  const uint32_t counts[4] = {x, y, z, 0};
+  if (ID3D11Buffer* buffer = d3d11WorkgroupCountsBuffer())
+    m_d3d11Context->UpdateSubresource(buffer, 0, nullptr, counts, 0, 0);
 }
 
 // ============================================================================
@@ -1479,6 +1548,7 @@ std::unique_ptr<RenderPass> ContextD3D11::d3d11BeginRenderPass(
   std::unique_ptr<RenderPassD3D11> pass = std::make_unique<RenderPassD3D11>();
   pass->m_context = this;
   pass->m_d3d11Context = m_d3d11Context.Get();
+  pass->m_d3d11FrameSerial = m_d3d11FrameSerial;
   pass->populateAttachmentMetadata(desc);
 
   // Record MSAA resolve pairs for finish(). Subresource index follows
@@ -1681,6 +1751,7 @@ rcp<TextureView> ContextD3D11::d3d11WrapRiveTexture(
 
 ContextD3D11::~ContextD3D11()
 {
+  m_dispatchBounds = {};
   m_d3d11Context.Reset();
   m_d3d11Device.Reset();
 }
@@ -1712,12 +1783,16 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
   f.texture3D = true;
   f.textureArrays = true;
   f.multisampledTextureRead = true;
+  // Direct3D reads zeros past the end of a buffer.
+  f.boundsDraws = true;
   // Both or neither. A pixel shader's writable buffers take slots past the
   // render targets, which only Direct3D 11.1 has.
   if (device->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_1)
   {
     f.computeShaders = true;
     f.storageBuffers = true;
+    f.indirectDraw = true;
+    f.indirectDispatch = true;
     f.maxComputeWorkgroupSizeX = D3D11_CS_THREAD_GROUP_MAX_X;
     f.maxComputeWorkgroupSizeY = D3D11_CS_THREAD_GROUP_MAX_Y;
     f.maxComputeWorkgroupSizeZ = D3D11_CS_THREAD_GROUP_MAX_Z;
@@ -1746,6 +1821,7 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
 void ContextD3D11::beginFrame(const FrameDescriptor&)
 {
   m_d3d11FrameOpen = true;
+  ++m_d3d11FrameSerial;
   m_d3d11PassOpen = false;
   m_d3d11ComputeOpen = false;
 }
@@ -1756,11 +1832,8 @@ void ContextD3D11::endFrame() { m_d3d11FrameOpen = false; }
 
 rcp<Buffer> ContextD3D11::makeBuffer(const BufferDesc& desc)
 {
-  if (desc.usage == BufferUsage::storage && !m_features.storageBuffers)
-  {
-    setLastError("makeBuffer: this device has no storage buffers");
+  if (refusesBuffer(desc))
     return nullptr;
-  }
   return d3d11MakeBuffer(desc);
 }
 

@@ -92,13 +92,13 @@ void RenderPassVulkan::setBindGroup(
     m_vkBoundStorage |= group->m_hasStorage;
 }
 
-void RenderPassVulkan::applyBindGroup(uint32_t groupIndex)
+bool RenderPassVulkan::applyBindGroup(uint32_t groupIndex)
 {
   // A group left at an index this pipeline binds nothing at stays out.
   if (m_currentPipeline == nullptr ||
       !hasEntries(m_currentPipeline->m_layouts[groupIndex]))
   {
-    return;
+    return true;
   }
   auto* bg = lite_rtti_cast<BindGroupVulkan*>(m_boundGroups[groupIndex].get());
   assert(bg != nullptr);
@@ -109,7 +109,7 @@ void RenderPassVulkan::applyBindGroup(uint32_t groupIndex)
     m_vkContext->setLastError(
         "ore: Vulkan descriptor set allocation failed for group %u",
         groupIndex);
-    return;
+    return false;
   }
   bg->markUBOsBound();
   m_vkContext->m_vk->CmdBindDescriptorSets(
@@ -121,6 +121,12 @@ void RenderPassVulkan::applyBindGroup(uint32_t groupIndex)
       &set,
       m_groupOffsetCounts[groupIndex],
       m_groupOffsets[groupIndex]);
+  return true;
+}
+
+bool RenderPassVulkan::applyBindGroups()
+{
+  return tryFlushBindGroups([this](uint32_t g) { return applyBindGroup(g); });
 }
 
 void RenderPassVulkan::setViewport(
@@ -191,7 +197,8 @@ void RenderPassVulkan::draw(
     uint32_t firstVertex,
     uint32_t firstInstance)
 {
-  flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
+  if (!applyBindGroups())
+    return;
   m_vkContext->m_vk->CmdDraw(
       m_vkCmdBuf,
       vertexCount,
@@ -207,7 +214,8 @@ void RenderPassVulkan::drawIndexed(
     int32_t baseVertex,
     uint32_t firstInstance)
 {
-  flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
+  if (!applyBindGroups())
+    return;
   m_vkContext->m_vk->CmdDrawIndexed(
       m_vkCmdBuf,
       indexCount,
@@ -215,6 +223,23 @@ void RenderPassVulkan::drawIndexed(
       firstIndex,
       baseVertex,
       firstInstance);
+}
+
+void RenderPassVulkan::drawIndirectImpl(
+    Buffer* args,
+    uint32_t offset,
+    bool indexed)
+{
+  if (!applyBindGroups())
+    return;
+  // A later write of the arguments waits for this draw to read them.
+  m_vkBoundStorage = true;
+  m_vkDrewIndirect = true;
+  const VkBuffer buffer = lite_rtti_cast<BufferVulkan*>(args)->current();
+  if (indexed)
+    m_vkContext->m_vk->CmdDrawIndexedIndirect(m_vkCmdBuf, buffer, offset, 1, 0);
+  else
+    m_vkContext->m_vk->CmdDrawIndirect(m_vkCmdBuf, buffer, offset, 1, 0);
 }
 
 void RenderPassVulkan::finish()
@@ -232,7 +257,8 @@ void RenderPassVulkan::finish()
   {
     m_vkContext->vkBarrierAfter(
         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+            (m_vkDrewIndirect ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : 0),
         VK_ACCESS_SHADER_WRITE_BIT);
   }
   if (m_vkProfileQuery != UINT32_MAX)
@@ -437,6 +463,7 @@ RenderPassVulkan::RenderPassVulkan(RenderPassVulkan&& other) noexcept
   m_vkStencilRef = other.m_vkStencilRef;
   m_vkProfileQuery = std::exchange(other.m_vkProfileQuery, UINT32_MAX);
   m_vkBoundStorage = other.m_vkBoundStorage;
+  m_vkDrewIndirect = other.m_vkDrewIndirect;
   other.m_vkDepthImage = VK_NULL_HANDLE;
   other.m_vkStencilRef = 0;
 #endif

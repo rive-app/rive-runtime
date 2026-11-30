@@ -108,12 +108,13 @@ public:
       OreCommandBuffer* stream,
       rive::IdAllocator<ResourceHandle>* allocator,
       Context* context,
-      uint32_t size,
-      BufferUsage usage)
-      : LITE_RTTI_OVERRIDE(Buffer, DeferredBuffer)(size, usage)
+      const BufferDesc& desc)
+      : LITE_RTTI_OVERRIDE(Buffer, DeferredBuffer)(desc.size, desc.usage)
       , DeferredResource(handle, generation, stream, allocator)
       , m_context(context)
-  {}
+  {
+    m_usages |= desc.extraUsage;
+  }
 
   // Recorded, replayed on the real buffer before the passes.
   void update(const void* data, uint32_t size, uint32_t offset) override
@@ -122,7 +123,7 @@ public:
     {
       return;
     }
-    const bool storage = usage() == BufferUsage::storage;
+    const bool storage = gpuOwned();
     if (storage && m_context->refusesStorageUpdate(this))
     {
       return;

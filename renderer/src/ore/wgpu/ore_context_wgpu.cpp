@@ -478,6 +478,12 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   f.texture3D = true;
   f.textureArrays = true;
   f.multisampledTextureRead = true;
+#if defined(__EMSCRIPTEN__) && !defined(RIVE_WAGYU)
+  // A browser's WebGPU validates each draw's ranges and bounds what it
+  // fetches. A native device may have that turned off, and Wagyu is not
+  // known to.
+  f.boundsDraws = true;
+#endif
   // Both or neither, so both need eight storage buffers in every stage.
   // Compatibility mode may give the vertex and fragment stages none.
   if (hasLimits && !compatibilityMode &&
@@ -487,6 +493,11 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   {
     f.computeShaders = true;
     f.storageBuffers = true;
+    f.indirectDraw = true;
+#ifndef RIVE_WAGYU
+    // Dawn runs nothing for a count past the limit. Wagyu is not known to.
+    f.indirectDispatch = true;
+#endif
     f.maxComputeWorkgroupSizeX = limits.maxComputeWorkgroupSizeX;
     f.maxComputeWorkgroupSizeY = limits.maxComputeWorkgroupSizeY;
     f.maxComputeWorkgroupSizeZ = limits.maxComputeWorkgroupSizeZ;
@@ -536,12 +547,10 @@ void ContextWGPU::endFrame()
 
 rcp<Buffer> ContextWGPU::makeBuffer(const BufferDesc& desc)
 {
-  if (desc.usage == BufferUsage::storage && !m_features.storageBuffers)
-  {
-    setLastError("makeBuffer: this device has no storage buffers");
+  if (refusesBuffer(desc))
     return nullptr;
-  }
   auto buffer = rcp<BufferWGPU>(new BufferWGPU(desc.size, desc.usage));
+  buffer->m_usages |= desc.extraUsage;
   buffer->m_wgpuQueue = m_wgpuQueue; // addref'd copy for WriteBuffer
   buffer->m_wgpuDevice = m_wgpuDevice;
   buffer->m_ctx = this;
@@ -562,9 +571,14 @@ rcp<Buffer> ContextWGPU::makeBuffer(const BufferDesc& desc)
       usage |= wgpu::BufferUsage::MapWrite | wgpu::BufferUsage::CopySrc;
       break;
     case BufferUsage::storage:
-      usage |= wgpu::BufferUsage::Storage;
+    case BufferUsage::indirect:
       break;
   }
+  // From the whole set, whichever usage the desc names first.
+  if (buffer->hasUsage(BufferUsage::storage))
+    usage |= wgpu::BufferUsage::Storage;
+  if (buffer->hasUsage(BufferUsage::indirect))
+    usage |= wgpu::BufferUsage::Indirect;
   buffer->m_wgpuUsage = usage;
 
   // Past the device's limit WebGPU hands back an invalid buffer, and a size
@@ -604,7 +618,7 @@ rcp<Buffer> ContextWGPU::makeBuffer(const BufferDesc& desc)
       m_wgpuQueue.WriteBuffer(buffer->current(), whole, tail, 4);
     }
     // The GPU writes a storage buffer, so no mirror of it stays true.
-    if (!desc.immutable && desc.usage != BufferUsage::storage)
+    if (!desc.immutable && !buffer->gpuOwned())
     {
       buffer->m_shadow.assign(bytes, bytes + desc.size);
       buffer->m_shadow.resize(buffer->backingSize(), 0);

@@ -230,6 +230,21 @@ inline void serializeSilver(
         writer.writeVarUint(cmd.z);
         break;
       }
+      case CommandType::drawIndirect:
+      {
+        auto cmd = reader.read<DrawIndirectCmd>();
+        writer.writeVarUint(cmd.buffer);
+        writer.writeVarUint(cmd.offset);
+        writer.writeVarUint(cmd.indexed);
+        break;
+      }
+      case CommandType::dispatchWorkgroupsIndirect:
+      {
+        auto cmd = reader.read<DispatchIndirectCmd>();
+        writer.writeVarUint(cmd.buffer);
+        writer.writeVarUint(cmd.offset);
+        break;
+      }
     }
   }
 }
@@ -440,6 +455,21 @@ inline bool silverMatch(
       case CommandType::dispatchWorkgroups:
         if (!varMatch("dispatch.x", a, b) || !varMatch("dispatch.y", a, b) ||
             !varMatch("dispatch.z", a, b))
+        {
+          return false;
+        }
+        break;
+      case CommandType::drawIndirect:
+        if (!varMatch("drawIndirect.buffer", a, b) ||
+            !varMatch("drawIndirect.offset", a, b) ||
+            !varMatch("drawIndirect.indexed", a, b))
+        {
+          return false;
+        }
+        break;
+      case CommandType::dispatchWorkgroupsIndirect:
+        if (!varMatch("dispatchIndirect.buffer", a, b) ||
+            !varMatch("dispatchIndirect.offset", a, b))
         {
           return false;
         }

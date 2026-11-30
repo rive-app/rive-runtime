@@ -23,6 +23,7 @@ inline void recordMakeBuffer(
 {
   BufferDescPOD pod{};
   pod.usage = desc.usage;
+  pod.extraUsage = desc.extraUsage;
   pod.size = desc.size;
   pod.immutable = desc.immutable;
   pod.data = cb.appendBlobRef(desc.data, desc.data ? desc.size : 0, !desc.data);

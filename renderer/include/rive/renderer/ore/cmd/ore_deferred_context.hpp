@@ -57,6 +57,7 @@ public:
 
   ~DeferredOreContext() override
   {
+    m_drawBounds = {};
     // Unregister first so a late finalizer release no-ops instead of
     // writing into a dead recorder.
     rive::cmd::unregisterRecorder(&m_render);
@@ -71,12 +72,8 @@ public:
   rcp<Buffer> makeBuffer(const BufferDesc& desc) override
   {
     // Replay cannot reach the script with the device's refusal.
-    if (desc.usage == BufferUsage::storage && m_caps.featuresKnown &&
-        !features().storageBuffers)
-    {
-      setLastError("makeBuffer: this device has no storage buffers");
+    if (refusesBuffer(desc))
       return nullptr;
-    }
     auto a = m_ids.alloc();
     recordMakeBuffer(m_render, a.id, a.generation, desc);
     return make_rcp<DeferredBuffer>(
@@ -85,8 +82,7 @@ public:
         &m_render,
         &m_ids,
         this,
-        desc.size,
-        desc.usage);
+        desc);
   }
 
   rcp<Texture> makeTexture(const TextureDesc& desc) override
@@ -334,12 +330,29 @@ public:
         desc,
         handleFor(desc.module),
         Span<const ResourceHandle>(bgls.data(), bgls.size()));
-    return make_rcp<DeferredComputePipeline>(
+    auto pipeline = make_rcp<DeferredComputePipeline>(
         a.id,
         a.generation,
         &m_render,
         &m_ids,
         desc);
+    if (CreationObserver* observer = creationObserver())
+      observer->onComputePipeline(pipeline.get(), desc);
+    return pipeline;
+  }
+
+  IndirectDrawBounds::Checked boundIndirectDraw(
+      const Pass* pass,
+      Buffer* args,
+      uint32_t offset,
+      const DrawLimits& limits) override
+  {
+    const IndirectDrawBounds::Checked
+        checked = m_drawBounds.reserve(*this, pass, args, offset, limits);
+    // Still the buffer the pass draws from, which holds its updates back.
+    if (checked.buffer != nullptr)
+      noteIndirectBuffer(pass, args);
+    return checked;
   }
 
   std::unique_ptr<ComputePass> beginComputePass(
@@ -720,6 +733,7 @@ public:
   {
     // A pass still open would append its finish into the next frame.
     finishOpenPassesFrom(0);
+    m_drawBounds.resetFrame();
     m_segmentDeps = {};
     m_render.reset();
     m_targetWrapped = false;
@@ -785,6 +799,10 @@ private:
       {
         return;
       }
+      // The passes begun inside finish first, so the kernel runs over what
+      // they wrote.
+      m_owner->finishNestedPasses(this);
+      m_owner->m_drawBounds.flush(*m_owner, this);
       RenderPassRecording::finish();
       m_owner->closeSegmentIfIdle();
     }
@@ -975,6 +993,8 @@ private:
   ReplayCaps m_caps;
   Context* m_real;
   OreCommandBuffer m_render; // the one ordered stream
+  // Emptied by the destructor while the stream still lives.
+  IndirectDrawBounds m_drawBounds;
   // Reusable id space shared by every resource type.
   rive::IdAllocator<ResourceHandle> m_ids;
   // Already real resources this frame bound, retained until replay and

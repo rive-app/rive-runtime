@@ -239,6 +239,7 @@ ContextVulkan::~ContextVulkan()
   // the frame fence and may have submitted work Ore doesn't track.
   if (m_vkQueue != VK_NULL_HANDLE)
     m_vk->QueueWaitIdle(m_vkQueue);
+  m_dispatchBounds = {};
   if (m_vkFrameFence != VK_NULL_HANDLE)
     m_vk->DestroyFence(m_vk->device, m_vkFrameFence, nullptr);
 
@@ -376,14 +377,21 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   {
     f.computeShaders = true;
     f.storageBuffers = true;
+    // Without the feature a first instance other than 0 is undefined, and
+    // nothing can check one the GPU wrote.
+    f.indirectDraw = enabled.drawIndirectFirstInstance;
+    f.indirectDispatch = true;
     f.maxComputeWorkgroupSizeX = props.limits.maxComputeWorkGroupSize[0];
     f.maxComputeWorkgroupSizeY = props.limits.maxComputeWorkGroupSize[1];
     f.maxComputeWorkgroupSizeZ = props.limits.maxComputeWorkGroupSize[2];
     f.maxComputeInvocationsPerWorkgroup = props.limits
                                               .maxComputeWorkGroupInvocations;
     f.maxComputeWorkgroupStorageSize = props.limits.maxComputeSharedMemorySize;
+    // WebGPU's default at most. Mali reports 0xffffffff, which no count is
+    // past, so one the GPU wrote would never be refused.
     f.maxComputeWorkgroupsPerDimension = std::min(
-        {props.limits.maxComputeWorkGroupCount[0],
+        {65535u,
+         props.limits.maxComputeWorkGroupCount[0],
          props.limits.maxComputeWorkGroupCount[1],
          props.limits.maxComputeWorkGroupCount[2]});
   }
@@ -1092,13 +1100,11 @@ VkRenderPass ContextVulkan::getOrCreateRenderPass(const VKRenderPassKey& key)
 
 rcp<Buffer> ContextVulkan::makeBuffer(const BufferDesc& desc)
 {
-  if (desc.usage == BufferUsage::storage && !m_features.storageBuffers)
-  {
-    setLastError("makeBuffer: %s", kVkNoStorage);
+  if (refusesBuffer(desc))
     return nullptr;
-  }
   auto buffer = rcp<BufferVulkan>(
       new BufferVulkan(m_manager, desc.size, desc.usage));
+  buffer->m_usages |= desc.extraUsage;
   buffer->m_vkDevice = m_vk->device;
   buffer->m_vk = m_vk;
   buffer->m_context = this;
@@ -1119,9 +1125,18 @@ rcp<Buffer> ContextVulkan::makeBuffer(const BufferDesc& desc)
       usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
       break;
     case BufferUsage::storage:
-      usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
-              VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    case BufferUsage::indirect:
+      usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
       break;
+  }
+  // From the whole set, whichever usage the desc names first.
+  if (buffer->hasUsage(BufferUsage::storage))
+    usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+  // An indirect dispatch copies its counts out, to bound them.
+  if (buffer->hasUsage(BufferUsage::indirect))
+  {
+    usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+             VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
   }
 
   // Remembered so the buffer can allocate matching backings when it orphans
@@ -1233,13 +1248,16 @@ void ContextVulkan::vkBarrierAfter(
   barrier.srcAccessMask = access;
   barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
                           VK_ACCESS_SHADER_WRITE_BIT |
-                          VK_ACCESS_TRANSFER_WRITE_BIT;
+                          VK_ACCESS_TRANSFER_READ_BIT |
+                          VK_ACCESS_TRANSFER_WRITE_BIT |
+                          VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
   m_vk->CmdPipelineBarrier(
       m_vkCommandBuffer,
       stages,
       VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
+          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
       0,
       1,
       &barrier,

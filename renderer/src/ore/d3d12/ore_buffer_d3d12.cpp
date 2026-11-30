@@ -78,7 +78,7 @@ void BufferD3D12::update(const void* data, uint32_t size, uint32_t offset)
 {
   assert(offset + size <= m_size);
   assert(m_d3dBuffer != nullptr);
-  if (m_usage == BufferUsage::storage)
+  if (gpuOwned())
   {
     m_ctx->d3d12WriteStorageBuffer(this, data, size, offset);
     return;

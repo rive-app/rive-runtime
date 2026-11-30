@@ -36,6 +36,7 @@ public:
 private:
   friend class ContextD3D12;
   friend class RenderPassD3D12;
+  friend class ComputePassD3D12;
   friend class TextureD3D12; // for staging buffer access during texture
                              // uploads
 

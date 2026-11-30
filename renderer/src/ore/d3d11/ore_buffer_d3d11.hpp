@@ -20,6 +20,7 @@ public:
 private:
   friend class ContextD3D11;
   friend class RenderPassD3D11;
+  friend class ComputePassD3D11;
   Microsoft::WRL::ComPtr<ID3D11Buffer> m_d3d11Buffer;
   ID3D11DeviceContext* m_d3d11Context = nullptr; // Weak ref.
   ContextD3D11* m_ctx = nullptr;

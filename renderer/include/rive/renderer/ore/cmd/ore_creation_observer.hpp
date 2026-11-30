@@ -19,6 +19,7 @@ namespace rive::ore
 {
 class BindGroup;
 class BindGroupLayout;
+class ComputePipeline;
 class Pipeline;
 class ShaderModule;
 } // namespace rive::ore
@@ -44,6 +45,10 @@ public:
       const BindGroupLayoutDesc&)
   {}
   virtual void onPipeline(const Pipeline*, const PipelineDesc&) {}
+  virtual void onComputePipeline(
+      const ComputePipeline*,
+      const ComputePipelineDesc&)
+  {}
   virtual void onBindGroup(const BindGroup*, const BindGroupDesc&) {}
 };
 

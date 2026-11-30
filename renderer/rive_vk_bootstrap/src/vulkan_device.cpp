@@ -123,6 +123,7 @@ VulkanDevice::VulkanDevice(
   VkPhysicalDeviceFeatures requestedFeatures = {
       .independentBlend = !opts.coreFeaturesOnly &&
                           supportedFeatures.independentBlend,
+      .drawIndirectFirstInstance = supportedFeatures.drawIndirectFirstInstance,
       .depthBiasClamp = supportedFeatures.depthBiasClamp,
       // We use wireframe for debugging, so enable it even in core mode
       .fillModeNonSolid = supportedFeatures.fillModeNonSolid,
@@ -163,6 +164,8 @@ VulkanDevice::VulkanDevice(
       .textureCompressionASTC_LDR = bool(
           requestedFeatures.textureCompressionASTC_LDR),
       .textureCompressionETC2 = bool(requestedFeatures.textureCompressionETC2),
+      .drawIndirectFirstInstance = bool(
+          requestedFeatures.drawIndirectFirstInstance),
   };
 
   DEFINE_AND_LOAD_INSTANCE_FUNC_OR_RETURN(

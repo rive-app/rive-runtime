@@ -30,12 +30,14 @@
 #include "rive/renderer/ore/ore_bind_group_layout.hpp"
 #include "rive/renderer/ore/ore_binding_map.hpp"
 #include "rive/renderer/ore/ore_pipeline.hpp" // D3D12GroupRootParams
+#include "../ore_hlsl_draw_base.hpp"
 
 #include <d3d12.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <string>
 
 namespace rive::ore
 {
@@ -111,20 +113,38 @@ inline void tallyGroupFromLayoutDesc(
   out->samplerRootParamIdx = -1;
 }
 
+// Appends root constants a backend writes itself and returns their parameter.
+inline int8_t addRootConstants(
+    D3D12_ROOT_PARAMETER* params,
+    uint32_t& paramCount,
+    uint32_t shaderRegister,
+    uint32_t count)
+{
+  D3D12_ROOT_PARAMETER& p = params[paramCount];
+  p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+  p.Constants.ShaderRegister = shaderRegister;
+  p.Constants.RegisterSpace = 0;
+  p.Constants.Num32BitValues = count;
+  p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+  return static_cast<int8_t>(paramCount++);
+}
+
 // Build a per-pipeline `ID3D12RootSignature` from user-supplied
 // BindGroupLayouts, and populate `groupOut[kD3D12MaxGroups]` with the
 // composed root-parameter indices + per-kind ranges (mirrored from each
 // layout's pre-computed shape). Returns `nullptr` on failure.
 // A compute pipeline passes `outWorkgroupCountParam` and gets the root
-// parameter its dispatches write their workgroup counts to.
+// parameter its dispatches write their workgroup counts to. A draw pipeline
+// whose vertex shader reads the draw base passes `outDrawBaseParam` likewise.
 inline Microsoft::WRL::ComPtr<ID3D12RootSignature> buildPerPipelineRootSig(
     ID3D12Device* device,
     BindGroupLayout* const* layouts,
     uint32_t layoutCount,
     D3D12GroupRootParams groupOut[kD3D12MaxGroups],
     HRESULT* outHr = nullptr,
-    const char** outErrMsg = nullptr,
-    int8_t* outWorkgroupCountParam = nullptr)
+    std::string* outErrMsg = nullptr,
+    int8_t* outWorkgroupCountParam = nullptr,
+    int8_t* outDrawBaseParam = nullptr)
 {
   // ── Step 1: build root parameters + ranges from layouts ──
   constexpr uint32_t kMaxParams = 2 * kD3D12MaxGroups + 1;
@@ -229,13 +249,19 @@ inline Microsoft::WRL::ComPtr<ID3D12RootSignature> buildPerPipelineRootSig(
   const bool compute = outWorkgroupCountParam != nullptr;
   if (compute)
   {
-    *outWorkgroupCountParam = static_cast<int8_t>(paramCount);
-    D3D12_ROOT_PARAMETER& p = rootParams[paramCount++];
-    p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    p.Constants.ShaderRegister = kHlslWorkgroupCountRegister;
-    p.Constants.RegisterSpace = 0;
-    p.Constants.Num32BitValues = 3;
-    p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    *outWorkgroupCountParam = addRootConstants(
+        rootParams,
+        paramCount,
+        kHlslWorkgroupCountRegister,
+        3);
+  }
+  if (outDrawBaseParam != nullptr)
+  {
+    *outDrawBaseParam = addRootConstants(
+        rootParams,
+        paramCount,
+        kHlslDrawBaseRegister,
+        kHlslDrawBaseWords);
   }
 
   // ── Step 3: serialize + create ──
@@ -257,9 +283,19 @@ inline Microsoft::WRL::ComPtr<ID3D12RootSignature> buildPerPipelineRootSig(
     if (outHr)
       *outHr = hr;
     if (outErrMsg)
-      *outErrMsg = errBlob
-                       ? static_cast<const char*>(errBlob->GetBufferPointer())
-                       : "D3D12SerializeRootSignature failed";
+    {
+      // Copied, since the blob that holds the text is freed on return.
+      if (errBlob)
+      {
+        outErrMsg->assign(
+            static_cast<const char*>(errBlob->GetBufferPointer()),
+            errBlob->GetBufferSize());
+      }
+      else
+      {
+        *outErrMsg = "D3D12SerializeRootSignature failed";
+      }
+    }
     return nullptr;
   }
 

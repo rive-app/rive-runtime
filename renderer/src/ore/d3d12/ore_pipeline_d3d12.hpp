@@ -27,6 +27,16 @@ struct D3D12GroupRootParams
   int8_t samplerRootParamIdx = -1;
 };
 
+// The first vertex and first instance an indirect draw's record leads with
+// when the vertex shader reads them.
+constexpr uint32_t kD3D12DrawBaseWords = 2;
+
+constexpr uint32_t d3d12DrawArgumentsSize(bool indexed)
+{
+  return indexed ? sizeof(D3D12_DRAW_INDEXED_ARGUMENTS)
+                 : sizeof(D3D12_DRAW_ARGUMENTS);
+}
+
 class PipelineD3D12 : public LITE_RTTI_OVERRIDE(Pipeline, PipelineD3D12)
 {
 public:
@@ -62,5 +72,11 @@ private:
   D3D12GroupRootParams m_d3dGroupParams[kMaxBindGroups];
   // Per-VB stride for setVertexBuffer().
   uint32_t m_d3dVertexStrides[8] = {};
+  // The root parameter each draw writes its first vertex and instance to,
+  // -1 unless the vertex shader reads vertex_index or instance_index.
+  int8_t m_d3dDrawBaseParam = -1;
+  // What ExecuteIndirect reads such a draw by, indexed or not. Made at the
+  // first one.
+  Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_d3dDrawBaseSignatures[2];
 };
 } // namespace rive::ore

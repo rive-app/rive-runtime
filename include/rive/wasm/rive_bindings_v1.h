@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "54e3499d29ffdc2e"
+#define RIVE_BINDINGS_V1_CONTRACT "32caf486bbec6d9c"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -779,6 +779,10 @@ RIVE_BINDING_IMPORT("rive_gpu_v1", "compute_pass_set_pipeline")
 void rive_gpu_compute_pass_set_pipeline(uint32_t pass, uint32_t pipeline);
 RIVE_BINDING_IMPORT("rive_gpu_v1", "compute_pass_dispatch")
 void rive_gpu_compute_pass_dispatch(uint32_t pass, uint32_t x, uint32_t y, uint32_t z);
+RIVE_BINDING_IMPORT("rive_gpu_v1", "pass_draw_indirect")
+void rive_gpu_pass_draw_indirect(uint32_t pass, uint32_t buffer, uint32_t offset, uint32_t indexed);
+RIVE_BINDING_IMPORT("rive_gpu_v1", "compute_pass_dispatch_indirect")
+void rive_gpu_compute_pass_dispatch_indirect(uint32_t pass, uint32_t buffer, uint32_t offset);
 
 // rive_mat4_v1
 RIVE_BINDING_IMPORT("rive_mat4_v1", "multiply")

@@ -424,6 +424,11 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.multisampledTextureRead = true;
   f.computeShaders = true;
   f.storageBuffers = true;
+  // An A8 reads no arguments from a buffer, nor does the simulator.
+  const bool indirect = [device supportsFamily:MTLGPUFamilyApple3] ||
+                        [device supportsFamily:MTLGPUFamilyMac2];
+  f.indirectDraw = indirect;
+  f.indirectDispatch = indirect;
   const MTLSize threads = device.maxThreadsPerThreadgroup;
   f.maxComputeWorkgroupSizeX = atMost(256, threads.width);
   f.maxComputeWorkgroupSizeY = atMost(256, threads.height);
@@ -472,6 +477,7 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
 inline rcp<Buffer> ContextMetal::mtlMakeBuffer(const BufferDesc& desc)
 {
   auto buffer = rcp<BufferMetal>(new BufferMetal(desc.size, desc.usage));
+  buffer->m_usages |= desc.extraUsage;
   buffer->m_ctx = this;
   id<MTLBuffer> mtlBuffer;
   if (desc.data)
@@ -1197,6 +1203,7 @@ inline rcp<TextureView> ContextMetal::mtlWrapTarget(gpu::RenderTarget* target)
 
 ContextMetal::~ContextMetal()
 {
+  m_dispatchBounds = {};
   m_mtlCommandBuffer = nil;
   m_mtlQueue = nil;
   m_mtlDevice = nil;
@@ -1280,6 +1287,8 @@ void ContextMetal::endFrame()
 
 rcp<Buffer> ContextMetal::makeBuffer(const BufferDesc& desc)
 {
+  if (refusesBuffer(desc))
+    return nullptr;
   return mtlMakeBuffer(desc);
 }
 

@@ -121,13 +121,13 @@ void RenderPassWGPU::setBindGroup(
   storeBindGroup(groupIndex, bg, dynamicOffsets, dynamicOffsetCount);
 }
 
-void RenderPassWGPU::applyBindGroup(uint32_t groupIndex)
+bool RenderPassWGPU::applyBindGroup(uint32_t groupIndex)
 {
   // A group left at an index this pipeline binds nothing at stays out.
   if (m_currentPipeline == nullptr ||
       !hasEntries(m_currentPipeline->m_layouts[groupIndex]))
   {
-    return;
+    return true;
   }
   auto* bg = lite_rtti_cast<BindGroupWGPU*>(m_boundGroups[groupIndex].get());
   assert(bg != nullptr);
@@ -138,7 +138,7 @@ void RenderPassWGPU::applyBindGroup(uint32_t groupIndex)
     m_wgpuContext->setLastError(
         "ore: WGPU bind group creation failed for group %u",
         groupIndex);
-    return;
+    return false;
   }
   bg->markUBOsBound();
   m_wgpuPassEncoder.SetBindGroup(
@@ -146,6 +146,12 @@ void RenderPassWGPU::applyBindGroup(uint32_t groupIndex)
       wgpuBg,
       m_groupOffsetCounts[groupIndex],
       m_groupOffsets[groupIndex]);
+  return true;
+}
+
+bool RenderPassWGPU::applyBindGroups()
+{
+  return tryFlushBindGroups([this](uint32_t g) { return applyBindGroup(g); });
 }
 
 void RenderPassWGPU::setViewport(
@@ -192,9 +198,27 @@ void RenderPassWGPU::draw(
   validate();
   assert(m_currentPipeline != nullptr && "setPipeline must be called first");
 
-  flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
+  if (!applyBindGroups())
+    return;
   m_wgpuPassEncoder
       .Draw(vertexCount, instanceCount, firstVertex, firstInstance);
+}
+
+void RenderPassWGPU::drawIndirectImpl(
+    Buffer* args,
+    uint32_t offset,
+    bool indexed)
+{
+  validate();
+  if (m_currentPipeline == nullptr)
+    return;
+  if (!applyBindGroups())
+    return;
+  const wgpu::Buffer& buffer = lite_rtti_cast<BufferWGPU*>(args)->current();
+  if (indexed)
+    m_wgpuPassEncoder.DrawIndexedIndirect(buffer, offset);
+  else
+    m_wgpuPassEncoder.DrawIndirect(buffer, offset);
 }
 
 void RenderPassWGPU::drawIndexed(
@@ -207,7 +231,8 @@ void RenderPassWGPU::drawIndexed(
   validate();
   assert(m_currentPipeline != nullptr && "setPipeline must be called first");
 
-  flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
+  if (!applyBindGroups())
+    return;
   m_wgpuPassEncoder.DrawIndexed(
       indexCount,
       instanceCount,

@@ -47,6 +47,10 @@ public:
   void finish() override;
   void validate() const override;
 
+protected:
+  void drawIndirectImpl(Buffer* args, uint32_t offset, bool indexed) override;
+
+public:
   RenderPassMetal() = default;
   RenderPassMetal(Context* context) : RenderPass(context) {}
   ~RenderPassMetal() override;

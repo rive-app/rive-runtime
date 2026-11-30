@@ -427,6 +427,11 @@ std::unique_ptr<ContextGL> ContextGL::Make()
 
   Features& f = ctx->m_features;
 
+#if defined(RIVE_WEBGL) && !defined(RIVE_WAGYU)
+  // A browser keeps WebGL's draws inside their buffers. Native GLES does
+  // not, and a Wagyu host is not known to.
+  f.boundsDraws = true;
+#endif
   // GLES3 / WebGL2 baseline capabilities.
   f.colorBufferFloat = false; // Requires EXT_color_buffer_float.
   f.perTargetBlend = false;   // GLES3: global blend only.
@@ -635,6 +640,7 @@ rcp<Buffer> ContextGL::makeBuffer(const BufferDesc& desc)
       break;
     case BufferUsage::upload:
     case BufferUsage::storage:
+    case BufferUsage::indirect:
       RIVE_UNREACHABLE();
       break;
   }

@@ -25,6 +25,7 @@
 #include "rive/renderer/ore/ore_bind_group.hpp"
 #include "rive/renderer/ore/ore_render_pass.hpp"
 #include "rive/renderer/ore/ore_compute_pass.hpp"
+#include "rive/renderer/ore/ore_draw_bounds.hpp"
 #include "rive/renderer/ore/cmd/ore_command_buffer.hpp"
 
 namespace rive
@@ -186,6 +187,19 @@ public:
   {
     refuse("beginComputePass", kNoCompute, outError);
     return nullptr;
+  }
+
+  // Where open `pass` reads arguments a shader may have written once they
+  // are checked against `limits`. Only a recorder can run the check ahead of
+  // the pass; any other context refuses, with the last error set.
+  virtual IndirectDrawBounds::Checked boundIndirectDraw(
+      const Pass* /*pass*/,
+      Buffer* /*args*/,
+      uint32_t /*offset*/,
+      const DrawLimits& /*limits*/)
+  {
+    setLastError("this context cannot check arguments a shader may write");
+    return {};
   }
 
   // Receives a desc whose ranges are already checked and non-zero.
@@ -399,7 +413,7 @@ public:
     Pass* pass;
     cmd::OreCommandBuffer* stream;
     size_t beginOffset;
-    // Storage buffers its groups bound, held from an update until it finishes.
+    // The GPU owned buffers it uses, held from an update until it finishes.
     std::vector<rcp<Buffer>> storage;
 
     bool binds(const Buffer* buffer) const
@@ -425,6 +439,12 @@ public:
         {m_nextPassToken++, pass, &stream, stream.commandBytes().size(), {}});
   }
 
+  static void noteUsedBuffer(OpenPass& open, Buffer* buffer)
+  {
+    if (buffer->gpuOwned() && !open.binds(buffer))
+      open.storage.push_back(ref_rcp(buffer));
+  }
+
   // Call when open `pass` binds `group`.
   void noteBoundStorage(const Pass* pass, const BindGroup* group)
   {
@@ -437,13 +457,22 @@ public:
       }
       for (const rcp<Buffer>& buffer : group->m_retainedBuffers)
       {
-        if (buffer->usage() == BufferUsage::storage &&
-            !open.binds(buffer.get()))
-        {
-          open.storage.push_back(buffer);
-        }
+        noteUsedBuffer(open, buffer.get());
       }
       return;
+    }
+  }
+
+  // Call when open `pass` draws with arguments from `buffer`.
+  void noteIndirectBuffer(const Pass* pass, Buffer* buffer)
+  {
+    for (size_t i = m_openPasses.size(); i-- > 0;)
+    {
+      if (m_openPasses[i].pass == pass)
+      {
+        noteUsedBuffer(m_openPasses[i], buffer);
+        return;
+      }
     }
   }
 
@@ -626,17 +655,35 @@ protected:
 
   Features m_features;
   uint32_t m_bufferMoves = 0;
+  // Emptied by a backend's destructor while its device still lives.
+  DispatchBounds m_dispatchBounds;
 
   static constexpr const char*
       kNoCompute = "this backend does not run compute shaders";
 
-  // True, with the last error set, for a buffer this backend has yet to
-  // implement.
+  // True, with the last error set, for a buffer this device cannot make.
   bool refusesBuffer(const BufferDesc& desc)
   {
-    if (desc.usage != BufferUsage::storage)
+    const uint16_t usages = bufferUsages(desc);
+    const uint16_t storage = bufferUsageBit(BufferUsage::storage);
+    const uint16_t indirect = bufferUsageBit(BufferUsage::indirect);
+    const char* problem = nullptr;
+    if (desc.extraUsage != 0 && usages != (storage | indirect))
+      problem = "only storage and indirect usage combine";
+    // Direct3D 11 makes no smaller one, and no draw's arguments fit.
+    else if ((usages & indirect) != 0 && desc.size < 16)
+      problem = "an indirect buffer holds at least 16 bytes";
+    else if (!featuresKnown())
+      return false; // A recorder's device says so at replay.
+    else if ((usages & storage) != 0 && !features().storageBuffers)
+      problem = "this device has no storage buffers";
+    else if (
+        (usages & indirect) != 0 && !features().indirectDraw &&
+        !features().indirectDispatch)
+      problem = "this device has no indirect draws or dispatches";
+    if (problem == nullptr)
       return false;
-    setLastError("makeBuffer: this backend has no storage buffers");
+    setLastError("makeBuffer: %s", problem);
     return true;
   }
 
@@ -914,6 +961,30 @@ inline void ComputePass::setBindGroup(
   std::copy_n(offsets, count, m_groupOffsets[groupIndex]);
 }
 
+inline void RenderPass::drawIndirect(
+    Buffer* args,
+    uint32_t offset,
+    bool indexed)
+{
+  if (m_finished || m_context == nullptr)
+    return;
+  if (std::string error;
+      !validateDrawIndirect(m_context, args, offset, indexed, &error))
+  {
+    m_context->setLastError(
+        "%s: %s",
+        indexed ? "drawIndexedIndirect" : "drawIndirect",
+        error.c_str());
+    return;
+  }
+  drawIndirectImpl(args, offset, indexed);
+}
+
+inline void RenderPass::drawIndirectImpl(Buffer*, uint32_t, bool)
+{
+  m_context->setLastError("drawIndirect: this backend has no indirect draws");
+}
+
 inline void ComputePass::dispatchWorkgroups(uint32_t x, uint32_t y, uint32_t z)
 {
   if (m_finished || m_context == nullptr)
@@ -931,6 +1002,31 @@ inline void ComputePass::dispatchWorkgroups(uint32_t x, uint32_t y, uint32_t z)
   // A zero count runs nothing on WebGPU, and Metal refuses it.
   if (x != 0 && y != 0 && z != 0)
     dispatch(x, y, z);
+}
+
+inline void ComputePass::dispatchWorkgroupsIndirect(
+    Buffer* counts,
+    uint32_t offset)
+{
+  if (m_finished || m_context == nullptr)
+    return;
+  std::string error;
+  if (m_pipeline == nullptr)
+    error = "no pipeline is set";
+  else
+    validateDispatchIndirect(m_context, counts, offset, &error);
+  if (!error.empty())
+  {
+    m_context->setLastError("dispatchWorkgroupsIndirect: %s", error.c_str());
+    return;
+  }
+  dispatchIndirect(counts, offset);
+}
+
+inline void ComputePass::dispatchIndirect(Buffer*, uint32_t)
+{
+  m_context->setLastError(
+      "dispatchWorkgroupsIndirect: this backend has no indirect dispatches");
 }
 
 inline void ComputePass::finish()

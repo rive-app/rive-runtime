@@ -807,6 +807,7 @@ class ShaderModule;
 class Pipeline;
 class DeferredBindGroups;
 class DrawBindings;
+class IndexBounds;
 class RenderPass;
 class Context;
 } // namespace ore
@@ -822,6 +823,9 @@ public:
   // `:write` calls on immutable buffers — matching `BufferDesc::immutable`'s
   // documented contract ("no update() calls allowed after creation").
   bool immutable = false;
+  // An index buffer's indices, for bounding the vertices a draw reaches
+  // where that is done here.
+  rcp<ore::IndexBounds> indices;
 };
 
 class ScriptedGPUTexture

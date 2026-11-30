@@ -18,6 +18,11 @@ class Buffer : public rive::gpu::GPUResource, public ENABLE_LITE_RTTI(Buffer)
 public:
   uint32_t size() const { return m_size; }
   BufferUsage usage() const { return m_usage; }
+  bool hasUsage(BufferUsage usage) const
+  {
+    return (m_usages & bufferUsageBit(usage)) != 0;
+  }
+  bool gpuOwned() const { return gpuOwnedUsages(m_usages); }
   // How many updates moved it to a fresh backing.
   uint32_t moves() const { return m_moves; }
 
@@ -33,6 +38,7 @@ protected:
       : rive::gpu::GPUResource(nullptr)
       , m_size(size)
       , m_usage(usage)
+      , m_usages(bufferUsageBit(usage))
   {}
 
   Buffer(
@@ -42,10 +48,13 @@ protected:
       : rive::gpu::GPUResource(std::move(manager))
       , m_size(size)
       , m_usage(usage)
+      , m_usages(bufferUsageBit(usage))
   {}
 
   uint32_t m_size;
   BufferUsage m_usage;
+  // m_usage and the desc's extraUsage, which makeBuffer adds.
+  uint16_t m_usages;
   uint32_t m_moves = 0;
 };
 

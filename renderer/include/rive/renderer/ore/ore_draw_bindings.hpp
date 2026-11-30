@@ -6,9 +6,15 @@
 
 #include "rive/renderer/ore/ore_bind_group.hpp"
 #include "rive/renderer/ore/ore_compute_pipeline.hpp"
+#include "rive/renderer/ore/ore_buffer_data.hpp"
+#include "rive/renderer/ore/ore_context.hpp"
+#include "rive/renderer/ore/ore_draw_bounds.hpp"
 #include "rive/renderer/ore/ore_pipeline.hpp"
+#include "rive/renderer/ore/ore_render_pass.hpp"
 
+#include <cstdarg>
 #include <cstdio>
+#include <new>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -35,11 +41,49 @@ inline bool bindGroupLayoutsMatch(
   return true;
 }
 
+#ifdef WITH_RIVE_TOOLS
+constexpr bool kAuthoring = true;
+#else
+constexpr bool kAuthoring = false;
+#endif
+
+// Whether a script's draws are held to their buffers here beyond their
+// counts: where scripts are authored, so an error shows at edit time on any
+// device, and wherever the device does not hold a draw to its buffers
+// itself.
+inline bool boundsScriptDraws(
+    const Context& context,
+    bool authoring = kAuthoring)
+{
+  return authoring ||
+         !(context.featuresKnown() && context.features().boundsDraws);
+}
+
 // What a script's pass has bound, so each draw or dispatch can check it
 // against the pipeline's layouts as WebGPU does, rather than misbind.
 class DrawBindings
 {
 public:
+  DrawBindings() = default;
+  DrawBindings(const DrawBindings&) = delete;
+  DrawBindings& operator=(const DrawBindings&) = delete;
+  ~DrawBindings()
+  {
+    for (const rcp<IndexBounds>& indices : m_held)
+      indices->release(this);
+  }
+
+  // Back to a new pass's, with the indices its draws held let go.
+  void clear()
+  {
+    this->~DrawBindings();
+    new (this) DrawBindings();
+  }
+
+  // The pass these are of, which outlives them. Once it has finished, the
+  // indices its draws held are free again.
+  void setPass(const Pass* pass) { m_pass = pass; }
+
   void setPipeline(Pipeline* pipeline) { m_pipeline = ref_rcp(pipeline); }
   void setPipeline(ComputePipeline* pipeline)
   {
@@ -52,6 +96,172 @@ public:
       m_groups[groupIndex] = ref_rcp(group);
   }
 
+  void setVertexBuffer(uint32_t slot, Buffer* buffer, uint32_t offset)
+  {
+    if (slot < kMaxVertexBufferSlots)
+      m_vertexSlots[slot] = {ref_rcp(buffer), offset};
+  }
+
+  // `indices` follows what the script writes to `buffer`.
+  void setIndexBuffer(
+      Buffer* buffer,
+      IndexBounds* indices,
+      IndexFormat format,
+      uint32_t offset)
+  {
+    m_indexBuffer = ref_rcp(buffer);
+    m_indices = ref_rcp(indices);
+    m_indexFormat = format;
+    m_indexOffset = offset;
+    m_indexVersion = indices != nullptr ? indices->version() : 0;
+  }
+
+  // False when the draw would read past a vertex buffer the pipeline's
+  // layout reads, which a device is free to do anything with.
+  bool boundsDraw(
+      uint32_t vertexCount,
+      uint32_t instanceCount,
+      uint32_t firstVertex,
+      uint32_t firstInstance,
+      std::string* outError) const
+  {
+    if (m_pipeline == nullptr || vertexCount == 0 || instanceCount == 0)
+      return true;
+    return boundsStep(
+               VertexStepMode::vertex,
+               uint64_t(firstVertex) + vertexCount,
+               outError) &&
+           boundsStep(
+               VertexStepMode::instance,
+               uint64_t(firstInstance) + instanceCount,
+               outError);
+  }
+
+  // As boundsDraw, for the indices read. With `reach`, a script must have
+  // written them, and every index of the buffer must name a vertex that is
+  // held and stays that way while the pass is open.
+  bool boundsDrawIndexed(
+      uint32_t indexCount,
+      uint32_t instanceCount,
+      uint32_t firstIndex,
+      int32_t baseVertex,
+      uint32_t firstInstance,
+      bool reach,
+      std::string* outError)
+  {
+    if (m_indexBuffer == nullptr)
+      return refuse(outError, "no index buffer is set");
+    if (m_pipeline == nullptr || indexCount == 0 || instanceCount == 0)
+      return true;
+    const uint64_t last = uint64_t(firstIndex) + indexCount;
+    if (last > indicesHeld())
+    {
+      return refuse(
+          outError,
+          "the draw reads up to index %llu of an index buffer that holds %llu",
+          static_cast<unsigned long long>(last),
+          static_cast<unsigned long long>(indicesHeld()));
+    }
+    if (!boundsStep(
+            VertexStepMode::instance,
+            uint64_t(firstInstance) + instanceCount,
+            outError))
+    {
+      return false;
+    }
+    if (!reach)
+      return true;
+    if (m_indices == nullptr || !m_indices->bounded())
+      return refuse(outError, "the index buffer's contents are not known");
+    const uint64_t stride = indexFormatSize(m_indexFormat);
+    if (!m_indices->written(
+            m_indexOffset + firstIndex * stride,
+            m_indexOffset + last * stride))
+    {
+      return refuse(outError, "the draw reads indices nothing has written");
+    }
+    uint32_t slot = 0;
+    const uint64_t vertices = leastHeld(VertexStepMode::vertex, &slot);
+    if (vertices == kUnbounded)
+      return true;
+    const IndexBounds::Reach indices = m_indices->reach(m_indexFormat);
+    if (int64_t(indices.lowest) + baseVertex < 0)
+    {
+      return refuse(
+          outError,
+          "baseVertex=%d takes index %u of the index buffer below the first "
+          "vertex",
+          baseVertex,
+          indices.lowest);
+    }
+    if (uint64_t(int64_t(indices.highest) + baseVertex) >= vertices)
+    {
+      return refuse(
+          outError,
+          "the index buffer's indices reach vertex %lld of vertex buffer slot "
+          "%u, which holds %llu",
+          static_cast<long long>(int64_t(indices.highest) + baseVertex),
+          slot,
+          static_cast<unsigned long long>(vertices));
+    }
+    holdIndices(
+        baseVertex < 0 ? limit(-int64_t(baseVertex)) : 0,
+        limit(vertices - 1 - baseVertex));
+    return true;
+  }
+
+  // What the buffers set hold, for a draw whose arguments a shader wrote.
+  // The indices then stay within what was told while the pass is open.
+  DrawLimits indirectLimits(bool indexed)
+  {
+    DrawLimits limits;
+    if (m_pipeline == nullptr)
+      return limits;
+    uint32_t slot = 0;
+    limits.indexed = indexed ? 1 : 0;
+    limits.instances = limit(leastHeld(VertexStepMode::instance, &slot));
+    const uint64_t vertices = leastHeld(VertexStepMode::vertex, &slot);
+    if (!indexed)
+    {
+      limits.held = limit(vertices);
+      return limits;
+    }
+    uint64_t held = m_indexBuffer != nullptr ? indicesHeld() : 0;
+    const bool known = m_indices != nullptr && m_indices->bounded();
+    // Only the indices a script wrote in one run from the offset are known.
+    if (known)
+    {
+      held = std::min(
+          held,
+          (m_indices->writtenTo(m_indexOffset) - m_indexOffset) /
+              indexFormatSize(m_indexFormat));
+    }
+    limits.held = limit(held);
+    limits.vertices = limit(vertices);
+    if (vertices == kUnbounded)
+      return limits;
+    // Indices unknown reach anywhere.
+    limits.highest = UINT32_MAX;
+    if (known && held != 0)
+    {
+      const IndexBounds::Reach indices = m_indices->reach(m_indexFormat);
+      limits.lowest = indices.lowest;
+      limits.highest = indices.highest;
+      holdIndices(indices.lowest, indices.highest);
+    }
+    return limits;
+  }
+
+  // Sets the index buffer on `pass` again when it was written since, so the
+  // draw reads the bytes its indices were bounded by on every backend.
+  void refreshIndexBuffer(RenderPass& pass)
+  {
+    if (m_indices == nullptr || m_indexVersion == m_indices->version())
+      return;
+    m_indexVersion = m_indices->version();
+    pass.setIndexBuffer(m_indexBuffer.get(), m_indexFormat, m_indexOffset);
+  }
+
   // Call as a render pass sets `group`. False when the pass would bind one
   // storage buffer read_write and read only, which WebGPU refuses pass wide.
   bool joinRenderPass(BindGroup* group, std::string* outError)
@@ -61,7 +271,8 @@ public:
     bool joined = false;
     for (const BindGroup::StorageUse& use : group->storageUses())
     {
-      bool mixed = bindsWithOtherAccess(*group, use);
+      bool mixed = bindsWithOtherAccess(*group, use) ||
+                   (use.writable && drawsFrom(use.buffer));
       for (const rcp<BindGroup>& set : m_passGroups)
       {
         mixed = mixed || bindsWithOtherAccess(*set, use);
@@ -79,6 +290,57 @@ public:
     }
     if (!joined)
       m_passGroups.push_back(ref_rcp(group));
+    return true;
+  }
+
+  // Call as a render pass draws with arguments read from `buffer`. False
+  // when the pass also binds it read_write, as for any other read of it.
+  bool joinIndirect(Buffer* buffer, std::string* outError)
+  {
+    for (const rcp<BindGroup>& set : m_passGroups)
+    {
+      for (const BindGroup::StorageUse& use : set->storageUses())
+      {
+        if (use.buffer == buffer && use.writable)
+        {
+          if (outError != nullptr)
+          {
+            *outError = "a render pass cannot draw with arguments from a "
+                        "buffer it binds read_write";
+          }
+          return false;
+        }
+      }
+    }
+    if (!drawsFrom(buffer))
+      m_passIndirect.push_back(ref_rcp(buffer));
+    return true;
+  }
+
+  // Call as a compute pass dispatches by counts read from `buffer`. False
+  // when the dispatch also binds it read_write, which WebGPU refuses.
+  bool mayDispatchFrom(const Buffer* buffer, std::string* outError) const
+  {
+    if (m_computePipeline == nullptr)
+      return true;
+    const rcp<BindGroupLayout>* layouts = m_computePipeline->m_layouts;
+    for (uint32_t g = 0; g < kMaxBindGroups; ++g)
+    {
+      if (!groupInUse(layouts, g))
+        continue;
+      for (const BindGroup::StorageUse& use : m_groups[g]->storageUses())
+      {
+        if (use.buffer == buffer && use.writable)
+        {
+          return fail(
+              outError,
+              g,
+              use.slot,
+              "a dispatch cannot read its counts from a buffer it binds "
+              "read_write");
+        }
+      }
+    }
     return true;
   }
 
@@ -140,6 +402,128 @@ public:
   }
 
 private:
+  static constexpr uint64_t kUnbounded = UINT64_MAX;
+
+  static uint32_t limit(uint64_t count)
+  {
+    return static_cast<uint32_t>(
+        std::min<uint64_t>(count, DrawLimits::kUnbounded));
+  }
+
+  // A draw this pass recorded reads the indices at replay, after any write
+  // a pass begun inside it moves ahead, so they stay in range.
+  void holdIndices(uint32_t lowest, uint32_t highest)
+  {
+    m_indices->hold(this, m_pass, m_indexFormat, lowest, highest);
+    for (const rcp<IndexBounds>& held : m_held)
+    {
+      if (held == m_indices)
+        return;
+    }
+    m_held.push_back(m_indices);
+  }
+
+  static bool refuse(std::string* outError, const char* format, ...)
+  {
+    if (outError != nullptr)
+    {
+      char message[224];
+      va_list args;
+      va_start(args, format);
+      vsnprintf(message, sizeof(message), format, args);
+      va_end(args);
+      *outError = message;
+    }
+    return false;
+  }
+
+  uint64_t indicesHeld() const
+  {
+    const uint32_t size = m_indexBuffer->size();
+    return size > m_indexOffset
+               ? (size - m_indexOffset) / indexFormatSize(m_indexFormat)
+               : 0;
+  }
+
+  // Vertices, or instances, of `layout` the buffer set at `slot` holds.
+  uint64_t held(uint32_t slot, const VertexBufferLayout& layout) const
+  {
+    uint64_t read = 0;
+    for (uint32_t i = 0; i < layout.attributeCount; ++i)
+    {
+      const VertexAttribute& attribute = layout.attributes[i];
+      read = std::max(
+          read,
+          uint64_t(attribute.offset) + vertexFormatSize(attribute.format));
+    }
+    if (read == 0)
+      return kUnbounded;
+    const VertexSlot& set = m_vertexSlots[slot];
+    const uint32_t size = set.buffer != nullptr ? set.buffer->size() : 0;
+    const uint64_t bytes = size > set.offset ? size - set.offset : 0;
+    if (read > bytes)
+      return 0;
+    if (layout.stride != 0)
+      return 1 + (bytes - read) / layout.stride;
+    // Backends differ on a stride of 0: one vertex for all, each attribute
+    // packed tight as GL has it, or the attributes' span as the stride. The
+    // fewest any of those holds bounds the draw.
+    uint64_t fewest = 1 + (bytes - read) / ((read + 3) & ~uint64_t(3));
+    for (uint32_t i = 0; i < layout.attributeCount; ++i)
+    {
+      const VertexAttribute& attribute = layout.attributes[i];
+      const uint64_t size = vertexFormatSize(attribute.format);
+      fewest = std::min(fewest, (bytes - attribute.offset) / size);
+    }
+    return fewest;
+  }
+
+  // The fewest any slot stepped by `mode` holds, and that slot.
+  uint64_t leastHeld(VertexStepMode mode, uint32_t* outSlot) const
+  {
+    const PipelineDesc& desc = m_pipeline->desc();
+    uint64_t least = kUnbounded;
+    const uint32_t count = std::min(
+        desc.vertexBufferCount,
+        kMaxVertexBufferSlots);
+    for (uint32_t slot = 0; slot < count; ++slot)
+    {
+      const VertexBufferLayout& layout = desc.vertexBuffers[slot];
+      if (layout.stepMode != mode)
+        continue;
+      const uint64_t holds = held(slot, layout);
+      if (holds < least)
+      {
+        least = holds;
+        *outSlot = slot;
+      }
+    }
+    return least;
+  }
+
+  bool boundsStep(VertexStepMode mode, uint64_t read, std::string* outError)
+      const
+  {
+    uint32_t slot = 0;
+    const uint64_t holds = leastHeld(mode, &slot);
+    if (read <= holds)
+      return true;
+    if (m_vertexSlots[slot].buffer == nullptr)
+    {
+      return refuse(
+          outError,
+          "the pipeline reads vertex buffer slot %u and none is set",
+          slot);
+    }
+    return refuse(
+        outError,
+        "the draw reads %llu %s of vertex buffer slot %u, which holds %llu",
+        static_cast<unsigned long long>(read),
+        mode == VertexStepMode::vertex ? "vertices" : "instances",
+        slot,
+        static_cast<unsigned long long>(holds));
+  }
+
   static bool fail(
       std::string* outError,
       uint32_t group,
@@ -157,6 +541,16 @@ private:
           binding,
           problem);
       *outError = message;
+    }
+    return false;
+  }
+
+  bool drawsFrom(const Buffer* buffer) const
+  {
+    for (const rcp<Buffer>& drawn : m_passIndirect)
+    {
+      if (drawn.get() == buffer)
+        return true;
     }
     return false;
   }
@@ -202,11 +596,70 @@ private:
     return nullptr;
   }
 
+  const Pass* m_pass = nullptr;
   rcp<Pipeline> m_pipeline;
   rcp<ComputePipeline> m_computePipeline;
   rcp<BindGroup> m_groups[kMaxBindGroups];
+  struct VertexSlot
+  {
+    rcp<Buffer> buffer;
+    uint32_t offset = 0;
+  };
+  VertexSlot m_vertexSlots[kMaxVertexBufferSlots];
+  rcp<Buffer> m_indexBuffer;
+  rcp<IndexBounds> m_indices;
+  IndexFormat m_indexFormat = IndexFormat::uint16;
+  uint32_t m_indexOffset = 0;
+  uint64_t m_indexVersion = 0;
+  // Every buffer whose indices this pass's draws hold.
+  std::vector<rcp<IndexBounds>> m_held;
   // Every group with a storage buffer the render pass has set.
   std::vector<rcp<BindGroup>> m_passGroups;
+  // The buffers its indirect draws read.
+  std::vector<rcp<Buffer>> m_passIndirect;
 };
+
+// Makes a script's buffer, and what follows an index buffer's writes. Where
+// its draws are `bounded` here that bounds them, and draw arguments no shader
+// can write keep their bytes. Nothing may change the desc's data meanwhile.
+// Null, with `context`'s last error set, when it cannot be made.
+inline rcp<Buffer> makeScriptBuffer(
+    Context& context,
+    const BufferDesc& desc,
+    bool bounded,
+    rcp<IndexBounds>* outIndices,
+    rcp<BufferData>* outArguments)
+{
+  const uint16_t usages = bufferUsages(desc);
+  if (usages == bufferUsageBit(BufferUsage::index))
+  {
+    rcp<Buffer> buffer = context.makeBuffer(desc);
+    if (buffer == nullptr)
+      return nullptr;
+    *outIndices = make_rcp<IndexBounds>(desc.size, bounded);
+    if (desc.data != nullptr)
+      (*outIndices)->write(desc.data, desc.size, 0);
+    return buffer;
+  }
+  if (!bounded || usages != bufferUsageBit(BufferUsage::indirect))
+    return context.makeBuffer(desc);
+  rcp<BufferData> kept = BufferData::make(desc.size);
+  if (kept == nullptr)
+  {
+    context.setLastError(
+        "makeBuffer: an indirect buffer no shader writes holds at most %u "
+        "bytes",
+        BufferData::kMaxSize);
+    return nullptr;
+  }
+  if (desc.data != nullptr)
+    kept->write(desc.data, desc.size, 0);
+  BufferDesc made = desc;
+  made.data = kept->bytes();
+  rcp<Buffer> buffer = context.makeBuffer(made);
+  if (buffer != nullptr)
+    *outArguments = std::move(kept);
+  return buffer;
+}
 
 } // namespace rive::ore

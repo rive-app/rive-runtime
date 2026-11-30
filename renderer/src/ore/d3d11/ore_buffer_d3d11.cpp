@@ -20,7 +20,7 @@ void BufferD3D11::update(const void* data, uint32_t size, uint32_t offset)
   assert(m_d3d11Buffer != nullptr);
 
   // The GPU writes it too, so an update lands in place, in command order.
-  if (usage() == BufferUsage::storage)
+  if (gpuOwned())
   {
     m_ctx->d3d11WriteStorageBuffer(m_d3d11Buffer.Get(), data, size, offset);
     return;

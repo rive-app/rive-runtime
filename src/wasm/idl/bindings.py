@@ -932,8 +932,9 @@ NAMESPACES = [
             u32('width'),
             u32('height'),
         ], ret='u32'),
-        # ore BufferDesc fields; usage is the BufferUsage enum, dataCount 0
-        # means no initial contents.
+        # ore BufferDesc fields; usage is the BufferUsage enum in its low
+        # byte and, above it, one bit per further usage of the buffer.
+        # dataCount 0 means no initial contents.
         op('buffer_new', [
             u32('usage'),
             u32('sizeInBytes'),
@@ -1084,6 +1085,21 @@ NAMESPACES = [
             u32('x'),
             u32('y'),
             u32('z'),
+        ]),
+        # A draw whose arguments the GPU reads from the buffer at offset:
+        # draw's four, or drawIndexed's five when indexed is not 0.
+        op('pass_draw_indirect', [
+            handle('pass'),
+            handle('buffer'),
+            u32('offset'),
+            u32('indexed'),
+        ]),
+        # A dispatch whose three counts the GPU reads from the buffer at
+        # offset.
+        op('compute_pass_dispatch_indirect', [
+            handle('pass'),
+            handle('buffer'),
+            u32('offset'),
         ]),
     ]),
     # Column major 4x4 products the interpreter lanes would otherwise run
@@ -1601,6 +1617,7 @@ LEAF_OPS = {
         'pass_set_stencil_reference', 'pass_set_blend_color', 'pass_draw',
         'pass_draw_indexed', 'buffer_update', 'buffer_update_blob',
         'compute_pass_set_pipeline', 'compute_pass_dispatch',
+        'pass_draw_indirect', 'compute_pass_dispatch_indirect',
     },
     'rive_mat4_v1': ALL_OPS,
     'rive_path_v1': ALL_OPS,

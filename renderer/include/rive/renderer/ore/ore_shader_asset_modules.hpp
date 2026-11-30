@@ -110,13 +110,15 @@ inline std::vector<uint8_t> moduleWorkgroupBytes(
 // Calls visit(desc, first, count, entries) once per module the asset's variant
 // for target builds: one per entry on per entry targets (GLSL, HLSL), else
 // one shared by entries [first, first + count). visit returns false to stop.
-// False when the variant is missing or malformed.
+// False when the variant is missing or malformed. Ore passes `observed` false
+// for its own shaders, which a creation observer would take for a script's.
 template <typename Visit>
 bool visitShaderAssetModules(
     ShaderTarget target,
     const ShaderAsset& asset,
     Visit&& visit,
-    bool compute = true)
+    bool compute = true,
+    bool observed = true)
 {
   auto blob = asset.findShader(static_cast<uint8_t>(target));
   if (blob.empty())
@@ -153,8 +155,11 @@ bool visitShaderAssetModules(
     {
       return false;
     }
-    if (cmd::CreationObserver* observer = cmd::creationObserver())
-      observer->onShaderAsset(asset, entries);
+    if (observed)
+    {
+      if (cmd::CreationObserver* observer = cmd::creationObserver())
+        observer->onShaderAsset(asset, entries);
+    }
     for (uint32_t i = 0; i < entries.size(); i++)
     {
       const auto& entry = entries[i];
@@ -222,8 +227,11 @@ bool visitShaderAssetModules(
   {
     return false;
   }
-  if (cmd::CreationObserver* observer = cmd::creationObserver())
-    observer->onShaderAsset(asset, entries);
+  if (observed)
+  {
+    if (cmd::CreationObserver* observer = cmd::creationObserver())
+      observer->onShaderAsset(asset, entries);
+  }
   desc.code = source;
   desc.codeSize = sourceSize;
   const uint32_t count = static_cast<uint32_t>(entries.size());

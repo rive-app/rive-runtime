@@ -1504,8 +1504,8 @@ bool validateBindGroupDesc(
       }
       if (binding.buffer == nullptr)
         return failEmpty(binding.slot, "buffer");
-      if (binding.buffer->usage() !=
-          (buffers.storage ? BufferUsage::storage : BufferUsage::uniform))
+      if (!binding.buffer->hasUsage(
+              buffers.storage ? BufferUsage::storage : BufferUsage::uniform))
       {
         snprintf(
             message,
@@ -1870,6 +1870,46 @@ static bool scriptGuardFailed(const char* message, std::string* outError)
   return false;
 }
 
+bool validateGeometryBuffer(
+    const Buffer* buffer,
+    BufferUsage usage,
+    uint32_t offset,
+    uint32_t alignment,
+    std::string* outError)
+{
+  char message[96];
+  if (buffer->usage() != usage)
+  {
+    snprintf(
+        message,
+        sizeof(message),
+        "the buffer was not made with %s usage",
+        usage == BufferUsage::index ? "index" : "vertex");
+    return scriptGuardFailed(message, outError);
+  }
+  if (offset > buffer->size())
+  {
+    snprintf(
+        message,
+        sizeof(message),
+        "offset %u is past the buffer's %u bytes",
+        offset,
+        buffer->size());
+    return scriptGuardFailed(message, outError);
+  }
+  if (offset % alignment != 0)
+  {
+    snprintf(
+        message,
+        sizeof(message),
+        "offset %u is not a multiple of %u",
+        offset,
+        alignment);
+    return scriptGuardFailed(message, outError);
+  }
+  return true;
+}
+
 bool validateSampleCount(
     const Context* context,
     uint32_t sampleCount,
@@ -2114,6 +2154,75 @@ bool validateComputePipelineDesc(
              desc.bindGroupLayouts,
              desc.bindGroupLayoutCount,
              outError);
+}
+
+// A buffer made with indirect usage that holds `bytes` at `offset`, in whole
+// words.
+static bool validateIndirectArgs(
+    const Buffer* args,
+    uint32_t offset,
+    uint32_t bytes,
+    std::string* outError)
+{
+  if (args == nullptr || !args->hasUsage(BufferUsage::indirect))
+  {
+    return scriptGuardFailed(
+        "the buffer was made without indirect usage",
+        outError);
+  }
+  char message[128];
+  if (offset % 4 != 0)
+  {
+    snprintf(
+        message,
+        sizeof(message),
+        "offset %u is not a multiple of 4",
+        offset);
+    return scriptGuardFailed(message, outError);
+  }
+  if (offset > args->size() || args->size() - offset < bytes)
+  {
+    snprintf(
+        message,
+        sizeof(message),
+        "the arguments take %u bytes at offset %u, past the buffer's %u",
+        bytes,
+        offset,
+        args->size());
+    return scriptGuardFailed(message, outError);
+  }
+  return true;
+}
+
+bool validateDrawIndirect(
+    const Context* context,
+    const Buffer* args,
+    uint32_t offset,
+    bool indexed,
+    std::string* outError)
+{
+  if (context->featuresKnown() && !context->features().indirectDraw)
+  {
+    return scriptGuardFailed(
+        "indirect draws are not supported on this device",
+        outError);
+  }
+  return validateIndirectArgs(args, offset, indexed ? 20 : 16, outError);
+}
+
+bool validateDispatchIndirect(
+    const Context* context,
+    const Buffer* counts,
+    uint32_t offset,
+    std::string* outError)
+{
+  if (context->featuresKnown() && !context->features().indirectDispatch)
+  {
+    return scriptGuardFailed(
+        "indirect dispatches are not supported on this device",
+        outError);
+  }
+  return validateIndirectArgs(counts, offset, 12, outError);
 }
 
 bool validateDispatch(

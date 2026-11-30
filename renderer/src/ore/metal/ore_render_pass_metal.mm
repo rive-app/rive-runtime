@@ -301,6 +301,35 @@ void RenderPassMetal::draw(
                   baseInstance:firstInstance];
 }
 
+void RenderPassMetal::drawIndirectImpl(
+    Buffer* args, uint32_t offset, bool indexed)
+{
+  validate();
+  if (m_currentPipeline == nullptr || (indexed && m_mtlIndexBuffer == nil))
+  {
+    return; // rejected pipeline or missing index buffer, see lastError
+  }
+  flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
+  applyBufferSizes();
+  flushVertexBufferSlots([this](uint32_t slot) { applyVertexBuffer(slot); });
+  id<MTLBuffer> buffer = lite_rtti_cast<BufferMetal*>(args)->current();
+  if (indexed)
+  {
+    [m_mtlEncoder drawIndexedPrimitives:m_mtlPrimitiveType
+                              indexType:m_mtlIndexType
+                            indexBuffer:m_mtlIndexBuffer
+                      indexBufferOffset:m_mtlIndexBufferOffset
+                         indirectBuffer:buffer
+                   indirectBufferOffset:offset];
+  }
+  else
+  {
+    [m_mtlEncoder drawPrimitives:m_mtlPrimitiveType
+                  indirectBuffer:buffer
+            indirectBufferOffset:offset];
+  }
+}
+
 void RenderPassMetal::drawIndexed(
     uint32_t indexCount,
     uint32_t instanceCount,

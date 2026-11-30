@@ -31,10 +31,14 @@ private:
   uint32_t m_d3dUBOSizes[8] = {};
   uint8_t m_d3dUBOSlotMask = 0;
   uint8_t m_d3dUBODynamicOffsetMask = 0;
-  // SRV texture slots. CPU descriptor handles and texture back-refs.
-  D3D12_CPU_DESCRIPTOR_HANDLE m_d3dSrvHandles[8] = {};
-  Texture* m_d3dSrvTextures[8] = {}; // Weak refs kept alive by m_retainedViews
-  uint8_t m_d3dSrvSlotMask = 0;
+  // SRV texture slots. CPU descriptor handles and texture back-refs. More
+  // than the other kinds' eight, since read only storage buffers take t
+  // registers among them.
+  static constexpr uint32_t kTextureSlots = 32;
+  D3D12_CPU_DESCRIPTOR_HANDLE m_d3dSrvHandles[kTextureSlots] = {};
+  // Weak refs kept alive by m_retainedViews.
+  Texture* m_d3dSrvTextures[kTextureSlots] = {};
+  uint32_t m_d3dSrvSlotMask = 0;
   // Sampler slots. CPU descriptor handles.
   D3D12_CPU_DESCRIPTOR_HANDLE m_d3dSamplerHandles[8] = {};
   uint8_t m_d3dSamplerSlotMask = 0;

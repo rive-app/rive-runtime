@@ -11,6 +11,7 @@
 #include "rive/renderer/ore/ore_pipeline.hpp"
 #include "rive/rive_types.hpp"
 #include "ore_d3d12_bind_group_apply.hpp"
+#include "../ore_hlsl_draw_base.hpp"
 
 #include <d3d12.h>
 #include <algorithm>
@@ -38,6 +39,7 @@ RenderPassD3D12::RenderPassD3D12(RenderPassD3D12&& other) noexcept
     , m_d3dContext(other.m_d3dContext)
     , m_d3dCurrentPipeline(std::move(other.m_d3dCurrentPipeline))
     , m_d3dHeapGeneration(other.m_d3dHeapGeneration)
+    , m_d3dFrameSerial(other.m_d3dFrameSerial)
     , m_d3dIndexFormat(other.m_d3dIndexFormat)
     , m_d3dIndexOffset(other.m_d3dIndexOffset)
     , m_d3dStencilRef(other.m_d3dStencilRef)
@@ -88,6 +90,7 @@ RenderPassD3D12& RenderPassD3D12::operator=(RenderPassD3D12&& other) noexcept
     m_d3dCurrentPipeline = std::move(other.m_d3dCurrentPipeline);
     m_unappliedGroups = other.m_unappliedGroups;
     m_d3dHeapGeneration = other.m_d3dHeapGeneration;
+    m_d3dFrameSerial = other.m_d3dFrameSerial;
     m_d3dIndexFormat = other.m_d3dIndexFormat;
     m_d3dIndexOffset = other.m_d3dIndexOffset;
     m_d3dStencilRef = other.m_d3dStencilRef;
@@ -355,9 +358,11 @@ void RenderPassD3D12::setBlendColor(float r, float g, float b, float a)
 bool RenderPassD3D12::d3d12FlushBindGroups()
 {
 #if defined(ORE_BACKEND_D3D12)
-  // A pass that outlived its frame has no list left to draw on.
+  // A pass that outlived its frame has no list left to draw on, even where
+  // the host hands the next frame the same one.
   if (m_d3dCurrentPipeline == nullptr || m_d3dCmdList == nullptr ||
-      m_d3dContext->m_d3dCmdList != m_d3dCmdList)
+      m_d3dContext->m_d3dCmdList != m_d3dCmdList ||
+      m_d3dContext->m_d3dFrameSerial != m_d3dFrameSerial)
   {
     return false;
   }
@@ -398,6 +403,7 @@ void RenderPassD3D12::draw(
     return;
   }
   flushVertexBufferSlots([this](uint32_t slot) { applyVertexBuffer(slot); });
+  d3d12SetDrawBase(static_cast<int32_t>(firstVertex), firstInstance);
   m_d3dCmdList
       ->DrawInstanced(vertexCount, instanceCount, firstVertex, firstInstance);
 #else
@@ -405,6 +411,93 @@ void RenderPassD3D12::draw(
   (void)instanceCount;
   (void)firstVertex;
   (void)firstInstance;
+#endif
+}
+
+void RenderPassD3D12::d3d12SetDrawBase(
+    int32_t firstVertex,
+    uint32_t firstInstance)
+{
+#if defined(ORE_BACKEND_D3D12)
+  const int8_t param = m_d3dCurrentPipeline->m_d3dDrawBaseParam;
+  if (param < 0)
+  {
+    return;
+  }
+  const int32_t base[kD3D12DrawBaseWords] = {
+      firstVertex,
+      static_cast<int32_t>(firstInstance)};
+  m_d3dCmdList->SetGraphicsRoot32BitConstants(
+      static_cast<UINT>(param),
+      kD3D12DrawBaseWords,
+      base,
+      kHlslDrawBaseFirstWord);
+#else
+  (void)firstVertex;
+  (void)firstInstance;
+#endif
+}
+
+void RenderPassD3D12::drawIndirectImpl(
+    Buffer* args,
+    uint32_t offset,
+    bool indexed)
+{
+#if defined(ORE_BACKEND_D3D12)
+  validate();
+  if (!d3d12FlushBindGroups())
+  {
+    return;
+  }
+  flushVertexBufferSlots([this](uint32_t slot) { applyVertexBuffer(slot); });
+  ID3D12CommandSignature* signature = m_d3dContext->d3d12DrawSignature(
+      *m_d3dCurrentPipeline,
+      indexed);
+  if (signature == nullptr)
+  {
+    return;
+  }
+  auto* buffer = lite_rtti_cast<BufferD3D12*>(args);
+  if (m_d3dCurrentPipeline->m_d3dDrawBaseParam >= 0)
+  {
+    // The signature reads the first vertex and instance ahead of the
+    // arguments, which end with them.
+    BufferD3D12* scratch = m_d3dContext->d3d12DrawBaseScratch();
+    if (scratch == nullptr)
+    {
+      return;
+    }
+    const uint32_t size = d3d12DrawArgumentsSize(indexed);
+    const uint32_t base = kD3D12DrawBaseWords * sizeof(uint32_t);
+    m_d3dContext->d3d12UseStorage(buffer, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    m_d3dContext->d3d12UseStorage(scratch, D3D12_RESOURCE_STATE_COPY_DEST);
+    m_d3dCmdList->CopyBufferRegion(
+        scratch->m_d3dBuffer.Get(),
+        0,
+        buffer->m_d3dBuffer.Get(),
+        offset + size - base,
+        base);
+    m_d3dCmdList->CopyBufferRegion(
+        scratch->m_d3dBuffer.Get(),
+        base,
+        buffer->m_d3dBuffer.Get(),
+        offset,
+        size);
+    buffer = scratch;
+    offset = 0;
+  }
+  m_d3dContext->d3d12UseStorage(buffer, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+  m_d3dCmdList->ExecuteIndirect(
+      signature,
+      1,
+      buffer->m_d3dBuffer.Get(),
+      offset,
+      nullptr,
+      0);
+#else
+  (void)args;
+  (void)offset;
+  (void)indexed;
 #endif
 }
 
@@ -422,6 +515,7 @@ void RenderPassD3D12::drawIndexed(
     return;
   }
   flushVertexBufferSlots([this](uint32_t slot) { applyVertexBuffer(slot); });
+  d3d12SetDrawBase(baseVertex, firstInstance);
   m_d3dCmdList->DrawIndexedInstanced(
       indexCount,
       instanceCount,
@@ -449,8 +543,13 @@ void RenderPassD3D12::finish()
   releaseBoundResources();
 
 #if defined(ORE_BACKEND_D3D12)
-  if (m_d3dCmdList == nullptr)
+  // Once a later frame began, the list may be that frame's, and the pass open
+  // on it is not this one's to close.
+  if (m_d3dCmdList == nullptr ||
+      m_d3dContext->m_d3dFrameSerial != m_d3dFrameSerial)
+  {
     return;
+  }
 
   // MSAA resolve, if any. Pattern per resolve pair:
   //   msaa: RENDER_TARGET → RESOLVE_SOURCE
@@ -570,8 +669,7 @@ void RenderPassD3D12::finish()
         m_d3dDepthTexture->m_d3dCurrentState);
   }
 
-  m_d3dContext->d3d12RestStorage();
-  m_d3dContext->m_d3dPassOpen = false;
+  m_d3dContext->d3d12ClosePass(m_d3dFrameSerial);
   m_d3dCmdList = nullptr;
   m_d3dDevice = nullptr;
   m_d3dContext = nullptr;
