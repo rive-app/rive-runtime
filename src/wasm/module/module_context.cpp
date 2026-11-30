@@ -60,7 +60,7 @@ ScriptingContext* wasmModuleContext()
 // constant here makes every dirty rebuild count as same-frame, which
 // allocates a fresh render path instead of rewinding — conservative and
 // never stale.
-uint64_t Artboard::sm_frameId = 0;
+thread_local uint64_t Artboard::sm_frameId = 0;
 
 // The module has no async work pool.
 void ScriptingContext::shutdownAsync() {}

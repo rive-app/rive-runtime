@@ -120,7 +120,7 @@ struct ArtboardScriptedInterpolators
 };
 } // namespace rive
 
-uint64_t Artboard::sm_frameId = 0;
+thread_local uint64_t Artboard::sm_frameId = 0;
 #ifdef TESTING
 uint64_t Artboard::sm_layoutPassCount = 0;
 std::atomic<uint64_t> Artboard::sm_dirtNotifications{0};

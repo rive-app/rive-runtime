@@ -371,8 +371,23 @@ static rcp<WorkPool>& globalWorkPoolStorage()
   return s_workPool;
 }
 
+// Set on a thread that asked for a pool of its own.
+static thread_local rcp<WorkPool> t_threadWorkPool;
+
+void rive_useThreadWorkPool()
+{
+  if (t_threadWorkPool == nullptr)
+  {
+    t_threadWorkPool = make_rcp<WorkPool>();
+  }
+}
+
 rcp<WorkPool>& getGlobalWorkPool()
 {
+  if (t_threadWorkPool != nullptr)
+  {
+    return t_threadWorkPool;
+  }
   // Thread-safe lazy initialization via std::call_once.
   static std::once_flag s_initFlag;
   auto& pool = globalWorkPoolStorage();
@@ -380,7 +395,11 @@ rcp<WorkPool>& getGlobalWorkPool()
   return pool;
 }
 
-rcp<WorkPool>& getGlobalWorkPoolIfExists() { return globalWorkPoolStorage(); }
+rcp<WorkPool>& getGlobalWorkPoolIfExists()
+{
+  return t_threadWorkPool != nullptr ? t_threadWorkPool
+                                     : globalWorkPoolStorage();
+}
 
 uint32_t rive_pollAsyncWork(uint32_t maxCallbacks)
 {

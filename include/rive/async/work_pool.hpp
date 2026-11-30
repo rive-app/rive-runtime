@@ -90,6 +90,12 @@ rcp<WorkPool>& getGlobalWorkPool();
 /// Returns the global WorkPool if it has been created, or an empty rcp if not.
 rcp<WorkPool>& getGlobalWorkPoolIfExists();
 
+/// Gives the calling thread a WorkPool of its own, which the two calls above
+/// answer with on that thread from then on. For a thread that runs scripts
+/// beside another that does: a poll runs the tasks it finds and their
+/// callbacks, so on one shared pool either thread would run the other's.
+void rive_useThreadWorkPool();
+
 /// Delivers up to maxCallbacks async results, which it counts, then lane work.
 /// Hosts that run scripts without advancing an artboard call it each frame.
 uint32_t rive_pollAsyncWork(uint32_t maxCallbacks = 32);

@@ -304,7 +304,9 @@ private:
   uint32_t m_seenImageRevealGeneration = 0;
   bool m_hasUpdated = false;
 #endif
-  static uint64_t sm_frameId;
+  // Per thread: a frame is one thread's draw, and scenes drawn on other
+  // threads must not end it.
+  static thread_local uint64_t sm_frameId;
 #ifdef TESTING
   static uint64_t sm_layoutPassCount;
 #endif

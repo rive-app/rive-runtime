@@ -806,7 +806,8 @@ void ScriptingContext::disposeOrphanScriptedProperties(uint32_t tag)
 #endif
 
 // ── WorkPool integration ───────────────────────────────────────────────────
-// getGlobalWorkPool() is defined in work_pool.cpp (shared singleton).
+// getGlobalWorkPool() is defined in work_pool.cpp: the process's pool, or
+// the calling thread's own where it asked for one.
 
 ScriptingContext* ScriptingContext::from(lua_State* L)
 {
