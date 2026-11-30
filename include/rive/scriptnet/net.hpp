@@ -97,6 +97,16 @@ void setProvider(rcp<Provider> provider);
 /// `POST rive-relay:/v1/hello`, with an optional `{"display_name": ...}`, is
 /// answered by the host with the engine's hello answer less its token. Each
 /// `Idempotency-Key` a script sends gains a prefix that differs every run.
+///
+/// The host also answers the identity paths (signing in with an account; see
+/// startSignIn below): `POST /v1/identity/sign-in` {"provider"}, `GET
+/// /v1/identity/last`, which answers {"identity": ...} with the result of the
+/// last hello that carried a credential, or null, `POST /v1/identity/resolve`
+/// {"keep": "device" | "account"} after a link_conflict, which says hello
+/// again with the conflict's ticket and answers as `last` does, and `POST
+/// /v1/identity/sign-out`, which the engine hears, after which the host
+/// forgets the device key of a session that followed an account, and the
+/// next hello is a new player.
 struct CloudEndpoint
 {
   /// May be http: or a local address, which fetch() refuses: the host chose it.
@@ -125,6 +135,37 @@ struct CloudEndpoint
   /// calls it, with no lock held; never once the endpoint has been removed
   /// or replaced.
   std::function<void(const std::string& homeUrl)> homeChanged;
+
+  // Signing in with an account. The platform does the provider's part (on
+  // the web, a full-page redirect to the provider and back) and the next
+  // hello carries what it brought back, so a script never sees a code, a
+  // verifier, a ticket or a token. Without startSignIn a sign-in is answered
+  // 501, and the host starts one only for a provider the hello's answer
+  // names in `providers`, the ones the game's namespace signs players in
+  // with.
+
+  /// What startSignIn calls once the platform's part is over: ok with the
+  /// credential for the next hello's `credential` member, as a JSON object
+  /// such as {"provider":"rive","code":...,"code_verifier":...,
+  /// "redirect_uri":...}, or not, with why. A web page never calls it on
+  /// success, because the page has gone; it names the credential as
+  /// `credential` when it loads again.
+  using SignInDone = std::function<void(bool ok, std::string text)>;
+  /// Starts signing in with `provider`. From poll(), on the thread of the
+  /// script that asked, with no lock held; `done` may be called from any
+  /// thread, or never.
+  std::function<void(const std::string& provider, SignInDone done)> startSignIn;
+  /// A credential a sign-in brought back to this run, as SignInDone's, for
+  /// the session's first hello. One with an `error` member, such as
+  /// {"provider":"rive","error":"access_denied"}, is the provider's refusal,
+  /// which the host keeps as the sign-in's result instead. Empty for none.
+  std::string credential;
+  /// Forgets this device's key, so the next signHello makes a new one and the
+  /// device becomes a new anonymous player: after a sign-out the engine
+  /// accepted for a device that followed an account, or a sign-in the engine
+  /// could not give this device. From poll(), with no lock held; no hello
+  /// starts before it returns.
+  std::function<void()> forgetDevice;
 };
 
 /// Whether this host's token may go to `url`, an address the engine named,
@@ -197,9 +238,9 @@ void cancelAllForOwner(uint64_t ownerId);
 uint32_t poll(uint32_t maxDeliveries = 16);
 
 /// True while a request this thread started is outstanding or awaiting
-/// delivery, or a home a hello named awaits poll() (CloudEndpoint::
-/// homeChanged). A delivered response whose body nothing waits to read is
-/// neither.
+/// delivery, or a home a hello named or a device key to forget awaits poll()
+/// (CloudEndpoint::homeChanged, forgetDevice). A delivered response whose
+/// body nothing waits to read is neither.
 bool hasPendingWork();
 
 /// hasPendingWork() for the requests `ownerId` started, on any thread.

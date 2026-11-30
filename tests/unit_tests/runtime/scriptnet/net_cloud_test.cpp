@@ -6,6 +6,7 @@
 #include <chrono>
 #include <functional>
 #include <thread>
+#include <tuple>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,10 @@ namespace
 {
 const uint64_t kOwner = 77;
 const char* kBase = "http://127.0.0.1:8700/v1/ns/ns_test";
+// What a sign-in with Rive brings back to the page.
+const char* kRiveCredential =
+    "{\"provider\":\"rive\",\"code\":\"c1\",\"code_verifier\":\"v1\","
+    "\"redirect_uri\":\"https://game.rive.to/\"}";
 
 // Each test runs four ways: for a listener that takes its body whole and one
 // that reads it as it arrives, from a transport that reports a response
@@ -109,6 +114,11 @@ struct Host
   std::vector<std::string> signedMessages;
   // Answered so far, so a test reads the starts in order.
   size_t next = 0;
+  // Signing in: the sign-ins scripts started and the last one's completion,
+  // and how often the device key was forgotten.
+  std::vector<std::string> signIns;
+  CloudEndpoint::SignInDone signInDone;
+  int forgets = 0;
 
   Host()
   {
@@ -117,6 +127,13 @@ struct Host
     setProvider(transport);
     setLimits(NetLimits());
     setGeneralFetchEnabled(false);
+    cameBack("");
+  }
+
+  // Names the host's endpoint again, as a page that loads with `credential`,
+  // what a sign-in brought back, or none.
+  void cameBack(const std::string& credential)
+  {
     CloudEndpoint endpoint;
     endpoint.baseUrl = "http://127.0.0.1:8700/";
     endpoint.namespaceId = "ns_test";
@@ -126,6 +143,13 @@ struct Host
           signedMessages.push_back(message);
           done(true, "{\"kty\":\"EC\"}", "SIG");
         };
+    endpoint.startSignIn =
+        [this](const std::string& provider, CloudEndpoint::SignInDone done) {
+          signIns.push_back(provider);
+          signInDone = std::move(done);
+        };
+    endpoint.credential = credential;
+    endpoint.forgetDevice = [this]() { forgets++; };
     setCloudEndpoint(std::move(endpoint));
   }
   ~Host()
@@ -259,16 +283,57 @@ struct Host
     poll();
   }
 
+  // Answers a challenge with `challenge` and the hello after it with
+  // `answerBody`, and gives the hello's body.
+  std::string helloWith(
+      const std::string& answerBody,
+      const char* challenge = "v1.abc")
+  {
+    CHECK(sent().url == std::string(kBase) + "/hello/challenge");
+    answer(200, std::string("{\"challenge\":\"") + challenge + "\"}");
+    CHECK(sent().url == std::string(kBase) + "/hello");
+    std::string body = text(sent());
+    answer(200, answerBody);
+    return body;
+  }
+
   // Answers the challenge and the hello a first request sets off.
   void sayHello(const char* token = "tok.A_1")
   {
-    CHECK(sent().url == std::string(kBase) + "/hello/challenge");
-    answer(200, "{\"challenge\":\"v1.abc\",\"expires_in\":60}");
-    CHECK(sent().url == std::string(kBase) + "/hello");
-    answer(
-        200,
+    helloWith(
         std::string("{\"token\":\"") + token +
-            "\",\"player_id\":\"p_one\",\"display_name\":\"Ada\"}");
+        "\",\"player_id\":\"p_one\",\"display_name\":\"Ada\"}");
+  }
+
+  // A script's sign-in with Rive, and its resolve of a conflict, keeping
+  // "device" or "account".
+  rcp<Result> signIn()
+  {
+    return send("POST", "/v1/identity/sign-in", "{\"provider\":\"rive\"}");
+  }
+  rcp<Result> resolve(const std::string& keep)
+  {
+    return send(
+        "POST",
+        "/v1/identity/resolve",
+        ("{\"keep\":\"" + keep + "\"}").c_str());
+  }
+
+  // A page back from a sign-in that left a conflict: this device and the
+  // account both have progress, and the host keeps the ticket lt.ONE_1.
+  // Gives identity/last as the page asked for it.
+  rcp<Result> conflicted()
+  {
+    cameBack(kRiveCredential);
+    auto last = send("GET", "/v1/identity/last");
+    poll();
+    helloWith(
+        "{\"token\":\"tok.A\",\"player_id\":\"p_dev\",\"tier\":\"anonymous\","
+        "\"providers\":[\"rive\"],\"identity\":{\"provider\":\"rive\","
+        "\"result\":\"link_conflict\",\"account_player\":\"p_acc\","
+        "\"account_name\":\"Ada\",\"link_ticket\":\"lt.ONE_1\"}}");
+    poll();
+    return last;
   }
 };
 } // namespace
@@ -1342,6 +1407,645 @@ TEST_CASE(
       host.sent().url ==
       "https://relay.uat.rive.app/v1/ns/ns_test/hello/challenge");
   host.failUnanswered();
+}
+
+// Signing in with an account: the host answers the identity paths and carries
+// what a sign-in brought back in its hello.
+TEST_CASE(
+    "a sign-in waits for the hello and starts only with a provider it names, "
+    "so the page stays otherwise",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  // The members after the player's in the hello's answer, and whether a
+  // sign-in with rive starts then.
+  auto [providers, starts] = GENERATE(table<const char*, bool>({
+      // An engine that names none, as today's.
+      {"", false},
+      {",\"providers\":[]", false},
+      {",\"providers\":[\"other\"]", false},
+      {",\"providers\":[\"riveting\",{\"rive\":1},[\"rive\"]]", false},
+      {",\"providers\":\"rive\"", false},
+      {",\"providers\":[ \"other\" , \"rive\" ]", true},
+  }));
+  auto signIn = host.signIn();
+  poll();
+  CHECK(host.signIns.empty());
+  host.helloWith(
+      std::string("{\"token\":\"tok.A\",\"player_id\":\"p_one\"") + providers +
+      "}");
+  poll();
+  // Nothing went to the engine but the hello either way, and a page that
+  // leaves for the provider never hears.
+  CHECK(host.transport->starts.size() == 2);
+  if (starts)
+  {
+    CHECK(host.signIns == std::vector<std::string>{"rive"});
+    CHECK_FALSE(signIn->settled);
+    return;
+  }
+  CHECK(signIn->status == 501);
+  CHECK(
+      signIn->body == "{\"error\":\"unsupported\",\"message\":\"this game "
+                      "does not sign players in with rive\"}");
+  CHECK(host.signIns.empty());
+}
+
+TEST_CASE(
+    "a credential the platform brought back goes in the first hello only, "
+    "and identity/last reads its result",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.cameBack(kRiveCredential);
+  auto last = host.send("GET", "/v1/identity/last");
+  poll();
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.A\",\"player_id\":\"p_one\",\"display_name\":\"ada\","
+      "\"avatar_url\":\"https://api.rive.app/relay/avatars/t1\",\"tier\":"
+      "\"rive\",\"providers\":[\"rive\"],\"identity\":{\"provider\":\"rive\","
+      "\"result\":\"linked\"}}");
+  CHECK(
+      hello == "{\"challenge\":\"v1.abc\",\"device\":{\"key\":{\"kty\":\"EC\"},"
+               "\"sig\":\"SIG\"},\"install_id\":\"install-1\",\"credential\":" +
+                   std::string(kRiveCredential) + "}");
+  poll();
+  CHECK(last->status == 200);
+  CHECK(
+      last->body ==
+      "{\"identity\":{\"provider\":\"rive\",\"result\":\"linked\"}}");
+  // A script's hello hears who the player is, avatar and all; the sign-in's
+  // result is identity/last's to tell.
+  auto who = host.send("POST", "/v1/hello", "{}");
+  poll();
+  poll();
+  CHECK(
+      who->body == "{\"player_id\":\"p_one\",\"display_name\":\"ada\","
+                   "\"avatar_url\":\"https://api.rive.app/relay/avatars/t1\","
+                   "\"tier\":\"rive\",\"providers\":[\"rive\"]}");
+
+  // The token expires: the next hello carries no credential, and the result
+  // stays the page's.
+  auto data = host.send("GET", "/v1/players/me/data/save");
+  host.answer(401, "{\"error\":\"token_expired\",\"challenge\":\"v1.def\"}");
+  CHECK(host.sent().url == std::string(kBase) + "/hello");
+  CHECK(text(host.sent()).find("credential") == std::string::npos);
+  host.answer(200, "{\"token\":\"tok.B\",\"player_id\":\"p_one\"}");
+  host.answer(200, "{}");
+  CHECK(data->status == 200);
+  auto again = host.send("GET", "/v1/identity/last");
+  poll();
+  poll();
+  CHECK(
+      again->body ==
+      "{\"identity\":{\"provider\":\"rive\",\"result\":\"linked\"}}");
+}
+
+TEST_CASE(
+    "identity/last is null for a page that did not sign in",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  auto last = host.send("GET", "/v1/identity/last");
+  poll();
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.A\",\"player_id\":\"p_one\",\"tier\":\"anonymous\","
+      "\"providers\":[]}");
+  CHECK(hello.find("credential") == std::string::npos);
+  poll();
+  CHECK(last->body == "{\"identity\":null}");
+}
+
+TEST_CASE(
+    "a conflict's ticket stays with the host, and resolve says hello again "
+    "with it",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  auto last = host.conflicted();
+  // The game runs on as the device's player; the script never sees the ticket.
+  CHECK(
+      last->body == "{\"identity\":{\"provider\":\"rive\",\"result\":"
+                    "\"link_conflict\",\"account_player\":\"p_acc\","
+                    "\"account_name\":\"Ada\"}}");
+  auto who = host.send("POST", "/v1/hello", "{}");
+  poll();
+  poll();
+  CHECK(who->body.find("lt.ONE_1") == std::string::npos);
+
+  bool keepDevice = GENERATE(true, false);
+  auto resolve = host.resolve(keepDevice ? "device" : "account");
+  poll();
+  std::string hello = host.helloWith(
+      std::string("{\"token\":\"tok.B\",\"player_id\":\"") +
+          (keepDevice ? "p_dev" : "p_acc") +
+          "\",\"tier\":\"rive\",\"identity\":{\"provider\":\"rive\","
+          "\"result\":\"" +
+          (keepDevice ? "moved" : "switched") + "\"}}",
+      "v1.def");
+  CHECK(
+      hello.find(
+          std::string(",\"credential\":{\"provider\":\"link_ticket\","
+                      "\"ticket\":\"lt.ONE_1\"},\"on_conflict\":\"") +
+          (keepDevice ? "keep_device" : "use_account") + "\"}") !=
+      std::string::npos);
+  poll();
+  CHECK(resolve->status == 200);
+  CHECK(
+      resolve->body ==
+      std::string("{\"identity\":{\"provider\":\"rive\",\"result\":\"") +
+          (keepDevice ? "moved" : "switched") + "\"}}");
+  // The ticket is spent: there is nothing left to resolve.
+  auto twice = host.resolve("device");
+  poll();
+  poll();
+  CHECK(twice->status == 409);
+  CHECK(twice->body.find("no_conflict") != std::string::npos);
+}
+
+TEST_CASE(
+    "a resolve whose hello failed can be tried again",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.conflicted();
+  auto resolve = host.resolve("account");
+  poll();
+  host.answer(503, "{\"error\":\"unavailable\"}");
+  CHECK(resolve->status == 503);
+  auto again = host.resolve("account");
+  poll();
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.B\",\"player_id\":\"p_acc\",\"identity\":{"
+      "\"provider\":\"rive\",\"result\":\"switched\"}}",
+      "v1.def");
+  CHECK(hello.find("\"ticket\":\"lt.ONE_1\"") != std::string::npos);
+  poll();
+  CHECK(again->status == 200);
+  CHECK(
+      again->body ==
+      "{\"identity\":{\"provider\":\"rive\",\"result\":\"switched\"}}");
+}
+
+TEST_CASE(
+    "a resolve with the other choice than one waiting is refused, and the "
+    "same choice shares its hello",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.conflicted();
+  auto account = host.resolve("account");
+  auto alsoAccount = host.resolve("account");
+  auto device = host.resolve("device");
+  poll();
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.B\",\"player_id\":\"p_acc\",\"tier\":\"rive\","
+      "\"identity\":{\"provider\":\"rive\",\"result\":\"switched\"}}",
+      "v1.def");
+  CHECK(hello.find("\"on_conflict\":\"use_account\"") != std::string::npos);
+  poll();
+  const char* switched =
+      "{\"identity\":{\"provider\":\"rive\",\"result\":\"switched\"}}";
+  CHECK(account->body == switched);
+  CHECK(alsoAccount->body == switched);
+  CHECK(device->status == 409);
+  CHECK(device->body.find("resolve_pending") != std::string::npos);
+}
+
+TEST_CASE(
+    "a sign-in that comes back while a resolve waits is refused, and the "
+    "resolve hears its own result",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.conflicted();
+  auto signIn = host.signIn();
+  poll();
+  REQUIRE(host.signInDone);
+  auto resolve = host.resolve("account");
+  poll();
+  host.signInDone(true, kRiveCredential);
+  poll();
+  CHECK(signIn->status == 409);
+  CHECK(
+      signIn->body ==
+      "{\"error\":\"sign_in_pending\",\"message\":\"another sign-in or "
+      "resolve was waiting for its hello\"}");
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.B\",\"player_id\":\"p_acc\",\"tier\":\"rive\","
+      "\"identity\":{\"provider\":\"rive\",\"result\":\"switched\"}}",
+      "v1.def");
+  CHECK(hello.find("\"ticket\":\"lt.ONE_1\"") != std::string::npos);
+  CHECK(hello.find("\"code\"") == std::string::npos);
+  poll();
+  CHECK(
+      resolve->body ==
+      "{\"identity\":{\"provider\":\"rive\",\"result\":\"switched\"}}");
+}
+
+TEST_CASE(
+    "a credential the engine could not check goes once more after a wait, "
+    "then is given up, and a resolve's ticket can be tried again",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.conflicted();
+  auto resolve = host.resolve("account");
+  poll();
+  host.answer(200, "{\"challenge\":\"v1.def\"}");
+  CHECK(text(host.sent()).find("lt.ONE_1") != std::string::npos);
+  const char* unavailable =
+      "{\"error\":\"sign_in_unavailable\",\"message\":\"no answer\"}";
+  // As the engine says when it could not reach Rive, or of any failure of
+  // its own before it could check.
+  if (g_transportSteps)
+  {
+    host.answer(429, "{\"error\":\"rate_limited\"}");
+  }
+  else
+  {
+    host.answer(503, unavailable);
+  }
+  // The ticket is not spent, so nothing waiting hears, and nothing goes out
+  // until the wait is over.
+  CHECK_FALSE(resolve->settled);
+  size_t sent = host.transport->starts.size();
+  poll();
+  CHECK(host.transport->starts.size() == sent);
+  if (g_listenerStreams || g_transportSteps)
+  {
+    // The wait is the same every way, so one run sits through it.
+    return;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+  poll();
+  host.answer(200, "{\"challenge\":\"v1.ghi\"}");
+  CHECK(text(host.sent()).find("lt.ONE_1") != std::string::npos);
+  host.answer(503, unavailable);
+  // Twice is given up: the device says hello again without it, at once.
+  CHECK_FALSE(resolve->settled);
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.B\",\"player_id\":\"p_dev\"}",
+      "v1.jkl");
+  CHECK(hello.find("credential") == std::string::npos);
+  poll();
+  CHECK(
+      resolve->body ==
+      "{\"identity\":{\"provider\":\"rive\",\"result\":\"error\",\"error\":"
+      "\"sign_in_unavailable\",\"message\":\"no answer\"}}");
+  // The ticket stays, so the player can resolve again.
+  auto again = host.resolve("account");
+  poll();
+  hello = host.helloWith(
+      "{\"token\":\"tok.C\",\"player_id\":\"p_acc\",\"tier\":\"rive\","
+      "\"identity\":{\"provider\":\"rive\",\"result\":\"switched\"}}",
+      "v1.mno");
+  CHECK(hello.find("\"ticket\":\"lt.ONE_1\"") != std::string::npos);
+  poll();
+  CHECK(
+      again->body ==
+      "{\"identity\":{\"provider\":\"rive\",\"result\":\"switched\"}}");
+}
+
+TEST_CASE(
+    "a spent credential is the sign-in's result, and the device says hello "
+    "again without it",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.cameBack(kRiveCredential);
+  auto data = host.send("GET", "/v1/players/me/data/save");
+  auto last = host.send("GET", "/v1/identity/last");
+  poll();
+  host.answer(200, "{\"challenge\":\"v1.abc\"}");
+  CHECK(text(host.sent()).find(kRiveCredential) != std::string::npos);
+  host.answer(
+      401,
+      "{\"error\":\"credential_invalid\",\"message\":\"the code is spent\"}");
+  // Nothing waiting heard the refusal: the host says hello again, without the
+  // credential, on a new challenge since that one is spent.
+  CHECK_FALSE(data->settled);
+  CHECK_FALSE(last->settled);
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.A\",\"player_id\":\"p_one\"}",
+      "v1.def");
+  CHECK(hello.find("credential") == std::string::npos);
+  CHECK(header(host.sent(), "authorization") == "Bearer tok.A");
+  host.answer(200, "{}");
+  poll();
+  CHECK(data->status == 200);
+  CHECK(
+      last->body == "{\"identity\":{\"provider\":\"rive\",\"result\":\"error\","
+                    "\"error\":\"credential_invalid\",\"message\":\"the code "
+                    "is spent\"}}");
+}
+
+TEST_CASE(
+    "a sign-in the engine cannot give this device forgets the device key, "
+    "and the next hello is a new player",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.cameBack(kRiveCredential);
+  auto data = host.send("GET", "/v1/players/me/data/save");
+  auto last = host.send("GET", "/v1/identity/last");
+  poll();
+  host.answer(200, "{\"challenge\":\"v1.abc\"}");
+  host.answer(
+      409,
+      "{\"error\":\"device_linked_elsewhere\",\"message\":\"sign in again\"}");
+  // Forgotten before the next hello, which nothing waiting is failed for.
+  CHECK(host.forgets == 1);
+  CHECK_FALSE(data->settled);
+  CHECK_FALSE(last->settled);
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.N\",\"player_id\":\"p_new\",\"created\":true}",
+      "v1.def");
+  CHECK(hello.find("credential") == std::string::npos);
+  CHECK(header(host.sent(), "authorization") == "Bearer tok.N");
+  host.answer(200, "{}");
+  poll();
+  CHECK(data->status == 200);
+  CHECK(
+      last->body == "{\"identity\":{\"provider\":\"rive\",\"result\":\"error\","
+                    "\"error\":\"device_linked_elsewhere\",\"message\":\"sign "
+                    "in again\"}}");
+}
+
+TEST_CASE(
+    "a provider's refusal is the sign-in's result, and no hello carries it",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.cameBack("{\"provider\":\"rive\",\"error\":\"access_denied\"}");
+  auto last = host.send("GET", "/v1/identity/last");
+  poll();
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.A\",\"player_id\":\"p_one\"}");
+  CHECK(hello.find("credential") == std::string::npos);
+  poll();
+  CHECK(
+      last->body == "{\"identity\":{\"provider\":\"rive\",\"result\":\"error\","
+                    "\"error\":\"access_denied\"}}");
+}
+
+TEST_CASE(
+    "a sign-in that completes in the app says hello again with its "
+    "credential, even one that completes while a hello is out",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  auto who = host.send("POST", "/v1/hello", "{}");
+  poll();
+  host.helloWith("{\"token\":\"tok.A\",\"player_id\":\"p_one\",\"providers\":"
+                 "[\"rive\"]}");
+  poll();
+  auto signIn = host.signIn();
+  poll();
+  REQUIRE(host.signInDone);
+  // A hello is out, for a new name, when the sign-in completes.
+  auto renamed = host.send("POST", "/v1/hello", "{\"display_name\":\"Bo\"}");
+  poll();
+  host.answer(200, "{\"challenge\":\"v1.def\"}");
+  CHECK(text(host.sent()).find("credential") == std::string::npos);
+  host.signInDone(true, kRiveCredential);
+  host.answer(200, "{\"token\":\"tok.B\",\"player_id\":\"p_one\"}");
+  // That token is not used, and nobody was told who the player is with it.
+  CHECK_FALSE(renamed->settled);
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.C\",\"player_id\":\"p_one\",\"display_name\":\"Bo\","
+      "\"providers\":[\"rive\"],\"identity\":{\"provider\":\"rive\","
+      "\"result\":\"linked\"}}",
+      "v1.ghi");
+  CHECK(hello.find(kRiveCredential) != std::string::npos);
+  CHECK(hello.find("\"display_name\":\"Bo\"") != std::string::npos);
+  poll();
+  CHECK(
+      renamed->body == "{\"player_id\":\"p_one\",\"display_name\":\"Bo\","
+                       "\"providers\":[\"rive\"]}");
+  CHECK(signIn->status == 200);
+  CHECK(
+      signIn->body ==
+      "{\"identity\":{\"provider\":\"rive\",\"result\":\"linked\"}}");
+
+  // One the player gives up on says why, and changes nothing.
+  auto cancelled = host.signIn();
+  poll();
+  host.signInDone(false, "the player closed the \"window\"");
+  poll();
+  CHECK(cancelled->status == 400);
+  CHECK(
+      cancelled->body ==
+      "{\"error\":\"sign_in_failed\",\"message\":\"the player closed the "
+      "\\\"window\\\"\"}");
+  size_t sent = host.transport->starts.size();
+  auto more = host.send("GET", "/v1/players/me/data/b");
+  REQUIRE(host.transport->starts.size() == sent + 1);
+  CHECK(header(host.sent(), "authorization") == "Bearer tok.C");
+  host.answer(200, "{}");
+  CHECK(more->status == 200);
+}
+
+TEST_CASE(
+    "sign-out reaches the engine with the token, forgets the device, and the "
+    "next hello is a new player",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.cameBack(kRiveCredential);
+  auto who = host.send("POST", "/v1/hello", "{}");
+  poll();
+  host.helloWith(
+      "{\"token\":\"tok.A\",\"player_id\":\"p_acc\",\"display_name\":\"Ada\","
+      "\"tier\":\"rive\",\"providers\":[\"rive\"],\"identity\":{\"provider\":"
+      "\"rive\",\"result\":\"linked\"}}");
+  poll();
+  REQUIRE(who->status == 200);
+
+  auto out = host.send("POST", "/v1/identity/sign-out", "{}");
+  CHECK(host.sent().url == std::string(kBase) + "/identity/sign-out");
+  CHECK(header(host.sent(), "authorization") == "Bearer tok.A");
+  bool refused = GENERATE(true, false);
+  if (refused)
+  {
+    // A refused sign-out changes nothing here, so the script may try again.
+    host.answer(503, "{\"error\":\"unavailable\"}");
+    poll();
+    CHECK(out->status == 503);
+    CHECK(host.forgets == 0);
+    auto still = host.send("GET", "/v1/players/me/data/a");
+    CHECK(header(host.sent(), "authorization") == "Bearer tok.A");
+    host.answer(200, "{}");
+    CHECK(still->status == 200);
+    return;
+  }
+  host.answer(200, "{\"signed_out\":true,\"was_linked\":true}");
+  poll();
+  CHECK(out->status == 200);
+  CHECK(host.forgets == 1);
+  // Nothing waited, so nothing went out.
+  CHECK(host.next == host.transport->starts.size());
+
+  auto last = host.send("GET", "/v1/identity/last");
+  auto again = host.send("POST", "/v1/hello", "{}");
+  poll();
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.B\",\"player_id\":\"p_new\",\"tier\":\"anonymous\","
+      "\"providers\":[],\"created\":true}",
+      "v1.def");
+  CHECK(hello.find("credential") == std::string::npos);
+  poll();
+  CHECK(last->body == "{\"identity\":null}");
+  CHECK(
+      again->body == "{\"player_id\":\"p_new\",\"tier\":\"anonymous\","
+                     "\"providers\":[],\"created\":true}");
+  auto data = host.send("GET", "/v1/players/me/data/a");
+  CHECK(header(host.sent(), "authorization") == "Bearer tok.B");
+  host.answer(200, "{}");
+  CHECK(data->status == 200);
+}
+
+TEST_CASE(
+    "a sign-out sent again after its answer was lost still forgets the "
+    "device",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.cameBack(kRiveCredential);
+  auto who = host.send("POST", "/v1/hello", "{}");
+  poll();
+  host.helloWith(
+      "{\"token\":\"tok.A\",\"player_id\":\"p_acc\",\"tier\":\"rive\","
+      "\"providers\":[\"rive\"],\"identity\":{\"provider\":\"rive\","
+      "\"result\":\"linked\"}}");
+  poll();
+  auto out = host.send("POST", "/v1/identity/sign-out", "{}");
+  // The engine let the device go, but its answer never came back.
+  fail(
+      host.transport->starts[host.next++].id,
+      {NetErrorCode::Network, "connection reset"});
+  poll();
+  CHECK(out->error == "network: connection reset");
+  CHECK(host.forgets == 0);
+  // Meanwhile the token expired, and the new hello, signed with the same
+  // key, no longer follows the account.
+  auto data = host.send("GET", "/v1/players/me/data/a");
+  host.answer(401, "{\"error\":\"token_expired\",\"challenge\":\"v1.def\"}");
+  host.answer(
+      200,
+      "{\"token\":\"tok.B\",\"player_id\":\"p_acc\",\"tier\":"
+      "\"anonymous\",\"providers\":[\"rive\"]}");
+  host.answer(200, "{}");
+  CHECK(data->status == 200);
+  // Sent again, the sign-out finds the device unlinked, and the device is
+  // forgotten all the same: the session followed an account.
+  auto again = host.send("POST", "/v1/identity/sign-out", "{}");
+  CHECK(header(host.sent(), "authorization") == "Bearer tok.B");
+  host.answer(200, "{\"signed_out\":true,\"was_linked\":false}");
+  poll();
+  CHECK(again->status == 200);
+  CHECK(host.forgets == 1);
+  auto next = host.send("GET", "/v1/players/me/data/a");
+  poll();
+  host.helloWith(
+      "{\"token\":\"tok.C\",\"player_id\":\"p_new\",\"tier\":"
+      "\"anonymous\",\"created\":true}",
+      "v1.ghi");
+  CHECK(header(host.sent(), "authorization") == "Bearer tok.C");
+  host.answer(200, "{}");
+  CHECK(next->status == 200);
+}
+
+TEST_CASE(
+    "a device that never followed an account keeps its key when it signs out",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  auto who = host.send("POST", "/v1/hello", "{}");
+  poll();
+  host.helloWith("{\"token\":\"tok.A\",\"player_id\":\"p_dev\",\"tier\":"
+                 "\"anonymous\",\"providers\":[\"rive\"]}");
+  poll();
+  auto out = host.send("POST", "/v1/identity/sign-out", "{}");
+  host.answer(
+      200,
+      GENERATE(
+          "{\"signed_out\":true,\"was_linked\":false}",
+          "{\"signed_out\":true}"));
+  poll();
+  CHECK(out->status == 200);
+  CHECK(host.forgets == 0);
+  auto still = host.send("GET", "/v1/players/me/data/a");
+  CHECK(header(host.sent(), "authorization") == "Bearer tok.A");
+  host.answer(200, "{}");
+  CHECK(still->status == 200);
+}
+
+TEST_CASE(
+    "a hello still out when the engine accepts a sign-out is dropped",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  auto who = host.send("POST", "/v1/hello", "{}");
+  poll();
+  host.sayHello("tok.A");
+  poll();
+  auto out = host.send("POST", "/v1/identity/sign-out", "{}");
+  size_t signOut = host.next++;
+  // Another call finds the engine no longer takes the token, and its hello
+  // is out, with the old key, when the sign-out is accepted.
+  auto data = host.send("GET", "/v1/players/me/data/a");
+  host.answer(401, "{\"error\":\"unauthorized\"}");
+  CHECK(host.sent().url == std::string(kBase) + "/hello/challenge");
+  size_t stale = host.next++;
+  host.answerAt(signOut, 200, "{\"signed_out\":true,\"was_linked\":true}");
+  CHECK(out->status == 200);
+  CHECK(host.forgets == 1);
+  size_t sent = host.transport->starts.size();
+  host.answerAt(stale, 200, "{\"challenge\":\"v1.stale\"}");
+  CHECK(host.transport->starts.size() == sent);
+  // The new key's hello was already on its way, and the call goes with its
+  // token.
+  host.helloWith("{\"token\":\"tok.B\",\"player_id\":\"p_new\"}", "v1.new");
+  CHECK(host.signedMessages.back() == "rive-hello-v1\nv1.new");
+  CHECK(header(host.sent(), "authorization") == "Bearer tok.B");
+  host.answer(200, "{}");
+  CHECK(data->status == 200);
+}
+
+TEST_CASE(
+    "a host that cannot sign in answers 501, and other identity paths are "
+    "refused",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  // An endpoint with no sign-in hooks, as the CLI's is today.
+  host.moveTo("http://127.0.0.1:8700", "ns_test");
+  auto signIn = host.signIn();
+  poll();
+  host.helloWith(
+      "{\"token\":\"tok.A\",\"player_id\":\"p_one\",\"providers\":[]}");
+  poll();
+  CHECK(signIn->status == 501);
+  CHECK(signIn->body.find("this host cannot sign in") != std::string::npos);
+  CHECK(host.signIns.empty());
+  for (auto [method, path, body] :
+       std::vector<std::tuple<const char*, const char*, const char*>>{
+           {"GET", "/v1/identity/links", ""},
+           {"POST", "/v1/identity/last", ""},
+           {"GET", "/v1/identity", ""},
+           {"POST", "/v1/identity/sign-in", "{}"},
+           {"POST", "/v1/identity/resolve", "{\"keep\":\"both\"}"},
+           {"GET", "/v1/identity/sign-out", ""},
+           {"POST", "/v1/identity/sign%2Dout", ""},
+       })
+  {
+    auto refused = host.send(method, path, body);
+    poll();
+    CHECK(refused->error.find("policy: the host answers /v1/identity") == 0);
+  }
+  // Only the hello went out.
+  CHECK(host.transport->starts.size() == 2);
 }
 
 #endif // WITH_RIVE_SCRIPTNET
