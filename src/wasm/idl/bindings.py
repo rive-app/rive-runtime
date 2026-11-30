@@ -732,6 +732,7 @@ NAMESPACES = [
             handle('path'),
             buf('uint8_t', 'verbs', 'verbCount'),
             buf('float', 'points', 'floatCount'),
+            # Ignored since paths fill clockwise, kept so baked modules link.
             u32('fillRule'),
         ]),
         op('release', [handle('path')]),

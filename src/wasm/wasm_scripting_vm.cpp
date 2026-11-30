@@ -2543,7 +2543,6 @@ Span<const uint8_t> pathVerbBytes(const RawPath& path)
 struct HostPath
 {
   RawPath raw;
-  FillRule fillRule = FillRule::clockwise;
   rcp<RenderPath> path;
   bool renderDirty = false;
 };
@@ -2563,7 +2562,8 @@ void rebuildRenderPath(WasmScriptingVM* vm, HostPath* hostPath)
   // makeRenderPath may take the arrays it is handed, and raw stays the
   // geometry add and the readbacks use.
   RawPath copy(hostPath->raw);
-  hostPath->path = vm->factory()->makeRenderPath(copy, hostPath->fillRule);
+  // Script paths fill clockwise in both lanes.
+  hostPath->path = vm->factory()->makeRenderPath(copy, FillRule::clockwise);
   hostPath->renderDirty = false;
 }
 
@@ -2684,25 +2684,14 @@ void pathUpdateImpl(
     uint32_t verbCount,
     const float* points,
     uint32_t floatCount,
-    uint32_t fillRule)
+    uint32_t /* fillRule */)
 {
-  if (vm == nullptr)
-  {
-    return;
-  }
-  auto hostPath = static_cast<HostPath*>(
-      vm->handles().resolve(handle, WasmScriptingVM::HandleTable::Tag::path));
+  auto hostPath = resolvePath(vm, handle);
   if (hostPath == nullptr ||
-      !validOrdinal(
-          vm,
-          fillRule,
-          fillRule <= (uint32_t)FillRule::clockwise,
-          "FillRule") ||
       !guestRawPath(vm, verbs, verbCount, points, floatCount, &hostPath->raw))
   {
     return;
   }
-  hostPath->fillRule = (FillRule)fillRule;
   rebuildRenderPath(vm, hostPath);
 }
 
