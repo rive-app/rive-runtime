@@ -20,7 +20,11 @@ enum class TrimPathMode : uint8_t
 class TrimEffectPath : public EffectPath
 {
 public:
+  // The source changed, so the measured contours go with the result.
   void invalidateEffect() override;
+  // Only the trim window changed: the result is stale, but the contours
+  // still measure the same source.
+  void invalidateTrim();
   std::vector<rcp<ContourMeasure>>& contours() { return m_contours; }
   ShapePaintPath* path() override { return &m_path; }
 
@@ -56,6 +60,22 @@ protected:
       const RawPath* source,
       ShapePaintType shapePaintType);
   virtual EffectPath* createEffectPath() override;
+
+private:
+  // Start, end, offset and mode only choose which parts of the measured
+  // contours to keep, so they keep the contours and invalidate the rest.
+  void invalidateTrim();
+
+  // Scratch for sequential trims, kept so an animated trim doesn't
+  // allocate every frame.
+  std::vector<int> m_segmentContours;
+  std::vector<float> m_segmentLengths;
+
+#ifdef TESTING
+public:
+  // How many times the source was measured into contours.
+  int measureCount = 0;
+#endif
 };
 } // namespace rive
 

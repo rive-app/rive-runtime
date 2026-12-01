@@ -144,4 +144,49 @@ TEST_CASE(
   scene.frame();
   CHECK(dash->computeCount == 2);
   CHECK(trim->computeCount == 7);
+  // The dash is the trim's source, so the trim measures it again.
+  CHECK(trim->measureCount == 2);
+}
+
+TEST_CASE(
+    "a trim measures its source once while only its window moves",
+    "[effects]")
+{
+  StrokedRectangle scene;
+  auto* trim = scene.addTrim(0.5f);
+  REQUIRE(scene.artboard.initialize() == StatusCode::Ok);
+  scene.frame();
+  CHECK(trim->measureCount == 1);
+
+  for (int i = 1; i <= 10; i++)
+  {
+    trim->start(i * 0.01f);
+    trim->end(0.5f + i * 0.03f);
+    trim->offset(i * 0.07f);
+    scene.frame();
+  }
+  trim->modeValue(static_cast<uint32_t>(TrimPathMode::synchronized));
+  scene.frame();
+  CHECK(trim->computeCount == 12);
+  CHECK(trim->measureCount == 1);
+
+  // Cutting the kept contours gives what measuring afresh gives.
+  StrokedRectangle fresh;
+  auto* freshTrim = fresh.addTrim(trim->end());
+  freshTrim->start(trim->start());
+  freshTrim->offset(trim->offset());
+  freshTrim->modeValue(trim->modeValue());
+  REQUIRE(fresh.artboard.initialize() == StatusCode::Ok);
+  fresh.frame();
+  REQUIRE(trim->effectPath(scene.stroke) != nullptr);
+  REQUIRE(freshTrim->effectPath(fresh.stroke) != nullptr);
+  CHECK(
+      *trim->effectPath(scene.stroke)->rawPath() ==
+      *freshTrim->effectPath(fresh.stroke)->rawPath());
+
+  // A new source measures again.
+  scene.rectangle->width(120.0f);
+  scene.frame();
+  CHECK(trim->measureCount == 2);
+  CHECK(trim->computeCount == 13);
 }

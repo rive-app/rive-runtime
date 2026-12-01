@@ -7,9 +7,14 @@ using namespace rive;
 
 void TrimEffectPath::invalidateEffect()
 {
+  invalidateTrim();
+  m_contours.clear();
+}
+
+void TrimEffectPath::invalidateTrim()
+{
   m_isValid = false;
   m_path.rewind();
-  m_contours.clear();
 }
 
 StatusCode TrimPath::onAddedClean(CoreContext* context)
@@ -38,6 +43,9 @@ void TrimPath::trimPath(
   // Build up contours if they're empty.
   if (contours.empty())
   {
+#ifdef TESTING
+    measureCount++;
+#endif
     ContourMeasureIter iter(source);
     while (auto meas = iter.next())
     {
@@ -49,7 +57,7 @@ void TrimPath::trimPath(
     case TrimPathMode::sequential:
     {
       float totalLength = 0.0f;
-      for (auto contour : contours)
+      for (const auto& contour : contours)
       {
         totalLength += contour->length();
       }
@@ -76,12 +84,14 @@ void TrimPath::trimPath(
           std::max(startLength, 0.0f) + totalLength);
 
       int i = 0, subPathCount = (int)contours.size();
-      std::vector<int> indices;
-      std::vector<float> lengths;
+      std::vector<int>& indices = m_segmentContours;
+      std::vector<float>& lengths = m_segmentLengths;
+      indices.clear();
+      lengths.clear();
       while (endLength > 0)
       {
         auto currentContourIndex = i % subPathCount;
-        auto contour = contours[currentContourIndex];
+        const auto& contour = contours[currentContourIndex];
         auto contourLength = contour->length();
 
         if (startLength < contourLength)
@@ -118,7 +128,7 @@ void TrimPath::trimPath(
                                         : startingIndex) %
                      indices.size();
         auto contourIndex = indices[index];
-        auto contour = contours[contourIndex];
+        const auto& contour = contours[contourIndex];
         auto contourLength = contour->length();
         auto lengthIndex = index * 2;
         auto startLength = lengths[lengthIndex];
@@ -147,7 +157,7 @@ void TrimPath::trimPath(
 
     case TrimPathMode::synchronized:
     {
-      for (auto contour : contours)
+      for (const auto& contour : contours)
       {
         auto contourLength = contour->length();
         auto startLength = contourLength * (start() + renderOffset);
@@ -193,10 +203,25 @@ void TrimPath::trimPath(
   rawPath->pruneEmptySegments();
 }
 
-void TrimPath::startChanged() { invalidateEffectFromLocal(); }
-void TrimPath::endChanged() { invalidateEffectFromLocal(); }
-void TrimPath::offsetChanged() { invalidateEffectFromLocal(); }
-void TrimPath::modeValueChanged() { invalidateEffectFromLocal(); }
+// Like invalidateEffectFromLocal, but the source is unchanged, so this
+// effect keeps its contours. The effects after it still start over, since
+// their source is this one's result.
+void TrimPath::invalidateTrim()
+{
+  for (auto& effectPath : m_effectPaths)
+  {
+    static_cast<TrimEffectPath*>(effectPath.second)->invalidateTrim();
+  }
+  if (auto* parentShapePaint = parentPaint())
+  {
+    parentShapePaint->invalidateEffects(this);
+  }
+}
+
+void TrimPath::startChanged() { invalidateTrim(); }
+void TrimPath::endChanged() { invalidateTrim(); }
+void TrimPath::offsetChanged() { invalidateTrim(); }
+void TrimPath::modeValueChanged() { invalidateTrim(); }
 
 StatusCode TrimPath::onAddedDirty(CoreContext* context)
 {
