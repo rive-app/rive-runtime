@@ -27,30 +27,36 @@ StateTransition::~StateTransition()
 
 StatusCode StateTransition::onAddedDirty(CoreContext* context)
 {
-  StatusCode code;
+  StatusCode status = StatusCode::Ok;
 
   if (interpolatorId() != -1)
   {
     auto coreObject = context->resolve(interpolatorId());
     if (coreObject == nullptr || !coreObject->is<KeyFrameInterpolator>())
     {
-      return StatusCode::MissingObject;
+      // Not fatal, as a keyframe's isn't (InterpolatingKeyFrame): with no
+      // interpolator the transition mixes linearly, and its conditions
+      // still resolve below.
+      status = StatusCode::MissingObject;
     }
+    else
+    {
 #ifdef WITH_RIVE_EDITOR
-    setInterpolatorForEditor(coreObject->as<KeyFrameInterpolator>());
+      setInterpolatorForEditor(coreObject->as<KeyFrameInterpolator>());
 #else
-    m_Interpolator = coreObject->as<KeyFrameInterpolator>();
+      m_Interpolator = coreObject->as<KeyFrameInterpolator>();
 #endif
+    }
   }
 
   for (auto condition : m_Conditions)
   {
-    if ((code = condition->onAddedDirty(context)) != StatusCode::Ok)
+    if (!keepLoading(status, condition->onAddedDirty(context)))
     {
-      return code;
+      return status;
     }
   }
-  return StatusCode::Ok;
+  return status;
 }
 
 StatusCode StateTransition::onAddedClean(CoreContext* context)

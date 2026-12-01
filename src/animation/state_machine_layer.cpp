@@ -18,12 +18,15 @@ StateMachineLayer::~StateMachineLayer()
 
 StatusCode StateMachineLayer::onAddedDirty(CoreContext* context)
 {
-  StatusCode code;
+  StatusCode status = StatusCode::Ok;
   for (auto state : m_States)
   {
-    if ((code = state->onAddedDirty(context)) != StatusCode::Ok)
+    // Goes on past a state that can't resolve something (a transition's
+    // interpolator), which loads anyway: stopping there would leave a layer
+    // whose entry state comes later with no state to start in.
+    if (!keepLoading(status, state->onAddedDirty(context)))
     {
-      return code;
+      return status;
     }
     switch (state->coreType())
     {
@@ -48,7 +51,7 @@ StatusCode StateMachineLayer::onAddedDirty(CoreContext* context)
     return StatusCode::InvalidObject;
   }
 
-  return StatusCode::Ok;
+  return status;
 }
 
 StatusCode StateMachineLayer::onAddedClean(CoreContext* context)

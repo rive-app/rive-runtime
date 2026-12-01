@@ -243,29 +243,32 @@ StateMachine::~StateMachine() {}
 
 StatusCode StateMachine::onAddedDirty(CoreContext* context)
 {
-  StatusCode code;
+  // Goes on past one that can't resolve something, as the artboard does: the
+  // file still loads, so every layer still needs its entry state and every
+  // listener its target.
+  StatusCode status = StatusCode::Ok;
   for (auto& object : m_Inputs)
   {
-    if ((code = object->onAddedDirty(context)) != StatusCode::Ok)
+    if (!keepLoading(status, object->onAddedDirty(context)))
     {
-      return code;
+      return status;
     }
   }
   for (auto& object : m_Layers)
   {
-    if ((code = object->onAddedDirty(context)) != StatusCode::Ok)
+    if (!keepLoading(status, object->onAddedDirty(context)))
     {
-      return code;
+      return status;
     }
   }
   for (auto& object : m_Listeners)
   {
-    if ((code = object->onAddedDirty(context)) != StatusCode::Ok)
+    if (!keepLoading(status, object->onAddedDirty(context)))
     {
-      return code;
+      return status;
     }
   }
-  return StatusCode::Ok;
+  return status;
 }
 
 #ifndef WITH_RIVE_EDITOR

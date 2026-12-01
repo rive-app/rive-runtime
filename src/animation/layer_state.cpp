@@ -18,15 +18,15 @@ LayerState::~LayerState()
 
 StatusCode LayerState::onAddedDirty(CoreContext* context)
 {
-  StatusCode code;
+  StatusCode status = StatusCode::Ok;
   for (auto transition : m_Transitions)
   {
-    if ((code = transition->onAddedDirty(context)) != StatusCode::Ok)
+    if (!keepLoading(status, transition->onAddedDirty(context)))
     {
-      return code;
+      return status;
     }
   }
-  return StatusCode::Ok;
+  return status;
 }
 
 StatusCode LayerState::onAddedClean(CoreContext* context)
