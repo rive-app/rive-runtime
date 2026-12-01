@@ -214,7 +214,7 @@ thread_local const std::function<void(const char*, size_t)>*
     s_bootPrint = nullptr;
 // The VM whose module is starting, for the natives its top level reaches.
 thread_local WasmScriptingVM* s_booting = nullptr;
-std::atomic<bool> s_requireBounds{false};
+std::atomic<bool> s_requireBounds{false}, s_requireAot{false};
 thread_local WasmScriptingVM::BootHook s_bootHook;
 
 } // namespace
@@ -14717,6 +14717,7 @@ void WasmScriptingVM::setBootHook(BootHook hook)
 }
 
 void WasmScriptingVM::requireBounds(bool on) { s_requireBounds.store(on); }
+void WasmScriptingVM::requireAot(bool on) { s_requireAot.store(on); }
 
 void WasmScriptingVM::setTimeoutMs(int ms)
 {
@@ -14752,6 +14753,12 @@ std::shared_ptr<void> WasmScriptingVM::loadSharedModule(
     std::string& outError,
     bool checkedBounds)
 {
+  if (s_requireAot.load() &&
+      (bytes.size() < 8 || memcmp(bytes.data(), "\0asm\1\0\0\0", 8) != 0))
+  {
+    outError = "AOT is required, so the module must be WebAssembly bytecode";
+    return nullptr;
+  }
   if (!ensureRuntime())
   {
     outError = "wamr runtime init failed";
@@ -15031,6 +15038,11 @@ std::shared_ptr<void> WasmScriptingVM::loadSharedModule(
   if (lease == nullptr)
   {
     outError = error;
+    return nullptr;
+  }
+  if (tier == ExecutionTier::interp && s_requireAot.load())
+  {
+    outError = "AOT required: " + interpReason;
     return nullptr;
   }
   // Prelinked code runs compiled whatever the ladder said.
@@ -16078,6 +16090,17 @@ bool WasmScriptingVM::callAdvance(
   {
     return false;
   }
+#ifdef WITH_RIVE_TOOLS
+  if (!m_advancedOnce && getenv("RIVE_WASM_EXEC_STATS") != nullptr)
+  {
+    const auto* asset = object != nullptr ? object->scriptAsset() : nullptr;
+    fprintf(
+        stderr,
+        "wasm executed host_obj_advance script=%s tier=%s\n",
+        asset != nullptr ? asset->name().c_str() : "(unknown)",
+        tierName(executionTier(), interpReason()).c_str());
+  }
+#endif
   m_advancedOnce = true;
   return keepGoing != 0;
 }
@@ -16500,7 +16523,20 @@ bool WasmScriptingVM::callKeyboardEvent(
       (uint32_t)modifiers,
       isPressed ? 1u : 0u,
       isRepeat ? 1u : 0u};
-  return callModule("host_obj_keyboard_event", 6, args) != 0;
+  const bool handled = callModule("host_obj_keyboard_event", 6, args) != 0;
+#ifdef WITH_RIVE_TOOLS
+  static const bool logKeyboard = getenv("RIVE_WASM_EXEC_STATS") != nullptr;
+  if (logKeyboard && object && object->scriptAsset())
+  {
+    fprintf(
+        stderr,
+        "wasm keyboard script=%s pressed=%d handled=%d\n",
+        object->scriptAsset()->name().c_str(),
+        isPressed,
+        handled);
+  }
+#endif
+  return handled;
 }
 
 bool WasmScriptingVM::callTextEvent(

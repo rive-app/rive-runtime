@@ -620,7 +620,11 @@ public:
   /// The wasm twin of ScriptingContext::isPlaying: hosts pause and resume
   /// it with playback, and audio refuses to play while it is off.
   void isPlaying(bool value) { m_isPlaying = value; }
-  bool isPlaying() const { return m_isPlaying; }
+  bool isPlaying() const
+  {
+    // A file decoded by a playing scene has no host of its own to set this.
+    return m_decodedBy != nullptr ? m_decodedBy->isPlaying() : m_isPlaying;
+  }
 #endif
 
   const std::string& lastError() const { return m_lastError; }
@@ -863,6 +867,7 @@ public:
   /// Modules started after the call must carry a bound this host can
   /// enforce, their own fuel or natively the watchdog, as an editor needs.
   static void requireBounds(bool on);
+  static void requireAot(bool on);
 
   /// The module can never run again.
   bool poisoned() const { return m_poisoned; }

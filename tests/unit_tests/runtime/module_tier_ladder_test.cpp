@@ -1,6 +1,7 @@
 #ifdef WITH_RIVE_SCRIPTING_WASM
 
 #include "rive/wasm/module_tier_ladder.hpp"
+#include "rive/wasm/wasm_scripting_vm.hpp"
 
 #include <catch.hpp>
 
@@ -39,6 +40,32 @@ TEST_CASE(
   CHECK(bootTierSpecies() == TierSpecies::o0);
   unsetenv("RIVE_WASM_AOT_SYNC");
 }
+
+#ifndef __EMSCRIPTEN__
+TEST_CASE(
+    "AOT-only hosts reject non-bytecode before the loader and reject interpreter fallback",
+    "[tier-ladder]")
+{
+  WasmScriptingVM::ExecutionTier tier;
+  std::string reason, error;
+  const uint8_t unsupported[] = {0, 0, 0, 0, 0, 0, 0, 0};
+  WasmScriptingVM::requireAot(true);
+  auto rejected = WasmScriptingVM::loadSharedModule(
+      unsupported,
+      tier,
+      reason,
+      error);
+  CHECK_FALSE(rejected);
+  CHECK(error.find("WebAssembly bytecode") != std::string::npos);
+  setenv("RIVE_WASM_AOT_SYNC", "interp", 1);
+  CHECK_FALSE(
+      WasmScriptingVM::loadSharedModule(kTinyModule, tier, reason, error));
+  CHECK(error.find("AOT required") == 0);
+  WasmScriptingVM::requireAot(false);
+  CHECK(WasmScriptingVM::loadSharedModule(kTinyModule, tier, reason, error));
+  unsetenv("RIVE_WASM_AOT_SYNC");
+}
+#endif
 
 // Hidden: needs a wamrc binary via RIVE_WAMRC, which CI and dev machines
 // provide explicitly.
