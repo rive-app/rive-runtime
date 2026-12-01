@@ -163,7 +163,7 @@ public:
   {
     if (stream() != nullptr)
     {
-      recordTextureUpload(*stream(), clientHandle(), data);
+      recordTextureUpload(*stream(), clientHandle(), data, m_format);
     }
   }
 };

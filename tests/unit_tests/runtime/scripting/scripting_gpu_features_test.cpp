@@ -258,6 +258,18 @@ TEST_CASE(
   CHECK(error.empty());
 }
 
+TEST_CASE("an upload refuses an empty buffer", "[scripting][gpu]")
+{
+  // Luau gives an empty buffer a pointer, and a zero dataSize skips the size
+  // check.
+  ore::cmd::DeferredOreContext recorder(nullptr);
+  std::string error = runWithOreContext(
+      &recorder,
+      "local t = GPUTexture.new({ width = 4, height = 4 })\n"
+      "t:upload({ data = buffer.create(0) })\n");
+  CHECK(error.find("data is empty") != std::string::npos);
+}
+
 TEST_CASE(
     "an undecidable capability gate does not invent a refusal",
     "[scripting][gpu][features]")

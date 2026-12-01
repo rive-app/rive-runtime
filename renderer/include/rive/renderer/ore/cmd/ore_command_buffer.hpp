@@ -97,11 +97,23 @@ public:
   // absent records a null source as distinct from an empty payload.
   BlobRef appendBlobRef(const void* data, uint32_t size, bool absent)
   {
+    return appendBlobRef(data, size, absent, size);
+  }
+  // Only the first copied bytes come from data, the rest are zero.
+  BlobRef appendBlobRef(
+      const void* data,
+      uint32_t size,
+      bool absent,
+      uint32_t copied)
+  {
     if (absent)
     {
       return kNoBlob;
     }
-    return {appendBlob(data, size), size, 0};
+    assert(copied <= size);
+    uint64_t offset = appendBlob(data, copied);
+    m_blobs.resize(m_blobs.size() + (size - copied), 0);
+    return {offset, size, 0};
   }
   // A null pointer maps to absent.
   BlobRef appendStringRef(const char* s)

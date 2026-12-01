@@ -279,8 +279,19 @@ inline bool Texture::upload(TextureDataDesc data, std::string* outError)
         data.rowsPerImage,
         data.height);
   }
-  uint64_t required = uint64_t(data.bytesPerRow) * data.rowsPerImage *
-                      data.depth;
+  uint64_t bytesPerImage = uint64_t(data.bytesPerRow) * data.rowsPerImage;
+  // Three 32 bit factors can wrap 64 bits, and dataSize counts 32.
+  if (bytesPerImage > UINT32_MAX / data.depth)
+  {
+    return uploadFail(
+        outError,
+        "upload: bytesPerRow %u by rowsPerImage %u by depth %u spans 4 GiB "
+        "or more",
+        data.bytesPerRow,
+        data.rowsPerImage,
+        data.depth);
+  }
+  uint64_t required = bytesPerImage * data.depth;
   if (data.dataSize != 0 && data.dataSize < required)
   {
     return uploadFail(

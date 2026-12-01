@@ -1110,6 +1110,11 @@ static int gputexture_upload(lua_State* L)
   {
     luaL_error(L, "upload requires 'data' field of type buffer");
   }
+  // A zero dataSize skips the size check, and an empty buffer has a pointer.
+  if (len == 0)
+  {
+    luaL_error(L, "upload: data is empty");
+  }
   lua_pop(L, 1);
 
   TextureDataDesc uploadDesc;

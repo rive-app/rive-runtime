@@ -328,8 +328,10 @@ inline void recordBufferUpdate(
 inline void recordTextureUpload(
     OreCommandBuffer& cb,
     ResourceHandle handle,
-    const TextureDataDesc& desc)
+    const TextureDataDesc& desc,
+    TextureFormat format)
 {
+  // Replay checks whole padded images, which Texture::upload keeps in 32 bits.
   uint32_t size = desc.bytesPerRow * desc.rowsPerImage * desc.depth;
   TextureUploadPOD pod{};
   pod.handle = handle;
@@ -346,7 +348,8 @@ inline void recordTextureUpload(
   pod.bytes = cb.appendBlobRef(
       desc.data,
       size,
-      desc.data == nullptr || size == 0);
+      desc.data == nullptr || size == 0,
+      static_cast<uint32_t>(textureDataBytesNeeded(desc, format)));
   cb.append(CommandType::textureUpload, pod);
 }
 

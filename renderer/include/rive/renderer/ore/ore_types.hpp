@@ -455,6 +455,23 @@ struct TextureDataDesc
   uint32_t width = 0, height = 0, depth = 1;
 };
 
+// Bytes of data a filled upload region needs: to its last texel, as in
+// WebGPU. Block compressed formats count whole images.
+inline uint64_t textureDataBytesNeeded(
+    const TextureDataDesc& data,
+    TextureFormat format)
+{
+  uint64_t bytesPerImage = uint64_t(data.bytesPerRow) * data.rowsPerImage;
+  uint32_t bpt = textureFormatBytesPerTexel(format);
+  if (bpt == 0)
+  {
+    return bytesPerImage * data.depth;
+  }
+  return bytesPerImage * (data.depth - 1) +
+         uint64_t(data.bytesPerRow) * (data.height - 1) +
+         uint64_t(data.width) * bpt;
+}
+
 struct SamplerDesc
 {
   Filter minFilter = Filter::nearest;
