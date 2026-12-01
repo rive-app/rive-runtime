@@ -214,7 +214,8 @@ thread_local const std::function<void(const char*, size_t)>*
     s_bootPrint = nullptr;
 // The VM whose module is starting, for the natives its top level reaches.
 thread_local WasmScriptingVM* s_booting = nullptr;
-std::atomic<bool> s_requireBounds{false}, s_requireAot{false};
+std::atomic<bool> s_requireBounds{false}, s_requireAot{false},
+    s_bootQuickTier{false};
 thread_local WasmScriptingVM::BootHook s_bootHook;
 
 } // namespace
@@ -14718,6 +14719,7 @@ void WasmScriptingVM::setBootHook(BootHook hook)
 
 void WasmScriptingVM::requireBounds(bool on) { s_requireBounds.store(on); }
 void WasmScriptingVM::requireAot(bool on) { s_requireAot.store(on); }
+void WasmScriptingVM::bootQuickTier(bool on) { s_bootQuickTier.store(on); }
 
 void WasmScriptingVM::setTimeoutMs(int ms)
 {
@@ -14746,6 +14748,22 @@ std::string WasmScriptingVM::tierName(
 }
 
 #ifndef __EMSCRIPTEN__
+// With bootQuickTier on, the -O0 artifact to boot while the optimized one
+// isn't ready, else empty.
+static std::string quickBootArtifact(uint64_t moduleKey, TierSpecies species)
+{
+  if (!s_bootQuickTier.load() || species == TierSpecies::o0)
+  {
+    return {};
+  }
+  ModuleTierLadder& ladder = ModuleTierLadder::instance();
+  if (!ladder.artifactPath(moduleKey, species).empty())
+  {
+    return {};
+  }
+  return ladder.artifactPath(moduleKey, TierSpecies::o0);
+}
+
 std::shared_ptr<void> WasmScriptingVM::loadSharedModule(
     Span<const uint8_t> bytes,
     ExecutionTier& tier,
@@ -14860,6 +14878,15 @@ std::shared_ptr<void> WasmScriptingVM::loadSharedModule(
     {
       interpReason.clear();
       return cached;
+    }
+    else if (std::string quick = quickBootArtifact(plainKey, species);
+             !quick.empty() && quick.size() < sizeof(aotPath))
+    {
+      memcpy(aotPath, quick.c_str(), quick.size() + 1);
+      // A rejection then names the artifact actually loaded.
+      species = TierSpecies::o0;
+      setCompiledSpecies(species);
+      ladderArtifact = true;
     }
     else
     {

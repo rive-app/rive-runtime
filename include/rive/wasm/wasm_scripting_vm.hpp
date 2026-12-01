@@ -868,6 +868,11 @@ public:
   /// enforce, their own fuel or natively the watchdog, as an editor needs.
   static void requireBounds(bool on);
   static void requireAot(bool on);
+  /// While a module's optimized artifact isn't in the tier ladder's cache,
+  /// boot its quick -O0 artifact if that is, rather than compiling the
+  /// optimized one on the spot. The host compiles the optimized one itself,
+  /// and modules started after it lands use it.
+  static void bootQuickTier(bool on);
 
   /// The module can never run again.
   bool poisoned() const { return m_poisoned; }
