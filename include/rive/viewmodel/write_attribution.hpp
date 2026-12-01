@@ -3,6 +3,7 @@
 
 #ifdef WITH_RIVE_TOOLS
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -40,15 +41,19 @@ struct WriteSource
 class WriteAttribution
 {
 public:
-  static bool enabled() { return s_enabled; }
-  static void enable(bool enabled) { s_enabled = enabled; }
+  static bool enabled() { return s_enabled.load(std::memory_order_relaxed); }
+  static void enable(bool enabled)
+  {
+    s_enabled.store(enabled, std::memory_order_relaxed);
+  }
   static const std::vector<WriteSource>& sources() { return s_sources; }
   // At a frame boundary, where no scope is open.
   static void reset() { s_sources.clear(); }
 
 private:
   friend class WriteAttributionScope;
-  static bool s_enabled;
+  // A debugger sets it from its thread while others run their scenes.
+  static std::atomic<bool> s_enabled;
   static thread_local std::vector<WriteSource> s_sources;
 };
 
@@ -59,7 +64,7 @@ public:
       WriteSource::Kind kind,
       const void* object,
       const StateMachineInstance* machine = nullptr)
-      : m_pushed(WriteAttribution::s_enabled)
+      : m_pushed(WriteAttribution::enabled())
       , m_depth(WriteAttribution::s_sources.size())
   {
     if (m_pushed)
