@@ -23,6 +23,10 @@ const char* kRiveCredential =
     "{\"provider\":\"rive\",\"code\":\"c1\",\"code_verifier\":\"v1\","
     "\"redirect_uri\":\"https://game.rive.to/\"}";
 
+// A challenge from an engine that names the namespace's providers in it.
+const char* kChallengeWithProviders =
+    "{\"challenge\":\"v1.abc\",\"providers\":[\"rive\"]}";
+
 // Each test runs four ways: for a listener that takes its body whole and one
 // that reads it as it arrives, from a transport that reports a response
 // whole and one that reports it in steps. Host sets these.
@@ -1412,8 +1416,8 @@ TEST_CASE(
 // Signing in with an account: the host answers the identity paths and carries
 // what a sign-in brought back in its hello.
 TEST_CASE(
-    "a sign-in waits for the hello and starts only with a provider it names, "
-    "so the page stays otherwise",
+    "with an engine whose challenge names no providers, a sign-in waits for "
+    "the hello and starts only with a provider it names",
     "[scriptnet][cloud]")
 {
   Host host;
@@ -1449,6 +1453,106 @@ TEST_CASE(
       signIn->body == "{\"error\":\"unsupported\",\"message\":\"this game "
                       "does not sign players in with rive\"}");
   CHECK(host.signIns.empty());
+}
+
+TEST_CASE(
+    "a sign-in on a new device needs only the challenge, so its first hello "
+    "carries the credential and no anonymous player is made",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  auto signIn = host.signIn();
+  poll();
+  CHECK(host.sent().url == std::string(kBase) + "/hello/challenge");
+  host.answer(200, kChallengeWithProviders);
+  poll();
+  // The platform starts with nothing but the challenge sent.
+  REQUIRE(host.signIns == std::vector<std::string>{"rive"});
+  CHECK(host.transport->starts.size() == 1);
+  CHECK(host.signedMessages.empty());
+  host.signInDone(true, kRiveCredential);
+  poll();
+  // The challenge already held is signed: no second challenge call.
+  CHECK(host.sent().url == std::string(kBase) + "/hello");
+  CHECK(text(host.sent()).find(kRiveCredential) != std::string::npos);
+  host.answer(
+      200,
+      "{\"token\":\"tok.A\",\"player_id\":\"p_acc\",\"tier\":\"rive\","
+      "\"providers\":[\"rive\"],\"identity\":{\"provider\":\"rive\","
+      "\"result\":\"linked\"}}");
+  poll();
+  CHECK(host.transport->starts.size() == 2);
+  CHECK(signIn->status == 200);
+  CHECK(
+      signIn->body ==
+      "{\"identity\":{\"provider\":\"rive\",\"result\":\"linked\"}}");
+}
+
+TEST_CASE(
+    "identity/providers answers from the challenge, and from a hello with an "
+    "engine whose challenge names none",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  bool fromChallenge = GENERATE(true, false);
+  auto providers = host.send("GET", "/v1/identity/providers");
+  poll();
+  CHECK(host.sent().url == std::string(kBase) + "/hello/challenge");
+  if (fromChallenge)
+  {
+    host.answer(200, kChallengeWithProviders);
+    poll();
+    CHECK(host.transport->starts.size() == 1);
+  }
+  else
+  {
+    host.helloWith("{\"token\":\"tok.A\",\"player_id\":\"p_one\","
+                   "\"providers\":[\"rive\"]}");
+    poll();
+  }
+  CHECK(providers->status == 200);
+  CHECK(providers->body == "{\"providers\":[\"rive\"]}");
+  // Known now, so asking again sends nothing.
+  size_t sent = host.transport->starts.size();
+  auto again = host.send("GET", "/v1/identity/providers");
+  poll();
+  poll();
+  CHECK(again->body == "{\"providers\":[\"rive\"]}");
+  CHECK(host.transport->starts.size() == sent);
+  host.failUnanswered();
+}
+
+TEST_CASE(
+    "a refused hello in a game with no anonymous players leaves a sign-in "
+    "free to start",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  auto who = host.send("POST", "/v1/hello", "{}");
+  poll();
+  host.answer(200, kChallengeWithProviders);
+  host.answer(
+      403,
+      "{\"error\":\"sign_in_required\",\"message\":\"sign in first\"}");
+  poll();
+  CHECK(who->status == 403);
+  CHECK(who->body.find("sign_in_required") != std::string::npos);
+  // The providers came with the challenge, so the sign-in needs no new call
+  // before the platform starts.
+  size_t sent = host.transport->starts.size();
+  auto signIn = host.signIn();
+  poll();
+  CHECK(host.signIns == std::vector<std::string>{"rive"});
+  CHECK(host.transport->starts.size() == sent);
+  host.signInDone(true, kRiveCredential);
+  poll();
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.A\",\"player_id\":\"p_acc\",\"tier\":\"rive\","
+      "\"identity\":{\"provider\":\"rive\",\"result\":\"linked\"}}",
+      "v1.def");
+  CHECK(hello.find(kRiveCredential) != std::string::npos);
+  poll();
+  CHECK(signIn->status == 200);
 }
 
 TEST_CASE(
@@ -1502,18 +1606,47 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "identity/last is null for a page that did not sign in",
+    "identity/last is null for a page that did not sign in, and needs no "
+    "hello to say so",
     "[scriptnet][cloud]")
 {
   Host host;
   auto last = host.send("GET", "/v1/identity/last");
   poll();
-  std::string hello = host.helloWith(
-      "{\"token\":\"tok.A\",\"player_id\":\"p_one\",\"tier\":\"anonymous\","
-      "\"providers\":[]}");
-  CHECK(hello.find("credential") == std::string::npos);
   poll();
   CHECK(last->body == "{\"identity\":null}");
+  // A game with no anonymous players would refuse that hello.
+  CHECK(host.transport->starts.empty());
+}
+
+TEST_CASE(
+    "in a game with no anonymous players, a refused credential's result "
+    "reaches the sign-in without another hello",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  auto signIn = host.signIn();
+  poll();
+  host.answer(200, kChallengeWithProviders);
+  poll();
+  REQUIRE(host.signInDone);
+  host.signInDone(true, kRiveCredential);
+  poll();
+  CHECK(text(host.sent()).find(kRiveCredential) != std::string::npos);
+  host.answer(401, "{\"error\":\"credential_invalid\",\"message\":\"spent\"}");
+  poll();
+  poll();
+  CHECK(signIn->status == 200);
+  CHECK(
+      signIn->body.find("\"error\":\"credential_invalid\"") !=
+      std::string::npos);
+  // Nothing went out after the refused hello.
+  CHECK(host.next == host.transport->starts.size());
+  auto last = host.send("GET", "/v1/identity/last");
+  poll();
+  poll();
+  CHECK(last->body == signIn->body);
+  CHECK(host.next == host.transport->starts.size());
 }
 
 TEST_CASE(
@@ -1704,13 +1837,10 @@ TEST_CASE(
   host.answer(200, "{\"challenge\":\"v1.ghi\"}");
   CHECK(text(host.sent()).find("lt.ONE_1") != std::string::npos);
   host.answer(503, unavailable);
-  // Twice is given up: the device says hello again without it, at once.
-  CHECK_FALSE(resolve->settled);
-  std::string hello = host.helloWith(
-      "{\"token\":\"tok.B\",\"player_id\":\"p_dev\"}",
-      "v1.jkl");
-  CHECK(hello.find("credential") == std::string::npos);
+  // Twice is given up: the resolve hears at once, and no hello goes out,
+  // since nothing waits for one.
   poll();
+  CHECK(host.next == host.transport->starts.size());
   CHECK(
       resolve->body ==
       "{\"identity\":{\"provider\":\"rive\",\"result\":\"error\",\"error\":"
@@ -1718,7 +1848,7 @@ TEST_CASE(
   // The ticket stays, so the player can resolve again.
   auto again = host.resolve("account");
   poll();
-  hello = host.helloWith(
+  std::string hello = host.helloWith(
       "{\"token\":\"tok.C\",\"player_id\":\"p_acc\",\"tier\":\"rive\","
       "\"identity\":{\"provider\":\"rive\",\"result\":\"switched\"}}",
       "v1.mno");
@@ -1802,10 +1932,9 @@ TEST_CASE(
   host.cameBack("{\"provider\":\"rive\",\"error\":\"access_denied\"}");
   auto last = host.send("GET", "/v1/identity/last");
   poll();
-  std::string hello = host.helloWith(
-      "{\"token\":\"tok.A\",\"player_id\":\"p_one\"}");
-  CHECK(hello.find("credential") == std::string::npos);
   poll();
+  // Nothing to send, so no hello either.
+  CHECK(host.transport->starts.empty());
   CHECK(
       last->body == "{\"identity\":{\"provider\":\"rive\",\"result\":\"error\","
                     "\"error\":\"access_denied\"}}");
@@ -1941,6 +2070,43 @@ TEST_CASE(
   CHECK(header(host.sent(), "authorization") == "Bearer tok.B");
   host.answer(200, "{}");
   CHECK(data->status == 200);
+}
+
+TEST_CASE(
+    "a sign-in after sign-out starts at once, and its hello is the new key's "
+    "first",
+    "[scriptnet][cloud]")
+{
+  Host host;
+  host.cameBack(kRiveCredential);
+  auto who = host.send("POST", "/v1/hello", "{}");
+  poll();
+  host.helloWith(
+      "{\"token\":\"tok.A\",\"player_id\":\"p_acc\",\"tier\":\"rive\","
+      "\"providers\":[\"rive\"],\"identity\":{\"provider\":\"rive\","
+      "\"result\":\"linked\"}}");
+  poll();
+  auto out = host.send("POST", "/v1/identity/sign-out", "{}");
+  host.answer(200, "{\"signed_out\":true,\"was_linked\":true}");
+  poll();
+  REQUIRE(host.forgets == 1);
+  size_t sent = host.transport->starts.size();
+
+  // The providers are the namespace's, so they outlive the player: the
+  // platform starts with nothing sent, and no anonymous hello goes first.
+  auto signIn = host.signIn();
+  poll();
+  CHECK(host.signIns == std::vector<std::string>{"rive"});
+  CHECK(host.transport->starts.size() == sent);
+  host.signInDone(true, kRiveCredential);
+  poll();
+  std::string hello = host.helloWith(
+      "{\"token\":\"tok.B\",\"player_id\":\"p_acc\",\"tier\":\"rive\","
+      "\"identity\":{\"provider\":\"rive\",\"result\":\"switched\"}}",
+      "v1.def");
+  CHECK(hello.find(kRiveCredential) != std::string::npos);
+  poll();
+  CHECK(signIn->status == 200);
 }
 
 TEST_CASE(

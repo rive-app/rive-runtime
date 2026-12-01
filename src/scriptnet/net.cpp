@@ -506,6 +506,11 @@ struct CloudSession
   // What a script's POST /v1/hello is answered with: the engine's hello
   // answer without its token.
   std::string answer;
+  // The providers the namespace signs players in with, as a raw JSON array,
+  // from a challenge's answer or a hello's; "" until one named them. A
+  // sign-in needs only these, so its first hello can carry the credential
+  // and no anonymous player is made before it.
+  std::string providers;
   // The player's name as the engine last gave it, and one a script asked
   // for that the next hello carries. Both as raw JSON strings.
   std::string displayName;
@@ -581,10 +586,24 @@ enum class HostAnswer : uint8_t
   SignInResult,
   // POST /v1/identity/sign-in, which the platform starts.
   SignIn,
+  // GET /v1/identity/providers: the namespace's providers.
+  Providers,
   // POST /v1/identity/resolve, which says hello again with a conflict's
   // ticket and then answers as SignInResult does (resolveQueued()), or
   // answers that there is no conflict.
   Resolve,
+};
+
+// What a queued rive-relay: request waits for before it can go.
+enum class CloudWait : uint8_t
+{
+  None,
+  // Its endpoint's challenge, which names the namespace's providers: all a
+  // sign-in needs, so a device that signs in first is never an anonymous
+  // player.
+  Challenge,
+  // Its endpoint's token, from a hello.
+  Token,
 };
 
 struct Outstanding
@@ -1238,6 +1257,11 @@ public:
       entry.hostAnswer = HostAnswer::SignInResult;
       return true;
     }
+    if (route == "/v1/identity/providers" && request.method == "GET")
+    {
+      entry.hostAnswer = HostAnswer::Providers;
+      return true;
+    }
     if (route == "/v1/identity/sign-in" && request.method == "POST" && object)
     {
       entry.choice = plainString(jsonMember(members, "provider"));
@@ -1279,8 +1303,43 @@ public:
     return response;
   }
 
-  // Answers a request the host answers, now that it has the token. True for
-  // a sign-in the platform is to start, from poll() without the lock.
+  // What `entry`, a rive-relay: request in its owner's queue, waits for.
+  CloudWait cloudWait(const Outstanding& entry)
+  {
+    CloudState* state = entry.cloud ? cloudOf(entry.cloudId) : nullptr;
+    if (state == nullptr || provider == nullptr ||
+        !state->session.token.empty())
+    {
+      return CloudWait::None;
+    }
+    const CloudSession& session = state->session;
+    // A sign-in's result is the host's to tell once no credential waits for
+    // its hello, as a resolve's refusal is: neither needs a player, which a
+    // device in a game with no anonymous players cannot get without one.
+    if ((entry.hostAnswer == HostAnswer::SignInResult &&
+         session.credential.empty()) ||
+        entry.hostAnswer == HostAnswer::Resolve)
+    {
+      return CloudWait::None;
+    }
+    bool needsProviders = entry.hostAnswer == HostAnswer::SignIn ||
+                          entry.hostAnswer == HostAnswer::Providers;
+    if (needsProviders && !session.providers.empty())
+    {
+      return CloudWait::None;
+    }
+    // A challenge held with no providers came from an engine that names them
+    // only in a hello.
+    if (needsProviders && session.challenge.empty())
+    {
+      return CloudWait::Challenge;
+    }
+    return CloudWait::Token;
+  }
+
+  // Answers a request the host answers, once cloudWait() says it waits for
+  // nothing. True for a sign-in the platform is to start, from poll()
+  // without the lock.
   bool answerFromHost(RequestId id, Outstanding& entry)
   {
     CloudState& state = clouds.at(entry.cloudId);
@@ -1297,15 +1356,15 @@ public:
         body = "{\"identity\":" +
                (session.identity.empty() ? "null" : session.identity) + "}";
         break;
+      case HostAnswer::Providers:
+        body = "{\"providers\":" +
+               (session.providers.empty() ? "[]" : session.providers) + "}";
+        break;
       case HostAnswer::SignIn:
-      {
-        // The hello's answer names the providers the game's namespace signs
-        // players in with. A page never leaves for one it does not, nor for
-        // any with an engine that names none.
-        std::vector<std::pair<std::string, std::string>> members;
+        // A page never leaves for a provider the game's namespace does not
+        // sign players in with, nor for any with an engine that names none.
         if (state.endpoint.startSignIn &&
-            jsonMembers(session.answer, &members) &&
-            arrayHasString(jsonMember(members, "providers"), entry.choice))
+            arrayHasString(session.providers, entry.choice))
         {
           return true;
         }
@@ -1322,7 +1381,6 @@ public:
                               entry.choice
                         : "this host cannot sign in with an account")));
         return false;
-      }
       case HostAnswer::Resolve:
         // Queued with no conflict to resolve, or while another credential
         // waited for its hello (resolveQueued()).
@@ -1464,6 +1522,8 @@ public:
     fresh.epoch = session.epoch + 1;
     fresh.tokenGeneration = session.tokenGeneration;
     fresh.keyPrefix = session.keyPrefix;
+    // The namespace's, not the player's.
+    fresh.providers = session.providers;
     // The new player may live in another region; the next hello says.
     fresh.address = state->endpoint.baseUrl;
     fresh.forgetting = true;
@@ -1591,6 +1651,7 @@ public:
       }
       session.challenge = challenge;
       session.helloInFlight = false;
+      keepProviders(session, members);
       return;
     }
     if (response.status == 401 && !challenge.empty() && !session.signedAgain)
@@ -1666,6 +1727,21 @@ public:
     session.wantedName.clear();
     // A sign-in's result is identity/last's to answer.
     session.answer = objectWithout(members, {"token", "identity"});
+    keepProviders(session, members);
+  }
+
+  // An engine from before Sign in with Rive names no providers, and one from
+  // before the challenge named them names none there.
+  static void keepProviders(
+      CloudSession& session,
+      const std::vector<std::pair<std::string, std::string>>& members)
+  {
+    std::string providers = jsonMember(members, "providers");
+    std::vector<std::pair<std::string, std::string>> elements;
+    if (jsonMembers(providers, &elements, '['))
+    {
+      session.providers = std::move(providers);
+    }
   }
 
   // The engine refused the hello that carried `credential`, or could not
@@ -1998,8 +2074,10 @@ static void keepPlatformCredential(CloudSession& session, std::string taken)
 // Sends the host's next hello call, if one is due: the challenge, or the
 // hello that signs it once the host's key has. Any thread with a request
 // waiting for the token calls this, and the answer changes the session from
-// whichever thread the transport reports it on. True when it started one.
-static bool driveHello(Net& net, CloudEndpointId cloudId)
+// whichever thread the transport reports it on. When `wait` is only for the
+// challenge, as a sign-in's is, it sends no hello. True when it started a
+// call.
+static bool driveHello(Net& net, CloudEndpointId cloudId, CloudWait wait)
 {
   std::string challenge;
   CloudEndpoint cloud;
@@ -2018,7 +2096,8 @@ static bool driveHello(Net& net, CloudEndpointId cloudId)
     CloudSession& session = state->session;
     if (session.helloInFlight || session.forgetting || !session.token.empty() ||
         net.provider == nullptr || state->endpoint.baseUrl.empty() ||
-        Clock::now() < session.nextHello)
+        Clock::now() < session.nextHello ||
+        (wait == CloudWait::Challenge && !session.challenge.empty()))
     {
       return false;
     }
@@ -2130,8 +2209,8 @@ static void startQueued(Net& net, std::thread::id thread)
   {
     std::vector<std::pair<RequestId, HttpRequest>> ready;
     rcp<Provider> provider;
-    // Endpoints with a request waiting for their token.
-    std::vector<CloudEndpointId> wantsToken;
+    // Endpoints with a request waiting for their token or their challenge.
+    std::vector<std::pair<CloudEndpointId, CloudWait>> wantsToken;
     // Sign-ins whose turn has come, for their platforms to start.
     struct SignIn
     {
@@ -2162,12 +2241,11 @@ static void startQueued(Net& net, std::thread::id thread)
           // owner's later requests behind it, as any queued request does.
           CloudState* state = entry.cloud ? net.cloudOf(entry.cloudId)
                                           : nullptr;
-          bool needsToken = state != nullptr && provider != nullptr &&
-                            state->session.token.empty();
-          if (needsToken)
+          CloudWait wait = net.cloudWait(entry);
+          if (wait != CloudWait::None)
           {
             // driveHello starts one hello per endpoint however often asked.
-            wantsToken.push_back(entry.cloudId);
+            wantsToken.push_back({entry.cloudId, wait});
             break;
           }
           if (entry.hostAnswer == HostAnswer::None && provider != nullptr &&
@@ -2236,9 +2314,9 @@ static void startQueued(Net& net, std::thread::id thread)
     }
     // A hello call answered inside start() leaves the next step due at once.
     bool saidHello = false;
-    for (CloudEndpointId cloudId : wantsToken)
+    for (auto [cloudId, wait] : wantsToken)
     {
-      saidHello = driveHello(net, cloudId) || saidHello;
+      saidHello = driveHello(net, cloudId, wait) || saidHello;
     }
     if (ready.empty() && !saidHello)
     {
@@ -2563,6 +2641,7 @@ RequestId fetch(
   RequestId id;
   rcp<Provider> provider;
   bool waitsForToken = false;
+  CloudWait wait = CloudWait::None;
   bool queued = false;
   bool streams = listener != nullptr && listener->streams();
   {
@@ -2589,6 +2668,8 @@ RequestId fetch(
     // host's token, and one the host answers is answered from the queue.
     Owner& owner = net.owners[ownerId];
     // allow() let a rive-relay: request through, so its endpoint is here.
+    // One the host answers always queues, so startQueued() answers it, even
+    // when cloudWait() says it waits for nothing.
     waitsForToken = entry.cloud &&
                     (entry.hostAnswer != HostAnswer::None ||
                      net.cloudOf(cloudId)->session.token.empty());
@@ -2604,6 +2685,7 @@ RequestId fetch(
       {
         net.resolveQueued(entry);
       }
+      wait = net.cloudWait(entry);
     }
     else
     {
@@ -2619,9 +2701,9 @@ RequestId fetch(
   }
   if (queued)
   {
-    if (waitsForToken)
+    if (wait != CloudWait::None)
     {
-      driveHello(net, cloudId);
+      driveHello(net, cloudId, wait);
     }
     return id;
   }

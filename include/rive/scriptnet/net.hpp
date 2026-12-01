@@ -99,7 +99,10 @@ void setProvider(rcp<Provider> provider);
 /// `Idempotency-Key` a script sends gains a prefix that differs every run.
 ///
 /// The host also answers the identity paths (signing in with an account; see
-/// startSignIn below): `POST /v1/identity/sign-in` {"provider"}, `GET
+/// startSignIn below): `POST /v1/identity/sign-in` {"provider"}, which needs
+/// only the engine's challenge, so the first hello carries its credential,
+/// `GET /v1/identity/providers`, which answers {"providers": [...]} from the
+/// challenge too, `GET
 /// /v1/identity/last`, which answers {"identity": ...} with the result of the
 /// last hello that carried a credential, or null, `POST /v1/identity/resolve`
 /// {"keep": "device" | "account"} after a link_conflict, which says hello
