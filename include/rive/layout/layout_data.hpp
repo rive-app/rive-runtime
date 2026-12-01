@@ -102,6 +102,13 @@ public:
   {
     for (auto child : children)
     {
+      // Our ref keeps the child alive but not us, so don't leave it pointing
+      // at a parent that may be about to go: the editor binding moves a node
+      // by detaching it from its owner.
+      if (child->node.getOwner() == &node)
+      {
+        child->node.setOwner(nullptr);
+      }
       child->unref();
     }
     children.clear();
