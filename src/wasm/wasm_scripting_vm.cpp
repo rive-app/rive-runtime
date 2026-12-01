@@ -15295,6 +15295,7 @@ bool WasmScriptingVM::bootModule()
   m_frameRelease = m_frameMinor && hasExport("__riveFrameRelease");
   m_frameTrim = m_frameMinor && hasExport("__riveFrameTrim");
   m_frameMajorsProbe = hasExport("__riveFrameMajors");
+  m_frameLiveProbe = hasExport("__riveFrameLive");
   // Stub modules report their bump position, finer than page counts.
   m_heapUsedProbe = hasExport("__riveHeapUsed");
 
@@ -15488,7 +15489,54 @@ const char* WasmScriptingVM::heapGrowthWarning()
   {
     return nullptr;
   }
-  if (m_collectedRuntime && !m_leakArmedCollected)
+  uint32_t grownPages = pages - m_leakBaselinePages;
+  if (m_frameLiveProbe && m_frameMajorsProbe)
+  {
+    // Pages count garbage and holes and never shrink, so two majors asked for
+    // now say what is kept: the lesser is judged, the greater the baseline.
+    constexpr uint8_t kLeakJudgeMajors = 2;
+    uint32_t majors = frameMajors();
+    if (m_leakAsks != 0)
+    {
+      if (majors == m_leakAskMajors)
+      {
+        return nullptr;
+      }
+      uint32_t found = frameLivePages();
+      m_leakLeastPages = std::min(m_leakLeastPages, found);
+      m_leakMostPages = std::max(m_leakMostPages, found);
+    }
+    if (m_leakAsks < kLeakJudgeMajors)
+    {
+      m_leakAsks++;
+      m_leakMajorsAsked++;
+      m_leakAskMajors = majors;
+      callModule("__riveCollect", 0, nullptr);
+      return nullptr;
+    }
+    uint32_t leastPages = m_leakLeastPages;
+    uint32_t mostPages = m_leakMostPages;
+    m_leakAsks = 0;
+    m_leakLeastPages = UINT32_MAX;
+    m_leakMostPages = 0;
+    if (!m_leakArmedCollected ||
+        leastPages < m_leakBaselineLivePages + kLeakWarnPages)
+    {
+      // The first window's growth is warmup, and what is kept after it the
+      // baseline a leak is measured from.
+      if (!m_leakArmedCollected)
+      {
+        m_leakArmedCollected = true;
+        m_leakBaselineLivePages = mostPages;
+      }
+      m_leakBaselinePages = pages;
+      m_leakFrames = 0;
+      return nullptr;
+    }
+    grownPages = leastPages - m_leakBaselineLivePages;
+    m_leakBaselineLivePages = mostPages;
+  }
+  else if (m_collectedRuntime && !m_leakArmedCollected)
   {
     // Linear memory never shrinks, so a collected runtime's one-time
     // spike would read as growth forever. Demand a second growing
@@ -15498,7 +15546,7 @@ const char* WasmScriptingVM::heapGrowthWarning()
     m_leakFrames = 0;
     return nullptr;
   }
-  uint32_t grownMB = (pages - m_leakBaselinePages) / 16;
+  uint32_t grownMB = grownPages / 16;
   uint32_t frames = m_leakFrames;
   m_leakBaselinePages = pages;
   m_leakFrames = 0;
@@ -15687,6 +15735,11 @@ uint32_t WasmScriptingVM::memoryPages() const
 uint32_t WasmScriptingVM::frameMajors()
 {
   return m_frameMajorsProbe ? callModule("__riveFrameMajors", 0, nullptr) : 0;
+}
+
+uint32_t WasmScriptingVM::frameLivePages()
+{
+  return m_frameLiveProbe ? callModule("__riveFrameLive", 0, nullptr) >> 16 : 0;
 }
 
 static void countHandleKinds(

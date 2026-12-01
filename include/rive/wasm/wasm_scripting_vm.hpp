@@ -698,6 +698,8 @@ public:
 
   /// Current size of the module's linear memory in 64KB wasm pages.
   uint32_t memoryPages() const;
+  /// Majors the leak watch has asked the module for, for tests.
+  uint32_t leakMajorsAsked() const { return m_leakMajorsAsked; }
   /// Gives the system back the whole pages in [start, start + length) of
   /// the module's memory, which read as zero when touched again.
   void releasePages(uint32_t start, uint32_t length);
@@ -1205,6 +1207,18 @@ private:
   uint32_t m_leakFrames = 0;
   uint32_t m_leakTotalFrames = 0;
   uint32_t m_leakWarningCount = 0;
+  /// Module exports __riveFrameLive: growth in pages is a leak only if what
+  /// the majors asked for then find kept grew too.
+  bool m_frameLiveProbe = false;
+  uint32_t frameLivePages();
+  uint32_t m_leakBaselineLivePages = 0;
+  /// Majors asked for since the pages last grew past the warn count, the
+  /// majors count at the last ask, and the least and most kept those found.
+  uint8_t m_leakAsks = 0;
+  uint32_t m_leakAskMajors = 0;
+  uint32_t m_leakLeastPages = UINT32_MAX;
+  uint32_t m_leakMostPages = 0;
+  uint32_t m_leakMajorsAsked = 0;
   bool m_leakTrapContextPrinted = false;
   bool m_collectedRuntime = false;
   bool m_handleWatch = false;
