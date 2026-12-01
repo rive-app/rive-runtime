@@ -959,7 +959,12 @@ static int gputexture_construct(lua_State* L)
   if (fmt)
     desc.format = lua_totextureformat(L, fmt);
   lua_checkguard(L, [&](std::string* err) {
-    return ore::validateTextureFormat(getOreContext(L), desc.format, err);
+    // The render target check below is this binding's own.
+    return ore::validateTextureFormat(
+        getOreContext(L),
+        desc.format,
+        false,
+        err);
   });
 
   const char* typ = lua_getoptionalstringfield(L, descIdx, "type");

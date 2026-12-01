@@ -25,6 +25,8 @@ constexpr uint32_t kMaxBindGroups = 4;
 // The most dynamic offsets one setBindGroup takes.
 constexpr uint32_t kMaxDynamicOffsets = 8;
 constexpr uint32_t kMaxVertexBufferSlots = 8;
+// The color targets one pass or pipeline takes.
+constexpr uint32_t kMaxColorAttachments = 4;
 
 // ============================================================================
 // Enums
@@ -702,7 +704,7 @@ struct PipelineDesc
   CullMode cullMode = CullMode::none;
   FaceWinding winding = FaceWinding::counterClockwise;
 
-  ColorTargetState colorTargets[4] = {};
+  ColorTargetState colorTargets[kMaxColorAttachments] = {};
   uint32_t colorCount = 1;
 
   DepthStencilState depthStencil;
@@ -783,7 +785,7 @@ struct DepthStencilAttachment
 
 struct RenderPassDesc
 {
-  ColorAttachment colorAttachments[4] = {};
+  ColorAttachment colorAttachments[kMaxColorAttachments] = {};
   uint32_t colorCount = 1;
   DepthStencilAttachment depthStencil;
   const char* label = nullptr;
@@ -844,6 +846,8 @@ struct Features
   // 16-bit float color render targets (rgba16float etc). Implied by
   // colorBufferFloat, but on WebGL can be present without it.
   bool colorBufferHalfFloat = false;
+  // r11g11b10float color render targets, which WebGPU makes a device feature.
+  bool colorBufferPackedFloat = false;
   bool perTargetBlend = false;
   bool perTargetWriteMask = false;
   bool textureViewSampling = false;
@@ -868,7 +872,7 @@ struct Features
   bool etc2 = false;
   bool astc = false;
 
-  uint32_t maxColorAttachments = 4;
+  uint32_t maxColorAttachments = kMaxColorAttachments;
   uint32_t maxTextureSize2D = 4096;
   uint32_t maxTextureSizeCube = 4096;
   uint32_t maxTextureSize3D = 256;

@@ -1773,6 +1773,7 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
   Features& f = ctx->m_features;
   f.colorBufferFloat = true;
   f.colorBufferHalfFloat = true;
+  f.colorBufferPackedFloat = true;
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;
@@ -1806,7 +1807,7 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
   f.etc2 = false;
   f.astc = false;
 
-  f.maxColorAttachments = 8;
+  f.maxColorAttachments = kMaxColorAttachments;
   f.maxTextureSize2D = 16384;
   f.maxTextureSizeCube = 16384;
   f.maxTextureSize3D = 2048;

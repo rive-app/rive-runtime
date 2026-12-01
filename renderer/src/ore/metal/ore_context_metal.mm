@@ -413,6 +413,7 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   Features& f = m_features;
   f.colorBufferFloat = true;
   f.colorBufferHalfFloat = true;
+  f.colorBufferPackedFloat = true;
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;
@@ -454,7 +455,7 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.astc = false;
 #endif
 
-  f.maxColorAttachments = 8;
+  f.maxColorAttachments = kMaxColorAttachments;
   f.maxTextureSize2D = 16384;
   f.maxTextureSizeCube = 16384;
   f.maxTextureSize3D = 2048;

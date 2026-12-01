@@ -469,6 +469,8 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   Features& f = ctx->m_features;
   f.colorBufferFloat = true;
   f.colorBufferHalfFloat = true;
+  f.colorBufferPackedFloat = ctx->m_wgpuDevice.HasFeature(
+      wgpu::FeatureName::RG11B10UfloatRenderable);
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;
@@ -510,7 +512,7 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   f.bc = false;
   f.etc2 = true;
   f.astc = false;
-  f.maxColorAttachments = 4;
+  f.maxColorAttachments = kMaxColorAttachments;
   f.maxTextureSize2D = 8192;
   f.maxTextureSizeCube = 8192;
   f.maxTextureSize3D = 2048;

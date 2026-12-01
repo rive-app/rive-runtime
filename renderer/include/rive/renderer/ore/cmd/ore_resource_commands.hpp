@@ -151,7 +151,7 @@ struct PipelineDescPOD
 
   DepthStencilState depthStencil;
 
-  ColorTargetState colorTargets[4];
+  ColorTargetState colorTargets[kMaxColorAttachments];
   StencilFaceState stencilFront;
   StencilFaceState stencilBack;
 

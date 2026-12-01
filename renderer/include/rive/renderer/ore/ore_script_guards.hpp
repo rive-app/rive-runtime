@@ -43,10 +43,12 @@ bool validateSampleCount(
     uint32_t sampleCount,
     std::string* outError);
 
-// BC formats need the bc feature once the device's features are known.
+// Once the device's features are known, BC formats need the bc feature and
+// r11g11b10float made a render target needs colorBufferPackedFloat.
 bool validateTextureFormat(
     const Context* context,
     TextureFormat format,
+    bool renderTarget,
     std::string* outError);
 
 // An ordered LOD range and a power of two anisotropy up to 16, which needs

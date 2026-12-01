@@ -432,6 +432,11 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   // not, and a Wagyu host is not known to.
   f.boundsDraws = true;
 #endif
+#ifdef RIVE_DESKTOP_GL
+  // Desktop GL renders to r11g11b10float with no extension. A desktop build
+  // can be handed a GLES context, which needs the one scanned for below.
+  f.colorBufferPackedFloat = !GLAD_GL_version_es;
+#endif
   // GLES3 / WebGL2 baseline capabilities.
   f.colorBufferFloat = false; // Requires EXT_color_buffer_float.
   f.perTargetBlend = false;   // GLES3: global blend only.
@@ -469,7 +474,9 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   f.maxTextureSizeCube = maxCubeSize;
   f.maxTextureSize3D = max3DSize;
   f.maxUniformBufferSize = maxUBOSize;
-  f.maxColorAttachments = std::min(static_cast<uint32_t>(maxDrawBuffers), 4u);
+  f.maxColorAttachments = std::min(
+      static_cast<uint32_t>(maxDrawBuffers),
+      kMaxColorAttachments);
   f.maxVertexAttributes = maxVertexAttribs;
   f.maxSamplers = maxTexUnits;
   f.maxSamples = std::max(maxSamples, 1);
@@ -492,6 +499,7 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       // Full-float renderability implies half-float renderability.
       f.colorBufferFloat = true;
       f.colorBufferHalfFloat = true;
+      f.colorBufferPackedFloat = true;
     }
     else if (strcmp(ext, "GL_EXT_texture_filter_anisotropic") == 0)
       f.anisotropicFiltering = true;
@@ -520,6 +528,7 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   {
     f.colorBufferFloat = true;
     f.colorBufferHalfFloat = true;
+    f.colorBufferPackedFloat = true;
   }
   if (emscripten_webgl_enable_extension(
           webglCtx,

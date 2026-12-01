@@ -3306,7 +3306,13 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
   }
   out[29] = f.indirectDraw ? 1 : 0;
   out[30] = f.indirectDispatch ? 1 : 0;
-  return 31;
+  // Guests built before the packed float flag ask for 31.
+  if (outCount < 32)
+  {
+    return 31;
+  }
+  out[31] = f.colorBufferPackedFloat ? 1 : 0;
+  return 32;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -3320,7 +3326,7 @@ uint32_t gpuPassBeginImpl(
   // The label is optional, so a descriptor from before it still passes.
   if (vm == nullptr || oreContext == nullptr ||
       descByteCount < offsetof(rive_gpu_pass_desc_v1, labelSize) ||
-      podDesc->colorCount > 4)
+      podDesc->colorCount > ore::kMaxColorAttachments)
   {
     return 0;
   }
@@ -4386,6 +4392,7 @@ uint32_t gpuTextureNewImpl(
           ore::validateTextureFormat(
               oreContext,
               (ore::TextureFormat)podDesc->format,
+              podDesc->renderTarget != 0,
               &error),
           error))
   {
@@ -5207,7 +5214,7 @@ uint32_t gpuPipelineNewImpl(
                    uint64_t(podDesc->attributeCount) *
                        sizeof(rive_gpu_vertex_attribute_v1) +
                    uint64_t(podDesc->bindGroupLayoutCount) * sizeof(uint32_t);
-  if (total > blobCount || podDesc->colorCount > 4 ||
+  if (total > blobCount || podDesc->colorCount > ore::kMaxColorAttachments ||
       podDesc->bindGroupLayoutCount > ore::kMaxBindGroups)
   {
     return 0;

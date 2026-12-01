@@ -355,6 +355,16 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   Features& f = ctx->m_features;
   f.colorBufferFloat = true; // All Vulkan 1.1+ support rgba16f attachments.
   f.colorBufferHalfFloat = true;
+  VkFormatProperties packedFloat{};
+  ctx->m_vk->GetPhysicalDeviceFormatProperties(
+      ctx->m_vk->physicalDevice,
+      VK_FORMAT_B10G11R11_UFLOAT_PACK32,
+      &packedFloat);
+  constexpr VkFormatFeatureFlags
+      kBlended = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
+                 VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT;
+  f.colorBufferPackedFloat = (packedFloat.optimalTilingFeatures & kBlended) ==
+                             kBlended;
   f.perTargetBlend = enabled.independentBlend;
   f.perTargetWriteMask = enabled.independentBlend;
   f.textureViewSampling = true;
@@ -399,7 +409,9 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   f.bc = enabled.textureCompressionBC;
   f.etc2 = enabled.textureCompressionETC2;
   f.astc = enabled.textureCompressionASTC_LDR;
-  f.maxColorAttachments = props.limits.maxColorAttachments;
+  f.maxColorAttachments = std::min(
+      props.limits.maxColorAttachments,
+      kMaxColorAttachments);
   f.maxTextureSize2D = props.limits.maxImageDimension2D;
   f.maxTextureSizeCube = props.limits.maxImageDimensionCube;
   f.maxTextureSize3D = props.limits.maxImageDimension3D;
@@ -512,7 +524,8 @@ static void pipelineStageAndAccessForLayout(
       return;
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
       *outStages = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                   VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+                   VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                   VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
       *outAccess = VK_ACCESS_SHADER_READ_BIT;
       return;
     default:

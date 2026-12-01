@@ -1943,14 +1943,29 @@ bool validateSampleCount(
 bool validateTextureFormat(
     const Context* context,
     TextureFormat format,
+    bool renderTarget,
     std::string* outError)
 {
-  if (textureFormatIsBC(format) && context != nullptr &&
-      context->featuresKnown() && !context->features().bc)
+  if (context == nullptr || !context->featuresKnown())
+  {
+    return true;
+  }
+  const Features& features = context->features();
+  if (textureFormatIsBC(format) && !features.bc)
   {
     return scriptGuardFailed(
         "GPUTexture.new: BC formats require the bc "
         "feature, which the active backend does not "
+        "support",
+        outError);
+  }
+  // Such a target drops the frame on WebGPU and draws nothing on GL.
+  if (renderTarget && format == TextureFormat::r11g11b10float &&
+      !features.colorBufferPackedFloat)
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: r11g11b10float as a renderTarget requires the "
+        "colorBufferPackedFloat feature, which the active backend does not "
         "support",
         outError);
   }

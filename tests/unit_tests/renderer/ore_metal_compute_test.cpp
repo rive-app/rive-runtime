@@ -25,8 +25,11 @@
 #include "rive/renderer/ore/ore_shader_asset_modules.hpp"
 #include "rive/renderer/ore/ore_shader_module.hpp"
 #include "ore_compute_shaders.rstb.hpp"
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -1411,6 +1414,449 @@ void drawFromCrowdedRegisters(TestingWindow* window)
   expectCenterPixel(window, canvas.get(), kGreen);
 }
 
+// A square texture a pass can render to and a later one read, with its view.
+rcp<TextureView> makeTargetView(
+    Context& ctx,
+    TextureFormat format,
+    uint32_t size,
+    rcp<ore::Texture>& texture)
+{
+  TextureDesc desc{};
+  desc.width = size;
+  desc.height = size;
+  desc.format = format;
+  desc.type = TextureType::texture2D;
+  desc.renderTarget = true;
+  desc.numMipmaps = 1;
+  desc.sampleCount = 1;
+  texture = ctx.makeTexture(desc);
+  INFO("makeTexture: " << ctx.lastError());
+  REQUIRE(texture != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = texture.get();
+  viewDesc.dimension = TextureViewDimension::texture2D;
+  viewDesc.mipCount = 1;
+  viewDesc.layerCount = 1;
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  return view;
+}
+
+// A pass paints a color and a depth texture, a compute pass of the same frame
+// reads both every way a stage may, and a draw paints a strip per check.
+void computeReadsTextures(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (lacksCompute(ctx))
+    return;
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  constexpr uint32_t kTexels = 8;
+  rcp<ore::Texture> paintedTexture, depthTexture;
+  rcp<TextureView> painted = makeTargetView(
+      ctx,
+      TextureFormat::rgba8unorm,
+      kTexels,
+      paintedTexture);
+  rcp<TextureView> depth = makeTargetView(
+      ctx,
+      TextureFormat::depth32float,
+      kTexels,
+      depthTexture);
+
+  const Shader shader = bakedShaderAt(ctx, 10);
+  PipelineDesc paintDesc{};
+  paintDesc.vertexModule = shader.moduleFor("vs_cover");
+  paintDesc.fragmentModule = shader.moduleFor("fs_paint");
+  const std::string cover = shader.physical("vs_cover");
+  const std::string paintEntry = shader.physical("fs_paint");
+  paintDesc.vertexEntryPoint = cover.c_str();
+  paintDesc.fragmentEntryPoint = paintEntry.c_str();
+  paintDesc.topology = PrimitiveTopology::triangleList;
+  paintDesc.colorTargets[0].format = TextureFormat::rgba8unorm;
+  paintDesc.colorCount = 1;
+  paintDesc.depthStencil.format = TextureFormat::depth32float;
+  paintDesc.depthStencil.depthCompare = CompareFunction::always;
+  paintDesc.depthStencil.depthWriteEnabled = true;
+  std::string error;
+  rcp<Pipeline> paint = ctx.makePipeline(paintDesc, &error);
+  INFO("makePipeline: " << error);
+  REQUIRE(paint != nullptr);
+
+  rcp<BindGroupLayout> readLayout, showLayout;
+  rcp<ComputePipeline> read = computePipelineFor(
+      ctx,
+      shader.moduleFor("cs_reads"),
+      shader.physical("cs_reads"),
+      readLayout);
+  rcp<Pipeline> show = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      cover,
+      shader.moduleFor("fs_show"),
+      shader.physical("fs_show"),
+      showLayout);
+
+  SamplerDesc samplerDesc{};
+  rcp<Sampler> pointed = ctx.makeSampler(samplerDesc);
+  samplerDesc.compare = CompareFunction::less;
+  rcp<Sampler> compared = ctx.makeSampler(samplerDesc);
+  samplerDesc.compare = CompareFunction::none;
+  samplerDesc.minFilter = Filter::linear;
+  samplerDesc.magFilter = Filter::linear;
+  rcp<Sampler> filtered = ctx.makeSampler(samplerDesc);
+  REQUIRE(pointed != nullptr);
+  REQUIRE(compared != nullptr);
+  REQUIRE(filtered != nullptr);
+
+  const uint32_t unchecked[16] = {};
+  rcp<Buffer> checks = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      unchecked,
+      sizeof(unchecked));
+  const BindGroupDesc::TexEntry textures[] = {
+      {0, painted.get()},
+      {1, depth.get()}};
+  const BindGroupDesc::SampEntry samplers[] = {
+      {2, filtered.get()},
+      {3, compared.get()},
+      {6, pointed.get()}};
+  const BindGroupDesc::StorageEntry written = {4, checks.get(), 0, 0};
+  const BindGroupDesc::StorageEntry shown = {5, checks.get(), 0, 0};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = readLayout.get();
+  groupDesc.textures = textures;
+  groupDesc.textureCount = 2;
+  groupDesc.samplers = samplers;
+  groupDesc.samplerCount = 3;
+  groupDesc.storageBuffers = &written;
+  groupDesc.storageBufferCount = 1;
+  ctx.clearLastError();
+  rcp<BindGroup> readGroup = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(readGroup != nullptr);
+  // The draw gathers with two of the samplers and never points.
+  groupDesc.layout = showLayout.get();
+  groupDesc.samplerCount = 2;
+  groupDesc.storageBuffers = &shown;
+  rcp<BindGroup> showGroup = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(showGroup != nullptr);
+
+  beginOreFrame(window, oreGM, renderContext);
+  RenderPassDesc paintPass = clearInto(painted.get());
+  paintPass.depthStencil.view = depth.get();
+  auto pass = ctx.beginRenderPass(paintPass);
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kTexels, kTexels);
+  pass->setPipeline(paint.get());
+  pass->draw(3);
+  pass->finish();
+  auto compute = ctx.beginComputePass({}, &error);
+  INFO("beginComputePass: " << error);
+  REQUIRE(compute != nullptr);
+  compute->setPipeline(read.get());
+  compute->setBindGroup(0, readGroup.get());
+  compute->dispatchWorkgroups(1);
+  compute->finish();
+  pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(show.get());
+  pass->setBindGroup(0, showGroup.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+
+  static const char* const kChecks[] = {
+      "textureLoad of a color",
+      "textureSampleLevel at a texel",
+      "textureSampleLevel between texels",
+      "textureDimensions",
+      "textureLoad of a depth",
+      "textureSampleCompareLevel",
+      "textureSampleLevel of a depth",
+      "textureGather",
+      "textureGatherCompare",
+      "textureGather in a fragment stage",
+      "textureGatherCompare in a fragment stage"};
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  const uint8_t kRight[3] = {0, 255, 0};
+  const uint8_t kUnused[3] = {0, 0, 255};
+  for (int strip = 0; strip < 16; ++strip)
+  {
+    const bool check = strip < static_cast<int>(std::size(kChecks));
+    INFO("strip " << strip << ": " << (check ? kChecks[strip] : "not a check"));
+    expectPixel(px, strip * 2, kSize / 2, check ? kRight : kUnused);
+  }
+}
+
+uint32_t bitsOf(float value)
+{
+  uint32_t bits;
+  memcpy(&bits, &value, sizeof(bits));
+  return bits;
+}
+
+// Writes node `index` of the traced fixture's BVH, whose `count` children have
+// the boxes at `boxes` from `first` on: a low corner, then a high one.
+void writeBvhNode(
+    std::vector<uint32_t>& words,
+    uint32_t index,
+    const std::vector<float>& boxes,
+    uint32_t first,
+    uint32_t count,
+    uint32_t imask,
+    uint32_t childBase,
+    uint32_t primBase)
+{
+  uint32_t* node = &words[index * 20];
+  uint32_t exps = 0;
+  for (uint32_t axis = 0; axis < 3; ++axis)
+  {
+    float low = 1e30f;
+    float high = -1e30f;
+    for (uint32_t child = 0; child < count; ++child)
+    {
+      const float* box = &boxes[(first + child) * 6];
+      low = std::min(low, box[axis]);
+      high = std::max(high, box[3 + axis]);
+    }
+    const float extent = high - low;
+    const int exponent = extent > 0 ? static_cast<int>(
+                                          std::ceil(std::log2(extent / 255.0f)))
+                                    : -100;
+    const float scale = std::ldexp(1.0f, exponent);
+    node[axis] = bitsOf(low);
+    exps |= static_cast<uint32_t>(exponent + 128) << (axis * 8);
+    for (uint32_t child = 0; child < count; ++child)
+    {
+      const float* box = &boxes[(first + child) * 6];
+      const float lo = std::max(0.0f, std::floor((box[axis] - low) / scale));
+      const float hi = std::min(
+          255.0f,
+          std::ceil((box[3 + axis] - low) / scale));
+      const uint32_t word = axis * 2 + (child >> 2);
+      const uint32_t shift = (child & 3) * 8;
+      node[8 + word] |= static_cast<uint32_t>(lo) << shift;
+      node[14 + word] |= static_cast<uint32_t>(hi) << shift;
+    }
+  }
+  node[3] = exps;
+  node[4] = childBase;
+  node[5] = primBase;
+  node[6] = imask;
+  node[7] = count;
+}
+
+// Rays traced through an eight wide BVH with a stack and through every
+// triangle in turn agree, in a compute pass or in the draw's fragment stage.
+void traceBvh(TestingWindow* window, bool inFragment)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (lacksCompute(ctx))
+    return;
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  // Eight columns of eight triangles, each column a leaf of a binary tree.
+  constexpr uint32_t kGroups = 8;
+  constexpr uint32_t kPerGroup = 8;
+  constexpr uint32_t kTris = kGroups * kPerGroup;
+  uint32_t seed = 7;
+  auto next = [&seed] {
+    seed = seed * 1664525u + 1013904223u;
+    return static_cast<float>(seed >> 8) / 16777216.0f;
+  };
+  std::vector<float> tris(kTris * 12);
+  std::vector<float> triBoxes(kTris * 6);
+  std::vector<float> groupBoxes(kGroups * 6);
+  for (uint32_t group = 0; group < kGroups; ++group)
+  {
+    float* groupBox = &groupBoxes[group * 6];
+    std::fill(groupBox, groupBox + 3, 1e30f);
+    std::fill(groupBox + 3, groupBox + 6, -1e30f);
+    for (uint32_t i = 0; i < kPerGroup; ++i)
+    {
+      const uint32_t tri = group * kPerGroup + i;
+      float center[3];
+      center[0] = static_cast<float>(group) - 4.0f + 0.2f + next() * 0.6f;
+      center[1] = next() * 5.0f - 2.5f;
+      center[2] = next() * 2.0f - 1.0f;
+      float corners[9];
+      for (uint32_t corner = 0; corner < 3; ++corner)
+      {
+        corners[corner * 3] = center[0] + next() - 0.5f;
+        corners[corner * 3 + 1] = center[1] + next() * 1.8f - 0.9f;
+        corners[corner * 3 + 2] = center[2] + next() * 0.5f - 0.25f;
+      }
+      for (uint32_t axis = 0; axis < 3; ++axis)
+      {
+        const float a = corners[axis];
+        const float b = corners[3 + axis];
+        const float c = corners[6 + axis];
+        tris[tri * 12 + axis] = a;
+        tris[tri * 12 + 4 + axis] = b - a;
+        tris[tri * 12 + 8 + axis] = c - a;
+        const float low = std::min(a, std::min(b, c));
+        const float high = std::max(a, std::max(b, c));
+        triBoxes[tri * 6 + axis] = low;
+        triBoxes[tri * 6 + 3 + axis] = high;
+        groupBox[axis] = std::min(groupBox[axis], low);
+        groupBox[3 + axis] = std::max(groupBox[3 + axis], high);
+      }
+    }
+  }
+  // Leaves pair columns four apart, so sibling boxes overlap above them and a
+  // ray leaves two nodes on the stack: node 0 over nodes 1 and 2, those over
+  // 3 to 6, those over the leaves 7 to 14.
+  static constexpr uint32_t kLeafGroup[kGroups] = {0, 4, 1, 5, 2, 6, 3, 7};
+  auto unions = [](const std::vector<float>& boxes) {
+    std::vector<float> out(boxes.size() / 2);
+    for (size_t pair = 0; pair < out.size() / 6; ++pair)
+    {
+      const float* a = &boxes[pair * 12];
+      for (size_t axis = 0; axis < 3; ++axis)
+      {
+        out[pair * 6 + axis] = std::min(a[axis], a[6 + axis]);
+        out[pair * 6 + 3 + axis] = std::max(a[3 + axis], a[9 + axis]);
+      }
+    }
+    return out;
+  };
+  std::vector<float> leafBoxes(kGroups * 6);
+  for (uint32_t leaf = 0; leaf < kGroups; ++leaf)
+  {
+    std::copy_n(&groupBoxes[kLeafGroup[leaf] * 6], 6, &leafBoxes[leaf * 6]);
+  }
+  const std::vector<float> pairBoxes = unions(leafBoxes);
+  const std::vector<float> halfBoxes = unions(pairBoxes);
+  std::vector<uint32_t> nodes(15 * 20);
+  writeBvhNode(nodes, 0, halfBoxes, 0, 2, 3, 1, 0);
+  for (uint32_t half = 0; half < 2; ++half)
+    writeBvhNode(nodes, 1 + half, pairBoxes, half * 2, 2, 3, 3 + half * 2, 0);
+  for (uint32_t pair = 0; pair < 4; ++pair)
+    writeBvhNode(nodes, 3 + pair, leafBoxes, pair * 2, 2, 3, 7 + pair * 2, 0);
+  for (uint32_t leaf = 0; leaf < kGroups; ++leaf)
+  {
+    const uint32_t first = kLeafGroup[leaf] * kPerGroup;
+    writeBvhNode(nodes, 7 + leaf, triBoxes, first, kPerGroup, 0, 0, first);
+  }
+  rcp<Buffer> nodeBuffer = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      nodes.data(),
+      static_cast<uint32_t>(nodes.size() * sizeof(uint32_t)));
+  rcp<Buffer> triBuffer = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      tris.data(),
+      static_cast<uint32_t>(tris.size() * sizeof(float)));
+  const std::vector<uint32_t> untraced(16 * 16);
+  rcp<Buffer> rays = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      untraced.data(),
+      static_cast<uint32_t>(untraced.size() * sizeof(uint32_t)));
+
+  const Shader shader = bakedShaderAt(ctx, 11);
+  const char* fragment = inFragment ? "fs_trace" : "fs_shown";
+  rcp<BindGroupLayout> traceLayout, showLayout;
+  rcp<ComputePipeline> trace = computePipelineFor(
+      ctx,
+      shader.moduleFor("cs_trace"),
+      shader.physical("cs_trace"),
+      traceLayout);
+  rcp<Pipeline> show = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor(fragment),
+      shader.physical(fragment),
+      showLayout);
+  const BindGroupDesc::StorageEntry scene[] = {
+      {0, nodeBuffer.get(), 0, 0},
+      {1, triBuffer.get(), 0, 0},
+      {2, rays.get(), 0, 0}};
+  const BindGroupDesc::StorageEntry traced = {3, rays.get(), 0, 0};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = traceLayout.get();
+  groupDesc.storageBuffers = scene;
+  groupDesc.storageBufferCount = 3;
+  ctx.clearLastError();
+  rcp<BindGroup> traceGroup = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(traceGroup != nullptr);
+  groupDesc.layout = showLayout.get();
+  groupDesc.storageBuffers = inFragment ? scene : &traced;
+  groupDesc.storageBufferCount = inFragment ? 2 : 1;
+  rcp<BindGroup> showGroup = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(showGroup != nullptr);
+
+  beginOreFrame(window, oreGM, renderContext);
+  if (!inFragment)
+  {
+    std::string error;
+    auto compute = ctx.beginComputePass({}, &error);
+    INFO("beginComputePass: " << error);
+    REQUIRE(compute != nullptr);
+    compute->setPipeline(trace.get());
+    compute->setBindGroup(0, traceGroup.get());
+    compute->dispatchWorkgroups(16, 16);
+    compute->finish();
+  }
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(show.get());
+  pass->setBindGroup(0, showGroup.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+
+  // Green where both ways hit the same triangle, blue where both miss.
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  int hits = 0;
+  int misses = 0;
+  int others = 0;
+  for (size_t at = 0; at < px.size(); at += 4)
+  {
+    const bool red = px[at] > 2;
+    const bool green = px[at + 1] > 253;
+    const bool blue = px[at + 2] > 253;
+    hits += !red && green && !blue;
+    misses += !red && !green && blue;
+    others += red || green == blue;
+  }
+  CHECK(others == 0);
+  CHECK(hits >= 64);
+  CHECK(misses >= 64);
+}
+
+void traceBvhInCompute(TestingWindow* window) { traceBvh(window, false); }
+void traceBvhInFragment(TestingWindow* window) { traceBvh(window, true); }
+
 // Draws of every kind count vertex_index and instance_index from their first
 // vertex and instance. Each paints a column of the target what it saw.
 void drawFromBases(TestingWindow* window)
@@ -1816,6 +2262,19 @@ TEST_CASE(
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal compute reads textures a pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, computeReadsTextures) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
+TEST_CASE("ore metal traces a bvh with a stack in either stage", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, traceBvhInCompute) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, traceBvhInFragment);
+}
+
 TEST_CASE(
     "ore metal counts indices from a draw's first vertex and instance",
     "[ore]")
@@ -1898,6 +2357,19 @@ TEST_CASE(
 {
   if (ore_test::runOnBackends(kVulkan, drawFromCrowdedRegisters) == 0)
     WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan compute reads textures a pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, computeReadsTextures) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan traces a bvh with a stack in either stage", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, traceBvhInCompute) == 0)
+    WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, traceBvhInFragment);
 }
 
 TEST_CASE(
@@ -1984,6 +2456,19 @@ TEST_CASE(
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 compute reads textures a pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, computeReadsTextures) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d11 traces a bvh with a stack in either stage", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, traceBvhInCompute) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, traceBvhInFragment);
+}
+
 TEST_CASE(
     "ore d3d11 counts indices from a draw's first vertex and instance",
     "[ore]")
@@ -2066,6 +2551,19 @@ TEST_CASE(
 {
   if (ore_test::runOnBackends(kD3D12, drawFromCrowdedRegisters) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 compute reads textures a pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, computeReadsTextures) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 traces a bvh with a stack in either stage", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, traceBvhInCompute) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, traceBvhInFragment);
 }
 
 TEST_CASE(
