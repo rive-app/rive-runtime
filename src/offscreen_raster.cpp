@@ -386,8 +386,9 @@ CompositePlacement beginComposite(
 {
   // Some hosts cannot composite through the renderer that was drawing when
   // the offscreen frame interrupted it, and hand back a clean one instead.
-  // It shares no state but the clip the host copies onto it, so the current
-  // transform and the modulated opacity have to be re-applied by hand.
+  // It shares no state but the clip and color modulation the host copies
+  // onto it, so the current transform and the modulated opacity have to be
+  // re-applied by hand.
   Renderer* composite = renderer;
   float compositeOpacity = 1.0f;
   if (host != nullptr)

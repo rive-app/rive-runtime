@@ -759,6 +759,14 @@ rcp<Sampler> ContextWGPU::makeSampler(const SamplerDesc& desc)
   // SamplerDesc, so floor-clamp here as defense-in-depth.
   wDesc.maxAnisotropy = static_cast<uint16_t>(
       desc.maxAnisotropy < 1 ? 1 : desc.maxAnisotropy);
+  // WebGPU allows anisotropy only when every filter is linear.
+  if (wDesc.magFilter != wgpu::FilterMode::Linear ||
+      wDesc.minFilter != wgpu::FilterMode::Linear ||
+      wDesc.mipmapFilter != wgpu::MipmapFilterMode::Linear)
+  {
+    wDesc.maxAnisotropy = 1;
+  }
+  wDesc.maxAnisotropy = std::min<uint16_t>(wDesc.maxAnisotropy, 16);
 
   sampler->m_wgpuSampler = m_wgpuDevice.CreateSampler(&wDesc);
   sampler->recordDesc(desc);
@@ -1461,6 +1469,12 @@ rcp<TextureView> ContextWGPU::wrapRiveTexture(
   wgpuTextureReference(rawTex);
 #endif
   wgpu::Texture wgpuTex = wgpu::Texture::Acquire(rawTex);
+  // Image textures carry a generated mip chain; sample all of it.
+  uint32_t mipCount = wgpuTex.GetMipLevelCount();
+  if (mipCount == 0)
+  {
+    mipCount = 1;
+  }
 
   TextureDesc texDesc{};
   texDesc.width = w;
@@ -1468,7 +1482,7 @@ rcp<TextureView> ContextWGPU::wrapRiveTexture(
   texDesc.format = TextureFormat::rgba8unorm; // Images decode to RGBA8.
   texDesc.type = TextureType::texture2D;
   texDesc.renderTarget = false;
-  texDesc.numMipmaps = 1;
+  texDesc.numMipmaps = mipCount;
   texDesc.sampleCount = 1;
 
   auto texture = rcp<TextureWGPU>(new TextureWGPU(texDesc));
@@ -1478,7 +1492,7 @@ rcp<TextureView> ContextWGPU::wrapRiveTexture(
   viewDesc.texture = texture.get();
   viewDesc.dimension = TextureViewDimension::texture2D;
   viewDesc.baseMipLevel = 0;
-  viewDesc.mipCount = 1;
+  viewDesc.mipCount = mipCount;
   viewDesc.baseLayer = 0;
   viewDesc.layerCount = 1;
 
@@ -1489,7 +1503,7 @@ rcp<TextureView> ContextWGPU::wrapRiveTexture(
   tvd.format = wgpu::TextureFormat::RGBA8Unorm;
   tvd.dimension = wgpu::TextureViewDimension::e2D;
   tvd.baseMipLevel = 0;
-  tvd.mipLevelCount = 1;
+  tvd.mipLevelCount = mipCount;
   tvd.baseArrayLayer = 0;
   tvd.arrayLayerCount = 1;
   view->m_wgpuTextureView = wgpuTex.CreateView(&tvd);

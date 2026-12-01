@@ -230,6 +230,13 @@ bool RiveRenderer::transformCollapses() const
          static_cast<double>(m.xy()) * m.yx();
 }
 
+void RiveRenderer::copyColorModulationTo(RiveRenderer* dst) const
+{
+  assert(dst != nullptr && dst != this);
+  dst->m_renderStateStack.back().modulatedColor = m_renderStateStack.back()
+                                                      .modulatedColor;
+}
+
 void RiveRenderer::modulateColor(ColorInt color, bool replace)
 {
   RenderState& state = m_renderStateStack.back();

@@ -106,6 +106,10 @@ public:
       bool srgb = false,
       bool generateRemainingMips = false) override;
 
+  // Fills every mip after the first from the one above it. The texture
+  // needs RenderAttachment usage (CopySrc on Wagyu).
+  void generateMipmaps(wgpu::Texture);
+
 #ifdef RIVE_CANVAS
   void ensureCanvasBacking(gpu::RenderCanvas* canvas) override;
 
@@ -169,8 +173,6 @@ private:
 
   // Called outside the constructor so we can use virtual methods.
   void initGPUObjects();
-
-  void generateMipmaps(wgpu::Texture);
 
   std::unique_ptr<BufferRing> makeUniformBufferRing(
       size_t capacityInBytes) override;

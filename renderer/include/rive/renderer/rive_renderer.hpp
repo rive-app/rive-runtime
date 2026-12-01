@@ -95,6 +95,10 @@ public:
   // changed.
   void copyClipTo(RiveRenderer* dst) const;
 
+  // Gives [dst] the color modulation this renderer currently applies, for
+  // the same re-issued draw. The caller re-applies transform and opacity.
+  void copyColorModulationTo(RiveRenderer* dst) const;
+
   // Determines if a path is an axis-aligned rectangle that can be represented
   // by rive::AABB.
   static bool IsAABB(const RawPath&, AABB* result);

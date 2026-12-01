@@ -2472,8 +2472,7 @@ public:
     wgpu::BufferDescriptor desc = {
         .usage = type() == RenderBufferType::index ? wgpu::BufferUsage::Index
                                                    : wgpu::BufferUsage::Vertex,
-        // WebGPU buffer sizes must be multiples of 4.
-        .size = math::round_up_to_multiple_of<4>(sizeInBytes),
+        .size = uploadSizeInBytes(),
         .mappedAtCreation = mappedOnceAtInitialization,
     };
     if (!mappedOnceAtInitialization)
@@ -2506,7 +2505,9 @@ protected:
     {
       if (m_stagingBuffer == nullptr)
       {
-        m_stagingBuffer.reset(new uint8_t[sizeInBytes()]);
+        // Sized like the GPU buffer: WriteBuffer only takes whole words, so
+        // the upload includes the padding, which stays zero.
+        m_stagingBuffer.reset(new uint8_t[uploadSizeInBytes()]());
       }
       return m_stagingBuffer.get();
     }
@@ -2526,11 +2527,17 @@ protected:
           m_buffers[m_submittedBufferIdx],
           0,
           m_stagingBuffer.get(),
-          sizeInBytes());
+          uploadSizeInBytes());
     }
   }
 
 private:
+  // WebGPU buffer sizes and writes must be multiples of 4.
+  size_t uploadSizeInBytes() const
+  {
+    return math::round_up_to_multiple_of<4>(sizeInBytes());
+  }
+
   const wgpu::Device m_device;
   const wgpu::Queue m_queue;
   wgpu::Buffer m_buffers[gpu::kBufferRingSize];

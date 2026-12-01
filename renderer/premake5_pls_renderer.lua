@@ -195,6 +195,15 @@ do
     defines({ 'RIVE_WEBGPU=' .. _OPTIONS['webgpu-version'] })
 end
 
+newoption({
+    trigger = 'emdawnwebgpu_port',
+    description = 'path to a local emdawnwebgpu.port.py, used instead of the remote port',
+})
+-- The bare name makes emcc download Dawn's release package on first use.
+RIVE_EMDAWNWEBGPU_PORT = _OPTIONS['emdawnwebgpu_port']
+        and path.getabsolute(_OPTIONS['emdawnwebgpu_port'])
+    or 'emdawnwebgpu'
+
 filter({})
 
 newoption({
@@ -648,7 +657,7 @@ do
         -- webgpu.h API) so it runs in a real browser.
         -- webgpu-version=1 keeps the legacy -sUSE_WEBGPU library, so it needs
         -- no port here; its JS library is linked by the final executables.
-        buildoptions({ '--use-port=emdawnwebgpu' })
+        buildoptions({ '--use-port=' .. RIVE_EMDAWNWEBGPU_PORT })
     end
 
     filter({})
