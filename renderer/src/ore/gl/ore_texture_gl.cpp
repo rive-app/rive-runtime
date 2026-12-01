@@ -209,6 +209,8 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
   glBindTexture(m_glTarget, m_glTexture);
 
   GLenum internalFmt = oreFormatToGLInternal(m_format);
+  // A 3D texture's third coordinate is its depth, and it has one layer.
+  const uint32_t zOffset = m_glTarget == GL_TEXTURE_3D ? data.z : data.layer;
 
   if (isCompressedFormat(m_format))
   {
@@ -221,7 +223,7 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
           data.mipLevel,
           data.x,
           data.y,
-          data.layer,
+          zOffset,
           data.width,
           data.height,
           data.depth,
@@ -286,7 +288,7 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
         data.mipLevel,
         data.x,
         data.y,
-        data.layer,
+        zOffset,
         data.width,
         data.height,
         data.depth,

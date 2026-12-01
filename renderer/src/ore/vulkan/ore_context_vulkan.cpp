@@ -1303,6 +1303,7 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
   VkImageType imageType = VK_IMAGE_TYPE_2D;
   VkImageCreateFlags createFlags = 0;
   uint32_t arrayLayers = desc.depthOrArrayLayers;
+  uint32_t depth = 1;
 
   switch (desc.type)
   {
@@ -1318,6 +1319,7 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
     case TextureType::texture3D:
       imageType = VK_IMAGE_TYPE_3D;
       arrayLayers = 1;
+      depth = desc.depthOrArrayLayers;
       break;
     case TextureType::array2D:
       imageType = VK_IMAGE_TYPE_2D;
@@ -1329,7 +1331,7 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
   imgCI.flags = createFlags;
   imgCI.imageType = imageType;
   imgCI.format = vkFormatFor(desc.format);
-  imgCI.extent = {desc.width, desc.height, 1};
+  imgCI.extent = {desc.width, desc.height, depth};
   imgCI.mipLevels = desc.numMipmaps > 0 ? desc.numMipmaps : 1;
   imgCI.arrayLayers = arrayLayers;
   imgCI.samples = static_cast<VkSampleCountFlagBits>(desc.sampleCount);
@@ -1340,13 +1342,17 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
   VmaAllocationCreateInfo allocCI{};
   allocCI.usage = VMA_MEMORY_USAGE_GPU_ONLY;
 
-  vmaCreateImage(
-      m_vk->allocator(),
-      &imgCI,
-      &allocCI,
-      &texture->m_vkImage,
-      &texture->m_vmaAllocation,
-      nullptr);
+  if (vmaCreateImage(
+          m_vk->allocator(),
+          &imgCI,
+          &allocCI,
+          &texture->m_vkImage,
+          &texture->m_vmaAllocation,
+          nullptr) != VK_SUCCESS)
+  {
+    setLastError("makeTexture: the device could not create the image");
+    return nullptr;
+  }
   texture->m_vkLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
   return texture;

@@ -27,7 +27,11 @@ void TextureWGPU::uploadImpl(const TextureDataDesc& data)
 
   dst.texture = m_wgpuTexture;
   dst.mipLevel = data.mipLevel;
-  dst.origin = {data.x, data.y, data.layer};
+  // A 3D texture's third coordinate is its depth, and it has one layer.
+  dst.origin = {
+      data.x,
+      data.y,
+      type() == TextureType::texture3D ? data.z : data.layer};
   dst.aspect = wgpu::TextureAspect::All;
 
   constexpr uint32_t kDawnBytesPerRowAlignment = 256;

@@ -9,8 +9,13 @@
 
 #include "ore_test_backends.hpp"
 
+// Ore's GL runs no compute, so a build with GL alone takes only what draws.
 #if defined(ORE_BACKEND_METAL) || defined(ORE_BACKEND_VK) ||                   \
     defined(ORE_BACKEND_D3D11) || defined(ORE_BACKEND_D3D12)
+#define ORE_TEST_COMPUTE
+#endif
+
+#if defined(ORE_TEST_COMPUTE) || defined(ORE_BACKEND_GL)
 #include "rive/renderer/render_context.hpp"
 #include "rive/renderer/render_canvas.hpp"
 #include "rive/renderer/ore/cmd/ore_deferred_compute_pass.hpp"
@@ -94,8 +99,10 @@ fragment float4 fs_show(VertexOut in [[stage_in]],
 #endif
 
 constexpr int kSize = 32;
+#if defined(ORE_TEST_COMPUTE)
 constexpr uint32_t kCount = 64;
 constexpr uint32_t kBytes = kCount * sizeof(uint32_t);
+#endif
 #if defined(ORE_BACKEND_METAL)
 constexpr uint8_t kCompute = BindingMap::kStageCompute;
 constexpr uint8_t kFragment = BindingMap::kStageFragment;
@@ -261,6 +268,7 @@ Shader bakedShaderAt(Context& ctx, size_t index)
   return shader;
 }
 
+#if defined(ORE_TEST_COMPUTE)
 // The shader of kMSL, as WGSL.
 Shader bakedShader(Context& ctx) { return bakedShaderAt(ctx, 0); }
 
@@ -288,6 +296,8 @@ rcp<ComputePipeline> computePipelineFor(
   REQUIRE(pipeline != nullptr);
   return pipeline;
 }
+
+#endif // ORE_TEST_COMPUTE
 
 // A draw of one triangle list into rgba8, and the layouts of what its entry
 // points bind in the first `layoutCount` groups.
@@ -407,6 +417,7 @@ void expectPixel(
     CHECK(std::abs(p[c] - rgb[c]) <= 2);
 }
 
+#if defined(ORE_TEST_COMPUTE)
 void expectCenterPixel(
     TestingWindow* window,
     RenderCanvas* canvas,
@@ -1602,6 +1613,127 @@ void computeReadsTextures(TestingWindow* window)
   }
 }
 
+#endif // ORE_TEST_COMPUTE
+
+// A draw samples and loads each slice of a 3D texture, and asks its size.
+// It needs no compute, so it runs on GL too.
+void sampleVolume(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  REQUIRE(ctx.features().texture3D);
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  constexpr uint32_t kWide = 2;
+  constexpr uint32_t kDeep = 4;
+  TextureDesc textureDesc{};
+  textureDesc.width = kWide;
+  textureDesc.height = kWide;
+  textureDesc.depthOrArrayLayers = kDeep;
+  textureDesc.format = TextureFormat::rgba8unorm;
+  textureDesc.type = TextureType::texture3D;
+  textureDesc.numMipmaps = 1;
+  textureDesc.sampleCount = 1;
+  rcp<ore::Texture> texture = ctx.makeTexture(textureDesc);
+  INFO("makeTexture: " << ctx.lastError());
+  REQUIRE(texture != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = texture.get();
+  viewDesc.dimension = TextureViewDimension::texture3D;
+  viewDesc.mipCount = 1;
+  viewDesc.layerCount = 1;
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  rcp<Sampler> pointed = ctx.makeSampler(SamplerDesc{});
+  REQUIRE(pointed != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 12);
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_volume"),
+      shader.physical("fs_volume"),
+      layout);
+  const BindGroupDesc::TexEntry volume = {0, view.get()};
+  const BindGroupDesc::SampEntry sampler = {1, pointed.get()};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = layout.get();
+  groupDesc.textures = &volume;
+  groupDesc.textureCount = 1;
+  groupDesc.samplers = &sampler;
+  groupDesc.samplerCount = 1;
+  ctx.clearLastError();
+  rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(group != nullptr);
+
+  // Each slice is one color.
+  auto sliceColor = [](uint32_t slice, uint8_t rgb[3]) {
+    rgb[0] = static_cast<uint8_t>(slice * 80);
+    rgb[1] = static_cast<uint8_t>(255 - slice * 80);
+    rgb[2] = 40;
+  };
+  std::vector<uint8_t> texels(kWide * kWide * kDeep * 4);
+  for (uint32_t texel = 0; texel < kWide * kWide * kDeep; ++texel)
+  {
+    sliceColor(texel / (kWide * kWide), &texels[texel * 4]);
+    texels[texel * 4 + 3] = 255;
+  }
+
+  beginOreFrame(window, oreGM, renderContext);
+  // Two slices at once, then one at a time, each from where it goes in z.
+  constexpr uint32_t kSliceBytes = kWide * kWide * 4;
+  static constexpr uint32_t kParts[][2] = {{0, 2}, {2, 1}, {3, 1}};
+  for (const auto& part : kParts)
+  {
+    TextureDataDesc data{};
+    data.data = texels.data() + part[0] * kSliceBytes;
+    data.dataSize = part[1] * kSliceBytes;
+    data.z = part[0];
+    data.width = kWide;
+    data.height = kWide;
+    data.depth = part[1];
+    data.bytesPerRow = kWide * 4;
+    data.rowsPerImage = kWide;
+    texture->upload(data);
+  }
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(draw.get());
+  pass->setBindGroup(0, group.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  // GL shares its state with the renderer that draws the canvas next.
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  for (uint32_t slice = 0; slice < kDeep; ++slice)
+  {
+    uint8_t rgb[3];
+    sliceColor(slice, rgb);
+    INFO("slice " << slice << ", sampled then loaded");
+    for (int y : {kSize / 4, kSize * 3 / 4})
+      expectPixel(px, slice * 4 + 1, y, rgb);
+  }
+  INFO("the size the shader was told");
+  const uint8_t kRight[3] = {0, 255, 0};
+  expectPixel(px, kSize - 2, kSize / 2, kRight);
+}
+
+#if defined(ORE_TEST_COMPUTE)
 uint32_t bitsOf(float value)
 {
   uint32_t bits;
@@ -2144,6 +2276,7 @@ void computeReplayedInline(TestingWindow* window)
 {
   computeIntoStorage(window, bakedShader, Path::inlineReplay);
 }
+#endif // ORE_TEST_COMPUTE
 } // namespace
 
 TEST_CASE("ore's own shaders stay out of a creation observer", "[ore]")
@@ -2268,6 +2401,12 @@ TEST_CASE("ore metal compute reads textures a pass drew", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal draws every slice of a 3d texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, sampleVolume) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal traces a bvh with a stack in either stage", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, traceBvhInCompute) == 0)
@@ -2362,6 +2501,12 @@ TEST_CASE(
 TEST_CASE("ore vulkan compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, computeReadsTextures) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan draws every slice of a 3d texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, sampleVolume) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -2462,6 +2607,12 @@ TEST_CASE("ore d3d11 compute reads textures a pass drew", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 draws every slice of a 3d texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, sampleVolume) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 traces a bvh with a stack in either stage", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, traceBvhInCompute) == 0)
@@ -2559,6 +2710,12 @@ TEST_CASE("ore d3d12 compute reads textures a pass drew", "[ore]")
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 draws every slice of a 3d texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, sampleVolume) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d12 traces a bvh with a stack in either stage", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, traceBvhInCompute) == 0)
@@ -2583,4 +2740,13 @@ TEST_CASE(
 }
 #endif // ORE_BACKEND_D3D12
 
-#endif // ORE_BACKEND_METAL || ORE_BACKEND_VK || ORE_BACKEND_D3D11 || D3D12
+#if defined(ORE_BACKEND_GL)
+TEST_CASE("ore gl draws every slice of a 3d texture", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, sampleVolume) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+#endif // ORE_BACKEND_GL
+
+#endif // ORE_TEST_COMPUTE || ORE_BACKEND_GL
