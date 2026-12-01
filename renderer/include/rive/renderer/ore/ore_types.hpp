@@ -116,6 +116,23 @@ inline bool textureFormatIsBC(TextureFormat fmt)
          fmt == TextureFormat::bc7unorm;
 }
 
+// The formats core WebGPU writes through a storage texture.
+inline bool textureFormatIsStorage(TextureFormat fmt)
+{
+  switch (fmt)
+  {
+    case TextureFormat::rgba8unorm:
+    case TextureFormat::rgba8snorm:
+    case TextureFormat::rgba16float:
+    case TextureFormat::rgba32float:
+    case TextureFormat::rg32float:
+    case TextureFormat::r32float:
+      return true;
+    default:
+      return false;
+  }
+}
+
 // Returns bytes per texel for uncompressed formats, or 0 for block-compressed
 // formats (which require block-based stride calculation).
 inline uint32_t textureFormatBytesPerTexel(TextureFormat fmt)

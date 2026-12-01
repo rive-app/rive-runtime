@@ -3,6 +3,7 @@
  */
 
 #include "ore_texture_metal.hpp"
+#include "rive/renderer/ore/ore_context_metal.hpp"
 #include "rive/rive_types.hpp"
 
 #import <Metal/Metal.h>
@@ -14,6 +15,16 @@ void TextureMetal::uploadImpl(const TextureDataDesc& data)
 {
   assert(m_mtlTexture != nil);
   assert(data.data != nullptr);
+
+  // Sampled 3D textures are Private on Apple GPUs (ContextMetal::
+  // mtlMakeTexture), where `replaceRegion:` is undefined.
+  if (m_type == TextureType::texture3D &&
+      m_mtlTexture.storageMode == MTLStorageModePrivate &&
+      m_mtlOreContext != nullptr)
+  {
+    m_mtlOreContext->uploadPrivateTexture(this, data);
+    return;
+  }
 
   MTLRegion region = MTLRegionMake3D(
       data.x, data.y, data.z, data.width, data.height, data.depth);

@@ -17,6 +17,8 @@ public:
 private:
   friend class ContextMetal;
   id<MTLTexture> m_mtlTexture = nil;
+  // Uploads into Private storage go through the context's command buffers.
+  ContextMetal* m_mtlOreContext = nullptr;
 };
 
 class TextureViewMetal

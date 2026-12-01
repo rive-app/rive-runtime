@@ -16,6 +16,7 @@
 #include "rive/renderer/ore/cmd/ore_replay.hpp"
 #include "rive/rive_types.hpp"
 
+#include <cstring>
 #include <string>
 
 #import <Metal/Metal.h>
@@ -503,12 +504,21 @@ inline rcp<Buffer> ContextMetal::mtlMakeBuffer(const BufferDesc& desc)
   return buffer;
 }
 
+static bool isAppleGPU(id<MTLDevice> device)
+{
+#if defined(RIVE_MACOSX)
+  return [device supportsFamily:MTLGPUFamilyApple1];
+#else
+  return true;
+#endif
+}
+
 // Shared textures are only allowed on Apple family GPUs. Intel/discrete Macs
 // need Managed, an enum that doesn't exist on iOS.
 static MTLStorageMode uploadableTextureStorageMode(id<MTLDevice> device)
 {
 #if defined(RIVE_MACOSX)
-  if (![device supportsFamily:MTLGPUFamilyApple1])
+  if (!isAppleGPU(device))
     return MTLStorageModeManaged;
 #endif
   return MTLStorageModeShared;
@@ -533,11 +543,18 @@ inline rcp<Texture> ContextMetal::mtlMakeTexture(const TextureDesc& desc)
   td.height = desc.height;
   td.mipmapLevelCount = isMSAA ? 1 : desc.numMipmaps;
   td.sampleCount = desc.sampleCount;
-  td.storageMode = desc.renderTarget
-                       // Render-target-only textures use Private storage.
-                       // "replaceRegion" (CPU upload) is undefined there.
+  // Apple GPUs sample a volume slower from Shared storage or with lossless
+  // compression on. Block compressed volumes are unmeasured and stay Shared.
+  const bool private3D = !desc.renderTarget &&
+                         desc.type == TextureType::texture3D &&
+                         textureFormatBytesPerTexel(desc.format) != 0 &&
+                         isAppleGPU(m_mtlDevice);
+  td.storageMode = (desc.renderTarget || private3D)
+                       // Render targets use Private storage too; there,
+                       // "replaceRegion" (CPU upload) is undefined.
                        ? MTLStorageModePrivate
                        : uploadableTextureStorageMode(m_mtlDevice);
+  td.allowGPUOptimizedContents = !private3D;
   td.usage = MTLTextureUsageShaderRead;
 
   if (desc.type == TextureType::texture3D)
@@ -574,6 +591,7 @@ inline rcp<Texture> ContextMetal::mtlMakeTexture(const TextureDesc& desc)
   }
 
   auto texture = rcp<TextureMetal>(new TextureMetal(desc));
+  texture->m_mtlOreContext = this;
 #if RIVE_OBJC_EXCEPTIONS
   @try
   {
@@ -1331,6 +1349,49 @@ void ContextMetal::writeStorageBuffer(
   [blit endEncoding];
   if (commands != m_mtlCommandBuffer)
     [commands commit];
+}
+
+void ContextMetal::uploadPrivateTexture(
+    TextureMetal* texture, const TextureDataDesc& data)
+{
+  // Texture::upload has filled the region and its strides. Only uncompressed
+  // formats get here (mtlMakeTexture).
+  const NSUInteger bytesPerImage = static_cast<NSUInteger>(data.bytesPerRow) *
+                                   data.rowsPerImage;
+  // Metal's validation counts whole padded images, while the caller's bytes
+  // may end at the region's last texel.
+  const NSUInteger size = bytesPerImage * data.depth;
+  const NSUInteger given = size - bytesPerImage +
+                           static_cast<NSUInteger>(data.bytesPerRow) *
+                               (data.height - 1) +
+                           static_cast<NSUInteger>(data.width) *
+                               textureFormatBytesPerTexel(texture->format());
+  id<MTLBuffer> staging = [m_mtlDevice
+      newBufferWithLength:size
+                  options:MTLResourceStorageModeShared];
+  if (staging == nil)
+  {
+    setLastError(
+        "Texture.upload: Metal could not allocate %lu bytes",
+        static_cast<unsigned long>(size));
+    return;
+  }
+  memcpy(staging.contents, data.data, given);
+  // Committed now, so the copy lands ahead of the frame's passes as a CPU
+  // write or WebGPU's writeTexture would, and behind frames still sampling.
+  id<MTLCommandBuffer> commands = [m_mtlQueue commandBuffer];
+  id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+  [blit copyFromBuffer:staging
+             sourceOffset:0
+        sourceBytesPerRow:data.bytesPerRow
+      sourceBytesPerImage:bytesPerImage
+               sourceSize:MTLSizeMake(data.width, data.height, data.depth)
+                toTexture:texture->mtlTexture()
+         destinationSlice:data.layer
+         destinationLevel:data.mipLevel
+        destinationOrigin:MTLOriginMake(data.x, data.y, data.z)];
+  [blit endEncoding];
+  [commands commit];
 }
 
 // ============================================================================

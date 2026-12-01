@@ -689,6 +689,11 @@ rcp<Texture> ContextWGPU::makeTexture(const TextureDesc& desc)
                              wgpu::TextureUsage::CopyDst;
   if (desc.renderTarget)
     usage |= wgpu::TextureUsage::RenderAttachment;
+  // Storage usage keeps Dawn's Metal backend from compressing a sampled
+  // volume. Compatibility mode stores to fewer formats, so it gets none.
+  if (!desc.renderTarget && desc.type == TextureType::texture3D &&
+      m_features.storageBuffers && textureFormatIsStorage(desc.format))
+    usage |= wgpu::TextureUsage::StorageBinding;
 
   wgpu::TextureDescriptor wDesc{};
   wDesc.label = desc.label;

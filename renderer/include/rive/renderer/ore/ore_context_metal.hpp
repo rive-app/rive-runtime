@@ -119,6 +119,10 @@ private:
       uint32_t size,
       uint32_t offset);
 
+  // A Private volume takes no CPU write: its bytes go through a staging
+  // buffer and a blit that lands ahead of the frame's passes.
+  void uploadPrivateTexture(TextureMetal* texture, const TextureDataDesc& data);
+
   void replayPendingFrame();
 
   // Metal allows one encoder at a time on a command buffer.
