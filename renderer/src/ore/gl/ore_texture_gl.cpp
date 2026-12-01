@@ -264,9 +264,12 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
   GLenum format = oreFormatToGLFormat(m_format);
   GLenum type = oreFormatToGLType(m_format);
 
-  GLint savedRowLength = 0, savedImageHeight = 0;
+  GLint savedRowLength = 0, savedImageHeight = 0, savedAlignment = 4;
   glGetIntegerv(GL_UNPACK_ROW_LENGTH, &savedRowLength);
   glGetIntegerv(GL_UNPACK_IMAGE_HEIGHT, &savedImageHeight);
+  glGetIntegerv(GL_UNPACK_ALIGNMENT, &savedAlignment);
+  // GL starts each row on a multiple of this; ours sit bytesPerRow apart.
+  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   const uint32_t bpt = textureFormatBytesPerTexel(m_format);
   if (data.bytesPerRow != 0 && bpt != 0 && (data.bytesPerRow % bpt) == 0)
   {
@@ -325,6 +328,7 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
 
   glPixelStorei(GL_UNPACK_ROW_LENGTH, savedRowLength);
   glPixelStorei(GL_UNPACK_IMAGE_HEIGHT, savedImageHeight);
+  glPixelStorei(GL_UNPACK_ALIGNMENT, savedAlignment);
 
   glBindTexture(m_glTarget, 0);
 }
