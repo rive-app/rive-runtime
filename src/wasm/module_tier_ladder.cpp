@@ -767,18 +767,13 @@ const std::string& ModuleTierLadder::wamrcVersion()
     auto accepts = [&](const char* flag) {
       return probeWamrc(m_wamrcPath, flag, nullptr);
     };
-    // Only our patched wamrc takes --rive-interrupt, and only a current one
-    // the guard flag; say so once rather than fail each compile quietly.
+    // Only a current build of our patched wamrc takes the guard flag; say
+    // so once rather than fail each compile quietly.
     m_wamrcProblem.clear();
-    if (!accepts("--rive-interrupt"))
+    if (!accepts(wamrcHwGuardFlag().c_str()))
     {
-      m_wamrcProblem = "is not our patched wamrc; build wamrc from our WAMR "
-                       "patches (runtime/scripting/wamr_patches)";
-    }
-    else if (!accepts(wamrcHwGuardFlag().c_str()))
-    {
-      m_wamrcProblem = "predates our current WAMR patches; rebuild wamrc "
-                       "from the current patches "
+      m_wamrcProblem = "is not our patched wamrc, or predates our current "
+                       "patches; build wamrc from our WAMR patches "
                        "(runtime/scripting/wamr_patches)";
     }
     m_wamrcUsable = m_wamrcProblem.empty();
@@ -821,22 +816,13 @@ static const char* const* crossTargetArgs(const std::string& target)
   return nullptr;
 }
 
-static bool asksHostBudget(const std::string& wasmPath)
-{
-  std::ifstream in(wasmPath, std::ios::binary);
-  std::vector<uint8_t> bytes(
-      (std::istreambuf_iterator<char>(in)),
-      std::istreambuf_iterator<char>());
-  return exportsFunction(bytes, "__riveHostBudget");
-}
-
 std::string ModuleTierLadder::keyedCacheDir()
 {
   // The revision folds our wamrc flag choices into the cache key; bump
   // it whenever species flags change or stale artifacts get served on a
   // cache hit.
   const std::string& version = wamrcVersion();
-  return m_cacheDir + "/" + version + "-r18-g" +
+  return m_cacheDir + "/" + version + "-r19-g" +
          std::to_string(WASM_RIVE_HW_GUARD_SIZE) + (m_wamrcTunes ? "t" : "");
 }
 
@@ -1390,12 +1376,6 @@ std::string ModuleTierLadder::runWamrc(Job& job)
 #endif
   }
 #endif
-  // Loop back-edges and calls check the watchdog only in modules that ask
-  // for it; the module bytes, and so its cache key, decide.
-  if (asksHostBudget(job.wasmPath))
-  {
-    args.push_back("--rive-interrupt");
-  }
   args.push_back("-o");
   args.push_back(tmpPath);
   args.push_back(job.wasmPath);

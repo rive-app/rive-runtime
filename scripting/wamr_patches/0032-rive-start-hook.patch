@@ -1,10 +1,9 @@
 --- a/core/iwasm/include/wasm_export.h
 +++ b/core/iwasm/include/wasm_export.h
-@@ -1340,6 +1340,22 @@
-  */
+@@ -1328,6 +1328,22 @@
  WASM_RUNTIME_API_EXTERN void
- wasm_runtime_rive_clear_interrupt(wasm_exec_env_t exec_env);
-+
+ wasm_runtime_terminate(wasm_module_inst_t module_inst);
+ 
 +/**
 + * rive: called on the instantiating thread with the exec env a module's
 + * start function runs on, before it runs (begin true) and after (begin
@@ -20,20 +19,20 @@
 +WASM_RUNTIME_API_EXTERN void
 +wasm_runtime_rive_set_start_hook(wasm_rive_start_hook_t hook,
 +                                 void *user_data);
- 
++
  /**
   * rive: a native registered with &wasm_runtime_rive_leaf_native as its
+  * attachment promises never to call back into any module; the interpreter
 --- a/core/iwasm/common/wasm_runtime_common.c
 +++ b/core/iwasm/common/wasm_runtime_common.c
-@@ -3284,8 +3284,25 @@
-     WASM_SUSPEND_FLAGS_FETCH_AND(exec_env->suspend_flags,
-                                  ~WASM_SUSPEND_FLAG_TERMINATE);
- }
-+
+@@ -3271,6 +3271,23 @@
+ 
+ const char wasm_runtime_rive_leaf_native = 0;
+ 
 +static wasm_rive_start_hook_t rive_start_hook = NULL;
 +static void *rive_start_hook_data = NULL;
- 
- void
++
++void
 +wasm_runtime_rive_set_start_hook(wasm_rive_start_hook_t hook, void *user_data)
 +{
 +    rive_start_hook = hook;
@@ -47,10 +46,9 @@
 +        rive_start_hook(exec_env, begin, rive_start_hook_data);
 +}
 +
-+void
+ void
  wasm_runtime_terminate(WASMModuleInstanceCommon *module_inst_comm)
  {
-     WASMModuleInstance *module_inst = (WASMModuleInstance *)module_inst_comm;
 --- a/core/iwasm/common/wasm_runtime_common.h
 +++ b/core/iwasm/common/wasm_runtime_common.h
 @@ -1255,6 +1255,11 @@

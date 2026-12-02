@@ -390,6 +390,15 @@ int64_t steadyNanos()
              std::chrono::steady_clock::now().time_since_epoch())
       .count();
 }
+
+constexpr char kStopped[] = "lane was stopped";
+// What ends a metered lane's call past the deadline its thread holds.
+#ifdef __EMSCRIPTEN__
+constexpr char
+    kPastDeadline[] = "execution exceeded timeout on the page's thread";
+#else
+constexpr char kPastDeadline[] = "execution exceeded timeout";
+#endif
 } // namespace
 
 void rive::startConsoleTimer(ConsoleTimers& timers, const std::string& label)
@@ -718,6 +727,54 @@ ScriptingLimits ScriptingLimits::get()
   return limitsSlot();
 }
 
+#if defined(WITH_RIVE_TOOLS) || defined(TESTING)
+static std::atomic<uint32_t> s_stopDelayMs{0};
+
+void WasmLane::delayStops(uint32_t ms) { s_stopDelayMs = ms; }
+#else
+static constexpr uint32_t s_stopDelayMs = 0;
+#endif
+
+std::chrono::steady_clock::time_point WasmLane::dueIn(uint32_t ms)
+{
+  return std::chrono::steady_clock::now() +
+         std::chrono::milliseconds((int64_t)ms + s_stopDelayMs);
+}
+
+void WasmLane::stopCall() { m_stopAt.store(0); }
+
+void WasmLane::stopCallAfter(uint32_t ms)
+{
+  int64_t unarmed = kNoStop;
+  compareExchangeStrong(
+      m_stopAt,
+      unarmed,
+      (int64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+          dueIn(ms).time_since_epoch())
+          .count());
+}
+
+void WasmLane::dropCallStop() { m_stopAt.store(kNoStop); }
+
+bool WasmLane::stopDue() const
+{
+  int64_t stopAt = m_stopAt.load();
+  return stopAt != kNoStop && steadyNanos() >= stopAt;
+}
+
+const char* WasmLane::fuelStop() const
+{
+  using Clock = std::chrono::steady_clock;
+  if (stopDue())
+  {
+    return kStopped;
+  }
+  Clock::time_point deadline = callDeadline();
+  return deadline != Clock::time_point::max() && Clock::now() >= deadline
+             ? kPastDeadline
+             : nullptr;
+}
+
 #ifdef __EMSCRIPTEN__
 // The page runner reports a lane's throws and console lines through these,
 // with the lane it was handed.
@@ -747,33 +804,6 @@ void WasmLane::failTaken(char* text)
   free(text);
 }
 
-void WasmLane::interruptCall() { m_interruptAt.store(0); }
-
-void WasmLane::interruptAfter(uint32_t ms)
-{
-  int64_t unarmed = kNoInterrupt;
-  compareExchangeStrong(
-      m_interruptAt,
-      unarmed,
-      steadyNanos() + (int64_t)ms * 1000000);
-}
-
-void WasmLane::dropInterrupt() { m_interruptAt.store(kNoInterrupt); }
-
-const char* WasmLane::fuelStop() const
-{
-  using Clock = std::chrono::steady_clock;
-  int64_t interruptAt = m_interruptAt.load();
-  if (interruptAt != kNoInterrupt && steadyNanos() >= interruptAt)
-  {
-    return "lane was stopped";
-  }
-  Clock::time_point deadline = callDeadline();
-  return deadline != Clock::time_point::max() && Clock::now() >= deadline
-             ? "execution exceeded timeout on the page's thread"
-             : nullptr;
-}
-
 PageThreadBudget::PageThreadBudget(const WasmLane& lane)
 {
   using Clock = std::chrono::steady_clock;
@@ -800,9 +830,17 @@ void laneError(wasm_exec_env_t env, uint32_t text, uint32_t bytes)
   }
 }
 
-// The watchdog's interrupts stop and bound every lane here, so a metered
-// lane's check has nothing to ask.
-void laneFuelCheck(wasm_exec_env_t) {}
+// Nothing reaches into a running call, so a metered lane asks here whether
+// to end. A main module that compiled a lane's body in has no lane to ask.
+void laneFuelCheck(wasm_exec_env_t env)
+{
+  WasmLane* lane = WasmLane::current();
+  const char* stop = lane != nullptr ? lane->fuelStop() : nullptr;
+  if (stop != nullptr)
+  {
+    wasm_runtime_set_exception(wasm_runtime_get_module_inst(env), stop);
+  }
+}
 
 NativeSymbol kLaneNatives[] = {
     {"error", (void*)laneError, "(ii)", nullptr},
@@ -976,7 +1014,6 @@ bool WasmLane::instantiate(uint32_t stackBytes)
     fail(std::string(laneNoun(m_kind)) + " instantiation failed: " + error);
     return false;
   }
-  std::lock_guard<std::mutex> lock(m_envMutex);
   m_instance = inst;
   m_execEnv = env;
   return true;
@@ -985,7 +1022,6 @@ bool WasmLane::instantiate(uint32_t stackBytes)
 bool WasmLane::reuse()
 {
   WasmLaneModule::Instance parked = m_module->unpark();
-  std::lock_guard<std::mutex> lock(m_envMutex);
   m_instance = parked.instance;
   m_execEnv = parked.execEnv;
   return m_instance != nullptr;
@@ -1052,6 +1088,12 @@ void* WasmLane::lookup(
 
 bool WasmLane::call(void* fn, uint32_t argc, uint32_t* argv)
 {
+  // A stop already due keeps a call from starting, with fuel or without.
+  if (stopDue())
+  {
+    wasm_runtime_set_exception((wasm_module_inst_t)m_instance, kStopped);
+    return false;
+  }
   return wasm_runtime_call_wasm(
       (wasm_exec_env_t)m_execEnv,
       (wasm_function_inst_t)fn,
@@ -1070,36 +1112,15 @@ void WasmLane::failTrap(std::string_view message)
   wasm_runtime_clear_exception(inst);
 }
 
-void WasmLane::interruptCall()
+bool WasmLane::trappedPastDeadline() const
 {
-  std::lock_guard<std::mutex> lock(m_envMutex);
-  if (m_execEnv != nullptr)
-  {
-    wasm_runtime_rive_interrupt((wasm_exec_env_t)m_execEnv);
-  }
-}
-
-void WasmLane::interruptAfter(uint32_t ms)
-{
-  std::lock_guard<std::mutex> lock(m_envMutex);
-  // Replacing an armed one would postpone it, or clear an interrupt it fired.
-  if (m_execEnv != nullptr && m_interruptBudget == nullptr)
-  {
-    m_interruptBudget = std::make_unique<WasmCallBudget>(m_execEnv);
-    m_interruptBudget->arm(ms);
-  }
-}
-
-void WasmLane::dropInterrupt()
-{
-  std::lock_guard<std::mutex> lock(m_envMutex);
-  m_interruptBudget = nullptr;
+  const char* exception = trapText(
+      wasm_runtime_get_exception((wasm_module_inst_t)m_instance));
+  return exception != nullptr && strcmp(exception, kPastDeadline) == 0;
 }
 
 WasmLaneModule::Instance WasmLane::detach()
 {
-  std::lock_guard<std::mutex> lock(m_envMutex);
-  m_interruptBudget = nullptr;
   WasmLaneModule::Instance detached{m_instance, m_execEnv};
   m_execEnv = nullptr;
   m_instance = nullptr;

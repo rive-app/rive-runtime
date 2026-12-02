@@ -12,7 +12,8 @@ namespace rive
 /// Jobs and workers have none, except a call's budget on the page's thread.
 struct ScriptingLimits
 {
-  /// How long one call into a file's scripts may run, 0 for no limit.
+  /// How long one call into a file's scripts may run when they carry fuel,
+  /// 0 for no limit.
   uint32_t mainCallBudgetMs = 200;
   /// How long one block of an audio processor may take, in blocks of
   /// audio, 0 for no limit; a block past it silences only that processor.
@@ -55,8 +56,8 @@ constexpr uint32_t kWebWorkerThreadsPerVM = 8;
 /// How long each poll runs lanes on the VM's thread where there are no
 /// threads to run them.
 constexpr uint32_t kCooperativeSliceMs = 2;
-/// How long a stopped worker that never awaits again runs before it is
-/// interrupted.
+/// How long a stopped worker that never awaits again runs before its fuel
+/// ends it.
 constexpr uint32_t kWorkerStopGraceMs = 50;
 /// The longest a wait lasts without a call deadline, on the web's main
 /// thread and elsewhere.

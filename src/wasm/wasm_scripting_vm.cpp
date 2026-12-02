@@ -603,220 +603,17 @@ uint32_t WasmScriptingVM::callModule(
   return result;
 }
 
-struct WasmScriptingVM::BudgetSlot
+WasmScriptingVM::CallOutcome WasmScriptingVM::callArmed(
+    const char* name,
+    uint32_t argc,
+    uint32_t* argv,
+    uint32_t* result)
 {
-  std::atomic<int64_t> deadline{0};
-  // Set when the watchdog interrupted the last budgeted call.
-  std::atomic<bool> fired{false};
-#ifndef __EMSCRIPTEN__
-  wasm_exec_env_t env = nullptr;
-#endif
-};
-
-namespace
-{
-int64_t steadyNanos()
-{
-  return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::steady_clock::now().time_since_epoch())
-      .count();
+  m_armCall = true;
+  CallOutcome outcome = callModuleChecked(name, argc, argv, result);
+  m_armCall = false;
+  return outcome;
 }
-} // namespace
-
-// The watchdog interrupts WAMR; the browser's engine has no such hook, so
-// there a call runs unbounded.
-#ifndef __EMSCRIPTEN__
-namespace
-{
-// One thread bounds every VM's calls, so modules need no fuel counters: it
-// polls each VM's deadline and, on an overrun, sets the call's terminate
-// flag so the interpreter or AOT code traps at its next loop back-edge.
-// Calls only store and swap an atomic, so the script thread never waits.
-constexpr int64_t kFiring = -1;
-
-class ScriptWatchdog
-{
-public:
-  // Leaked, with a detached thread, so no static destructor joins it or
-  // frees the mutex a VM in another static still uses.
-  static ScriptWatchdog& instance()
-  {
-    static ScriptWatchdog* watchdog = new ScriptWatchdog();
-    return *watchdog;
-  }
-
-  // A polled slot is armed from any thread, the audio thread's included,
-  // so while one exists the watchdog ticks and arming makes no syscall.
-  void add(WasmScriptingVM::BudgetSlot* slot, bool polled = false)
-  {
-    m_polled.fetch_add(polled ? 1 : 0);
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_started)
-    {
-      m_started = true;
-      std::thread([this] { run(); }).detach();
-    }
-    m_slots.push_back(slot);
-    // A watchdog waiting without a deadline starts ticking.
-    if (polled)
-    {
-      m_wake.wake();
-    }
-  }
-
-  void remove(WasmScriptingVM::BudgetSlot* slot, bool polled = false)
-  {
-    // An arm skipped its wake while slots were polled, so the last one
-    // going rescans before the watchdog may sleep without a deadline.
-    bool lastPolled = polled && m_polled.fetch_sub(1) == 1;
-    {
-      std::lock_guard<std::mutex> lock(m_mutex);
-      m_slots.erase(
-          std::remove(m_slots.begin(), m_slots.end(), slot),
-          m_slots.end());
-    }
-    if (lastPolled)
-    {
-      m_wake.wake();
-    }
-  }
-
-  // Calls arm without any lock, so the audio thread may: only an arm that
-  // finds the thread idle, or asleep until a later deadline, wakes it.
-  void armed(int64_t deadline)
-  {
-    if (m_polled.load() != 0)
-    {
-      return;
-    }
-    if (m_idle.load() || deadline < m_waitingUntil.load())
-    {
-      m_wake.wake();
-    }
-  }
-
-private:
-  void run()
-  {
-    while (true)
-    {
-      // Read before the scan, so an arm racing it either shows up in
-      // the scan or moves the word and ends the wait.
-      uint32_t seen = m_wake.value();
-      m_idle.store(true);
-      int64_t earliest = 0;
-      {
-        std::lock_guard<std::mutex> lock(m_mutex);
-        int64_t now = steadyNanos();
-        for (WasmScriptingVM::BudgetSlot* slot : m_slots)
-        {
-          int64_t deadline = slot->deadline.load();
-          if (deadline > 0 && now >= deadline &&
-              slot->deadline.compare_exchange_strong(deadline, kFiring))
-          {
-            slot->fired.store(true);
-            wasm_runtime_rive_interrupt(slot->env);
-            slot->deadline.store(0);
-          }
-          else if (deadline > 0 && (earliest == 0 || deadline < earliest))
-          {
-            earliest = deadline;
-          }
-        }
-      }
-      if (m_polled.load() != 0)
-      {
-        int64_t tick = steadyNanos() + kPollNanos;
-        earliest = earliest == 0 ? tick : std::min(earliest, tick);
-      }
-      if (earliest == 0)
-      {
-        m_waitingUntil.store(INT64_MAX);
-        m_wake.wait(seen, std::chrono::steady_clock::time_point::max());
-        continue;
-      }
-      // Stays idle until the deadline is published, so an arm in
-      // between still wakes it.
-      m_waitingUntil.store(earliest);
-      m_idle.store(false);
-      m_wake.wait(
-          seen,
-          std::chrono::steady_clock::time_point(
-              std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                  std::chrono::nanoseconds(earliest))));
-    }
-  }
-
-  // How often the watchdog checks while a polled slot exists.
-  static constexpr int64_t kPollNanos = 2000000;
-  std::atomic<int32_t> m_polled{0};
-  std::mutex m_mutex;
-  WakeWord m_wake;
-  std::vector<WasmScriptingVM::BudgetSlot*> m_slots;
-  std::atomic<bool> m_idle{false};
-  std::atomic<int64_t> m_waitingUntil{INT64_MAX};
-  bool m_started = false;
-};
-
-// Swaps the slot's deadline out for none, waiting out a firing so its
-// interrupt never lands on a later call; answers the deadline it took.
-int64_t takeDeadline(WasmScriptingVM::BudgetSlot& slot)
-{
-  int64_t deadline = slot.deadline.load();
-  while (deadline == kFiring ||
-         !slot.deadline.compare_exchange_weak(deadline, 0))
-  {
-    deadline = slot.deadline.load();
-  }
-  return deadline;
-}
-} // namespace
-
-struct WasmCallBudget::State
-{
-  WasmScriptingVM::BudgetSlot budget;
-};
-
-WasmCallBudget::WasmCallBudget(void* execEnv)
-    : m_state(std::make_unique<State>())
-{
-  m_state->budget.env = (wasm_exec_env_t)execEnv;
-  ScriptWatchdog::instance().add(&m_state->budget, true);
-}
-
-WasmCallBudget::~WasmCallBudget()
-{
-  disarm();
-  ScriptWatchdog::instance().remove(&m_state->budget, true);
-}
-
-#if defined(WITH_RIVE_TOOLS) || defined(TESTING)
-static std::atomic<uint32_t> s_interruptDelayMs{0};
-
-void WasmCallBudget::delayInterrupts(uint32_t ms) { s_interruptDelayMs = ms; }
-#else
-static constexpr uint32_t s_interruptDelayMs = 0;
-#endif
-
-void WasmCallBudget::arm(uint32_t timeoutMs)
-{
-  m_state->budget.fired.store(false);
-  int64_t deadline = steadyNanos() +
-                     ((int64_t)timeoutMs + s_interruptDelayMs) * 1000000;
-  m_state->budget.deadline.store(deadline);
-  ScriptWatchdog::instance().armed(deadline);
-}
-
-bool WasmCallBudget::disarm()
-{
-  WasmScriptingVM::BudgetSlot& slot = m_state->budget;
-  takeDeadline(slot);
-  bool fired = slot.fired.load();
-  wasm_runtime_rive_clear_interrupt(slot.env);
-  return fired;
-}
-
-#endif
 
 namespace
 {
@@ -866,15 +663,7 @@ WasmScriptingVM::WaitScope::WaitScope(WasmScriptingVM* vm)
     : m_vm(vm)
     , m_usable(joinableSeconds())
     , m_start(Clock::now())
-{
-#ifndef __EMSCRIPTEN__
-  // A deadline already fired stays fired.
-  if (vm != nullptr && vm->m_budgetSlot != nullptr)
-  {
-    m_paused = takeDeadline(*vm->m_budgetSlot);
-  }
-#endif
-}
+{}
 
 WasmScriptingVM::WaitScope::~WaitScope()
 {
@@ -887,17 +676,6 @@ WasmScriptingVM::WaitScope::~WaitScope()
                           m_usable;
   auto shift = std::chrono::duration_cast<Clock::duration>(
       std::chrono::duration<double>(std::max(0.0, over)));
-#ifndef __EMSCRIPTEN__
-  if (m_paused > 0)
-  {
-    int64_t deadline = m_paused +
-                       std::chrono::duration_cast<std::chrono::nanoseconds>(
-                           shift)
-                           .count();
-    m_vm->m_budgetSlot->deadline.store(deadline);
-    ScriptWatchdog::instance().armed(deadline);
-  }
-#endif
   if (over <= 0 || m_vm == nullptr)
   {
     return;
@@ -940,14 +718,6 @@ WasmScriptingVM::ScriptCallScope::ScriptCallScope(
     vm->m_budgetRaised = false;
     vm->m_thrownRaised = false;
   }
-#ifndef __EMSCRIPTEN__
-  // Script a runtime service calls back into arms its own.
-  if (budgeted && vm->m_hostBudget && !vm->m_budgetArmed && vm->boundsCalls())
-  {
-    vm->armWatchdog(vm->m_state->execEnv);
-    m_budgeted = true;
-  }
-#endif
   m_deadlineArmed = budgeted && vm->armDeadline();
   if (!outermost)
   {
@@ -969,12 +739,6 @@ WasmScriptingVM::ScriptCallScope::~ScriptCallScope()
   {
     m_vm->disarmDeadline();
   }
-#ifndef __EMSCRIPTEN__
-  if (m_budgeted)
-  {
-    m_vm->disarmWatchdog();
-  }
-#endif
   if (--m_vm->m_callDepth == 0)
   {
     // A trap can unwind out of an exclusive section with its lock held.
@@ -1027,8 +791,7 @@ WasmScriptingVM::ScriptCallScope::~ScriptCallScope()
 // module ends its own overrun, but waits must still give up in time.
 bool WasmScriptingVM::boundsCalls() const
 {
-  return (m_hostBudget || m_fuelBudget) && m_timeoutMs > 0 &&
-         m_debugHooks == nullptr;
+  return m_fuelBudget && m_timeoutMs > 0 && m_debugHooks == nullptr;
 }
 
 uint32_t WasmScriptingVM::pageThreadBudgetMs() const
@@ -1077,39 +840,6 @@ void WasmScriptingVM::disarmDeadline()
 }
 
 #ifndef __EMSCRIPTEN__
-void WasmScriptingVM::armWatchdog(void* env)
-{
-  if (m_budgetSlot == nullptr)
-  {
-    m_budgetSlot = std::make_unique<BudgetSlot>();
-    ScriptWatchdog::instance().add(m_budgetSlot.get());
-  }
-  BudgetSlot* slot = m_budgetSlot.get();
-  slot->env = (wasm_exec_env_t)env;
-  slot->fired.store(false);
-  int64_t deadline = steadyNanos() + (int64_t)watchdogBudgetMs() * 1000000;
-  slot->deadline.store(deadline);
-  ScriptWatchdog::instance().armed(deadline);
-  m_budgetArmed = true;
-}
-
-void WasmScriptingVM::disarmWatchdog()
-{
-  BudgetSlot* slot = m_budgetSlot.get();
-  takeDeadline(*slot);
-  if (slot->fired.load())
-  {
-    reportError(budgetExceededLine(watchdogBudgetMs()));
-    // The interrupt can land inside the module's allocator or
-    // collector, so its heap is no longer trusted.
-    poison();
-    reportError(
-        "script stopped: its module may have been interrupted mid-update");
-  }
-  wasm_runtime_rive_clear_interrupt(slot->env);
-  m_budgetArmed = false;
-}
-
 WasmScriptingVM::CallOutcome WasmScriptingVM::callModuleChecked(
     const char* name,
     uint32_t argc,
@@ -1133,6 +863,16 @@ WasmScriptingVM::CallOutcome WasmScriptingVM::callModuleChecked(
     recordTrap(name, "export signature mismatch");
     return CallOutcome::trapped;
   }
+  wasm_function_inst_t arm = nullptr;
+  if (std::exchange(m_armCall, false) && boundsCalls())
+  {
+    arm = m_state->lookupExport("__riveFuelBegin");
+    if (arm == nullptr || wasmCallCells(m_state->instance, arm, 1) != 0)
+    {
+      recordTrap(name, "module cannot arm its fuel");
+      return CallOutcome::trapped;
+    }
+  }
   uint32_t buf[8] = {0};
   for (uint32_t i = 0; i < argc; i++)
   {
@@ -1144,9 +884,17 @@ WasmScriptingVM::CallOutcome WasmScriptingVM::callModuleChecked(
     WamrState::CallStateScope callState(*m_state);
     // Runtime services, the collector among them, must never be cut off.
     ScriptCallScope callScope(this, strncmp(name, "__rive", 6) != 0);
-    ok = m_callDepth > 1
-             ? wasm_runtime_call_wasm_nested(m_state->execEnv, f, argc, buf)
-             : wasm_runtime_call_wasm(m_state->execEnv, f, argc, buf);
+    wasm_exec_env_t env = m_state->execEnv;
+    bool nested = m_callDepth > 1;
+    // The call state scope puts the arm back when the call ends.
+    if (arm != nullptr)
+    {
+      uint32_t none[1] = {};
+      nested ? wasm_runtime_call_wasm_nested(env, arm, 0, none)
+             : wasm_runtime_call_wasm(env, arm, 0, none);
+    }
+    ok = nested ? wasm_runtime_call_wasm_nested(env, f, argc, buf)
+                : wasm_runtime_call_wasm(env, f, argc, buf);
   }
   if (!ok)
   {
@@ -1277,8 +1025,7 @@ void WasmScriptingVM::recordTrap(const char* where, const char* exception)
   // mid-call is diagnosable instead of a mystery no-op.
   exception = fullTrapMessage(exception);
   // AOT code traps as unreachable; both tiers name the timeout.
-  m_lastTrap.budget = m_budgetRaised ||
-                      (m_budgetSlot != nullptr && m_budgetSlot->fired.load());
+  m_lastTrap.budget = m_budgetRaised;
   m_lastTrap.thrown = m_thrownRaised && !m_lastTrap.budget;
   m_budgetRaised = false;
   m_thrownRaised = false;
@@ -1504,15 +1251,8 @@ const char* WasmScriptingVMNatives::startRefusal(const WasmScriptingVM* vm)
   {
     return nullptr;
   }
-#ifdef __EMSCRIPTEN__
-  return "this host runs only scripts it can bound, and a browser bounds "
-         "only a module with fuel; bake it with wasmFuel";
-#else
-  return vm->m_hostBudget
-             ? nullptr
-             : "this host runs only scripts it can bound, AnimaScript with "
-               "fuel or the watchdog, and a dangerouslyFast bake has neither";
-#endif
+  return "this host runs only scripts it can bound, and only fuel bounds a "
+         "module; bake it with wasmFuel";
 }
 
 // The VM print reaches, the booting one during module start.
@@ -1794,6 +1534,13 @@ void traceWrite(
 #ifndef __EMSCRIPTEN__
 double rtNowImpl(WasmScriptingVM* vm)
 {
+#ifdef RIVE_WASM_PARALLEL
+  // A fuel check reads the clock, so a stopped call's member ends there.
+  if (WasmParallel::endStoppedMember())
+  {
+    return 0;
+  }
+#endif
   // Same dev hook as rtDateNowImpl. A pinned clock also parks the module's
   // execution budget.
   static const bool fixed = getenv("RIVE_WASM_FIXED_DATE") != nullptr;
@@ -13233,10 +12980,6 @@ uint32_t WasmScriptingVM::runParallel(uint32_t control)
       reportError(budgetExceededLine(m_timeoutMs));
       raiseBudgetExceeded();
       break;
-    case Kind::interrupted:
-      // The watchdog's own report names the timeout.
-      raiseModuleError("execution exceeded timeout");
-      break;
   }
   return outcome.threads;
 }
@@ -13259,7 +13002,8 @@ WasmScriptingVM::~WasmScriptingVM()
   {
     abandonWait(wait);
   }
-  // Workers and jobs may hold this VM's shared memory; they stop first.
+  // Workers and jobs may hold this VM's shared memory; they are stopped
+  // first, and one that runs on finds it gone.
   m_processors.reset();
   m_workers.reset();
   m_jobs.reset();
@@ -13353,13 +13097,6 @@ WasmScriptingVM::~WasmScriptingVM()
   for (HostAudioStream* stream : m_audioStreams)
   {
     delete stream;
-  }
-#endif
-#ifndef __EMSCRIPTEN__
-  // Last, as the stats call above can still arm and register a slot.
-  if (m_budgetSlot != nullptr)
-  {
-    ScriptWatchdog::instance().remove(m_budgetSlot.get());
   }
 #endif
 }
@@ -14621,7 +14358,7 @@ void WasmScriptingVM::deliverLaneOutput()
     {
       deliverLaneOutput(lane.get());
     }
-    // Their output is out, and an idle slot keeps the watchdog polling.
+    // Their output is out.
     set->prune();
   };
   deliver(m_jobs.get());
@@ -15217,12 +14954,6 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
           }
           if (begin)
           {
-            // Trusted modules run their top level unbounded, like their
-            // calls.
-            if (vm->m_hostBudget && !vm->m_budgetArmed && vm->boundsCalls())
-            {
-              vm->armWatchdog(env);
-            }
             vm->armDeadline();
             // A wait moves a metered module's fuel on with a call.
             vm->m_state->execEnv = env;
@@ -15234,10 +14965,6 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
             {
               vm->disarmDeadline();
             }
-            if (vm->m_budgetArmed && vm->m_budgetSlot->env == env)
-            {
-              vm->disarmWatchdog();
-            }
           }
           uint32_t fuelMs = (uint32_t)WasmScriptingVMNatives::startFuelMs(vm);
           wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
@@ -15247,9 +14974,12 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
           wasm_function_inst_t end = wasm_runtime_lookup_function(
               inst,
               "__riveFuelEnd");
-          // A start that trapped leaves no fuel to put back.
+          // A start that trapped leaves no fuel to put back, and WAMR
+          // writes results into the one cell either is handed.
           if (fuelMs != 0 && arm != nullptr && end != nullptr &&
-              wasm_runtime_get_exception(inst) == nullptr)
+              wasm_runtime_get_exception(inst) == nullptr &&
+              wasmCallCells(inst, arm, 1) == 1 &&
+              wasmCallCells(inst, end, 1) == 0)
           {
             wasm_runtime_call_wasm(
                 env,
@@ -15297,13 +15027,11 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
   }
   s_booting = outerBooting;
   s_bootPrint = outerPrint;
-  if (m_state->instance == nullptr || m_poisoned)
+  if (m_state->instance == nullptr)
   {
-    // The runtime's exception buffer truncates what start threw, and AOT
-    // code traps on a timeout as unreachable.
-    std::string detail = m_poisoned ? "execution exceeded timeout"
-                         : m_moduleErrorDetail.empty() ? std::string(error)
-                                                       : m_moduleErrorDetail;
+    // The runtime's exception buffer truncates what start threw.
+    std::string detail = m_moduleErrorDetail.empty() ? std::string(error)
+                                                     : m_moduleErrorDetail;
     m_lastError = "module instantiate failed: " + detail;
     return false;
   }
@@ -15325,7 +15053,6 @@ void WasmScriptingVM::noteModuleExport(const char* name)
 {
   m_utf16Strings |= strcmp(name, "__riveUtf16Strings") == 0;
   m_utf16HostStrings |= strcmp(name, "__riveUtf16HostStrings") == 0;
-  m_hostBudget |= strcmp(name, "__riveHostBudget") == 0;
   m_fuelBudget |= strcmp(name, "__riveFuelCheck") == 0;
   m_fuelShift |= strcmp(name, "__riveFuelShift") == 0;
   m_fetchBlobBody |= strcmp(name, "__riveFetchBlobBody") == 0;

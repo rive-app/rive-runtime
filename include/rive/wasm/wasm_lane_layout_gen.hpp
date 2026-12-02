@@ -109,7 +109,6 @@ constexpr uint32_t kParallelBytes = 768;
 // The exports a lane module may carry besides its entries.
 constexpr const char* kLaneAllocExport = "__rive_lane_alloc";
 constexpr const char* kLaneFreeExport = "__rive_lane_free";
-constexpr const char* kHostBudgetExport = "__riveHostBudget";
 constexpr const char* kFuelCheckExport = "__riveFuelCheck";
 constexpr const char* kWorkerWakeExport = "__rive_worker_wake";
 constexpr const char* kProcessorProcessExport = "__rive_processor_process";

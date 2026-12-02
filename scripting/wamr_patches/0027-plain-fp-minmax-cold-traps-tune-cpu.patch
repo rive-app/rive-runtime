@@ -71,11 +71,10 @@ scheduling model on every function without raising the --cpu baseline.
      return true;
 --- a/core/iwasm/compilation/aot_emit_numberic.c
 +++ b/core/iwasm/compilation/aot_emit_numberic.c
-@@ -236,6 +236,18 @@
-     char *intrinsic = is_min ? (is_f32 ? "llvm.minnum.f32" : "llvm.minnum.f64")
+@@ -237,6 +237,18 @@
                               : (is_f32 ? "llvm.maxnum.f32" : "llvm.maxnum.f64");
      CHECK_LLVM_CONST(nan);
-+
+ 
 +    /* rive: llvm.minimum/maximum propagate NaN and order -0 below +0 like
 +       wasm, so AArch64 selects one fmin/fmax instead of compare, bitwise
 +       and two selects */
@@ -87,9 +86,10 @@ scheduling model on every function without raising the --cpu baseline.
 +                   : (is_f32 ? "llvm.maximum.f32" : "llvm.maximum.f64"),
 +            ret_type, minmax_param_types, 2, left, right);
 +    }
- 
++
      /* Note: param_types is used by LLVM_BUILD_OP_OR_INTRINSIC */
      param_types[0] = param_types[1] = int_type;
+     float_param_types[0] = float_param_types[1] = ret_type;
 @@ -905,6 +917,10 @@
      bool ret = false;
      char *feature_string;
@@ -161,39 +161,38 @@ scheduling model on every function without raising the --cpu baseline.
  /* x18 is the platform register on Apple systems, clobbered by the kernel
     on interrupts, and the TEB pointer on Windows; code that runs on those
     hosts must never allocate it. An explicit user triple decides; without
-@@ -2769,6 +2804,8 @@
+@@ -2767,6 +2802,8 @@
+     if (option->enable_thread_mgr)
+         comp_ctx->enable_thread_mgr = true;
  
-     if (option->rive_interrupt)
-         comp_ctx->rive_interrupt = true;
-+
 +    comp_ctx->tune_cpu = option->tune_cpu;
- 
++
      if (option->enable_tail_call)
          comp_ctx->enable_tail_call = true;
+ 
 --- a/core/iwasm/compilation/aot_llvm.h
 +++ b/core/iwasm/compilation/aot_llvm.h
-@@ -445,6 +445,9 @@
+@@ -443,6 +443,9 @@
+     /* Thread Manager */
+     bool enable_thread_mgr;
  
-     /* rive: loop back-edges trap on the host watchdog's terminate flag */
-     bool rive_interrupt;
-+
 +    /* rive: tune-cpu attribute for every function, or NULL */
 +    const char *tune_cpu;
- 
++
      /* Tail Call */
      bool enable_tail_call;
-@@ -567,7 +570,20 @@
  
+@@ -565,6 +568,19 @@
  void
  aot_destroy_comp_context(AOTCompContext *comp_ctx);
-+
+ 
 +/* rive: whether float arithmetic lowers to constrained intrinsics. Wasm
 +   fixes round to nearest and raises no fp exceptions, which is LLVM's
 +   default environment, so arm and x86 use plain IR ops: the constrained
 +   form only blocks optimization and has miscompiled on AArch64. */
 +bool
 +aot_emits_strict_fp(const AOTCompContext *comp_ctx);
- 
++
 +/* rive: weights a conditional branch whose taken (first) or fallthrough
 +   (second) successor is a trap or exception return */
 +void
@@ -205,10 +204,10 @@ scheduling model on every function without raising the --cpu baseline.
  
 --- a/core/iwasm/include/aot_comp_option.h
 +++ b/core/iwasm/include/aot_comp_option.h
-@@ -99,6 +99,9 @@
+@@ -97,6 +97,9 @@
+     const char *stack_usage_file;
+     const char *llvm_passes;
      const char *builtin_intrinsics;
-     /* rive: loop back-edges trap on the host watchdog's terminate flag */
-     bool rive_interrupt;
 +    /* rive: scheduling model for every function, leaving the cpu's
 +       instruction set baseline alone */
 +    const char *tune_cpu;
@@ -225,15 +224,15 @@ scheduling model on every function without raising the --cpu baseline.
      printf("  --cpu-features=<features> Enable or disable the CPU features\n");
      printf("                            Use +feature to enable a feature, or -feature to disable it\n");
      printf("                            For example, --cpu-features=+feature1,-feature2\n");
-@@ -458,6 +459,11 @@
-             if (!strcmp(option.target_cpu, "help")) {
+@@ -459,6 +460,11 @@
                  use_dummy_wasm = true;
              }
-+        }
+         }
 +        else if (!strncmp(argv[0], "--tune-cpu=", 11)) {
 +            if (argv[0][11] == '\0')
 +                PRINT_HELP_AND_EXIT();
 +            option.tune_cpu = argv[0] + 11;
-         }
++        }
          else if (!strncmp(argv[0], "--cpu-features=", 15)) {
              if (argv[0][15] == '\0')
+                 PRINT_HELP_AND_EXIT();

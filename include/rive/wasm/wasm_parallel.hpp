@@ -30,8 +30,6 @@ public:
       threw,
       // A part ran out of fuel.
       budget,
-      // The caller's watchdog fired while it waited for the parts.
-      interrupted,
       // The caller's own part failed first, which left its exception set.
       callerFailed,
     };
@@ -69,6 +67,10 @@ public:
   /// Whether this thread runs a call's parts, when the memory may not grow.
   static bool runningParts();
 
+  /// Traps the member part on this thread once its call stopped, for the
+  /// clock a fuel check reads; false when it runs on.
+  static bool endStoppedMember();
+
 #if defined(WITH_RIVE_TOOLS) || defined(TESTING)
   /// Tests give every VM at most this many members, as if making more
   /// failed.
@@ -87,8 +89,6 @@ private:
 
   void* m_instance;
   void* m_function = nullptr;
-  // A stopped call left its members' interrupts set.
-  bool m_interruptedMembers = false;
   std::vector<std::unique_ptr<Member>> m_members;
   // How many members there were when making one failed, kept until the
   // memory's pages or size() change so each call does not fail again.

@@ -38,7 +38,7 @@ constexpr uint32_t kSpillBytes = 65536 - 16;
 // How long an idle team thread polls for the next call before it parks, and
 // how long a joining caller polls before it parks.
 constexpr std::chrono::microseconds kSpinTime(50);
-// How long a parked caller sleeps before it looks at its watchdog again.
+// How long a parked caller sleeps before it looks again.
 constexpr std::chrono::milliseconds kParkTime(1);
 constexpr const char* kNested = "parallel calls cannot nest";
 
@@ -89,6 +89,8 @@ struct MemberTrap
 };
 thread_local MemberTrap* t_memberTrap = nullptr;
 thread_local wasm_module_inst_t t_memberInstance = nullptr;
+// The stop word of the call this thread runs a member's parts of.
+thread_local const uint8_t* t_memberStop = nullptr;
 // Set while this thread runs a call's parts, as the caller or a member.
 thread_local bool t_runningParts = false;
 
@@ -151,12 +153,10 @@ public:
     }
   }
 
-  // Waits until every thread of the call has run its share, calling poll,
-  // which may stop the call, now and then.
-  template <typename Poll> void join(Poll poll)
+  // Waits until every thread of the call has run its share.
+  void join()
   {
     auto finished = [&]() {
-      poll();
       for (uint32_t i = 0; i < m_workers; i++)
       {
         if (m_slots[i].done.load() != m_generation)
@@ -286,23 +286,17 @@ struct WasmParallel::Call : public TeamWork
   uint32_t args = 0;
   uint32_t count = 0;
   uint32_t threads = 1;
-  // The thread whose part failed first, threads when the caller's watchdog
-  // fired, or -1.
+  // The thread whose part failed first, or -1.
   std::atomic<int32_t> firstFailure{-1};
 
-  // Stops every other part once, at the first failure.
+  // Stops every other part once, at the first failure: between parts, at a
+  // sync, and a member's metered part at a fuel check while it has a budget.
   void fail(int32_t who)
   {
     int32_t none = -1;
-    if (!firstFailure.compare_exchange_strong(none, who))
+    if (firstFailure.compare_exchange_strong(none, who))
     {
-      return;
-    }
-    storeWord(control + lane_layout::kParallelStop, 1);
-    owner->m_interruptedMembers = true;
-    for (uint32_t i = 1; i < threads; i++)
-    {
-      wasm_runtime_rive_interrupt(owner->m_members[i - 1]->env);
+      storeWord(control + lane_layout::kParallelStop, 1);
     }
   }
 
@@ -312,6 +306,7 @@ struct WasmParallel::Call : public TeamWork
     Member& member = *owner->m_members[participant - 1];
     t_memberTrap = &member.trap;
     t_memberInstance = member.instance;
+    t_memberStop = control + lane_layout::kParallelStop;
     t_runningParts = true;
     for (uint32_t part = participant; part < count; part += threads)
     {
@@ -326,6 +321,7 @@ struct WasmParallel::Call : public TeamWork
       }
     }
     t_runningParts = false;
+    t_memberStop = nullptr;
     t_memberInstance = nullptr;
     t_memberTrap = nullptr;
   }
@@ -462,6 +458,16 @@ void WasmParallel::refuseMemberCall()
 
 bool WasmParallel::runningParts() { return t_runningParts; }
 
+bool WasmParallel::endStoppedMember()
+{
+  if (t_memberStop == nullptr || loadWord(t_memberStop) == 0)
+  {
+    return false;
+  }
+  wasm_runtime_set_exception(t_memberInstance, "stopped by another part");
+  return true;
+}
+
 bool WasmParallel::callPart(
     void* execEnv,
     void* function,
@@ -588,7 +594,6 @@ WasmParallel::Outcome WasmParallel::run(
     return trap(kNested);
   }
   auto main = (wasm_module_inst_t)m_instance;
-  auto env = (wasm_exec_env_t)execEnv;
   // A word an atomic reads must be aligned, or some arm64 cores fault.
   if ((control & 3) != 0)
   {
@@ -670,14 +675,6 @@ WasmParallel::Outcome WasmParallel::run(
     }
     return outcome;
   }
-  if (m_interruptedMembers)
-  {
-    for (const std::unique_ptr<Member>& member : m_members)
-    {
-      wasm_runtime_rive_clear_interrupt(member->env);
-    }
-    m_interruptedMembers = false;
-  }
   for (uint32_t i = 0; i + 1 < call.threads; i++)
   {
     Member& member = *m_members[i];
@@ -703,22 +700,11 @@ WasmParallel::Outcome WasmParallel::run(
       break;
     }
   }
-  // The watchdog interrupts the caller's env; while it waits here, that
-  // stops every member instead.
-  team.join([&]() {
-    if (call.firstFailure.load() < 0 && wasm_runtime_rive_interrupted(env))
-    {
-      call.fail((int32_t)call.threads);
-    }
-  });
+  team.join();
   int32_t first = call.firstFailure.load();
   if (first == 0)
   {
     outcome.kind = Outcome::Kind::callerFailed;
-  }
-  else if (first == (int32_t)call.threads)
-  {
-    outcome.kind = Outcome::Kind::interrupted;
   }
   else if (first > 0)
   {

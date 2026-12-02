@@ -517,8 +517,7 @@ node run.mjs $HARNESS fixture/runaway_top.riv "${RUNAWAY[@]}"
 node run.mjs $HARNESS fixture/runaway_top.riv --sync "${RUNAWAY[@]}"
 # A default release bake runs unbounded unless the page runs only what it can
 # bound, as an editor does. Debug bakes run either way.
-node run.mjs $HARNESS fixture/release.riv --expect "release init ran" \
-    --expect "a runaway script will hang the page"
+node run.mjs $HARNESS fixture/release.riv --expect "release init ran"
 UNBOUNDED=(--bounded --vms 0
     --expect "wasm script module failed to start: module instantiate failed: this host runs only scripts it can bound"
     --expect-line "script modules instantiated: 0")
@@ -680,7 +679,7 @@ for BROWSER in "${BROWSERS[@]}"; do
     page $PAGE fixture/lane_console_null.riv $STEADY \
         --expect "processor after the null log"
     # A block past its budget ends at its next fuel check, or without fuel
-    # once it returns, failing as the native watchdog does.
+    # once it returns.
     for FIXTURE in overrun overrun_release; do
         page $PAGE fixture/$FIXTURE.riv \
             --expect "slow failed: processor overran its block budget"

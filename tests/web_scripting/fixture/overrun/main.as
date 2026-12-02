@@ -1,8 +1,8 @@
 import { Layout, Context } from "rive/host";
 import { Audio, AudioHandle, AudioProcessor } from "rive/audio";
 
-// Takes far longer than a block every block: natively the watchdog
-// interrupts it; a worklet ends it at a fuel check, or without fuel after.
+// Takes far longer than a block every block, which ends it at a fuel
+// check, or without fuel once the block returns.
 export class Slow extends AudioProcessor<i32> {
     spins: i32 = 0;
 

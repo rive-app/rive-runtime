@@ -12,7 +12,7 @@ runtime's. The artifact now also decides whether its traps unwind through the
 guard page, which the embedder used to set.
 
 diff --git a/core/iwasm/aot/aot_loader.c b/core/iwasm/aot/aot_loader.c
-index 78dde4a..822128d 100644
+index 13e3142..93c2c0d 100644
 --- a/core/iwasm/aot/aot_loader.c
 +++ b/core/iwasm/aot/aot_loader.c
 @@ -519,6 +519,43 @@ check_feature_flags(char *error_buf, uint32 error_buf_size,
@@ -81,7 +81,7 @@ index 78dde4a..822128d 100644
      return check_feature_flags(error_buf, error_buf_size,
                                 target_info.feature_flags);
 diff --git a/core/iwasm/aot/aot_runtime.h b/core/iwasm/aot/aot_runtime.h
-index ce6bf62..a94b5ce 100644
+index 1e3a9dc..a60c8ee 100644
 --- a/core/iwasm/aot/aot_runtime.h
 +++ b/core/iwasm/aot/aot_runtime.h
 @@ -36,6 +36,12 @@ extern "C" {
@@ -111,7 +111,7 @@ index ce6bf62..a94b5ce 100644
      bool rive_hw_bounds;
  
      /* `.data` sections merged into one mmaped to reduce the tlb cache miss */
-@@ -392,8 +395,8 @@ typedef struct AOTTargetInfo {
+@@ -397,8 +400,8 @@ typedef struct AOTTargetInfo {
      uint32 e_flags;
      /* Specify wasm features supported */
      uint64 feature_flags;
@@ -123,10 +123,10 @@ index ce6bf62..a94b5ce 100644
      char arch[16];
  } AOTTargetInfo;
 diff --git a/core/iwasm/common/wasm_runtime_common.c b/core/iwasm/common/wasm_runtime_common.c
-index 434271d..182d6fd 100644
+index 48c0459..3f4c407 100644
 --- a/core/iwasm/common/wasm_runtime_common.c
 +++ b/core/iwasm/common/wasm_runtime_common.c
-@@ -2367,17 +2367,15 @@ wasm_runtime_set_instruction_count_limit(WASMExecEnv *exec_env,
+@@ -2284,17 +2284,15 @@ wasm_runtime_set_instruction_count_limit(WASMExecEnv *exec_env,
  }
  #endif
  
@@ -176,10 +176,10 @@ index 1274930..e8f994a 100644
      bh_print_time("Begin to resolve object file info");
  
 diff --git a/core/iwasm/compilation/aot_emit_memory.c b/core/iwasm/compilation/aot_emit_memory.c
-index 0f42df5..2c80243 100644
+index 1c4b7c8..4782def 100644
 --- a/core/iwasm/compilation/aot_emit_memory.c
 +++ b/core/iwasm/compilation/aot_emit_memory.c
-@@ -832,6 +832,25 @@ aot_check_memory_overflow(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
+@@ -820,6 +820,25 @@ aot_check_memory_overflow(AOTCompContext *comp_ctx, AOTFuncContext *func_ctx,
          }
      }
  
@@ -206,12 +206,12 @@ index 0f42df5..2c80243 100644
          /* maddr = mem_base_addr + offset1 */
          if (!(maddr =
 diff --git a/core/iwasm/compilation/aot_llvm.c b/core/iwasm/compilation/aot_llvm.c
-index f419073..92cb45a 100644
+index 120c665..5f09942 100644
 --- a/core/iwasm/compilation/aot_llvm.c
 +++ b/core/iwasm/compilation/aot_llvm.c
-@@ -2958,6 +2958,8 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
-     if (option->rive_interrupt)
-         comp_ctx->rive_interrupt = true;
+@@ -2941,6 +2941,8 @@ aot_create_comp_context(const AOTCompData *comp_data, aot_comp_option_t option)
+     if (option->enable_thread_mgr)
+         comp_ctx->enable_thread_mgr = true;
  
 +    comp_ctx->rive_hw_guard = option->rive_hw_guard;
 +
@@ -219,12 +219,12 @@ index f419073..92cb45a 100644
  
      if (option->enable_tail_call)
 diff --git a/core/iwasm/compilation/aot_llvm.h b/core/iwasm/compilation/aot_llvm.h
-index d0adc55..aac6a6f 100644
+index 55a4963..f2fceb7 100644
 --- a/core/iwasm/compilation/aot_llvm.h
 +++ b/core/iwasm/compilation/aot_llvm.h
-@@ -451,6 +451,9 @@ typedef struct AOTCompContext {
-     /* rive: loop back-edges trap on the host watchdog's terminate flag */
-     bool rive_interrupt;
+@@ -448,6 +448,9 @@ typedef struct AOTCompContext {
+     /* Thread Manager */
+     bool enable_thread_mgr;
  
 +    /* rive: without bounds checks, the reach past 4 GB left unchecked */
 +    uint64 rive_hw_guard;
@@ -233,23 +233,23 @@ index d0adc55..aac6a6f 100644
      const char *tune_cpu;
  
 diff --git a/core/iwasm/include/aot_comp_option.h b/core/iwasm/include/aot_comp_option.h
-index 95ee3da..018d8c3 100644
+index a46cbdb..e525303 100644
 --- a/core/iwasm/include/aot_comp_option.h
 +++ b/core/iwasm/include/aot_comp_option.h
-@@ -99,6 +99,8 @@ typedef struct AOTCompOption {
+@@ -97,6 +97,8 @@ typedef struct AOTCompOption {
+     const char *stack_usage_file;
+     const char *llvm_passes;
      const char *builtin_intrinsics;
-     /* rive: loop back-edges trap on the host watchdog's terminate flag */
-     bool rive_interrupt;
 +    /* rive: without bounds checks, the reach past 4 GB left unchecked */
 +    uint64_t rive_hw_guard;
      /* rive: scheduling model for every function, leaving the cpu's
         instruction set baseline alone */
      const char *tune_cpu;
 diff --git a/core/iwasm/include/wasm_export.h b/core/iwasm/include/wasm_export.h
-index 3c08264..68dfbdd 100644
+index ddbb5fc..344474c 100644
 --- a/core/iwasm/include/wasm_export.h
 +++ b/core/iwasm/include/wasm_export.h
-@@ -2333,12 +2333,13 @@ wasm_runtime_set_module_name(wasm_module_t module, const char *name,
+@@ -2345,12 +2345,13 @@ wasm_runtime_set_module_name(wasm_module_t module, const char *name,
  WASM_RUNTIME_API_EXTERN const char *
  wasm_runtime_get_module_name(wasm_module_t module);
  
@@ -270,7 +270,7 @@ index 3c08264..68dfbdd 100644
  /*
   * wasm_runtime_detect_native_stack_overflow
 diff --git a/wamr-compiler/main.c b/wamr-compiler/main.c
-index 18351e6..1a53a01 100644
+index 73fcc75..697ef84 100644
 --- a/wamr-compiler/main.c
 +++ b/wamr-compiler/main.c
 @@ -148,6 +148,9 @@ print_help()

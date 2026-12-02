@@ -57,7 +57,7 @@ using LaneMutex = std::mutex;
 #endif
 
 /// When this thread's budgeted call runs out, so a region lock gives up
-/// rather than block a thread the watchdog cannot interrupt.
+/// rather than block where no fuel check runs.
 std::chrono::steady_clock::time_point armCallDeadline(
     std::chrono::steady_clock::time_point deadline);
 void restoreCallDeadline(std::chrono::steady_clock::time_point outer);

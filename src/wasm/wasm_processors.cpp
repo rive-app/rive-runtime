@@ -16,6 +16,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,9 @@ using namespace rive;
 namespace
 {
 constexpr uint32_t kProcessorStack = 256 * 1024;
+#ifndef __EMSCRIPTEN__
+using Clock = std::chrono::steady_clock;
+#endif
 
 #if defined(WITH_RIVE_AUDIO) && !defined(__EMSCRIPTEN__)
 class ProcessorRenderer : public AudioRenderer
@@ -44,8 +48,8 @@ private:
 #endif
 
 #ifndef __EMSCRIPTEN__
-// Bounded inits get a thread no long job delays, leaked as it may outlive
-// static destructors.
+// Inits get a thread no long job delays, leaked as it may outlive static
+// destructors.
 JobPool& initPool()
 {
   static JobPool* pool = new JobPool(1);
@@ -126,8 +130,7 @@ void WasmProcessor::stop()
   {
     m_engine->detachRenderer(m_node);
     m_node = nullptr;
-    // Nothing renders it again, and its watchdog slot keeps the watchdog
-    // ticking.
+    // Nothing renders it again.
     endInstance();
   }
   m_engine = nullptr;
@@ -230,20 +233,15 @@ bool WasmProcessor::startInstance()
   {
     return false;
   }
-  // Registered here, so the audio thread never takes the watchdog's lock.
-  m_budget = std::make_unique<WasmCallBudget>(m_execEnv);
+  // Only a metered init ends at its budget, at a fuel check.
   auto init = [&](auto&& step) {
-    m_budget->arm(lane_layout::kProcessorInitMs);
-    // Disarming clears an interrupt, so a cancel between steps ends here.
-    if (cancelRequested())
-    {
-      interruptCall();
-    }
+    Clock::time_point outer = armCallDeadline(
+        dueIn(lane_layout::kProcessorInitMs));
     bool ok = step();
-    bool fired = m_budget->disarm();
+    restoreCallDeadline(outer);
     if (!ok)
     {
-      failTrap(fired ? lane_layout::kProcessorInitOverran : "");
+      failTrap(trappedPastDeadline() ? lane_layout::kProcessorInitOverran : "");
     }
     return ok;
   };
@@ -293,10 +291,9 @@ bool WasmProcessor::process(float* out, uint32_t frames, uint64_t startFrame)
   args[1].of.f64 = (double)startFrame;
   wasm_val_t result;
   size_t bytes = (size_t)frames * m_format.channels * sizeof(float);
-  if (budgetMs != 0)
-  {
-    m_budget->arm(budgetMs);
-  }
+  Clock::time_point ends = budgetMs == 0 ? Clock::time_point::max()
+                                         : dueIn(budgetMs);
+  Clock::time_point outer = armCallDeadline(ends);
   m_warm = true;
   bool ok = wasm_runtime_call_wasm_a(
                 env,
@@ -317,13 +314,16 @@ bool WasmProcessor::process(float* out, uint32_t frames, uint64_t startFrame)
                                        0,
                                        argv);
   }
-  bool fired = m_budget->disarm();
-  if (!ok)
+  restoreCallDeadline(outer);
+  // A metered block ends at its budget, at a fuel check. One without fuel
+  // only shows it ran past once it returns.
+  bool late = ok ? Clock::now() >= ends : trappedPastDeadline();
+  if (!ok || late)
   {
     // Built in place, as this may be the audio thread. An interpreter's
     // tier says what to pass for compiled code.
     char overran[512] = "";
-    if (fired)
+    if (late)
     {
       snprintf(
           overran,
@@ -338,11 +338,7 @@ bool WasmProcessor::process(float* out, uint32_t frames, uint64_t startFrame)
   return true;
 }
 
-void WasmProcessor::endInstance()
-{
-  m_budget = nullptr;
-  teardown();
-}
+void WasmProcessor::endInstance() { teardown(); }
 #else
 // --- the browser backend -----------------------------------------------------
 

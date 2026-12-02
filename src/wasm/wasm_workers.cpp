@@ -93,11 +93,7 @@ public:
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         continue;
       }
-#ifdef __EMSCRIPTEN__
-      // The page's thread must not block, so a worker still running ends on
-      // its own thread, if metered at its first fuel check past the grace.
-      return;
-#else
+#ifndef __EMSCRIPTEN__
       bool idle;
       rcp<WasmWorker> taken;
       {
@@ -120,15 +116,19 @@ public:
         worker->end();
         return;
       }
-      // A worker that never awaits again never sees the stop, and one
-      // with no instance yet has no call to interrupt.
-      while (!worker->over())
+      // A metered step ends at its next fuel check. A runner drops the stop
+      // of a step that never saw it, so this repeats through a second grace.
+      Clock::time_point last = deadline +
+                               std::chrono::milliseconds(kStopGraceMs);
+      while (!worker->over() && Clock::now() < last)
       {
-        worker->interruptCall();
+        worker->stopCall();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
       }
-      return;
 #endif
+      // One still running ends on its own thread, at a later fuel check or
+      // without fuel once it returns.
+      return;
     }
   }
 
@@ -226,7 +226,7 @@ private:
         // is delivered.
         if (!ended && worker->stopping() && !worker->m_stopDelivered)
         {
-          worker->dropInterrupt();
+          worker->dropCallStop();
         }
         // What a long step held frees for one kept on its thread.
         bool freed = runner->slice != Slice::timing;
@@ -577,7 +577,7 @@ void WasmWorker::stop()
     std::lock_guard<std::mutex> lock(WasmWorkerPool::instance().mutex());
     if (m_claimed)
     {
-      interruptAfter(kStopGraceMs);
+      stopCallAfter(kStopGraceMs);
     }
   }
   WasmWorkerPool::instance().wakeWord().wake();
@@ -741,7 +741,7 @@ WasmWorker::Step WasmWorker::step()
   }
   if (stopping)
   {
-    interruptAfter(kStopGraceMs);
+    stopCallAfter(kStopGraceMs);
   }
   WasmLane* outerLane = WasmLane::setCurrent(this);
   bool ok = true;
@@ -832,7 +832,7 @@ bool WasmWorker::startInstance()
   }
   if (m_stopping.load())
   {
-    interruptAfter(kStopGraceMs);
+    stopCallAfter(kStopGraceMs);
   }
   m_collectFn = lookup(lane_layout::kFrameMinorExport, 0, 1, true);
   uint32_t argv[2] = {};
@@ -994,7 +994,7 @@ bool WasmWorker::startInstance()
   }
   if (m_stopping.load())
   {
-    interruptAfter(kStopGraceMs);
+    stopCallAfter(kStopGraceMs);
   }
   std::vector<uint8_t> input = takeInput();
   char* error = riveWebWorkerStart(

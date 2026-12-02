@@ -80,9 +80,8 @@ private:
   uint32_t m_hardBlocks;
   std::atomic<LaneState> m_state{LaneState::starting};
 #ifndef __EMSCRIPTEN__
-  // A cancel ends an init still running.
-  void interrupt() override { interruptCall(); }
-  std::unique_ptr<WasmCallBudget> m_budget;
+  // A cancel ends a metered init still running.
+  void interrupt() override { stopCall(); }
   bool m_warm = false;
   void* m_processFn = nullptr;
   void* m_collectFn = nullptr;

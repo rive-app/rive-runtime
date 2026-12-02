@@ -21,31 +21,6 @@
 
 namespace rive
 {
-#ifndef __EMSCRIPTEN__
-/// A slot in the watchdog every VM shares, which an exec env keeps across
-/// calls, so arming it neither allocates nor registers, as the audio thread
-/// needs. It disarms as it goes.
-class WasmCallBudget
-{
-public:
-  explicit WasmCallBudget(void* execEnv);
-  ~WasmCallBudget();
-  /// Interrupts the exec env's call once ms pass, until disarmed.
-  void arm(uint32_t timeoutMs);
-  /// Waits out a firing and clears its interrupt; true when it fired.
-  bool disarm();
-#if defined(WITH_RIVE_TOOLS) || defined(TESTING)
-  /// Tests stand in for a slow machine: every lane interrupt lands this
-  /// much past its budget.
-  static void delayInterrupts(uint32_t ms);
-#endif
-
-private:
-  struct State;
-  std::unique_ptr<State> m_state;
-};
-#endif
-
 /// What a kind of lane runs: the module section it rides in, its entries'
 /// export prefix, and how its messages name its module and a trap.
 struct LaneSpec
@@ -233,10 +208,13 @@ public:
   /// 0 for no limit; only the web runs lanes there.
   uint32_t pageThreadBudgetMs() const { return m_pageThreadBudgetMs; }
   void setPageThreadBudgetMs(uint32_t ms) { m_pageThreadBudgetMs = ms; }
-#ifdef __EMSCRIPTEN__
-  /// Why a metered lane's fuel check must end it now, or null: a stop
-  /// whose interrupt is due, or a run on the page's thread past its budget.
+  /// Why a metered lane's fuel check must end it now, or null: a stop that
+  /// is due, or a call past its deadline. Nothing ends a lane without fuel.
   const char* fuelStop() const;
+#if defined(WITH_RIVE_TOOLS) || defined(TESTING)
+  /// Tests stand in for a slow machine: every lane's stop and budget lands
+  /// this much late.
+  static void delayStops(uint32_t ms);
 #endif
   /// Holds the shared objects it was started with. A lane holds each
   /// object at most once, until it releases it or is gone.
@@ -272,14 +250,15 @@ public:
 #endif
 
 protected:
-  /// Ends the call running on another thread, on the web at its next fuel
-  /// check.
-  void interruptCall();
-  /// Interrupts whatever call runs after ms, unless the instance ends
-  /// first; once armed, later calls keep the first deadline.
-  void interruptAfter(uint32_t ms);
-  /// Disarms what interruptAfter armed, clearing an interrupt it fired.
-  void dropInterrupt();
+  /// Ends the call running on another thread at its next fuel check.
+  void stopCall();
+  /// Ends whatever call runs after ms at its next fuel check; once armed,
+  /// later calls keep the first deadline.
+  void stopCallAfter(uint32_t ms);
+  /// Disarms what stopCallAfter armed.
+  void dropCallStop();
+  /// When a stop or a budget of ms from now is due.
+  static std::chrono::steady_clock::time_point dueIn(uint32_t ms);
 #ifndef __EMSCRIPTEN__
   /// A fresh instance of the lane module and its exec env; false, failed,
   /// when either fails.
@@ -311,15 +290,15 @@ protected:
   /// Fails with message, or with the trap the instance holds when it is
   /// empty, and clears the trap.
   void failTrap(std::string_view message = {});
-  /// Takes the instance from the lane, so no later interrupt reaches it.
+  /// Whether the trap the instance holds is a fuel check ending a call past
+  /// its thread's deadline.
+  bool trappedPastDeadline() const;
+  /// Takes the instance from the lane.
   WasmLaneModule::Instance detach();
   void teardown();
 
   void* m_instance = nullptr;
   void* m_execEnv = nullptr;
-  // Guards the exec env against an interrupt from another thread.
-  std::mutex m_envMutex;
-  std::unique_ptr<WasmCallBudget> m_interruptBudget;
 #else
   /// Fails with the text the page runner allocated, and frees it.
   void failTaken(char* text);
@@ -332,6 +311,7 @@ protected:
   std::vector<uint8_t> m_input;
 
 private:
+  bool stopDue() const;
   struct Text;
   void writeLine(
       const Text& text,
@@ -358,12 +338,11 @@ private:
   std::atomic<uint32_t> m_logsDropped{0};
   std::string m_logWriteFile;
   std::string m_logReadFile;
-#ifdef __EMSCRIPTEN__
-  // When a stop's interrupt is due, in steady clock nanoseconds: a web call
-  // ends only at its own fuel check.
-  static constexpr int64_t kNoInterrupt = INT64_MAX;
-  std::atomic<int64_t> m_interruptAt{kNoInterrupt};
-#else
+  // When a stop is due, in steady clock nanoseconds: a call ends only at
+  // its own fuel check.
+  static constexpr int64_t kNoStop = INT64_MAX;
+  std::atomic<int64_t> m_stopAt{kNoStop};
+#ifndef __EMSCRIPTEN__
   ConsoleTimers m_consoleTimers;
 #endif
   // The first failure, published by its length once written.
@@ -478,7 +457,7 @@ void* wasmAppBytes(void* instance, uint32_t appAddr, uint32_t size);
 /// instance's memory: empty when text is null, null when it falls outside it.
 const uint8_t* wasmConsoleText(void* instance, uint32_t text, uint32_t& bytes);
 /// The natives lane modules import. A main module that compiled a lane's
-/// body in links them too, where they do nothing.
+/// body in links them too, where no lane is current and they do nothing.
 void registerLaneNatives();
 void registerJobNatives();
 void registerWorkerNatives();

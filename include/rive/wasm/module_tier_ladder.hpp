@@ -192,8 +192,7 @@ private:
   bool m_compileOnBoot = false;
   // Stale key dirs were swept since the last configure.
   bool m_pruned = false;
-  // The wamrc accepts our --rive-interrupt and guard flags; true on
-  // platforms that cannot probe.
+  // The wamrc accepts our guard flag; true on platforms that cannot probe.
   bool m_wamrcUsable = true;
   // Why it does not, as a log line names it.
   std::string m_wamrcProblem;

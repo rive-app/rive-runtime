@@ -226,7 +226,7 @@ public:
 
   /// Brackets one call into the module. Calls nest, so the exit reclaims
   /// only the render passes and canvas frames this call left open. The
-  /// outermost budgeted scope arms the timeout watchdog.
+  /// outermost budgeted scope gives the call's waits their deadline.
   class ScriptCallScope
   {
   public:
@@ -240,7 +240,6 @@ public:
 #endif
     uint64_t m_passToken = 0;
     uint64_t m_frameToken = 0;
-    bool m_budgeted = false;
     bool m_deadlineArmed = false;
     uint32_t m_outerRegionId = 0;
     SharedRegion* m_outerRegion = nullptr;
@@ -249,13 +248,9 @@ public:
     size_t m_scopedNodesBefore = 0;
   };
 
-  /// The deadline of this VM's current budgeted call, polled by the
-  /// watchdog thread; 0 when disarmed.
-  struct BudgetSlot;
-
-  /// Brackets a wait the host makes for a main lane call. The watchdog
-  /// holds off meanwhile, and time past usable() moves the call's
-  /// deadlines on, unless the wait began with none usable.
+  /// Brackets a wait the host makes for a main lane call. Time past
+  /// usable() moves the call's deadlines on, unless the wait began with
+  /// none usable.
   class WaitScope
   {
   public:
@@ -269,7 +264,6 @@ public:
     WasmScriptingVM* m_vm;
     double m_usable;
     std::chrono::steady_clock::time_point m_start;
-    int64_t m_paused = 0;
   };
 
   /// Tokens start at 1, so 0 takes every open frame.
@@ -440,7 +434,6 @@ public:
   bool valid() const override;
   bool utf16Strings() const { return m_utf16Strings; }
   bool utf16HostStrings() const { return m_utf16HostStrings; }
-  bool hostBudget() const { return m_hostBudget; }
   // An init that read data the host had not bound yet fails so it reruns,
   // as the Luau context's missingRequestedData does.
   void noteMissingRequestedData() { m_missingRequestedData = true; }
@@ -748,6 +741,13 @@ public:
       uint32_t argc,
       uint32_t* argv,
       uint32_t* result);
+  /// As callModuleChecked for an export of the host's own: natively it arms
+  /// the module's fuel first, as the std's entries do, or traps if it cannot.
+  CallOutcome callArmed(
+      const char* name,
+      uint32_t argc,
+      uint32_t* argv,
+      uint32_t* result);
 
   virtual bool hasExport(const char* name);
 
@@ -864,8 +864,8 @@ public:
       void(WasmScriptingVM& vm, Span<const uint8_t> module)>;
   static void setBootHook(BootHook hook);
 
-  /// Modules started after the call must carry a bound this host can
-  /// enforce, their own fuel or natively the watchdog, as an editor needs.
+  /// Modules started after the call must carry fuel, the one bound a host
+  /// can count on, as an editor needs.
   static void requireBounds(bool on);
   static void requireAot(bool on);
   /// While a module's optimized artifact isn't in the tier ladder's cache,
@@ -1121,7 +1121,6 @@ private:
   uint32_t m_nextMainWait = 1;
   void settleMainWaits();
   void wakeMain(uint32_t token, double value);
-  std::unique_ptr<BudgetSlot> m_budgetSlot;
   std::unique_ptr<WasmJobs> m_jobs;
 #ifndef __EMSCRIPTEN__
   std::unique_ptr<WasmParallel> m_parallel;
@@ -1140,18 +1139,10 @@ private:
 #endif
   uint64_t m_sharedOwner = 0;
   std::vector<uint32_t> m_readHolds;
-  /// Set while a budgeted call holds the slot's deadline, which calls
-  /// nested in it share.
-  bool m_budgetArmed = false;
-  /// Gives the call running on env (a wasm_exec_env_t) one timeout, and
-  /// takes it back, poisoning the module when the watchdog fired.
-  // Fuel stops metered code first with a trap the module survives; the
-  // watchdog, which poisons it, only catches code fuel cannot see.
-  int watchdogBudgetMs() const { return m_timeoutMs * (m_fuelBudget ? 2 : 1); }
-  void armWatchdog(void* env);
-  void disarmWatchdog();
-  /// The budget bounds the module's calls and its top level.
+  /// Fuel bounds the module's calls and its top level.
   bool boundsCalls() const;
+  /// Set for the call callArmed makes.
+  bool m_armCall = false;
   /// Set while a bounded call holds the deadline this VM's waits read,
   /// which calls nested in it share.
   bool m_deadlineArmed = false;
@@ -1178,10 +1169,8 @@ private:
   /// Module exports __riveUtf16HostStrings: strings the host hands it are
   /// written as UTF-16 too.
   bool m_utf16HostStrings = false;
-  /// Module exports __riveHostBudget: the watchdog bounds its calls. The
-  /// rest meter themselves or are trusted to run unbounded.
-  bool m_hostBudget = false;
   /// Module exports __riveFuelCheck: it traps itself once a call overruns.
+  /// The rest are trusted to run unbounded.
   bool m_fuelBudget = false;
   bool m_fuelShift = false;
   /// Module exports __riveFetchStreamBody: it reads a fetched body as it
@@ -1189,8 +1178,7 @@ private:
   bool m_fetchStreamBody = false;
   /// Module exports __riveFetchBlobBody: a fetched body crosses as a blob.
   bool m_fetchBlobBody = false;
-  /// Set once the watchdog interrupts a call or the collector traps; the
-  /// module never runs again.
+  /// Set once the collector traps; the module never runs again.
   bool m_poisoned = false;
   bool m_budgetRaised = false;
   bool m_thrownRaised = false;

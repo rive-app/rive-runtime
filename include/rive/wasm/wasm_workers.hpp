@@ -111,7 +111,8 @@ class WasmWorkers : public WasmLaneSet<WasmWorker>
 {
 public:
   using WasmLaneSet::WasmLaneSet;
-  /// Stops every worker and waits for them.
+  /// Stops every worker and waits two graces for them; one without fuel may
+  /// run on.
   ~WasmWorkers();
 
   /// For tests, with every worker done or ending: sizes the pool and the

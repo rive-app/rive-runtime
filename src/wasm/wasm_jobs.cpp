@@ -154,10 +154,6 @@ bool WasmJob::execute()
   bool reused = reuse();
   if (reused || instantiate(kJobStack))
   {
-    if (cancelRequested())
-    {
-      interruptCall();
-    }
     uint32_t argv[2] = {};
     ok = runStart(argv, reused) &&
          call(m_module->entryNames[m_entry].c_str(), 2, argv) &&
@@ -179,20 +175,13 @@ bool WasmJob::execute()
 // its instance for another.
 void WasmJob::park()
 {
-  if (!m_module->resets || hasFailure() ||
+  if (!m_module->resets || hasFailure() || cancelRequested() ||
       wasm_memory_get_cur_page_count(wasm_runtime_get_default_memory(
           (wasm_module_inst_t)m_instance)) > m_module->reuseMaxPages)
   {
     return;
   }
-  WasmLaneModule::Instance instance = detach();
-  // A stop that reached the exec env before the detach left its interrupt.
-  if (cancelRequested())
-  {
-    WasmLaneModule::destroy(instance);
-    return;
-  }
-  m_module->park(instance);
+  m_module->park(detach());
 }
 
 bool WasmJob::takeResult(uint32_t record)
@@ -218,7 +207,9 @@ bool WasmJob::takeResult(uint32_t record)
   return true;
 }
 
-void WasmJob::interrupt() { interruptCall(); }
+// A running job's cancelled() reads the task's flag and its fuel checks the
+// stop, so only one that neither polls nor carries fuel runs to its end.
+void WasmJob::interrupt() { stopCall(); }
 #else
 // The page runner instantiates the jobs module on whichever thread claimed
 // the job, which without pthreads is its joiner.
@@ -286,12 +277,11 @@ bool WasmJob::execute()
   return true;
 }
 
-// A running job's cancelled() reads the word and its fuel checks the
-// interrupt, so only one that neither polls nor carries fuel runs to its end.
+// As natively, with the word the page's cancelled() reads.
 void WasmJob::interrupt()
 {
   m_cancelWord.store(1);
-  interruptCall();
+  stopCall();
 }
 
 #endif
@@ -315,7 +305,7 @@ void WasmJob::run()
   {
     m_output.clear();
   }
-  // A job that saw the cancel and returned stopped as one interrupted would.
+  // A job that saw the cancel and returned stopped as one a fuel check ended.
   m_stopped = cancelRequested();
 }
 

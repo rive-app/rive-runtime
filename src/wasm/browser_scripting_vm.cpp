@@ -230,14 +230,6 @@ BrowserScriptingVM::Start BrowserScriptingVM::start()
     return riveWebPreparing(handleOf(this)) ? Start::preparing : Start::failed;
   }
   m_started = true;
-  if (hostBudget())
-  {
-    fprintf(
-        stderr,
-        "wasm script module expects a watchdog to bound its calls, "
-        "which the browser does not have: a runaway script will hang "
-        "the page\n");
-  }
   return bootModule() ? Start::started : Start::failed;
 }
 

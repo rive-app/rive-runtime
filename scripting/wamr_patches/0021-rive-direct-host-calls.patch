@@ -1,10 +1,9 @@
 --- a/core/iwasm/common/wasm_runtime_common.h
 +++ b/core/iwasm/common/wasm_runtime_common.h
-@@ -1393,6 +1393,30 @@
- 
+@@ -1394,6 +1394,30 @@
  WASM_RUNTIME_API_EXTERN bool
  wasm_runtime_detect_native_stack_overflow(WASMExecEnv *exec_env);
-+
+ 
 +/* rive: the one body of the native stack check, inline so the interpreter's
 +   host calls skip a function call; the exported function forwards here */
 +static inline bool
@@ -28,21 +27,22 @@
 +    }
 +    return true;
 +}
- 
++
  WASM_RUNTIME_API_EXTERN bool
  wasm_runtime_detect_native_stack_overflow_size(WASMExecEnv *exec_env,
+                                                uint32 requested_size);
 --- a/core/iwasm/common/wasm_runtime_common.c
 +++ b/core/iwasm/common/wasm_runtime_common.c
-@@ -3268,6 +3268,8 @@
-               || module_inst_comm->module_type == Wasm_Module_AoT);
+@@ -3269,6 +3269,8 @@
      wasm_runtime_set_exception(module_inst_comm, NULL);
  }
-+
-+const char wasm_runtime_rive_leaf_native = 0;
  
++const char wasm_runtime_rive_leaf_native = 0;
++
  void
- wasm_runtime_rive_interrupt(WASMExecEnv *exec_env)
-@@ -6371,7 +6373,9 @@
+ wasm_runtime_terminate(WASMModuleInstanceCommon *module_inst_comm)
+ {
+@@ -6357,7 +6359,9 @@
                                   void *attachment, uint32 *argv,
                                   uint32 *argv_ret)
  {
@@ -53,11 +53,10 @@
      uint64 ints[4] = { 0 };
      double fps[8] = { 0 };
      union {
-@@ -6380,6 +6384,58 @@
-     } fbits;
+@@ -6367,6 +6371,58 @@
      uint32 n_int = 0, n_fp = 0, i;
      uint32 *p = argv;
-+
+ 
 +    /* rive: exact-signature calls for the binding shapes that dominate,
 +       skipping the zeroed register file the general path below passes */
 +    if (param_count <= 3
@@ -109,10 +108,11 @@
 +                (WASMModuleInstance *)module);
 +        }
 +    }
- 
++
      for (i = 0; i < func_type->param_count; i++) {
          switch (func_type->types[i]) {
-@@ -6427,7 +6483,7 @@
+             case VALUE_TYPE_I32:
+@@ -6413,7 +6469,7 @@
      }
      exec_env->attachment = NULL;
  
@@ -121,7 +121,7 @@
  }
  
  #endif /* end of WASM_ENABLE_QUICK_NATIVE */
-@@ -8067,23 +8123,7 @@
+@@ -8053,23 +8109,7 @@
  bool
  wasm_runtime_detect_native_stack_overflow(WASMExecEnv *exec_env)
  {
@@ -148,11 +148,10 @@
  bool
 --- a/core/iwasm/interpreter/wasm_runtime.h
 +++ b/core/iwasm/interpreter/wasm_runtime.h
-@@ -894,6 +894,18 @@
- #define exception_lock(module_inst) (void)(module_inst)
+@@ -895,6 +895,18 @@
  #define exception_unlock(module_inst) (void)(module_inst)
  #endif
-+
+ 
 +/* rive: wasm_copy_exception's test without the call, under the same lock;
 +   the host call path checks this after every native */
 +static inline bool
@@ -164,12 +163,13 @@
 +    exception_unlock(module_inst);
 +    return has_exception;
 +}
- 
++
  bool
  wasm_check_utf8_str(const uint8 *str, uint32 len);
+ 
 --- a/core/iwasm/interpreter/wasm_interp_fast.c
 +++ b/core/iwasm/interpreter/wasm_interp_fast.c
-@@ -1320,13 +1320,22 @@
+@@ -1320,38 +1320,54 @@
      unsigned local_cell_num =
          cur_func->param_cell_num > 2 ? cur_func->param_cell_num : 2;
      unsigned all_cell_num;
@@ -182,7 +182,7 @@
  #if WASM_ENABLE_GC != 0
      WASMFuncType *func_type;
      uint8 *frame_ref;
-+#endif
+ #endif
 +    /* rive: a leaf never re-enters a module, so it reads the arguments the
 +       caller staged at the stack top and needs no frame of its own */
 +#if WASM_ENABLE_GC == 0
@@ -190,10 +190,10 @@
 +                && !func_import->call_conv_wasm_c_api;
 +#else
 +    bool leaf = false;
- #endif
++#endif
  
      all_cell_num = local_cell_num;
-@@ -1334,24 +1343,31 @@
+ #if WASM_ENABLE_GC != 0
      all_cell_num += (local_cell_num + 3) / 4;
  #endif
  
@@ -206,10 +206,6 @@
 -              ALLOC_FRAME(exec_env, wasm_interp_interp_frame_size(all_cell_num),
 -                          prev_frame)))
 -        return;
--
--    frame->function = cur_func;
--    frame->ip = NULL;
--    frame->lp = frame->operand;
 +    if (leaf) {
 +        lp = ((WASMInterpFrame *)wasm_exec_env_wasm_stack_top(exec_env))
 +                 ->operand;
@@ -219,7 +215,10 @@
 +                                  wasm_interp_interp_frame_size(all_cell_num),
 +                                  prev_frame)))
 +            return;
-+
+ 
+-    frame->function = cur_func;
+-    frame->ip = NULL;
+-    frame->lp = frame->operand;
 +        frame->function = cur_func;
 +        frame->ip = NULL;
 +        frame->lp = frame->operand;
@@ -237,7 +236,7 @@
  
      cur_func_index = (uint32)(cur_func - module_inst->e->functions);
      bh_assert(cur_func_index < module_inst->module->import_function_count);
-@@ -1394,18 +1410,18 @@
+@@ -1397,18 +1413,18 @@
          if (quick_kind != WASM_QUICK_NATIVE_NO)
              ret = wasm_runtime_invoke_native_quick(
                  exec_env, native_func_pointer, func_import->func_type,
@@ -259,7 +258,7 @@
              cur_func->param_cell_num, argv_ret);
      }
  
-@@ -1434,8 +1450,10 @@
+@@ -1437,8 +1453,10 @@
          prev_frame->lp[prev_frame->ret_offset + 1] = argv_ret[1];
      }
  
@@ -272,7 +271,7 @@
  }
  
  #if WASM_ENABLE_MULTI_MODULE != 0
-@@ -8084,7 +8102,7 @@
+@@ -8075,7 +8093,7 @@
                  linear_mem_base = memory->memory_data;
              }
  #endif
@@ -283,17 +282,17 @@
          else {
 --- a/core/iwasm/include/wasm_export.h
 +++ b/core/iwasm/include/wasm_export.h
-@@ -1342,6 +1342,13 @@
- wasm_runtime_rive_clear_interrupt(wasm_exec_env_t exec_env);
+@@ -1328,6 +1328,13 @@
+ WASM_RUNTIME_API_EXTERN void
+ wasm_runtime_terminate(wasm_module_inst_t module_inst);
  
- /**
++/**
 + * rive: a native registered with &wasm_runtime_rive_leaf_native as its
 + * attachment promises never to call back into any module; the interpreter
 + * then runs it without a frame of its own.
 + */
 +WASM_RUNTIME_API_EXTERN extern const char wasm_runtime_rive_leaf_native;
 +
-+/**
+ /**
   * Set custom data to WASM module instance.
   * Note:
-  *  If WAMR_BUILD_LIB_PTHREAD is enabled, this API

@@ -26,9 +26,8 @@ LANE_EXPORTS = [
     # Every lane: where the host copies the input, and its release.
     ('laneAlloc', '__rive_lane_alloc', 'lane_host.as'),
     ('laneFree', '__rive_lane_free', 'lane_host.as'),
-    # Every lane: the mark that asks for the native watchdog, and the check a
-    # metered lane calls, which a lane without fuel leaves out.
-    ('hostBudget', '__riveHostBudget', 'lane_host.as'),
+    # Every lane: the check a metered lane calls, which a lane without fuel
+    # leaves out.
     ('fuelCheck', '__riveFuelCheck', 'lane_host.as'),
     ('workerWake', '__rive_worker_wake', 'worker_host.as'),
     ('processorProcess', '__rive_processor_process', 'processor_host.as'),

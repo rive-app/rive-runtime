@@ -161,17 +161,17 @@ The host sets the main call budget and the audio hard limit through
 to the worklet, where 0 means none. Jobs and workers have no time limit,
 except where one with fuel holds the page's thread.
 
-Nothing can interrupt a call in a browser, so a lane ends early only at its
-own fuel checks. A bake gives a lane module fuel exactly when it gives the
-main module fuel, and each check calls `rive_lane_v1.fuel_check`. Natively
-that does nothing, since WAMR's interrupts already stop every lane there.
+Nothing can interrupt a running call, so a lane ends early only at its own
+fuel checks. A bake gives a lane module fuel exactly when it gives the main
+module fuel, and each check calls `rive_lane_v1.fuel_check`. Natively that
+asks the lane's `fuelStop` directly.
 
 - For a job or worker, the runner's `fuel_check` asks librive through
   `rive_web_lane_fuel(lane)` why the lane must end, and throws the answer when
-  there is one. The web `WasmLane` keeps native's `interruptCall`,
-  `interruptAfter` and `dropInterrupt` over one deadline, so a stop ends a job
-  at its next check and a worker at its first check past its 50 ms grace, as
-  natively, a released file's lanes included.
+  there is one. `WasmLane` keeps `stopCall`, `stopCallAfter` and
+  `dropCallStop` over one deadline on every platform, so a stop ends a job at
+  its next check and a worker at its first check past its 50 ms grace, a
+  released file's lanes included.
 - A job run or worker step on the page's thread, which is every one in a build
   without threads, runs under `PageThreadBudget`. It arms the thread's call
   deadline with the call budget the VM had when the lane started, and the
