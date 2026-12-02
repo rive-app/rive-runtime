@@ -67,6 +67,11 @@ private:
   // The bound pipeline failed to compile, so its draws are dropped rather
   // than invalidating the frame.
   bool m_skipDraws = false;
+  uint32_t m_targetWidth = 0;
+  uint32_t m_targetHeight = 0;
+  // The device would reject the last viewport set, so it was not applied and
+  // nothing draws until one is.
+  bool m_viewportSkipped = false;
   wgpu::RenderPassEncoder m_wgpuPassEncoder;
   wgpu::Buffer m_wgpuIndexBuffer;
   wgpu::IndexFormat m_wgpuIndexFormat = wgpu::IndexFormat::Uint16;

@@ -20,11 +20,13 @@ class ContextWGPU : public Context
 public:
   // backendType is RenderContextWebGPUImpl::capabilities().backendType, and
   // compatibilityMode what the embedder asked for, which no device reports.
+  // viewportMustFitTarget is ContextOptions::viewportMustFitTarget.
   static std::unique_ptr<ContextWGPU> Make(
       wgpu::Device device,
       wgpu::Queue queue,
       wgpu::BackendType backendType,
-      bool compatibilityMode);
+      bool compatibilityMode,
+      bool viewportMustFitTarget);
 
   ~ContextWGPU() override;
 
@@ -111,6 +113,10 @@ private:
   // A render or compute pass is begun and not finished. The encoder takes
   // neither a copy nor another pass until it ends.
   bool m_wgpuPassOpen = false;
+  bool m_viewportMustFitTarget = false;
+  // Set by the first pass to skip draws, as the cause usually repeats every
+  // frame.
+  bool m_reportedSkippedViewport = false;
 
   wgpu::PipelineLayout wgpuCreatePipelineLayout(
       BindGroupLayout* const* layouts,

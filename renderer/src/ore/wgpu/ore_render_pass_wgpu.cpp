@@ -9,7 +9,10 @@
 #include "ore_texture_wgpu.hpp"
 #include "ore_sampler_wgpu.hpp"
 #include "ore_pipeline_wgpu.hpp"
+#include "rive/renderer/ore/ore_viewport_fit.hpp"
 #include "rive/rive_types.hpp"
+
+#include <cstdio>
 
 namespace rive::ore
 {
@@ -30,6 +33,9 @@ RenderPassWGPU::RenderPassWGPU(RenderPassWGPU&& other) noexcept
     : m_wgpuContext(other.m_wgpuContext)
     , m_currentPipeline(std::move(other.m_currentPipeline))
     , m_skipDraws(other.m_skipDraws)
+    , m_targetWidth(other.m_targetWidth)
+    , m_targetHeight(other.m_targetHeight)
+    , m_viewportSkipped(other.m_viewportSkipped)
     , m_wgpuPassEncoder(std::move(other.m_wgpuPassEncoder))
     , m_wgpuIndexBuffer(std::move(other.m_wgpuIndexBuffer))
     , m_wgpuIndexFormat(other.m_wgpuIndexFormat)
@@ -48,6 +54,9 @@ RenderPassWGPU& RenderPassWGPU::operator=(RenderPassWGPU&& other) noexcept
     m_wgpuContext = other.m_wgpuContext;
     m_currentPipeline = std::move(other.m_currentPipeline);
     m_skipDraws = other.m_skipDraws;
+    m_targetWidth = other.m_targetWidth;
+    m_targetHeight = other.m_targetHeight;
+    m_viewportSkipped = other.m_viewportSkipped;
     m_wgpuPassEncoder = std::move(other.m_wgpuPassEncoder);
     m_wgpuIndexBuffer = std::move(other.m_wgpuIndexBuffer);
     m_wgpuIndexFormat = other.m_wgpuIndexFormat;
@@ -169,6 +178,40 @@ void RenderPassWGPU::setViewport(
     float maxDepth)
 {
   validate();
+  // Every WebGPU device rejects a negative size, which fails the whole
+  // command buffer. Written so a NaN is refused.
+  m_viewportSkipped = !(width >= 0.0f) || !(height >= 0.0f);
+  if (!m_viewportSkipped && m_wgpuContext->m_viewportMustFitTarget &&
+      m_targetWidth != 0)
+  {
+    float fitWidth = width, fitHeight = height;
+    m_viewportSkipped = !fitViewportAxis(x, &fitWidth, m_targetWidth) ||
+                        !fitViewportAxis(y, &fitHeight, m_targetHeight);
+    if (!m_viewportSkipped)
+    {
+      width = fitWidth;
+      height = fitHeight;
+    }
+  }
+  if (m_viewportSkipped)
+  {
+    if (!m_wgpuContext->m_reportedSkippedViewport)
+    {
+      m_wgpuContext->m_reportedSkippedViewport = true;
+      fprintf(
+          stderr,
+          "Rive: a viewport at (%g, %g) of %g x %g doesn't fit its "
+          "%u x %u target in a way this device accepts. Its draws are "
+          "skipped.\n",
+          x,
+          y,
+          width,
+          height,
+          m_targetWidth,
+          m_targetHeight);
+    }
+    return;
+  }
   m_wgpuPassEncoder.SetViewport(x, y, width, height, minDepth, maxDepth);
 }
 
@@ -203,7 +246,7 @@ void RenderPassWGPU::draw(
 {
   validate();
   assert(m_currentPipeline != nullptr && "setPipeline must be called first");
-  if (m_skipDraws)
+  if (m_skipDraws || m_viewportSkipped)
     return;
 
   if (!applyBindGroups())
@@ -218,7 +261,7 @@ void RenderPassWGPU::drawIndirectImpl(
     bool indexed)
 {
   validate();
-  if (m_currentPipeline == nullptr || m_skipDraws)
+  if (m_currentPipeline == nullptr || m_skipDraws || m_viewportSkipped)
     return;
   if (!applyBindGroups())
     return;
@@ -238,7 +281,7 @@ void RenderPassWGPU::drawIndexed(
 {
   validate();
   assert(m_currentPipeline != nullptr && "setPipeline must be called first");
-  if (m_skipDraws)
+  if (m_skipDraws || m_viewportSkipped)
     return;
 
   if (!applyBindGroups())

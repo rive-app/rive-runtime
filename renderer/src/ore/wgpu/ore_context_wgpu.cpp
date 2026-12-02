@@ -457,11 +457,13 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
     wgpu::Device device,
     wgpu::Queue queue,
     wgpu::BackendType backendType,
-    bool compatibilityMode)
+    bool compatibilityMode,
+    bool viewportMustFitTarget)
 {
   auto ctx = std::unique_ptr<ContextWGPU>(new ContextWGPU());
   ctx->m_wgpuDevice = std::move(device);
   ctx->m_wgpuQueue = std::move(queue);
+  ctx->m_viewportMustFitTarget = viewportMustFitTarget;
   ctx->m_wgpuBackend = (backendType == wgpu::BackendType::OpenGLES)
                            ? WGPUBackend::OpenGLES
                            : WGPUBackend::Vulkan;
@@ -1421,6 +1423,21 @@ std::unique_ptr<RenderPass> ContextWGPU::beginRenderPass(
   passDesc.colorAttachmentCount = desc.colorCount;
   passDesc.colorAttachments = colorAttachments;
   passDesc.depthStencilAttachment = pDepthStencil;
+
+  // Every attachment of a pass has the same size.
+  for (uint32_t i = 0; i < desc.colorCount && pass->m_targetWidth == 0; ++i)
+  {
+    if (const TextureView* view = desc.colorAttachments[i].view)
+    {
+      pass->m_targetWidth = view->width();
+      pass->m_targetHeight = view->height();
+    }
+  }
+  if (pass->m_targetWidth == 0 && desc.depthStencil.view != nullptr)
+  {
+    pass->m_targetWidth = desc.depthStencil.view->width();
+    pass->m_targetHeight = desc.depthStencil.view->height();
+  }
 
   pass->m_wgpuPassEncoder = m_wgpuCommandEncoder.BeginRenderPass(&passDesc);
   m_wgpuPassOpen = true;

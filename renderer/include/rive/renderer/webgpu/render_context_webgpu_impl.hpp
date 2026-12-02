@@ -29,6 +29,11 @@ public:
     // mode. The embedder knows this (it requests the feature level at
     // adapter creation); the renderer can't query it back.
     bool compatibilityMode = false;
+
+    // True when the device rejects a viewport that reaches past its render
+    // target. Newer versions of the spec allow one, but a device can't be
+    // asked, so the embedder probes it.
+    bool viewportMustFitTarget = false;
   };
 
   enum class PixelLocalStorageType

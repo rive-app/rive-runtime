@@ -2448,7 +2448,8 @@ std::unique_ptr<rive::ore::Context> RenderContextWebGPUImpl::makeOreContext()
       m_device,
       m_queue,
       m_capabilities.backendType,
-      m_contextOptions.compatibilityMode);
+      m_contextOptions.compatibilityMode,
+      m_contextOptions.viewportMustFitTarget);
 }
 #endif
 
