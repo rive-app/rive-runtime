@@ -185,7 +185,7 @@ struct Host
     auto result = make_rcp<Result>();
     HttpRequest request;
     request.method = method;
-    request.url = std::string("rive-relay:") + path;
+    request.url = std::string("rive-cloud:") + path;
     request.headers = std::move(headers);
     request.body.assign(body, body + strlen(body));
     result->id = fetch(kOwner + cloud, std::move(request), result, cloud);
@@ -258,7 +258,7 @@ struct Host
   // Names an endpoint at `baseUrl` that starts at `homeUrl`, a home kept from
   // an earlier run, and keeps each home a hello names in `homes`.
   std::vector<std::string> homes;
-  void relayAt(const char* baseUrl, const char* homeUrl = "")
+  void cloudAt(const char* baseUrl, const char* homeUrl = "")
   {
     CloudEndpoint endpoint;
     endpoint.baseUrl = baseUrl;
@@ -460,8 +460,8 @@ TEST_CASE(
   host.sayHello();
   host.answer(200, "{}");
   poll();
-  CHECK(who->url == "rive-relay:/v1/hello");
-  CHECK(data->url == "rive-relay:/v1/app/data/a");
+  CHECK(who->url == "rive-cloud:/v1/hello");
+  CHECK(data->url == "rive-cloud:/v1/app/data/a");
 
   // A refused hello's answer reaches the script under its own URL too.
   setCloudEndpoint(CloudEndpoint());
@@ -470,7 +470,7 @@ TEST_CASE(
   poll();
   again.answer(503, "{}");
   CHECK(refused->status == 503);
-  CHECK(refused->url == "rive-relay:/v1/app/data/b");
+  CHECK(refused->url == "rive-cloud:/v1/app/data/b");
 }
 
 TEST_CASE(
@@ -563,7 +563,7 @@ TEST_CASE(
   CHECK(who->status == 404);
   CHECK(data->status == 401);
   CHECK(data->body == "{\"error\":\"not_found\"}");
-  CHECK(data->url == "rive-relay:/v1/app/data/a");
+  CHECK(data->url == "rive-cloud:/v1/app/data/a");
 
   // Too many hellos is too many requests, for either.
   auto limited = host.send("GET", "/v1/app/data/b");
@@ -1161,77 +1161,77 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "a Rive Relay address is taken only in the zone of the host's own",
+    "a Rive Cloud address is taken only in the zone of the host's own",
     "[scriptnet][cloud]")
 {
-  const std::string base = "https://relay.uat.rive.app";
+  const std::string base = "https://cloud.uat.rive.app";
   for (const char* url : {
-           "https://usw1.relay.uat.rive.app",
-           "https://euc1.relay.uat.rive.app",
-           "https://relay.uat.rive.app",
-           "https://USW1.Relay.UAT.rive.app",
+           "https://usw1.cloud.uat.rive.app",
+           "https://euc1.cloud.uat.rive.app",
+           "https://cloud.uat.rive.app",
+           "https://USW1.Cloud.UAT.rive.app",
        })
   {
     CAPTURE(url);
-    CHECK(relayAddressAllowed(base, url));
+    CHECK(cloudAddressAllowed(base, url));
   }
   for (const char* url : {
            "",
-           "usw1.relay.uat.rive.app",
-           "http://usw1.relay.uat.rive.app",
-           "https://usw1.relay.uat.rive.app:8443",
-           "https://usw1.relay.uat.rive.app/",
-           "https://usw1.relay.uat.rive.app/v1",
-           "https://usw1.relay.uat.rive.app?x",
-           "https://user@usw1.relay.uat.rive.app",
-           "https://a.b.relay.uat.rive.app",
-           "https://.relay.uat.rive.app",
-           "https://xrelay.uat.rive.app",
+           "usw1.cloud.uat.rive.app",
+           "http://usw1.cloud.uat.rive.app",
+           "https://usw1.cloud.uat.rive.app:8443",
+           "https://usw1.cloud.uat.rive.app/",
+           "https://usw1.cloud.uat.rive.app/v1",
+           "https://usw1.cloud.uat.rive.app?x",
+           "https://user@usw1.cloud.uat.rive.app",
+           "https://a.b.cloud.uat.rive.app",
+           "https://.cloud.uat.rive.app",
+           "https://xcloud.uat.rive.app",
            "https://uat.rive.app",
            "https://api.uat.rive.app",
-           "https://usw1.relay.uat.rive.app.evil.example",
-           "https://a%2eb.relay.uat.rive.app",
-           "https://usw1|other.relay.uat.rive.app",
-           "https://usw1_x.relay.uat.rive.app",
-           "https://-usw1.relay.uat.rive.app",
-           "https://usw1-.relay.uat.rive.app",
+           "https://usw1.cloud.uat.rive.app.evil.example",
+           "https://a%2eb.cloud.uat.rive.app",
+           "https://usw1|other.cloud.uat.rive.app",
+           "https://usw1_x.cloud.uat.rive.app",
+           "https://-usw1.cloud.uat.rive.app",
+           "https://usw1-.cloud.uat.rive.app",
            "https://evil.example",
-           "https://relay.rive.app",
+           "https://cloud.rive.app",
            "http://127.0.0.1:8700",
        })
   {
     CAPTURE(url);
-    CHECK_FALSE(relayAddressAllowed(base, url));
+    CHECK_FALSE(cloudAddressAllowed(base, url));
   }
   // A default port named or left out is the same port.
-  CHECK(relayAddressAllowed(
-      "https://relay.uat.rive.app:443",
-      "https://usw1.relay.uat.rive.app"));
-  CHECK(relayAddressAllowed(
-      "https://relay.uat.rive.app",
-      "https://usw1.relay.uat.rive.app:443"));
+  CHECK(cloudAddressAllowed(
+      "https://cloud.uat.rive.app:443",
+      "https://usw1.cloud.uat.rive.app"));
+  CHECK(cloudAddressAllowed(
+      "https://cloud.uat.rive.app",
+      "https://usw1.cloud.uat.rive.app:443"));
   // Ports must match, as the scheme must.
-  CHECK(relayAddressAllowed(
-      "https://relay.example.test:8443",
-      "https://usw1.relay.example.test:8443"));
-  CHECK_FALSE(relayAddressAllowed(
-      "https://relay.example.test:8443",
-      "https://usw1.relay.example.test"));
+  CHECK(cloudAddressAllowed(
+      "https://cloud.example.test:8443",
+      "https://usw1.cloud.example.test:8443"));
+  CHECK_FALSE(cloudAddressAllowed(
+      "https://cloud.example.test:8443",
+      "https://usw1.cloud.example.test"));
 
   // On this machine, for local development, any address on this machine.
   for (const char* local : {"http://127.0.0.1:8700", "http://localhost:8700/"})
   {
     CAPTURE(local);
-    CHECK(relayAddressAllowed(local, "http://127.0.0.1:8701"));
-    CHECK(relayAddressAllowed(local, "http://localhost:9000"));
-    CHECK(relayAddressAllowed(local, "http://[::1]:8700"));
-    CHECK_FALSE(relayAddressAllowed(local, "http://10.0.0.1:8700"));
-    CHECK_FALSE(relayAddressAllowed(local, "https://usw1.relay.rive.app"));
+    CHECK(cloudAddressAllowed(local, "http://127.0.0.1:8701"));
+    CHECK(cloudAddressAllowed(local, "http://localhost:9000"));
+    CHECK(cloudAddressAllowed(local, "http://[::1]:8700"));
+    CHECK_FALSE(cloudAddressAllowed(local, "http://10.0.0.1:8700"));
+    CHECK_FALSE(cloudAddressAllowed(local, "https://usw1.cloud.rive.app"));
   }
   // An address by number has no zone under it.
-  CHECK(relayAddressAllowed("http://10.0.0.5:8700", "http://10.0.0.5:8700"));
+  CHECK(cloudAddressAllowed("http://10.0.0.5:8700", "http://10.0.0.5:8700"));
   CHECK_FALSE(
-      relayAddressAllowed("http://10.0.0.5:8700", "http://a.10.0.0.5:8700"));
+      cloudAddressAllowed("http://10.0.0.5:8700", "http://a.10.0.0.5:8700"));
 }
 
 TEST_CASE(
@@ -1239,9 +1239,9 @@ TEST_CASE(
     "[scriptnet][cloud]")
 {
   Host host;
-  host.relayAt("https://relay.uat.rive.app");
-  const std::string first = "https://relay.uat.rive.app/v1/ns/ns_test";
-  const std::string home = "https://usw1.relay.uat.rive.app/v1/ns/ns_test";
+  host.cloudAt("https://cloud.uat.rive.app");
+  const std::string first = "https://cloud.uat.rive.app/v1/ns/ns_test";
+  const std::string home = "https://usw1.cloud.uat.rive.app/v1/ns/ns_test";
   auto save = host.send("PUT", "/v1/players/me/data/save", "{\"value\":1}");
   poll();
   CHECK(host.sent().url == first + "/hello/challenge");
@@ -1250,12 +1250,12 @@ TEST_CASE(
   host.answer(
       200,
       "{\"token\":\"tok.A\",\"player_id\":\"p_one\",\"home\":\"usw1\","
-      "\"regions\":{\"euc1\":\"https://euc1.relay.uat.rive.app\","
-      "\"usw1\":\"https://usw1.relay.uat.rive.app\"}}");
+      "\"regions\":{\"euc1\":\"https://euc1.cloud.uat.rive.app\","
+      "\"usw1\":\"https://usw1.cloud.uat.rive.app\"}}");
   // The host hears of it from poll(), to start there next time.
   CHECK(
       host.homes ==
-      std::vector<std::string>{"https://usw1.relay.uat.rive.app"});
+      std::vector<std::string>{"https://usw1.cloud.uat.rive.app"});
   // The call made before the hello keeps the address it was made for.
   CHECK(host.sent().url == first + "/players/me/data/save");
   host.answer(200, "{}");
@@ -1276,7 +1276,7 @@ TEST_CASE(
   host.answer(
       200,
       "{\"token\":\"tok.B\",\"player_id\":\"p_one\",\"home\":\"usw1\","
-      "\"regions\":{\"usw1\":\"https://usw1.relay.uat.rive.app\"}}");
+      "\"regions\":{\"usw1\":\"https://usw1.cloud.uat.rive.app\"}}");
   CHECK(host.homes.size() == 1);
   CHECK(host.sent().url == home + "/players/me/data/save");
   CHECK(header(host.sent(), "authorization") == "Bearer tok.B");
@@ -1288,7 +1288,7 @@ TEST_CASE(
     "[scriptnet][cloud]")
 {
   Host host;
-  host.relayAt("https://relay.uat.rive.app");
+  host.cloudAt("https://cloud.uat.rive.app");
   auto call = host.send("GET", "/v1/players/me/data/save");
   poll();
   host.answer(200, "{\"challenge\":\"v1.abc\"}");
@@ -1297,11 +1297,11 @@ TEST_CASE(
   hello.status = 200;
   const std::string
       body = "{\"token\":\"tok.A\",\"player_id\":\"p_one\",\"home\":\"usw1\","
-             "\"regions\":{\"usw1\":\"https://usw1.relay.uat.rive.app\"}}";
+             "\"regions\":{\"usw1\":\"https://usw1.cloud.uat.rive.app\"}}";
   hello.body.assign(body.begin(), body.end());
   hello.url = host.sent().url;
   complete(host.transport->starts[host.next++].id, std::move(hello));
-  host.relayAt("https://relay.rive.app");
+  host.cloudAt("https://cloud.rive.app");
   poll();
   CHECK(host.homes.empty());
   host.failUnanswered();
@@ -1313,7 +1313,7 @@ TEST_CASE(
     "[scriptnet][cloud]")
 {
   Host host;
-  host.relayAt("https://relay.uat.rive.app");
+  host.cloudAt("https://cloud.uat.rive.app");
   auto call = host.send("GET", "/v1/players/me/data/save");
   poll();
   host.answer(200, "{\"challenge\":\"v1.abc\"}");
@@ -1323,7 +1323,7 @@ TEST_CASE(
   hello.status = 200;
   const std::string
       body = "{\"token\":\"tok.A\",\"player_id\":\"p_one\",\"home\":\"usw1\","
-             "\"regions\":{\"usw1\":\"https://usw1.relay.uat.rive.app\"}}";
+             "\"regions\":{\"usw1\":\"https://usw1.cloud.uat.rive.app\"}}";
   hello.body.assign(body.begin(), body.end());
   hello.url = host.sent().url;
   complete(host.transport->starts[host.next++].id, std::move(hello));
@@ -1331,7 +1331,7 @@ TEST_CASE(
   poll();
   CHECK(
       host.homes ==
-      std::vector<std::string>{"https://usw1.relay.uat.rive.app"});
+      std::vector<std::string>{"https://usw1.cloud.uat.rive.app"});
   CHECK_FALSE(hasPendingWork());
 }
 
@@ -1340,17 +1340,17 @@ TEST_CASE(
     "[scriptnet][cloud]")
 {
   Host host;
-  const std::string first = "https://relay.uat.rive.app/v1/ns/ns_test";
+  const std::string first = "https://cloud.uat.rive.app/v1/ns/ns_test";
   for (const char* hostile : {
            "https://evil.example",
-           "http://usw1.relay.uat.rive.app",
-           "https://usw1.relay.uat.rive.app.evil.example",
-           "https://a.b.relay.uat.rive.app",
-           "https://usw1.relay.uat.rive.app/steal",
+           "http://usw1.cloud.uat.rive.app",
+           "https://usw1.cloud.uat.rive.app.evil.example",
+           "https://a.b.cloud.uat.rive.app",
+           "https://usw1.cloud.uat.rive.app/steal",
        })
   {
     CAPTURE(hostile);
-    host.relayAt("https://relay.uat.rive.app");
+    host.cloudAt("https://cloud.uat.rive.app");
     host.next = host.transport->starts.size();
     auto call = host.send("GET", "/v1/players/me/data/save");
     poll();
@@ -1370,7 +1370,7 @@ TEST_CASE(
   CHECK(host.homes.empty());
   for (const auto& start : host.transport->starts)
   {
-    CHECK(start.request.url.rfind("https://relay.uat.rive.app/", 0) == 0);
+    CHECK(start.request.url.rfind("https://cloud.uat.rive.app/", 0) == 0);
   }
 }
 
@@ -1380,12 +1380,12 @@ TEST_CASE(
     "[scriptnet][cloud]")
 {
   Host host;
-  host.relayAt("https://relay.uat.rive.app", "https://usw1.relay.uat.rive.app");
+  host.cloudAt("https://cloud.uat.rive.app", "https://usw1.cloud.uat.rive.app");
   auto call = host.send("GET", "/v1/players/me/data/save");
   poll();
   CHECK(
       host.sent().url ==
-      "https://usw1.relay.uat.rive.app/v1/ns/ns_test/hello/challenge");
+      "https://usw1.cloud.uat.rive.app/v1/ns/ns_test/hello/challenge");
 
   // A home that no longer answers costs one failed hello: the next goes to
   // the host's own address, which names the home again.
@@ -1400,16 +1400,16 @@ TEST_CASE(
   poll();
   CHECK(
       host.sent().url ==
-      "https://relay.uat.rive.app/v1/ns/ns_test/hello/challenge");
+      "https://cloud.uat.rive.app/v1/ns/ns_test/hello/challenge");
 
   // One outside the zone, as a tampered store might hold, is ignored.
-  host.relayAt("https://relay.uat.rive.app", "https://evil.example");
+  host.cloudAt("https://cloud.uat.rive.app", "https://evil.example");
   host.next = host.transport->starts.size();
   auto again = host.send("GET", "/v1/players/me/data/save");
   poll();
   CHECK(
       host.sent().url ==
-      "https://relay.uat.rive.app/v1/ns/ns_test/hello/challenge");
+      "https://cloud.uat.rive.app/v1/ns/ns_test/hello/challenge");
   host.failUnanswered();
 }
 
@@ -1566,7 +1566,7 @@ TEST_CASE(
   poll();
   std::string hello = host.helloWith(
       "{\"token\":\"tok.A\",\"player_id\":\"p_one\",\"display_name\":\"ada\","
-      "\"avatar_url\":\"https://api.rive.app/relay/avatars/t1\",\"tier\":"
+      "\"avatar_url\":\"https://api.rive.app/cloud/avatars/t1\",\"tier\":"
       "\"rive\",\"providers\":[\"rive\"],\"identity\":{\"provider\":\"rive\","
       "\"result\":\"linked\"}}");
   CHECK(
@@ -1585,7 +1585,7 @@ TEST_CASE(
   poll();
   CHECK(
       who->body == "{\"player_id\":\"p_one\",\"display_name\":\"ada\","
-                   "\"avatar_url\":\"https://api.rive.app/relay/avatars/t1\","
+                   "\"avatar_url\":\"https://api.rive.app/cloud/avatars/t1\","
                    "\"tier\":\"rive\",\"providers\":[\"rive\"]}");
 
   // The token expires: the next hello carries no credential, and the result

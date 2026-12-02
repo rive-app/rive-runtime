@@ -158,7 +158,7 @@ constexpr std::chrono::seconds kSignInRetryWait{1};
 // What a request not yet sent fails with once the host names another endpoint.
 NetError endpointReplaced()
 {
-  return {NetErrorCode::Aborted, "the host named another Rive Relay endpoint"};
+  return {NetErrorCode::Aborted, "the host named another Rive Cloud endpoint"};
 }
 
 // The top-level members of a JSON object, each as the raw text of its name
@@ -496,8 +496,8 @@ bool hasDotSegment(const std::string& path)
   return false;
 }
 
-// The player this host is, to the Rive Relay engine. The host says hello,
-// keeps the token and adds it to each rive-relay: request, so a script never
+// The player this host is, to the Rive Cloud engine. The host says hello,
+// keeps the token and adds it to each rive-cloud: request, so a script never
 // holds it.
 struct CloudSession
 {
@@ -538,7 +538,7 @@ struct CloudSession
   // from 1 in every run, never match another run's.
   std::string keyPrefix;
   // Where calls go: the player's home region once the host or a hello named
-  // one that relayAddressAllowed() takes, else the endpoint's own address.
+  // one that cloudAddressAllowed() takes, else the endpoint's own address.
   std::string address;
 
   // Signing in. What the next hello carries for it: its `credential`
@@ -575,7 +575,7 @@ struct CloudState
   CloudSession session;
 };
 
-// Which of a script's rive-relay: requests the host answers itself.
+// Which of a script's rive-cloud: requests the host answers itself.
 enum class HostAnswer : uint8_t
 {
   None,
@@ -594,7 +594,7 @@ enum class HostAnswer : uint8_t
   Resolve,
 };
 
-// What a queued rive-relay: request waits for before it can go.
+// What a queued rive-cloud: request waits for before it can go.
 enum class CloudWait : uint8_t
 {
   None,
@@ -638,7 +638,7 @@ struct Outstanding
   // fetch() aborts once start() has returned.
   bool starting = false;
   bool cancelled = false;
-  // A rive-relay: request. It waits for the host's player token, is sent
+  // A rive-cloud: request. It waits for the host's player token, is sent
   // with it, and is kept here so it can be sent again.
   bool cloud = false;
   // A request the host answers itself, once it has the token, and never
@@ -658,17 +658,17 @@ struct Outstanding
   // One of the host's own two hello calls. It has no listener and no owner,
   // and its answer changes the session instead of reaching a script.
   HelloStep helloStep = HelloStep::None;
-  // The endpoint a hello call or a rive-relay: request was made for, and its
+  // The endpoint a hello call or a rive-cloud: request was made for, and its
   // session then: a session is replaced, or its endpoint removed, under it.
   CloudEndpointId cloudId = 0;
   uint64_t epoch = 0;
-  // The rive-relay: URL the script asked for, which is the URL its response
+  // The rive-cloud: URL the script asked for, which is the URL its response
   // names: the engine's address and the namespace are the host's to know.
   std::string scriptUrl;
   // Its listener reads the body with readBody().
   bool listenerStreams = false;
   // The body goes to that listener as the transport reports it; a
-  // rive-relay: answer only once the host has read it whole.
+  // rive-cloud: answer only once the host has read it whole.
   bool streams = false;
   // respond() gave the status and headers. Unless the body streams,
   // `response` holds them and what has arrived of it.
@@ -1095,7 +1095,7 @@ public:
       error->message = "network access is not enabled for scripts in this host";
       return false;
     }
-    static const std::string kCloudScheme = "rive-relay:";
+    static const std::string kCloudScheme = "rive-cloud:";
     if (request.url.compare(0, kCloudScheme.size(), kCloudScheme) == 0)
     {
       return allowCloud(request, entry, kCloudScheme.size(), error);
@@ -1109,7 +1109,7 @@ public:
     return NetPolicy::check(request, limits, error);
   }
 
-  // A rive-relay: request passes every rule a fetch does (method, headers,
+  // A rive-cloud: request passes every rule a fetch does (method, headers,
   // sizes, URL characters), judged against a stand-in public address. Then the
   // host's own address replaces it, so http: and loopback are reachable here
   // and only here, and only at the one address the host named.
@@ -1123,7 +1123,7 @@ public:
     if (state == nullptr || state->endpoint.baseUrl.empty())
     {
       error->code = NetErrorCode::Disabled;
-      error->message = "this host has no Rive Relay endpoint";
+      error->message = "this host has no Rive Cloud endpoint";
       return false;
     }
     const CloudEndpoint& cloud = state->endpoint;
@@ -1135,7 +1135,7 @@ public:
         path.find('#') != std::string::npos)
     {
       error->code = NetErrorCode::Policy;
-      error->message = "a rive-relay: URL is a path under /v1/ with no . or "
+      error->message = "a rive-cloud: URL is a path under /v1/ with no . or "
                        ".. segment and no fragment";
       return false;
     }
@@ -1148,7 +1148,7 @@ public:
             .find('%') != std::string::npos)
     {
       error->code = NetErrorCode::Policy;
-      error->message = "a rive-relay: route is not percent-encoded";
+      error->message = "a rive-cloud: route is not percent-encoded";
       return false;
     }
     HttpRequest probe = request;
@@ -1194,7 +1194,7 @@ public:
     }
     entry.cloud = true;
     entry.epoch = session.epoch;
-    entry.scriptUrl = "rive-relay:" + path;
+    entry.scriptUrl = "rive-cloud:" + path;
     std::string route = path.substr(0, path.find('?'));
     if (inRouteFamily(route, "/v1/identity"))
     {
@@ -1288,7 +1288,7 @@ public:
     return false;
   }
 
-  // A JSON answer the host makes for a rive-relay: request it never sends.
+  // A JSON answer the host makes for a rive-cloud: request it never sends.
   static HttpResponse hostResponse(
       const Outstanding& entry,
       uint16_t status,
@@ -1303,7 +1303,7 @@ public:
     return response;
   }
 
-  // What `entry`, a rive-relay: request in its owner's queue, waits for.
+  // What `entry`, a rive-cloud: request in its owner's queue, waits for.
   CloudWait cloudWait(const Outstanding& entry)
   {
     CloudState* state = entry.cloud ? cloudOf(entry.cloudId) : nullptr;
@@ -1568,7 +1568,7 @@ public:
 
   // The hello came to nothing: every request waiting for its token hears so,
   // as an answer or an error, and the script decides whether to try again.
-  // The next rive-relay: request starts a new hello, with any credential
+  // The next rive-cloud: request starts a new hello, with any credential
   // this one carried, since this one may never have reached the engine.
   void failHello(
       CloudEndpointId cloudId,
@@ -1793,7 +1793,7 @@ public:
 
   // A hello names the player's home region and every region's address
   // (`home`, and `regions` by code). Calls follow the home when
-  // relayAddressAllowed() takes it, and the host hears of it, to start there
+  // cloudAddressAllowed() takes it, and the host hears of it, to start there
   // next time. Any other address is never used: the token goes with every
   // call. An engine that names no addresses leaves calls where they are.
   void followHome(
@@ -1809,7 +1809,7 @@ public:
     }
     std::string url = unescapedString(jsonMember(regions, home.c_str()));
     if (url == state.session.address ||
-        !relayAddressAllowed(state.endpoint.baseUrl, url))
+        !cloudAddressAllowed(state.endpoint.baseUrl, url))
     {
       return;
     }
@@ -1821,7 +1821,7 @@ public:
     }
   }
 
-  // A rive-relay: request came back 401: its token has expired. It goes back
+  // A rive-cloud: request came back 401: its token has expired. It goes back
   // to the front of its owner's queue to be sent with the next token, once.
   // False when it cannot, and the 401 is the script's.
   bool retryWithNewToken(
@@ -2237,7 +2237,7 @@ static void startQueued(Net& net, std::thread::id thread)
           {
             break;
           }
-          // A rive-relay: request waits for the host's hello, and holds its
+          // A rive-cloud: request waits for the host's hello, and holds its
           // owner's later requests behind it, as any queued request does.
           CloudState* state = entry.cloud ? net.cloudOf(entry.cloudId)
                                           : nullptr;
@@ -2433,7 +2433,7 @@ bool isIpLiteral(const std::string& host)
 
 } // namespace
 
-bool relayAddressAllowed(const std::string& baseUrl, const std::string& url)
+bool cloudAddressAllowed(const std::string& baseUrl, const std::string& url)
 {
   Origin base, to;
   if (!parseOrigin(baseUrl, &base) || !parseOrigin(url, &to) || to.hasPath)
@@ -2453,7 +2453,7 @@ bool relayAddressAllowed(const std::string& baseUrl, const std::string& url)
     return true;
   }
   // One whole label under the base, as a certificate's or an allow list's
-  // wildcard matches: usw1.relay.rive.app, never a.b.relay.rive.app.
+  // wildcard matches: usw1.cloud.rive.app, never a.b.cloud.rive.app.
   size_t label = to.host.size() - base.host.size();
   return !isIpLiteral(base.host) && to.host.size() > base.host.size() + 1 &&
          to.host.compare(label, base.host.size(), base.host) == 0 &&
@@ -2471,18 +2471,18 @@ static std::string endpointProblem(const CloudEndpoint& endpoint)
                                                     : 0;
   if (host == 0)
   {
-    return "the Rive Relay address must be an http: or https: URL";
+    return "the Rive Cloud address must be an http: or https: URL";
   }
   if (url.size() == host || url[host] == '/')
   {
-    return "the Rive Relay address names no host";
+    return "the Rive Cloud address names no host";
   }
   for (size_t i = host; i < url.size(); i++)
   {
     unsigned char c = (unsigned char)url[i];
     if (c <= 0x20 || c >= 0x7f || c == '?' || c == '#' || c == '@' || c == '\\')
     {
-      return "the Rive Relay address may not have a query, a fragment, "
+      return "the Rive Cloud address may not have a query, a fragment, "
              "credentials or spaces";
     }
   }
@@ -2495,7 +2495,7 @@ static std::string endpointProblem(const CloudEndpoint& endpoint)
   }
   if (!plain)
   {
-    return "a Rive Relay namespace ID is 1 to 128 letters, digits, '_' or '-'";
+    return "a Rive Cloud namespace ID is 1 to 128 letters, digits, '_' or '-'";
   }
   return "";
 }
@@ -2541,7 +2541,7 @@ static void replaceCloud(
   state.session = CloudSession();
   state.session.epoch = epoch;
   const CloudEndpoint& named = state.endpoint;
-  state.session.address = relayAddressAllowed(named.baseUrl, named.homeUrl)
+  state.session.address = cloudAddressAllowed(named.baseUrl, named.homeUrl)
                               ? named.homeUrl
                               : named.baseUrl;
   // The session's, not the endpoint's to keep.
@@ -2589,7 +2589,7 @@ void removeCloudEndpoint(CloudEndpointId cloudId)
   std::lock_guard<std::mutex> lock(net.mutex);
   NetError gone{
       NetErrorCode::Aborted,
-      "the file that named this Rive Relay endpoint was released"};
+      "the file that named this Rive Cloud endpoint was released"};
   net.failHello(cloudId, nullptr, &gone);
   // Requests already out settle as they come back: their session is gone,
   // so none is sent again.
@@ -2664,10 +2664,10 @@ RequestId fetch(
     entry.listenerStreams = streams;
     entry.streams = streams && !entry.cloud;
     // Past the limits a request waits its turn, as a browser holds those
-    // past its connection limit. A rive-relay: request also waits for the
+    // past its connection limit. A rive-cloud: request also waits for the
     // host's token, and one the host answers is answered from the queue.
     Owner& owner = net.owners[ownerId];
-    // allow() let a rive-relay: request through, so its endpoint is here.
+    // allow() let a rive-cloud: request through, so its endpoint is here.
     // One the host answers always queues, so startQueued() answers it, even
     // when cloudWait() says it waits for nothing.
     waitsForToken = entry.cloud &&

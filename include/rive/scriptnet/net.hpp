@@ -44,7 +44,7 @@ public:
   virtual void onCancel() {}
   /// True to get the response once its headers arrive, without its body,
   /// which readBody() then takes as it arrives. A body read this way is held
-  /// to no size limit or timeout here, but for a rive-relay: answer, which
+  /// to no size limit or timeout here, but for a rive-cloud: answer, which
   /// the host reads whole first; a transport that only reports whole
   /// responses still holds it to its own.
   virtual bool streams() const { return false; }
@@ -88,13 +88,13 @@ void setJavaVM(void* javaVM);
 /// Replaces the transport. Null (the default) denies every request.
 void setProvider(rcp<Provider> provider);
 
-/// Where a script's rive/relay calls go. The host supplies this at startup and
+/// Where a script's rive/cloud calls go. The host supplies this at startup and
 /// nothing in a file can set it. A script names only a path, as
-/// `rive-relay:/v1/...`: the host fills in the address and the namespace, says
+/// `rive-cloud:/v1/...`: the host fills in the address and the namespace, says
 /// hello with the device key, keeps the player token and adds it to each
 /// request, saying hello again when the engine answers 401. So a script can
 /// neither choose the address nor touch the key or the token. A script's own
-/// `POST rive-relay:/v1/hello`, with an optional `{"display_name": ...}`, is
+/// `POST rive-cloud:/v1/hello`, with an optional `{"display_name": ...}`, is
 /// answered by the host with the engine's hello answer less its token. Each
 /// `Idempotency-Key` a script sends gains a prefix that differs every run.
 ///
@@ -129,7 +129,7 @@ struct CloudEndpoint
   /// The address of the player's home region, as homeChanged gave it in an
   /// earlier run and the host kept for this namespace and player, or empty.
   /// Every call goes there from the start, the hello included, when
-  /// relayAddressAllowed() takes it; otherwise it is ignored. A hello that
+  /// cloudAddressAllowed() takes it; otherwise it is ignored. A hello that
   /// fails there sends the next one to baseUrl, which names the home again.
   std::string homeUrl;
   /// Called when a hello's answer names a home region other than the one
@@ -178,17 +178,17 @@ struct CloudEndpoint
 /// such as a hello's home region: an origin (no path) in the zone of
 /// `baseUrl`, the address the host chose. In the zone are the base's own host
 /// and the hosts one label under it, with its scheme and port, so
-/// https://relay.rive.app admits https://usw1.relay.rive.app and nothing
-/// outside relay.rive.app. A base on an IP literal admits only itself, and
+/// https://cloud.rive.app admits https://usw1.cloud.rive.app and nothing
+/// outside cloud.rive.app. A base on an IP literal admits only itself, and
 /// a base on this machine (localhost, 127.0.0.1, [::1]) any address on this
 /// machine, for local development. A hostile or mistaken answer can
 /// otherwise send the player's token anywhere.
-bool relayAddressAllowed(const std::string& baseUrl, const std::string& url);
+bool cloudAddressAllowed(const std::string& baseUrl, const std::string& url);
 /// Requests made for the last endpoint and not yet sent fail as Aborted.
 /// False, with why in `error`, for an endpoint no request may go to: an
 /// address that is not a plain http: or https: URL (no query, fragment or
 /// credentials), or a namespace ID other than letters, digits, '_' and '-',
-/// which every request path carries. A refused endpoint turns rive-relay: off.
+/// which every request path carries. A refused endpoint turns rive-cloud: off.
 /// An empty baseUrl turns it off too, and is not refused.
 bool setCloudEndpoint(CloudEndpoint endpoint, std::string* error = nullptr);
 
@@ -198,7 +198,7 @@ using CloudEndpointId = uint64_t;
 /// An endpoint of one file's own, so files on one page can reach different
 /// namespaces: each endpoint keeps its own session and token, and a request
 /// goes to the endpoint fetch() names. Checked as setCloudEndpoint checks; a
-/// refused one is still added, turned off, so its file's rive-relay: requests
+/// refused one is still added, turned off, so its file's rive-cloud: requests
 /// fail rather than reach another endpoint. Never 0.
 CloudEndpointId addCloudEndpoint(
     CloudEndpoint endpoint,
@@ -221,7 +221,7 @@ NetLimits limits();
 /// once they allow. Always returns a nonzero id: refusals settle through
 /// poll() like every other outcome, so a script never sees its promise
 /// settle during the fetch() call.
-/// A rive-relay: request goes to `cloud`, the host's endpoint unless its
+/// A rive-cloud: request goes to `cloud`, the host's endpoint unless its
 /// file added its own.
 RequestId fetch(
     uint64_t ownerId,
