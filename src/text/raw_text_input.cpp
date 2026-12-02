@@ -344,6 +344,16 @@ void RawTextInput::fontSize(float value)
   reshapeAll();
 }
 
+void RawTextInput::lineHeight(float value)
+{
+  if (m_textRun.lineHeight == value)
+  {
+    return;
+  }
+  m_textRun.lineHeight = value;
+  reshapeAll();
+}
+
 void RawTextInput::maxWidth(float value)
 {
   if (m_maxWidth == value)

@@ -134,6 +134,9 @@ public:
   /// Codepoints appended so far.
   size_t length() const { return m_styled.unichars().size(); }
 
+  // Source offsets from layoutView() index these Unicode code points.
+  const std::vector<Unichar>& unichars() const { return m_styled.unichars(); }
+
   /// Bumps on every change that reshapes, so lines and glyphs handed out
   /// earlier can tell they no longer describe this layout.
   uint32_t revision() const { return m_revision; }

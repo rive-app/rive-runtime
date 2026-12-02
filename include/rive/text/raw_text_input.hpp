@@ -47,6 +47,9 @@ public:
   float fontSize() const { return m_textRun.size; }
   void fontSize(float value);
 
+  // Line height in points. A negative value uses the font's metrics.
+  void lineHeight(float value);
+
   float maxWidth() const { return m_maxWidth; }
   void maxWidth(float value);
 

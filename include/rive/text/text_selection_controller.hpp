@@ -47,6 +47,7 @@ public:
   void synchronize(Artboard* root);
   std::vector<uint32_t> targetIds() const;
   Text* target(uint32_t id) const;
+  Span<const Unichar> sourceCodePoints(Text* text) const;
   std::string sourceText(Text* text) const;
   bool isEligible(Text* text) const;
   AABB rootBounds(Text* text) const;

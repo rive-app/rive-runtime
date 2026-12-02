@@ -196,13 +196,16 @@ bool TextSelectionController::isEligible(Text* text) const
   return p != nullptr && eligible(*p);
 }
 
-std::string TextSelectionController::sourceText(Text* text) const
+Span<const Unichar> TextSelectionController::sourceCodePoints(Text* text) const
 {
   auto* p = find(text);
+  return p ? Span<const Unichar>(p->source) : Span<const Unichar>();
+}
+
+std::string TextSelectionController::sourceText(Text* text) const
+{
   std::string result;
-  if (p == nullptr)
-    return result;
-  for (auto ch : p->source)
+  for (auto ch : sourceCodePoints(text))
   {
     uint8_t bytes[4];
     auto count = UTF::Encode(bytes, ch);

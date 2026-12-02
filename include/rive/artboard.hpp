@@ -782,6 +782,10 @@ public:
   // Clear the drawables list so `finalizeBatch` can rebuild it
   // idempotently when a follow-on coop batch adds more Drawables.
   void clearDrawables() { m_Drawables.clear(); }
+  // Native editor arenas bypass initialize(), which normally collects masks.
+  // Rebuild alongside drawables so additions/removals and clones stay current.
+  void clearLayerMasksForEditor() { m_layerMasks.clear(); }
+  void addLayerMaskForEditor(LayerMask* mask) { m_layerMasks.push_back(mask); }
   // Editor-only: clear/rebuild the animation + state-machine lists.
   // Runtime `.riv` loads populate these via `ArtboardImporter::
   // addAnimation` / `addStateMachine` during import; coop-hydrated
