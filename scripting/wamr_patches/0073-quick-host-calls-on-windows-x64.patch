@@ -1,0 +1,110 @@
+From: rive
+Subject: [PATCH 0073] quick host calls on windows x64
+
+The quick native dispatch was compiled out on Windows x64, so every host
+call there took the generic argument classifier. Its shared call shape puts
+ints and floats in separate register files, and Windows x64 assigns the four
+argument registers by position instead: an arg goes to the int or the float
+register of its slot.
+
+A variadic call there loads both registers of a slot from a double. So each
+arg crosses as a double holding its bits, through a variadic pointer type,
+and the native reads whichever register its own type names. Args past the
+fourth are eight byte stack slots by position either way. The exact shapes
+ahead of the shared one are plain C and needed nothing.
+
+diff --git a/core/iwasm/common/wasm_runtime_common.c b/core/iwasm/common/wasm_runtime_common.c
+--- a/core/iwasm/common/wasm_runtime_common.c
++++ b/core/iwasm/common/wasm_runtime_common.c
+@@ -6349,6 +6349,18 @@
+     }
+ }
+ 
++#if defined(WIN64_X64_INVOKE)
++/* rive: Windows x64 gives an arg the int or the float register of its
++   position, and a variadic call loads both from a double, so each arg
++   crosses as a double holding its bits and the callee reads either */
++typedef uint64 (*quick_native_i_t)(WASMExecEnv *, ...);
++typedef float32 (*quick_native_f32_t)(WASMExecEnv *, ...);
++typedef float64 (*quick_native_f64_t)(WASMExecEnv *, ...);
++
++#define QUICK_NATIVE_ARGS                                                    \
++    exec_env, args[0], args[1], args[2], args[3], args[4], args[5], args[6], \
++        args[7], args[8], args[9], args[10], args[11]
++#else
+ /* the shared arg shape: callees read their int args from the int registers
+    and float args from the float registers, extra registers are ignored */
+ typedef uint64 (*quick_native_i_t)(WASMExecEnv *, uint64, uint64, uint64,
+@@ -6364,6 +6376,7 @@
+ #define QUICK_NATIVE_ARGS                                                 \
+     exec_env, ints[0], ints[1], ints[2], ints[3], fps[0], fps[1], fps[2], \
+         fps[3], fps[4], fps[5], fps[6], fps[7]
++#endif
+ 
+ bool
+ wasm_runtime_invoke_native_quick(WASMExecEnv *exec_env, void *func_ptr,
+@@ -6374,13 +6387,18 @@
+     WASMModuleInstanceCommon *module = exec_env->module_inst;
+     const uint8 *types = func_type->types;
+     uint32 param_count = func_type->param_count;
++#if defined(WIN64_X64_INVOKE)
++    double args[12] = { 0 };
++#else
+     uint64 ints[4] = { 0 };
+     double fps[8] = { 0 };
++    uint32 n_int = 0, n_fp = 0;
++#endif
+     union {
+         uint64 u;
+         double d;
+     } fbits;
+-    uint32 n_int = 0, n_fp = 0, i;
++    uint32 i;
+     uint32 *p = argv;
+ 
+     /* rive: exact-signature calls for the binding shapes that dominate,
+@@ -6435,6 +6453,18 @@
+         }
+     }
+ 
++#if defined(WIN64_X64_INVOKE)
++    for (i = 0; i < param_count; i++) {
++        if (types[i] == VALUE_TYPE_I32 || types[i] == VALUE_TYPE_F32) {
++            fbits.u = *p++;
++        }
++        else {
++            fbits.u = (uint64)GET_I64_FROM_ADDR(p);
++            p += 2;
++        }
++        args[i] = fbits.d;
++    }
++#else
+     for (i = 0; i < func_type->param_count; i++) {
+         switch (func_type->types[i]) {
+             case VALUE_TYPE_I32:
+@@ -6456,6 +6486,7 @@
+                 break;
+         }
+     }
++#endif
+ 
+     exec_env->attachment = attachment;
+     switch (ret_kind) {
+diff --git a/core/iwasm/common/wasm_runtime_common.h b/core/iwasm/common/wasm_runtime_common.h
+--- a/core/iwasm/common/wasm_runtime_common.h
++++ b/core/iwasm/common/wasm_runtime_common.h
+@@ -1265,11 +1265,10 @@
+ 
+ /* rive: direct host-call dispatch for simple signatures skips the generic
+    arg classifier; relies on int and float args living in disjoint register
+-   files, which Windows x64 does not honor */
++   files, or on Windows x64 on a variadic call loading both */
+ #ifndef WASM_ENABLE_QUICK_NATIVE
+-#if defined(BUILD_TARGET_AARCH64)             \
+-    || (!defined(_WIN32) && !defined(_WIN32_) \
+-        && (defined(BUILD_TARGET_X86_64) || defined(BUILD_TARGET_AMD_64)))
++#if defined(BUILD_TARGET_AARCH64) || defined(BUILD_TARGET_X86_64) \
++    || defined(BUILD_TARGET_AMD_64)
+ #define WASM_ENABLE_QUICK_NATIVE 1
+ #else
+ #define WASM_ENABLE_QUICK_NATIVE 0
