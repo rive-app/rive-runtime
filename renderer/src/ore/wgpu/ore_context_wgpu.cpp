@@ -10,6 +10,7 @@
 #include "ore_sampler_wgpu.hpp"
 #include "ore_shader_module_wgpu.hpp"
 #include "ore_pipeline_wgpu.hpp"
+#include "ore_sample_count_wgpu.hpp"
 #include "ore_compute_wgpu.hpp"
 #include "ore_render_pass_wgpu.hpp"
 #include "rive/renderer/render_canvas.hpp"
@@ -527,6 +528,7 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   f.maxUniformBufferSize = 65536;
   f.maxVertexAttributes = 16;
   f.maxSamplers = 16;
+  f.maxSamples = 4;
 
   return ctx;
 }
@@ -710,7 +712,7 @@ rcp<Texture> ContextWGPU::makeTexture(const TextureDesc& desc)
   wDesc.size = {desc.width, desc.height, desc.depthOrArrayLayers};
   wDesc.format = oreFormatToWGPU(desc.format);
   wDesc.mipLevelCount = desc.numMipmaps;
-  wDesc.sampleCount = desc.sampleCount;
+  wDesc.sampleCount = oreSampleCountToWGPU(desc.sampleCount);
 
   texture->m_wgpuTexture = m_wgpuDevice.CreateTexture(&wDesc);
 
@@ -952,7 +954,7 @@ rcp<Pipeline> ContextWGPU::makePipeline(
 
   // --- Multisample state ---
   wgpu::MultisampleState multisampleState{};
-  multisampleState.count = desc.sampleCount;
+  multisampleState.count = oreSampleCountToWGPU(desc.sampleCount);
   multisampleState.mask = 0xFFFFFFFF;
 
   // --- Fragment state + blend ---
