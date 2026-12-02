@@ -89,6 +89,8 @@ bool ShaderAsset::index()
   m_bindingNamesSize = 0;
   m_workgroupsOffset = 0;
   m_workgroupsSize = 0;
+  m_fragmentOutputsOffset = 0;
+  m_fragmentOutputsSize = 0;
 
   const uint8_t* p = m_bytes.data();
   const uint8_t* end = p + m_bytes.size();
@@ -175,6 +177,11 @@ bool ShaderAsset::index()
     {
       m_workgroupsOffset = (size_t)(p - m_bytes.data());
       m_workgroupsSize = length;
+    }
+    else if (tag == 5 && length >= 1)
+    {
+      m_fragmentOutputsOffset = (size_t)(p - m_bytes.data());
+      m_fragmentOutputsSize = length;
     }
     // Unknown tags: skip.
     p += length;

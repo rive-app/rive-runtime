@@ -3312,7 +3312,13 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
     return 31;
   }
   out[31] = f.colorBufferPackedFloat ? 1 : 0;
-  return 32;
+  // Guests built before the integer formats ask for 32.
+  if (outCount < 33)
+  {
+    return 32;
+  }
+  out[32] = f.integerTextures ? 1 : 0;
+  return 33;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -4376,7 +4382,7 @@ uint32_t gpuTextureNewImpl(
       !validOre(
           vm,
           podDesc->format,
-          ore::TextureFormat::astc8x8,
+          ore::kLastTextureFormat,
           "TextureFormat") ||
       !validOre(
           vm,
@@ -4393,6 +4399,7 @@ uint32_t gpuTextureNewImpl(
               oreContext,
               (ore::TextureFormat)podDesc->format,
               podDesc->renderTarget != 0,
+              podDesc->sampleCount,
               &error),
           error))
   {
@@ -5262,11 +5269,7 @@ uint32_t gpuPipelineNewImpl(
   for (uint32_t i = 0; i < podDesc->colorCount; i++)
   {
     const auto& in = colorTargets[i];
-    if (!validOre(
-            vm,
-            in.format,
-            ore::TextureFormat::astc8x8,
-            "TextureFormat") ||
+    if (!validOre(vm, in.format, ore::kLastTextureFormat, "TextureFormat") ||
         !validOre(
             vm,
             in.srcColor,
@@ -5389,7 +5392,7 @@ uint32_t gpuPipelineNewImpl(
       !validOre(
           vm,
           podDesc->depthFormat,
-          ore::TextureFormat::astc8x8,
+          ore::kLastTextureFormat,
           "TextureFormat") ||
       !validOre(
           vm,
@@ -5443,6 +5446,10 @@ uint32_t gpuPipelineNewImpl(
       !guardPassed(
           vm,
           ore::validateVertexLayout(oreContext, desc, &error),
+          error) ||
+      !guardPassed(
+          vm,
+          ore::validateColorTargetFormats(oreContext, desc, &error),
           error))
   {
     return 0;

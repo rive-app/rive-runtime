@@ -152,7 +152,7 @@ TEST_CASE(
 TEST_CASE("shader module desc fields are all accounted for", "[ore][cmd]")
 {
   ShaderModuleDesc desc{};
-  auto& [code, codeSize, language, stage, label, hlslSource, hlslSourceSize, hlslEntryPoint, bindingMapBytes, bindingMapSize, texSamplerPairBytes, texSamplerPairSize, entryBindingBytes, entryBindingSize, workgroupBytes, workgroupBytesSize, glFixupBytes, glFixupSize, shaderAssetId, deferBuildCheck] =
+  auto& [code, codeSize, language, stage, label, hlslSource, hlslSourceSize, hlslEntryPoint, bindingMapBytes, bindingMapSize, texSamplerPairBytes, texSamplerPairSize, entryBindingBytes, entryBindingSize, workgroupBytes, workgroupBytesSize, fragmentOutputBytes, fragmentOutputBytesSize, glFixupBytes, glFixupSize, shaderAssetId, deferBuildCheck] =
       desc;
   (void)code;
   (void)codeSize;
@@ -170,6 +170,8 @@ TEST_CASE("shader module desc fields are all accounted for", "[ore][cmd]")
   (void)entryBindingSize;
   (void)workgroupBytes;
   (void)workgroupBytesSize;
+  (void)fragmentOutputBytes;
+  (void)fragmentOutputBytesSize;
   (void)glFixupBytes;
   (void)glFixupSize;
   (void)shaderAssetId;
@@ -190,7 +192,7 @@ public:
   bool captured = false;
   ShaderModuleDesc desc{};
   std::vector<uint8_t> code, bindingMap, texSamplerPair, entryBindings, glFixup;
-  std::vector<uint8_t> workgroups;
+  std::vector<uint8_t> workgroups, fragmentOutputs;
   std::string label, hlslSource, hlslEntryPoint;
 
   rive::rcp<ShaderModule> makeShaderModule(const ShaderModuleDesc& d) override
@@ -207,6 +209,7 @@ public:
     copy(d.texSamplerPairBytes, d.texSamplerPairSize, texSamplerPair);
     copy(d.entryBindingBytes, d.entryBindingSize, entryBindings);
     copy(d.workgroupBytes, d.workgroupBytesSize, workgroups);
+    copy(d.fragmentOutputBytes, d.fragmentOutputBytesSize, fragmentOutputs);
     copy(d.glFixupBytes, d.glFixupSize, glFixup);
     label = d.label != nullptr ? d.label : "";
     hlslSource = d.hlslSource != nullptr ? d.hlslSource : "";
@@ -274,6 +277,7 @@ TEST_CASE(
   const uint8_t fixup[2] = {4, 5};
   const uint8_t uses[4] = {1, 1, 0, 0};
   const uint8_t groups[5] = {1, 0, 0, 6, 6};
+  const uint8_t written[3] = {1, 0, 0};
 
   ShaderModuleDesc sent{};
   sent.code = code;
@@ -292,6 +296,8 @@ TEST_CASE(
   sent.entryBindingSize = sizeof(uses);
   sent.workgroupBytes = groups;
   sent.workgroupBytesSize = sizeof(groups);
+  sent.fragmentOutputBytes = written;
+  sent.fragmentOutputBytesSize = sizeof(written);
   sent.glFixupBytes = fixup;
   sent.glFixupSize = sizeof(fixup);
   sent.shaderAssetId = 4242;
@@ -334,6 +340,10 @@ TEST_CASE(
   CHECK(got.workgroupBytesSize == sent.workgroupBytesSize);
   CHECK(
       ctx.workgroups == std::vector<uint8_t>(groups, groups + sizeof(groups)));
+  CHECK(got.fragmentOutputBytesSize == sent.fragmentOutputBytesSize);
+  CHECK(
+      ctx.fragmentOutputs ==
+      std::vector<uint8_t>(written, written + sizeof(written)));
   CHECK(got.glFixupSize == sent.glFixupSize);
   CHECK(ctx.glFixup == std::vector<uint8_t>(fixup, fixup + sizeof(fixup)));
   CHECK(got.shaderAssetId == sent.shaderAssetId);

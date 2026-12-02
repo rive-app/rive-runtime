@@ -63,10 +63,14 @@ RstbEntryBindings uses(
 // one fragment entry point per use, and one using neither.
 struct Shader : ShaderModule
 {
-  Shader(bool withUse = true)
+  Shader(
+      bool withUse = true,
+      TextureSampleType sampled = TextureSampleType::Float)
   {
+    BindingMap::Entry texture = row(0, 1, ResourceKind::SampledTexture);
+    texture.textureSampleType = sampled;
     m_bindingMap.push(row(0, 0, ResourceKind::UniformBuffer));
-    m_bindingMap.push(row(0, 1, ResourceKind::SampledTexture));
+    m_bindingMap.push(texture);
     m_bindingMap.finalize();
     m_bindingMap.computeLayoutIds();
     if (withUse)
@@ -632,6 +636,113 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a layout declares an integer texture only where the shader does",
+    "[ore][entry_layout]")
+{
+  Shader floats;
+  Shader depths(true, TextureSampleType::Depth);
+  Shader integers(true, TextureSampleType::Uint);
+  Shader signedIntegers(true, TextureSampleType::Sint);
+  DeferredOreContext ctx(nullptr);
+  auto layoutOf = [&](Shader& shader) {
+    return makeBindGroupLayoutFromBindingMap(
+        ctx,
+        bindingMapForEntries(&shader, "vs_tri", &shader, "fs_picture"),
+        0);
+  };
+  // What a pipeline of `shader` with `layout` is refused for, when it
+  // replays and when it is recorded.
+  auto refusal = [&](Shader& shader, const rcp<BindGroupLayout>& layout) {
+    BindGroupLayout* layouts[] = {layout.get()};
+    PipelineDesc desc;
+    desc.vertexModule = &shader;
+    desc.vertexEntryPoint = "vs_tri";
+    desc.fragmentModule = &shader;
+    desc.fragmentEntryPoint = "fs_picture";
+    desc.bindGroupLayouts = layouts;
+    desc.bindGroupLayoutCount = 1;
+    std::string error;
+    validatePipelineDesc(
+        desc,
+        bindingMapForEntries(&shader, "vs_tri", &shader, "fs_picture"),
+        NativeSlotScope::perStage,
+        LayoutSlots::bound,
+        &error);
+    std::string recorded;
+    CHECK(validateIntegerTextureLayouts(desc, &recorded) == error.empty());
+    CHECK(recorded == error);
+    return error;
+  };
+  CHECK(refusal(floats, layoutOf(floats)).empty());
+  CHECK(refusal(integers, layoutOf(integers)).empty());
+  CHECK(
+      refusal(floats, layoutOf(integers)) ==
+      "@group(0) @binding(1): layout declares a uint texture but shader "
+      "declares a float one");
+  CHECK(
+      refusal(integers, layoutOf(floats)) ==
+      "@group(0) @binding(1): layout declares a float texture but shader "
+      "declares a uint one");
+  CHECK(
+      refusal(integers, layoutOf(signedIntegers)) ==
+      "@group(0) @binding(1): layout declares a sint texture but shader "
+      "declares a uint one");
+  // A depth texture read as floats is defined on a device, and scripts in
+  // the field share such layouts.
+  CHECK(refusal(floats, layoutOf(depths)).empty());
+  CHECK(refusal(depths, layoutOf(floats)).empty());
+  // An entry point that leaves the texture alone takes either layout.
+  PipelineDesc flat;
+  const rcp<BindGroupLayout> integerLayout = layoutOf(integers);
+  BindGroupLayout* integerLayouts[] = {integerLayout.get()};
+  flat.vertexModule = &floats;
+  flat.vertexEntryPoint = "vs_tri";
+  flat.fragmentModule = &floats;
+  flat.fragmentEntryPoint = "fs_tint";
+  flat.bindGroupLayouts = integerLayouts;
+  flat.bindGroupLayoutCount = 1;
+  std::string error;
+  CHECK(validateIntegerTextureLayouts(flat, &error));
+}
+
+namespace
+{
+// What a backend hands back for a canvas or an image where it keeps no
+// texture of its own for one.
+struct WrappedView : TextureView
+{
+  WrappedView() : TextureView(rcp<Texture>(), TextureViewDesc{}) {}
+};
+} // namespace
+
+TEST_CASE("a wrapped view binds to no integer texture", "[ore][entry_layout]")
+{
+  Shader floats;
+  Shader integers(true, TextureSampleType::Uint);
+  DeferredOreContext ctx(nullptr);
+  rcp<TextureView> wrapped = make_rcp<WrappedView>();
+  auto refusal = [&](Shader& shader) {
+    rcp<BindGroupLayout> layout = makeBindGroupLayoutFromBindingMap(
+        ctx,
+        bindingMapForEntries(&shader, "vs_tri", &shader, "fs_picture"),
+        0);
+    const BindGroupDesc::TexEntry texture = {1, wrapped.get()};
+    BindGroupDesc desc;
+    desc.layout = layout.get();
+    desc.textures = &texture;
+    desc.textureCount = 1;
+    std::string error;
+    validateBindGroupDesc(desc, &error);
+    return error;
+  };
+  CHECK(refusal(floats).empty());
+  CHECK(
+      refusal(integers) ==
+      "@group(0) @binding(1): WebGPU cannot read an image's or a canvas's "
+      "view as a uint texture");
+}
+
+TEST_CASE(
     "each module carries its entries under their physical names",
     "[ore][entry_layout]")
 {
@@ -913,17 +1024,17 @@ void putU32(std::vector<uint8_t>& out, uint32_t v)
     out.push_back(static_cast<uint8_t>(v >> shift));
 }
 
-// A bare RSTB holding one MSL variant and a workgroups section.
-std::vector<uint8_t> rstbWithWorkgroups(
+// A bare RSTB holding one MSL variant and one tagged section.
+std::vector<uint8_t> rstbWithSection(
     const std::vector<RstbEntry>& entries,
-    const std::vector<RstbWorkgroup>& workgroups)
+    uint8_t tag,
+    const std::vector<uint8_t>& section)
 {
   const uint8_t source[] = {'m', 's', 'l'};
   const std::vector<uint8_t> blob = buildWholeModuleContainer(
       entries,
       source,
       sizeof(source));
-  const std::vector<uint8_t> section = encodeWorkgroups(workgroups);
 
   std::vector<uint8_t> rstb;
   putU32(rstb, 0x52535442u);
@@ -931,7 +1042,7 @@ std::vector<uint8_t> rstbWithWorkgroups(
   rstb.push_back(static_cast<uint8_t>(ShaderTarget::msl));
   putU32(rstb, 0);
   putU32(rstb, static_cast<uint32_t>(blob.size()));
-  rstb.push_back(kRstbWorkgroupsTag);
+  rstb.push_back(tag);
   rstb.push_back(static_cast<uint8_t>(section.size()));
   rstb.push_back(static_cast<uint8_t>(section.size() >> 8));
   rstb.insert(rstb.end(), section.begin(), section.end());
@@ -961,9 +1072,10 @@ TEST_CASE(
   RstbWorkgroup elsewhere;
   elsewhere.name = "elsewhere";
 
-  const std::vector<uint8_t> rstb = rstbWithWorkgroups(
+  const std::vector<uint8_t> rstb = rstbWithSection(
       {vertex, compute},
-      {elsewhere, main});
+      kRstbWorkgroupsTag,
+      encodeWorkgroups({elsewhere, main}));
   ShaderAsset asset;
   REQUIRE(decodeBareRstb(asset, rstb.data(), (uint32_t)rstb.size()));
 
@@ -995,6 +1107,173 @@ TEST_CASE(
   CHECK(found->memory == std::vector<uint32_t>{256, 4});
   CHECK(module.workgroup("main") == nullptr);
   CHECK(module.workgroup("vs_main_") == nullptr);
+}
+
+namespace
+{
+struct WritingModule : ShaderModule
+{
+  using ShaderModule::m_fragmentOutputs;
+};
+
+// Kind in the low four bits and component count in the high four.
+constexpr uint8_t kFloat4 = 0x41;
+constexpr uint8_t kUint1 = 0x13;
+constexpr uint8_t kUint2 = 0x23;
+constexpr uint8_t kUint4 = 0x43;
+constexpr uint8_t kSint4 = 0x42;
+} // namespace
+
+TEST_CASE(
+    "what a fragment entry point writes reaches its module",
+    "[ore][entry_layout]")
+{
+  RstbEntry vertex;
+  vertex.logical = vertex.physical = "vs_main";
+  RstbEntry ids;
+  ids.stage = 1;
+  ids.logical = "ids";
+  ids.physical = "ids_";
+  RstbEntry lit;
+  lit.stage = 1;
+  lit.logical = lit.physical = "lit";
+
+  const std::vector<uint8_t> rstb = rstbWithSection(
+      {vertex, ids, lit},
+      kRstbFragmentOutputsTag,
+      encodeFragmentOutputs(
+          {{"lit", {kFloat4}}, {"ids", {kFloat4, 0, kUint2}}}));
+  ShaderAsset asset;
+  REQUIRE(decodeBareRstb(asset, rstb.data(), (uint32_t)rstb.size()));
+
+  WritingModule module;
+  bool visited = visitShaderAssetModules(
+      ShaderTarget::msl,
+      asset,
+      [&](const ShaderModuleDesc& desc,
+          uint32_t,
+          uint32_t,
+          const std::vector<RstbEntryView>&) {
+        decodeFragmentOutputs(
+            desc.fragmentOutputBytes,
+            desc.fragmentOutputBytesSize,
+            module.m_fragmentOutputs);
+        return true;
+      });
+  REQUIRE(visited);
+
+  REQUIRE(module.m_fragmentOutputs.size() == 2);
+  const RstbFragmentOutputs* found = module.fragmentOutputs("ids_");
+  REQUIRE(found != nullptr);
+  CHECK(found->kind(0) == FragmentOutputKind::floating);
+  CHECK(found->components(0) == 4);
+  CHECK(found->kind(1) == FragmentOutputKind::none);
+  CHECK(found->kind(2) == FragmentOutputKind::uint);
+  CHECK(found->components(2) == 2);
+  CHECK(found->kind(3) == FragmentOutputKind::none);
+  CHECK(module.fragmentOutputs("ids") == nullptr);
+  CHECK(module.fragmentOutputs("vs_main") == nullptr);
+}
+
+TEST_CASE(
+    "an integer color target takes a u32 output and nothing else",
+    "[ore][entry_layout]")
+{
+  WritingModule module;
+  module.m_fragmentOutputs = {
+      {"mixed", {kFloat4, kUint1, kUint2, kUint4}},
+      {"narrow", {kUint1}},
+      {"signed", {kSint4}}};
+  PipelineDesc desc{};
+  desc.fragmentModule = &module;
+  desc.fragmentEntryPoint = "mixed";
+  desc.colorCount = 4;
+  desc.colorTargets[0].format = TextureFormat::rgba8unorm;
+  desc.colorTargets[1].format = TextureFormat::r32uint;
+  desc.colorTargets[2].format = TextureFormat::rg32uint;
+  desc.colorTargets[3].format = TextureFormat::rgba8uint;
+  std::string error;
+  auto refusal = [&](const PipelineDesc& d) {
+    error.clear();
+    CHECK_FALSE(validateColorTargets(d, &error));
+    return error;
+  };
+  CHECK(validateColorTargets(desc, &error));
+  // A wider output than the format has channels is fine.
+  desc.colorTargets[2].format = TextureFormat::r32uint;
+  CHECK(validateColorTargets(desc, &error));
+
+  PipelineDesc blended = desc;
+  blended.colorTargets[0].blendEnabled = true;
+  CHECK(validateColorTargets(blended, &error));
+  blended.colorTargets[3].blendEnabled = true;
+  CHECK(
+      refusal(blended) ==
+      "color target 3: an integer format takes no blending");
+
+  PipelineDesc multisampled = desc;
+  multisampled.sampleCount = 4;
+  CHECK(
+      refusal(multisampled) ==
+      "color target 1: an integer format takes no multisampling");
+
+  PipelineDesc floatToInteger = desc;
+  floatToInteger.colorTargets[0].format = TextureFormat::rgba8uint;
+  CHECK(
+      refusal(floatToInteger) ==
+      "color target 0: an unsigned integer format takes a u32 output from "
+      "the fragment entry point");
+
+  PipelineDesc integerToFloat = desc;
+  integerToFloat.colorTargets[1].format = TextureFormat::rgba16float;
+  CHECK(
+      refusal(integerToFloat) ==
+      "color target 1: the fragment entry point writes an integer to a "
+      "format that is not one");
+
+  PipelineDesc narrow = desc;
+  narrow.fragmentEntryPoint = "narrow";
+  narrow.colorCount = 1;
+  narrow.colorTargets[0].format = TextureFormat::rg32uint;
+  CHECK(
+      refusal(narrow) ==
+      "color target 0: the fragment output has fewer components than the "
+      "format");
+
+  PipelineDesc signedOutput = narrow;
+  signedOutput.fragmentEntryPoint = "signed";
+  signedOutput.colorTargets[0].format = TextureFormat::rgba8uint;
+  CHECK(
+      refusal(signedOutput) ==
+      "color target 0: an unsigned integer format takes a u32 output from "
+      "the fragment entry point");
+
+  // An entry point that writes nothing there, and a bake with no record,
+  // whose outputs are floats.
+  PipelineDesc unwritten = narrow;
+  unwritten.colorCount = 2;
+  unwritten.colorTargets[0].format = TextureFormat::r32uint;
+  unwritten.colorTargets[1].format = TextureFormat::r32uint;
+  CHECK(
+      refusal(unwritten).rfind("color target 1: an unsigned integer", 0) == 0);
+  WritingModule unrecorded;
+  PipelineDesc older = narrow;
+  older.fragmentModule = &unrecorded;
+  CHECK(refusal(older).rfind("color target 0: an unsigned integer", 0) == 0);
+  older.colorTargets[0].format = TextureFormat::rgba8unorm;
+  CHECK(validateColorTargets(older, &error));
+
+  // A target the entry point is known to leave alone takes no write mask,
+  // though still no blending. With no record it may be written as floats.
+  unwritten.colorTargets[1].writeMask = ColorWriteMask::none;
+  CHECK(validateColorTargets(unwritten, &error));
+  unwritten.colorTargets[1].blendEnabled = true;
+  CHECK(
+      refusal(unwritten) ==
+      "color target 1: an integer format takes no blending");
+  older.colorTargets[0].format = TextureFormat::r32uint;
+  older.colorTargets[0].writeMask = ColorWriteMask::none;
+  CHECK(refusal(older).rfind("color target 0: an unsigned integer", 0) == 0);
 }
 
 // Dawn asserts on a module that does not say so.

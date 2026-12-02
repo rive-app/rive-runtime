@@ -83,6 +83,12 @@ static wgpu::TextureFormat oreFormatToWGPU(TextureFormat fmt)
       return wgpu::TextureFormat::ASTC6x6Unorm;
     case TextureFormat::astc8x8:
       return wgpu::TextureFormat::ASTC8x8Unorm;
+    case TextureFormat::r32uint:
+      return wgpu::TextureFormat::R32Uint;
+    case TextureFormat::rg32uint:
+      return wgpu::TextureFormat::RG32Uint;
+    case TextureFormat::rgba8uint:
+      return wgpu::TextureFormat::RGBA8Uint;
   }
   RIVE_UNREACHABLE();
 }
@@ -471,6 +477,7 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   f.colorBufferHalfFloat = true;
   f.colorBufferPackedFloat = ctx->m_wgpuDevice.HasFeature(
       wgpu::FeatureName::RG11B10UfloatRenderable);
+  f.integerTextures = true;
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;
@@ -1323,8 +1330,21 @@ std::unique_ptr<RenderPass> ContextWGPU::beginRenderPass(
                                               : wgpu::LoadOp::Load;
     wca.storeOp = (ca.storeOp == StoreOp::store) ? wgpu::StoreOp::Store
                                                  : wgpu::StoreOp::Discard;
-    wca.clearValue =
-        {ca.clearColor.r, ca.clearColor.g, ca.clearColor.b, ca.clearColor.a};
+    std::array<uint32_t, 4> whole;
+    // Dawn refuses a NaN, which the other backends clear to zero.
+    if (integerClearColor(ca, whole))
+    {
+      wca.clearValue = {
+          double(whole[0]),
+          double(whole[1]),
+          double(whole[2]),
+          double(whole[3])};
+    }
+    else
+    {
+      wca.clearValue =
+          {ca.clearColor.r, ca.clearColor.g, ca.clearColor.b, ca.clearColor.a};
+    }
   }
 
   // Depth/stencil attachment.

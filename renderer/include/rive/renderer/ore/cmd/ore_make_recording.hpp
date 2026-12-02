@@ -110,6 +110,10 @@ inline void recordMakeShaderModule(
       desc.workgroupBytes,
       desc.workgroupBytesSize,
       !desc.workgroupBytes);
+  pod.fragmentOutputBytes = cb.appendBlobRef(
+      desc.fragmentOutputBytes,
+      desc.fragmentOutputBytesSize,
+      !desc.fragmentOutputBytes);
   pod.shaderAssetId = desc.shaderAssetId;
   cb.append(CommandType::makeShaderModule, MakeResourcePOD{id, generation});
   cb.appendPayload(pod);

@@ -164,11 +164,13 @@ public:
       const PipelineDesc& desc,
       std::string* outError = nullptr) override
   {
-    // Replay cannot reach the script, so the limit check runs here.
+    // Replay cannot reach the script, so these checks run here.
     if (std::string err; !validateStageLimits(
-            desc.bindGroupLayouts,
-            desc.bindGroupLayoutCount,
-            &err))
+                             desc.bindGroupLayouts,
+                             desc.bindGroupLayoutCount,
+                             &err) ||
+                         !validateColorTargets(desc, &err) ||
+                         !validateIntegerTextureLayouts(desc, &err))
     {
       setLastError("makePipeline: %s", err.c_str());
       if (outError != nullptr)

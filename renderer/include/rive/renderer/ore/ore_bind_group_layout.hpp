@@ -256,6 +256,17 @@ bool validateColorRequiresFragment(
     bool hasFragmentModule,
     std::string* outError);
 
+// WebGPU's rules for an integer color target: no blending, a u32 output of
+// enough components, and no integer output to any other format. One sample,
+// as GLES 3.0 multisamples no integer format.
+bool validateColorTargets(const PipelineDesc& desc, std::string* outError);
+
+// A layout declares an integer texture only where the pipeline's entry points
+// do, and the same kind of one.
+bool validateIntegerTextureLayouts(
+    const PipelineDesc& desc,
+    std::string* outError);
+
 // WebGPU's per stage limits, counted as Dawn counts them, and its ban on a
 // writable storage buffer in the vertex stage. Also refuses a storage texture.
 bool validateStageLimits(

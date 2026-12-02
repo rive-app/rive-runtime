@@ -102,6 +102,31 @@ static BindGroupLayoutEntry::SampleType sampleTypeFromBindingMap(
   return BindGroupLayoutEntry::SampleType::floatFilterable;
 }
 
+static const char* sampleTypeName(BindGroupLayoutEntry::SampleType type)
+{
+  using SampleType = BindGroupLayoutEntry::SampleType;
+  switch (type)
+  {
+    case SampleType::floatFilterable:
+      return "float";
+    case SampleType::floatUnfilterable:
+      return "unfilterable float";
+    case SampleType::depth:
+      return "depth";
+    case SampleType::sint:
+      return "sint";
+    case SampleType::uint:
+      return "uint";
+  }
+  return "?";
+}
+
+static bool isIntegerSampleType(BindGroupLayoutEntry::SampleType type)
+{
+  return type == BindGroupLayoutEntry::SampleType::sint ||
+         type == BindGroupLayoutEntry::SampleType::uint;
+}
+
 // Per-entry backends hand each stage its own ShaderModule even for a
 // combined file, and those two parse the same sidecar. Layout ids are
 // content hashes, so matching ids mean the merge would rebuild the map it
@@ -569,6 +594,62 @@ static std::string hexString(uint32_t value)
   return hex;
 }
 
+// A device reads no defined value from an integer texture through a float
+// declaration, or from a float one through an integer declaration.
+static bool integerSampleTypesAgree(
+    const BindingMap::Entry& shaderEntry,
+    const BindGroupLayoutEntry& layoutEntry,
+    std::string* outError)
+{
+  if (layoutEntry.kind != BindingKind::sampledTexture ||
+      shaderEntry.textureSampleType == TextureSampleType::Undefined)
+    return true;
+  const BindGroupLayoutEntry::SampleType declared = sampleTypeFromBindingMap(
+      shaderEntry.textureSampleType);
+  if (declared == layoutEntry.textureSampleType ||
+      !(isIntegerSampleType(declared) ||
+        isIntegerSampleType(layoutEntry.textureSampleType)))
+    return true;
+  if (outError != nullptr)
+  {
+    *outError = bindingTag(shaderEntry.group, shaderEntry.binding) +
+                ": layout declares a " +
+                sampleTypeName(layoutEntry.textureSampleType) +
+                " texture but shader declares a " + sampleTypeName(declared) +
+                " one";
+  }
+  return false;
+}
+
+bool validateIntegerTextureLayouts(
+    const PipelineDesc& desc,
+    std::string* outError)
+{
+  if (desc.vertexModule == nullptr || desc.bindGroupLayouts == nullptr)
+    return true;
+  const BindingMap map = bindingMapForEntries(
+      desc.vertexModule,
+      desc.vertexEntryPoint,
+      desc.fragmentModule,
+      desc.fragmentEntryPoint);
+  for (size_t i = 0; i < map.size(); ++i)
+  {
+    const BindingMap::Entry& shaderEntry = map.at(i);
+    const BindGroupLayout*
+        layout = shaderEntry.group < desc.bindGroupLayoutCount
+                     ? desc.bindGroupLayouts[shaderEntry.group]
+                     : nullptr;
+    const BindGroupLayoutEntry* layoutEntry = layout != nullptr
+                                                  ? layout->findEntry(
+                                                        shaderEntry.binding)
+                                                  : nullptr;
+    if (layoutEntry != nullptr &&
+        !integerSampleTypesAgree(shaderEntry, *layoutEntry, outError))
+      return false;
+  }
+  return true;
+}
+
 bool validateLayoutsAgainstBindingMap(
     const BindingMap& bindingMap,
     BindGroupLayout* const* layouts,
@@ -655,6 +736,9 @@ bool validateLayoutsAgainstBindingMap(
           std::to_string(shaderEntry.minBindingSize) +
           " bytes the shader's storage buffer needs");
     }
+
+    if (!integerSampleTypesAgree(shaderEntry, *layoutEntry, outError))
+      return false;
 
     // Texture dimension/sampleType compatibility (texture kinds only).
     if (layoutEntry->kind == BindingKind::sampledTexture ||
@@ -1225,6 +1309,70 @@ static bool validateUnfilterableSampling(
   return true;
 }
 
+// Channels of an integer format, none for any other.
+static uint32_t integerFormatChannels(TextureFormat format)
+{
+  switch (format)
+  {
+    case TextureFormat::r32uint:
+      return 1;
+    case TextureFormat::rg32uint:
+      return 2;
+    case TextureFormat::rgba8uint:
+      return 4;
+    default:
+      return 0;
+  }
+}
+
+bool validateColorTargets(const PipelineDesc& desc, std::string* outError)
+{
+  const RstbFragmentOutputs* outputs = desc.fragmentModule != nullptr
+                                           ? desc.fragmentModule
+                                                 ->fragmentOutputs(
+                                                     desc.fragmentEntryPoint)
+                                           : nullptr;
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+  {
+    const ColorTargetState& target = desc.colorTargets[i];
+    // A bake records what an entry point writes only where one of its file
+    // writes an integer.
+    const FragmentOutputKind kind = outputs != nullptr
+                                        ? outputs->kind(i)
+                                        : FragmentOutputKind::floating;
+    const uint32_t channels = integerFormatChannels(target.format);
+    // WebGPU takes no output for a target whose write mask is none, which
+    // only a baked record of the entry point can tell from a float one.
+    const bool leftAlone = outputs != nullptr &&
+                           kind == FragmentOutputKind::none &&
+                           target.writeMask == ColorWriteMask::none;
+    const char* refusal = nullptr;
+    if (channels == 0)
+    {
+      if (kind == FragmentOutputKind::sint || kind == FragmentOutputKind::uint)
+        refusal = "the fragment entry point writes an integer to a format "
+                  "that is not one";
+    }
+    else if (target.blendEnabled)
+      refusal = "an integer format takes no blending";
+    else if (desc.sampleCount > 1)
+      refusal = "an integer format takes no multisampling";
+    else if (!leftAlone && kind != FragmentOutputKind::uint)
+      refusal = "an unsigned integer format takes a u32 output from the "
+                "fragment entry point";
+    else if (!leftAlone && outputs->components(i) < channels)
+      refusal = "the fragment output has fewer components than the format";
+    if (refusal == nullptr)
+      continue;
+    char message[128];
+    snprintf(message, sizeof(message), "color target %u: %s", i, refusal);
+    if (outError != nullptr)
+      *outError = message;
+    return false;
+  }
+  return true;
+}
+
 bool validatePipelineDesc(
     const PipelineDesc& desc,
     const BindingMap& mergedMap,
@@ -1265,6 +1413,7 @@ bool validatePipelineDesc(
              desc.colorCount,
              desc.fragmentModule != nullptr,
              outError) &&
+         validateColorTargets(desc, outError) &&
          (layoutSlots == LayoutSlots::bound ? validateSplitStageSlots(
                                                   stagesCompiledApart,
                                                   desc.bindGroupLayouts,
@@ -1305,28 +1454,14 @@ bool viewSupportsSampleType(const TextureView& view, SampleType type)
     case TextureFormat::rg32float:
     case TextureFormat::r32float:
       return type == SampleType::floatUnfilterable;
+    case TextureFormat::r32uint:
+    case TextureFormat::rg32uint:
+    case TextureFormat::rgba8uint:
+      return type == SampleType::uint;
     default:
       return type == SampleType::floatFilterable ||
              type == SampleType::floatUnfilterable;
   }
-}
-
-const char* sampleTypeName(SampleType type)
-{
-  switch (type)
-  {
-    case SampleType::floatFilterable:
-      return "float";
-    case SampleType::floatUnfilterable:
-      return "unfilterable float";
-    case SampleType::depth:
-      return "depth";
-    case SampleType::sint:
-      return "sint";
-    case SampleType::uint:
-      return "uint";
-  }
-  return "?";
 }
 
 const char* viewDimensionName(TextureViewDimension dimension)
@@ -1607,10 +1742,24 @@ bool validateBindGroupDesc(
     }
     if (tex.view == nullptr)
       return failEmpty(tex.slot, "texture view");
-    // Wrapped canvas views carry no texture to check.
-    if (entry->kind != BindingKind::sampledTexture ||
-        tex.view->texture() == nullptr)
+    if (entry->kind != BindingKind::sampledTexture)
       continue;
+    // A wrapped canvas or image view carries no texture to check, and is
+    // never of an integer format.
+    if (tex.view->texture() == nullptr)
+    {
+      if (!isIntegerSampleType(entry->textureSampleType))
+        continue;
+      snprintf(
+          message,
+          sizeof(message),
+          "@group(%u) @binding(%u): WebGPU cannot read an image's or a "
+          "canvas's view as a %s texture",
+          group,
+          tex.slot,
+          sampleTypeName(entry->textureSampleType));
+      return fail();
+    }
     const TextureView& view = *tex.view;
     if (view.dimension() != entry->textureViewDim)
     {
@@ -1940,10 +2089,21 @@ bool validateSampleCount(
   return true;
 }
 
-bool validateTextureFormat(
+static bool integerFormatsUnsupported(const char* call, std::string* outError)
+{
+  char message[128];
+  snprintf(
+      message,
+      sizeof(message),
+      "%s: integer formats require the integerTextures feature, which the "
+      "active backend does not support",
+      call);
+  return scriptGuardFailed(message, outError);
+}
+
+bool validateColorTargetFormats(
     const Context* context,
-    TextureFormat format,
-    bool renderTarget,
+    const PipelineDesc& desc,
     std::string* outError)
 {
   if (context == nullptr || !context->featuresKnown())
@@ -1951,6 +2111,54 @@ bool validateTextureFormat(
     return true;
   }
   const Features& features = context->features();
+  bool written = false;
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+    written = written || desc.colorTargets[i].writeMask != ColorWriteMask::none;
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+  {
+    const ColorTargetState& target = desc.colorTargets[i];
+    if (!textureFormatIsUint(target.format))
+      continue;
+    if (!features.integerTextures)
+      return integerFormatsUnsupported("GPUPipeline.new", outError);
+    // One mask serves every target there, so the integer one would be written
+    // with the rest, or the rest masked with it.
+    if (written && target.writeMask == ColorWriteMask::none &&
+        !features.perTargetWriteMask)
+    {
+      return scriptGuardFailed(
+          "GPUPipeline.new: an integer target masked off beside targets that "
+          "are written requires the perTargetWriteMask feature, which the "
+          "active backend does not support",
+          outError);
+    }
+  }
+  return true;
+}
+
+bool validateTextureFormat(
+    const Context* context,
+    TextureFormat format,
+    bool renderTarget,
+    uint32_t sampleCount,
+    std::string* outError)
+{
+  // WebGPU multisamples rgba8uint alone, and GLES 3.0 no integer format.
+  if (textureFormatIsUint(format) && sampleCount > 1)
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: an integer format takes one sample",
+        outError);
+  }
+  if (context == nullptr || !context->featuresKnown())
+  {
+    return true;
+  }
+  const Features& features = context->features();
+  if (textureFormatIsUint(format) && !features.integerTextures)
+  {
+    return integerFormatsUnsupported("GPUTexture.new", outError);
+  }
   if (textureFormatIsBC(format) && !features.bc)
   {
     return scriptGuardFailed(

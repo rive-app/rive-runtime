@@ -43,12 +43,22 @@ bool validateSampleCount(
     uint32_t sampleCount,
     std::string* outError);
 
-// Once the device's features are known, BC formats need the bc feature and
-// r11g11b10float made a render target needs colorBufferPackedFloat.
+// An integer format takes one sample. Once the device's features are known it
+// needs integerTextures, BC formats need bc, and r11g11b10float made a render
+// target needs colorBufferPackedFloat.
 bool validateTextureFormat(
     const Context* context,
     TextureFormat format,
     bool renderTarget,
+    uint32_t sampleCount,
+    std::string* outError);
+
+// Once the device's features are known, a color target of an integer format
+// needs integerTextures, and perTargetWriteMask to be masked off beside
+// targets that are written.
+bool validateColorTargetFormats(
+    const Context* context,
+    const PipelineDesc& desc,
     std::string* outError);
 
 // An ordered LOD range and a power of two anisotropy up to 16, which needs

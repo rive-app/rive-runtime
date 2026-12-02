@@ -86,13 +86,14 @@ struct ShaderModuleDescPOD
   BlobRef glFixupBytes;
   BlobRef entryBindingBytes;
   BlobRef workgroupBytes;
+  BlobRef fragmentOutputBytes;
   uint32_t shaderAssetId;
   ShaderLanguage language;
   ShaderStage stage;
   uint8_t pad[2];
 };
 static_assert(
-    sizeof(ShaderModuleDescPOD) == 152,
+    sizeof(ShaderModuleDescPOD) == 168,
     "wire POD must be padding-free");
 
 struct BindGroupLayoutDescPOD

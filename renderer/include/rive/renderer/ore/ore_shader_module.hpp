@@ -8,6 +8,7 @@
 #include "utils/lite_rtti.hpp"
 #include "rive/renderer/ore/ore_binding_map.hpp"
 #include "rive/renderer/ore/ore_rstb_entry_bindings.hpp"
+#include "rive/renderer/ore/ore_rstb_fragment_outputs.hpp"
 #include "rive/renderer/ore/ore_rstb_workgroups.hpp"
 #include "rive/renderer/ore/ore_types.hpp"
 
@@ -62,6 +63,25 @@ public:
     {
       if (w.name == name)
         return &w;
+    }
+    return nullptr;
+  }
+
+  std::vector<RstbFragmentOutputs> m_fragmentOutputs;
+
+  // What the named fragment entry point writes, null when the bake recorded
+  // none for it and its outputs are floats. A module of one answers for any
+  // name, as entryBindings does.
+  const RstbFragmentOutputs* fragmentOutputs(const char* name) const
+  {
+    if (m_fragmentOutputs.size() == 1)
+      return &m_fragmentOutputs[0];
+    if (name == nullptr)
+      return nullptr;
+    for (const RstbFragmentOutputs& e : m_fragmentOutputs)
+    {
+      if (e.name == name)
+        return &e;
     }
     return nullptr;
   }
@@ -125,6 +145,10 @@ public:
         desc.workgroupBytes,
         desc.workgroupBytesSize,
         m_workgroups);
+    decodeFragmentOutputs(
+        desc.fragmentOutputBytes,
+        desc.fragmentOutputBytesSize,
+        m_fragmentOutputs);
 #ifdef TRACK_RIVE_SHADER_ID
     m_shaderAssetId = desc.shaderAssetId;
 #endif

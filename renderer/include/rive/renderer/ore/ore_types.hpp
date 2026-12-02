@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace rive::ore
@@ -108,12 +110,25 @@ enum class TextureFormat : uint8_t
   astc4x4,
   astc6x6,
   astc8x8,
+
+  // Unsigned integer, appended because scripts hold these values.
+  r32uint,
+  rg32uint,
+  rgba8uint,
 };
+
+constexpr TextureFormat kLastTextureFormat = TextureFormat::rgba8uint;
 
 inline bool textureFormatIsBC(TextureFormat fmt)
 {
   return fmt == TextureFormat::bc1unorm || fmt == TextureFormat::bc3unorm ||
          fmt == TextureFormat::bc7unorm;
+}
+
+inline bool textureFormatIsUint(TextureFormat fmt)
+{
+  return fmt == TextureFormat::r32uint || fmt == TextureFormat::rg32uint ||
+         fmt == TextureFormat::rgba8uint;
 }
 
 // The formats core WebGPU writes through a storage texture.
@@ -127,6 +142,9 @@ inline bool textureFormatIsStorage(TextureFormat fmt)
     case TextureFormat::rgba32float:
     case TextureFormat::rg32float:
     case TextureFormat::r32float:
+    case TextureFormat::r32uint:
+    case TextureFormat::rg32uint:
+    case TextureFormat::rgba8uint:
       return true;
     default:
       return false;
@@ -173,6 +191,12 @@ inline uint32_t textureFormatBytesPerTexel(TextureFormat fmt)
       return 4;
     case TextureFormat::depth32floatStencil8:
       return 8;
+    case TextureFormat::r32uint:
+      return 4;
+    case TextureFormat::rg32uint:
+      return 8;
+    case TextureFormat::rgba8uint:
+      return 4;
     default:
       return 0; // block-compressed
   }
@@ -527,6 +551,11 @@ struct ShaderModuleDesc
   const uint8_t* workgroupBytes = nullptr;
   uint32_t workgroupBytesSize = 0;
 
+  // What each fragment entry point it serves writes, by physical name, as
+  // RSTB section 5 encodes them; absent when every output is a float.
+  const uint8_t* fragmentOutputBytes = nullptr;
+  uint32_t fragmentOutputBytesSize = 0;
+
   // GL program-link fixup blob from the RSTB (target IDs 14/15, one per
   // GLSL stage). Consumed by `oreGLFixupProgramBindings` at
   // `glLinkProgram` time to call `glUniformBlockBinding` / `glUniform1i`
@@ -797,6 +826,25 @@ struct ClearColor
   float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
 };
 
+// WebGPU clamps the clear value of an integer target to what its format holds.
+inline std::array<uint32_t, 4> clearColorAsUint(
+    const ClearColor& color,
+    TextureFormat fmt)
+{
+  const uint32_t max = fmt == TextureFormat::rgba8uint ? 255u : UINT32_MAX;
+  const float channels[4] = {color.r, color.g, color.b, color.a};
+  std::array<uint32_t, 4> out;
+  for (size_t i = 0; i < out.size(); ++i)
+  {
+    // The first test also sends a NaN to zero.
+    out[i] = !(channels[i] > 0) ? 0
+             : channels[i] >= static_cast<float>(max)
+                 ? max
+                 : static_cast<uint32_t>(channels[i]);
+  }
+  return out;
+}
+
 struct ColorAttachment
 {
   TextureView* view = nullptr;
@@ -882,6 +930,8 @@ struct Features
   bool colorBufferHalfFloat = false;
   // r11g11b10float color render targets, which WebGPU makes a device feature.
   bool colorBufferPackedFloat = false;
+  // The unsigned integer formats.
+  bool integerTextures = false;
   bool perTargetBlend = false;
   bool perTargetWriteMask = false;
   bool textureViewSampling = false;

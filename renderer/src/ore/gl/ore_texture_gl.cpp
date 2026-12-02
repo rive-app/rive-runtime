@@ -77,6 +77,12 @@ static GLenum oreFormatToGLInternal(TextureFormat fmt)
       return GL_COMPRESSED_RGBA_ASTC_6x6_KHR;
     case TextureFormat::astc8x8:
       return GL_COMPRESSED_RGBA_ASTC_8x8_KHR;
+    case TextureFormat::r32uint:
+      return GL_R32UI;
+    case TextureFormat::rg32uint:
+      return GL_RG32UI;
+    case TextureFormat::rgba8uint:
+      return GL_RGBA8UI;
   }
   RIVE_UNREACHABLE();
 }
@@ -110,6 +116,12 @@ static GLenum oreFormatToGLFormat(TextureFormat fmt)
     case TextureFormat::depth24plusStencil8:
     case TextureFormat::depth32floatStencil8:
       return GL_DEPTH_STENCIL;
+    case TextureFormat::r32uint:
+      return GL_RED_INTEGER;
+    case TextureFormat::rg32uint:
+      return GL_RG_INTEGER;
+    case TextureFormat::rgba8uint:
+      return GL_RGBA_INTEGER;
     default:
       RIVE_UNREACHABLE();
   }
@@ -123,7 +135,11 @@ static GLenum oreFormatToGLType(TextureFormat fmt)
     case TextureFormat::rg8unorm:
     case TextureFormat::rgba8unorm:
     case TextureFormat::bgra8unorm:
+    case TextureFormat::rgba8uint:
       return GL_UNSIGNED_BYTE;
+    case TextureFormat::r32uint:
+    case TextureFormat::rg32uint:
+      return GL_UNSIGNED_INT;
     case TextureFormat::rgba8snorm:
       return GL_BYTE;
     case TextureFormat::rgba16float:

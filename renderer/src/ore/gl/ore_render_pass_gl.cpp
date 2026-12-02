@@ -328,10 +328,18 @@ void RenderPassGL::setPipeline(Pipeline* pipeline)
     glDisable(GL_STENCIL_TEST);
   }
 
-  if (desc.colorCount > 0 && desc.colorTargets[0].blendEnabled)
+  // GLES 3.0 has one blend state, which an integer target ignores, so it is
+  // the first other target's.
+  const ColorTargetState* blended = nullptr;
+  for (uint32_t i = 0; i < desc.colorCount && blended == nullptr; ++i)
+  {
+    if (!textureFormatIsUint(desc.colorTargets[i].format))
+      blended = &desc.colorTargets[i];
+  }
+  if (blended != nullptr && blended->blendEnabled)
   {
     glEnable(GL_BLEND);
-    const auto& b = desc.colorTargets[0].blend;
+    const auto& b = blended->blend;
     glBlendFuncSeparate(
         oreBlendFactorToGL(b.srcColor),
         oreBlendFactorToGL(b.dstColor),

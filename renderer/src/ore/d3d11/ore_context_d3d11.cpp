@@ -203,6 +203,27 @@ static D3D11FormatInfo oreFormatInfo(TextureFormat fmt)
           DXGI_FORMAT_UNKNOWN,
           DXGI_FORMAT_UNKNOWN,
           false};
+    case TextureFormat::r32uint:
+      return {
+          DXGI_FORMAT_R32_UINT,
+          DXGI_FORMAT_R32_UINT,
+          DXGI_FORMAT_R32_UINT,
+          DXGI_FORMAT_UNKNOWN,
+          false};
+    case TextureFormat::rg32uint:
+      return {
+          DXGI_FORMAT_R32G32_UINT,
+          DXGI_FORMAT_R32G32_UINT,
+          DXGI_FORMAT_R32G32_UINT,
+          DXGI_FORMAT_UNKNOWN,
+          false};
+    case TextureFormat::rgba8uint:
+      return {
+          DXGI_FORMAT_R8G8B8A8_UINT,
+          DXGI_FORMAT_R8G8B8A8_UINT,
+          DXGI_FORMAT_R8G8B8A8_UINT,
+          DXGI_FORMAT_UNKNOWN,
+          false};
   }
   // C++ enum cast-from-int — not reachable from Lua (the bridge
   // validates enum strings). Crash here is a programmer error.
@@ -1488,6 +1509,12 @@ std::unique_ptr<RenderPass> ContextD3D11::d3d11BeginRenderPass(
     {
       float clearColor[4] =
           {ca.clearColor.r, ca.clearColor.g, ca.clearColor.b, ca.clearColor.a};
+      std::array<uint32_t, 4> whole;
+      if (integerClearColor(ca, whole))
+      {
+        for (size_t channel = 0; channel < whole.size(); ++channel)
+          clearColor[channel] = static_cast<float>(whole[channel]);
+      }
       m_d3d11Context->ClearRenderTargetView(rtvs[i], clearColor);
     }
   }
@@ -1774,6 +1801,7 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
   f.colorBufferFloat = true;
   f.colorBufferHalfFloat = true;
   f.colorBufferPackedFloat = true;
+  f.integerTextures = true;
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;

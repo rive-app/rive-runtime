@@ -105,6 +105,12 @@ static GLenum oreFormatToGLInternal(TextureFormat fmt)
       return GL_COMPRESSED_RGBA_ASTC_6x6_KHR;
     case TextureFormat::astc8x8:
       return GL_COMPRESSED_RGBA_ASTC_8x8_KHR;
+    case TextureFormat::r32uint:
+      return GL_R32UI;
+    case TextureFormat::rg32uint:
+      return GL_RG32UI;
+    case TextureFormat::rgba8uint:
+      return GL_RGBA8UI;
   }
   RIVE_UNREACHABLE();
 }
@@ -447,6 +453,7 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   f.anisotropicFiltering = false;
   f.texture3D = true;
   f.textureArrays = true;
+  f.integerTextures = true;
   f.computeShaders = false;
   f.storageBuffers = false;
   // GL ES 3.0 binds no multisampled texture, so a shader reads its resolved
@@ -773,7 +780,14 @@ rcp<Texture> ContextGL::makeTexture(const TextureDesc& desc)
   // Renderbuffer-backed MSAA textures don't have sampler parameters.
   if (texture->m_glRenderbuffer == 0)
   {
-    glTexParameteri(texture->m_glTarget, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    // texelFetch above the base level needs a mip filter. Only integer
+    // textures get one: under it WebGL refuses a draw into any of their mips.
+    const bool mipFiltered = desc.numMipmaps > 1 &&
+                             textureFormatIsUint(desc.format);
+    glTexParameteri(
+        texture->m_glTarget,
+        GL_TEXTURE_MIN_FILTER,
+        mipFiltered ? GL_NEAREST_MIPMAP_NEAREST : GL_NEAREST);
     glTexParameteri(texture->m_glTarget, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glTexParameteri(texture->m_glTarget, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(texture->m_glTarget, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -1498,9 +1512,20 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
     if (ca.loadOp == LoadOp::clear)
     {
       glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-      GLfloat clearColor[4] =
-          {ca.clearColor.r, ca.clearColor.g, ca.clearColor.b, ca.clearColor.a};
-      glClearBufferfv(GL_COLOR, i, clearColor);
+      std::array<uint32_t, 4> whole;
+      if (integerClearColor(ca, whole))
+      {
+        glClearBufferuiv(GL_COLOR, i, whole.data());
+      }
+      else
+      {
+        GLfloat clearColor[4] = {
+            ca.clearColor.r,
+            ca.clearColor.g,
+            ca.clearColor.b,
+            ca.clearColor.a};
+        glClearBufferfv(GL_COLOR, i, clearColor);
+      }
     }
   }
 

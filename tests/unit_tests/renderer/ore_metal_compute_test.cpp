@@ -1733,6 +1733,262 @@ void sampleVolume(TestingWindow* window)
   expectPixel(px, kSize - 2, kSize / 2, kRight);
 }
 
+// One sample, and a view of every mip.
+rcp<TextureView> integerTexture(
+    Context& ctx,
+    TextureFormat format,
+    uint32_t size,
+    bool renderTarget,
+    rcp<ore::Texture>* outTexture = nullptr,
+    uint32_t mips = 1)
+{
+  TextureDesc desc{};
+  desc.width = size;
+  desc.height = size;
+  desc.format = format;
+  desc.type = TextureType::texture2D;
+  desc.renderTarget = renderTarget;
+  desc.numMipmaps = mips;
+  desc.sampleCount = 1;
+  rcp<ore::Texture> texture = ctx.makeTexture(desc);
+  INFO("makeTexture: " << ctx.lastError());
+  REQUIRE(texture != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = texture.get();
+  viewDesc.dimension = TextureViewDimension::texture2D;
+  viewDesc.mipCount = mips;
+  viewDesc.layerCount = 1;
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  if (outTexture != nullptr)
+    *outTexture = std::move(texture);
+  return view;
+}
+
+// A draw writes whole numbers past what a float holds into r32uint, rg32uint
+// and rgba8uint targets, a clear leaves the rest of each at its clear value,
+// and a second draw reads them and three uploaded textures back exactly.
+void renderIntegers(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  REQUIRE(ctx.features().integerTextures);
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  static constexpr TextureFormat kFormats[] = {
+      TextureFormat::r32uint,
+      TextureFormat::rg32uint,
+      TextureFormat::rgba8uint};
+  constexpr uint32_t kDrawn = 4;
+  constexpr uint32_t kSent = 2;
+  rcp<TextureView> drawn[3];
+  rcp<TextureView> sent[3];
+  rcp<ore::Texture> sentTextures[3];
+  for (size_t i = 0; i < 3; ++i)
+  {
+    drawn[i] = integerTexture(ctx, kFormats[i], kDrawn, true);
+    sent[i] = integerTexture(ctx, kFormats[i], kSent, false, &sentTextures[i]);
+  }
+  rcp<ore::Texture> leveledTexture;
+  rcp<TextureView> leveled = integerTexture(
+      ctx,
+      TextureFormat::r32uint,
+      kDrawn,
+      false,
+      &leveledTexture,
+      2);
+
+  // A volume, which Metal and WebGPU keep apart from other sampled textures.
+  constexpr uint32_t kDeep = 2;
+  TextureDesc deepDesc{};
+  deepDesc.width = kDeep;
+  deepDesc.height = kDeep;
+  deepDesc.depthOrArrayLayers = kDeep;
+  deepDesc.format = TextureFormat::r32uint;
+  deepDesc.type = TextureType::texture3D;
+  deepDesc.numMipmaps = 1;
+  deepDesc.sampleCount = 1;
+  rcp<ore::Texture> deepTexture = ctx.makeTexture(deepDesc);
+  INFO("makeTexture: " << ctx.lastError());
+  REQUIRE(deepTexture != nullptr);
+  TextureViewDesc deepViewDesc{};
+  deepViewDesc.texture = deepTexture.get();
+  deepViewDesc.dimension = TextureViewDimension::texture3D;
+  deepViewDesc.mipCount = 1;
+  deepViewDesc.layerCount = 1;
+  rcp<TextureView> deep = ctx.makeTextureView(deepViewDesc);
+  REQUIRE(deep != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 13);
+  PipelineDesc writeDesc{};
+  writeDesc.vertexModule = shader.moduleFor("vs_cover");
+  writeDesc.fragmentModule = shader.moduleFor("fs_write");
+  const std::string cover = shader.physical("vs_cover");
+  const std::string write = shader.physical("fs_write");
+  writeDesc.vertexEntryPoint = cover.c_str();
+  writeDesc.fragmentEntryPoint = write.c_str();
+  writeDesc.topology = PrimitiveTopology::triangleList;
+  for (size_t i = 0; i < 3; ++i)
+    writeDesc.colorTargets[i].format = kFormats[i];
+  writeDesc.colorCount = 3;
+  std::string error;
+  rcp<Pipeline> writePipeline = ctx.makePipeline(writeDesc, &error);
+  INFO("makePipeline: " << error);
+  REQUIRE(writePipeline != nullptr);
+
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> check = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      cover,
+      shader.moduleFor("fs_check"),
+      shader.physical("fs_check"),
+      layout);
+  const BindGroupDesc::TexEntry textures[] = {
+      {0, drawn[0].get()},
+      {1, drawn[1].get()},
+      {2, drawn[2].get()},
+      {3, sent[0].get()},
+      {4, sent[1].get()},
+      {5, sent[2].get()},
+      {6, leveled.get()},
+      {7, deep.get()}};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = layout.get();
+  groupDesc.textures = textures;
+  groupDesc.textureCount = static_cast<uint32_t>(std::size(textures));
+  ctx.clearLastError();
+  rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(group != nullptr);
+
+  static const uint32_t kIds[] = {4294967295u, 16777217u, 2147483649u, 3u};
+  static const uint32_t kPairs[] =
+      {1u, 4294967295u, 16777217u, 2u, 2147483649u, 3u, 4u, 5u};
+  static const uint8_t kBytes[] =
+      {1, 2, 3, 4, 255, 254, 253, 252, 0, 128, 0, 128, 9, 8, 7, 6};
+  // Each mip of the leveled texture, the first all fives.
+  const std::vector<uint32_t> kLevels[] = {
+      std::vector<uint32_t>(kDrawn * kDrawn, 5u),
+      {70u, 71u, 76u, 77u}};
+  const struct
+  {
+    const void* data;
+    uint32_t size;
+  } kUploads[] = {
+      {kIds, sizeof(kIds)},
+      {kPairs, sizeof(kPairs)},
+      {kBytes, sizeof(kBytes)}};
+
+  beginOreFrame(window, oreGM, renderContext);
+  for (size_t i = 0; i < 3; ++i)
+  {
+    TextureDataDesc data{};
+    data.data = static_cast<const uint8_t*>(kUploads[i].data);
+    data.dataSize = kUploads[i].size;
+    data.width = kSent;
+    data.height = kSent;
+    data.depth = 1;
+    data.bytesPerRow = kUploads[i].size / kSent;
+    data.rowsPerImage = kSent;
+    sentTextures[i]->upload(data);
+  }
+  for (uint32_t mip = 0; mip < 2; ++mip)
+  {
+    const uint32_t size = kDrawn >> mip;
+    TextureDataDesc data{};
+    data.data = reinterpret_cast<const uint8_t*>(kLevels[mip].data());
+    data.dataSize = static_cast<uint32_t>(kLevels[mip].size() * 4);
+    data.mipLevel = mip;
+    data.width = size;
+    data.height = size;
+    data.depth = 1;
+    data.bytesPerRow = size * 4;
+    data.rowsPerImage = size;
+    leveledTexture->upload(data);
+  }
+  {
+    // In x, then y, then z.
+    static const uint32_t kVolume[] =
+        {4294967295u, 2u, 3u, 4u, 5u, 16777217u, 7u, 8u};
+    TextureDataDesc data{};
+    data.data = reinterpret_cast<const uint8_t*>(kVolume);
+    data.dataSize = sizeof(kVolume);
+    data.width = kDeep;
+    data.height = kDeep;
+    data.depth = kDeep;
+    data.bytesPerRow = kDeep * 4;
+    data.rowsPerImage = kDeep;
+    deepTexture->upload(data);
+  }
+  RenderPassDesc writePass{};
+  // The largest whole number a float steps to by ones, then values at and
+  // past what rg32uint and rgba8uint hold, which clear to their largest.
+  static constexpr ClearColor kClears[] = {
+      {16777216.f, 0.f, 0.f, 0.f},
+      {5.f, 4294967296.f, 0.f, 0.f},
+      {1.f, 2.f, 3.f, 300.f}};
+  for (size_t i = 0; i < 3; ++i)
+  {
+    writePass.colorAttachments[i].view = drawn[i].get();
+    writePass.colorAttachments[i].loadOp = LoadOp::clear;
+    writePass.colorAttachments[i].storeOp = StoreOp::store;
+    writePass.colorAttachments[i].clearColor = kClears[i];
+  }
+  writePass.colorCount = 3;
+  auto pass = ctx.beginRenderPass(writePass);
+  INFO("beginRenderPass: " << ctx.lastError());
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kDrawn / 2, kDrawn);
+  pass->setPipeline(writePipeline.get());
+  pass->draw(3);
+  pass->finish();
+  pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(check.get());
+  pass->setBindGroup(0, group.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  // GL shares its state with the renderer that draws the canvas next.
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  static const char* const kChecks[] = {
+      "r32uint drawn",
+      "r32uint cleared",
+      "rg32uint drawn",
+      "rg32uint cleared, clamped",
+      "rgba8uint drawn",
+      "rgba8uint cleared, clamped",
+      "r32uint uploaded",
+      "rg32uint uploaded",
+      "rgba8uint uploaded",
+      "textureDimensions",
+      "r32uint read at each of two mips",
+      "r32uint volume uploaded"};
+  const uint8_t kRight[3] = {0, 255, 0};
+  const uint8_t kUnused[3] = {0, 0, 255};
+  for (int strip = 0; strip < 16; ++strip)
+  {
+    const bool isCheck = strip < static_cast<int>(std::size(kChecks));
+    INFO(
+        "strip " << strip << ": "
+                 << (isCheck ? kChecks[strip] : "not a check"));
+    expectPixel(px, strip * 2, kSize / 2, isCheck ? kRight : kUnused);
+  }
+}
+
 #if defined(ORE_TEST_COMPUTE)
 uint32_t bitsOf(float value)
 {
@@ -2407,6 +2663,12 @@ TEST_CASE("ore metal draws every slice of a 3d texture", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal renders and reads integer textures exactly", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, renderIntegers) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal traces a bvh with a stack in either stage", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, traceBvhInCompute) == 0)
@@ -2507,6 +2769,12 @@ TEST_CASE("ore vulkan compute reads textures a pass drew", "[ore]")
 TEST_CASE("ore vulkan draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, sampleVolume) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan renders and reads integer textures exactly", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, renderIntegers) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -2613,6 +2881,12 @@ TEST_CASE("ore d3d11 draws every slice of a 3d texture", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 renders and reads integer textures exactly", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, renderIntegers) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 traces a bvh with a stack in either stage", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, traceBvhInCompute) == 0)
@@ -2716,6 +2990,12 @@ TEST_CASE("ore d3d12 draws every slice of a 3d texture", "[ore]")
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 renders and reads integer textures exactly", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, renderIntegers) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d12 traces a bvh with a stack in either stage", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, traceBvhInCompute) == 0)
@@ -2744,6 +3024,12 @@ TEST_CASE(
 TEST_CASE("ore gl draws every slice of a 3d texture", "[ore][gl]")
 {
   if (ore_test::runOnBackends(ore_test::kGLBackends, sampleVolume) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl renders and reads integer textures exactly", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, renderIntegers) == 0)
     WARN("no Ore GL backend available headless; skipping");
 }
 

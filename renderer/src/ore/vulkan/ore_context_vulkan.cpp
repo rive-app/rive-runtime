@@ -162,6 +162,12 @@ static VkFormat oreFormatToVkLocal(TextureFormat fmt)
       return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
     case TextureFormat::astc8x8:
       return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+    case TextureFormat::r32uint:
+      return VK_FORMAT_R32_UINT;
+    case TextureFormat::rg32uint:
+      return VK_FORMAT_R32G32_UINT;
+    case TextureFormat::rgba8uint:
+      return VK_FORMAT_R8G8B8A8_UINT;
   }
   return VK_FORMAT_UNDEFINED;
 }
@@ -355,6 +361,7 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   Features& f = ctx->m_features;
   f.colorBufferFloat = true; // All Vulkan 1.1+ support rgba16f attachments.
   f.colorBufferHalfFloat = true;
+  f.integerTextures = true;
   VkFormatProperties packedFloat{};
   ctx->m_vk->GetPhysicalDeviceFormatProperties(
       ctx->m_vk->physicalDevice,
@@ -2112,7 +2119,15 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {
     const ClearColor& c = desc.colorAttachments[i].clearColor;
-    clearValues[i].color = {{c.r, c.g, c.b, c.a}};
+    std::array<uint32_t, 4> whole;
+    if (integerClearColor(desc.colorAttachments[i], whole))
+    {
+      std::copy(whole.begin(), whole.end(), clearValues[i].color.uint32);
+    }
+    else
+    {
+      clearValues[i].color = {{c.r, c.g, c.b, c.a}};
+    }
   }
   if (key.hasDepth)
   {

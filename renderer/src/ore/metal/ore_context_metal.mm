@@ -99,6 +99,12 @@ static MTLPixelFormat oreFormatToMTL(TextureFormat format)
       return MTLPixelFormatASTC_6x6_LDR;
     case TextureFormat::astc8x8:
       return MTLPixelFormatASTC_8x8_LDR;
+    case TextureFormat::r32uint:
+      return MTLPixelFormatR32Uint;
+    case TextureFormat::rg32uint:
+      return MTLPixelFormatRG32Uint;
+    case TextureFormat::rgba8uint:
+      return MTLPixelFormatRGBA8Uint;
   }
   RIVE_UNREACHABLE();
 }
@@ -415,6 +421,7 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.colorBufferFloat = true;
   f.colorBufferHalfFloat = true;
   f.colorBufferPackedFloat = true;
+  f.integerTextures = true;
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;
@@ -1087,8 +1094,18 @@ inline std::unique_ptr<RenderPass> ContextMetal::mtlBeginRenderPass(
     rpd.colorAttachments[i].slice = hasView ? 0 : view->baseLayer();
     rpd.colorAttachments[i].loadAction = oreLoadOpToMTL(ca.loadOp);
     rpd.colorAttachments[i].storeAction = oreStoreOpToMTL(ca.storeOp);
-    rpd.colorAttachments[i].clearColor = MTLClearColorMake(
-        ca.clearColor.r, ca.clearColor.g, ca.clearColor.b, ca.clearColor.a);
+    std::array<uint32_t, 4> whole;
+    rpd.colorAttachments[i].clearColor = integerClearColor(ca, whole)
+                                             ? MTLClearColorMake(
+                                                   whole[0],
+                                                   whole[1],
+                                                   whole[2],
+                                                   whole[3])
+                                             : MTLClearColorMake(
+                                                   ca.clearColor.r,
+                                                   ca.clearColor.g,
+                                                   ca.clearColor.b,
+                                                   ca.clearColor.a);
 
     if (ca.resolveTarget)
     {

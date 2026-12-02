@@ -80,31 +80,33 @@ inline std::vector<uint8_t> moduleEntryBindingBytes(
   return encodeEntryBindings(module);
 }
 
-// The workgroups of the compute entries among [first, first + count), under
-// the physical names backends look up.
-inline std::vector<uint8_t> moduleWorkgroupBytes(
-    const std::vector<RstbWorkgroup>& assetWorkgroups,
+// The asset's records for the entries of `stage` among [first, first + count),
+// under the physical names backends look up.
+template <typename Record>
+std::vector<Record> moduleRecords(
+    const std::vector<Record>& assetRecords,
     const std::vector<RstbEntryView>& entries,
     uint32_t first,
-    uint32_t count)
+    uint32_t count,
+    uint8_t stage)
 {
-  std::vector<RstbWorkgroup> module;
+  std::vector<Record> module;
   for (uint32_t i = first; i < first + count && i < entries.size(); i++)
   {
     const RstbEntryView& entry = entries[i];
-    if (entry.stage != 2)
+    if (entry.stage != stage)
       continue;
-    for (const RstbWorkgroup& workgroup : assetWorkgroups)
+    for (const Record& record : assetRecords)
     {
-      if (workgroup.name != entry.logical)
+      if (record.name != entry.logical)
         continue;
-      RstbWorkgroup named = workgroup;
+      Record named = record;
       named.name = entry.physical;
       module.push_back(std::move(named));
       break;
     }
   }
-  return encodeWorkgroups(module);
+  return module;
 }
 
 // Calls visit(desc, first, count, entries) once per module the asset's variant
@@ -136,6 +138,9 @@ bool visitShaderAssetModules(
   std::vector<RstbWorkgroup> assetWorkgroups;
   auto workgroups = asset.workgroups();
   decodeWorkgroups(workgroups.data(), workgroups.size(), assetWorkgroups);
+  std::vector<RstbFragmentOutputs> assetOutputs;
+  auto outputs = asset.fragmentOutputs();
+  decodeFragmentOutputs(outputs.data(), outputs.size(), assetOutputs);
 
   ShaderModuleDesc desc;
   // WebGPU backends go by the desc's language, which defaults to GLSL.
@@ -199,15 +204,18 @@ bool visitShaderAssetModules(
                                         : entryBindingBytes.data();
       entryDesc.entryBindingSize = static_cast<uint32_t>(
           entryBindingBytes.size());
-      std::vector<uint8_t> workgroupBytes = moduleWorkgroupBytes(
-          assetWorkgroups,
-          entries,
-          i,
-          1u);
+      std::vector<uint8_t> workgroupBytes = encodeWorkgroups(
+          moduleRecords(assetWorkgroups, entries, i, 1u, 2));
       entryDesc.workgroupBytes = workgroupBytes.empty() ? nullptr
                                                         : workgroupBytes.data();
       entryDesc.workgroupBytesSize = static_cast<uint32_t>(
           workgroupBytes.size());
+      std::vector<uint8_t> outputBytes = encodeFragmentOutputs(
+          moduleRecords(assetOutputs, entries, i, 1u, 1));
+      entryDesc.fragmentOutputBytes = outputBytes.empty() ? nullptr
+                                                          : outputBytes.data();
+      entryDesc.fragmentOutputBytesSize = static_cast<uint32_t>(
+          outputBytes.size());
       if (!visit(entryDesc, i, 1u, entries))
       {
         break;
@@ -243,14 +251,15 @@ bool visitShaderAssetModules(
   desc.entryBindingBytes = entryBindingBytes.empty() ? nullptr
                                                      : entryBindingBytes.data();
   desc.entryBindingSize = static_cast<uint32_t>(entryBindingBytes.size());
-  std::vector<uint8_t> workgroupBytes = moduleWorkgroupBytes(
-      assetWorkgroups,
-      entries,
-      0u,
-      count);
+  std::vector<uint8_t> workgroupBytes = encodeWorkgroups(
+      moduleRecords(assetWorkgroups, entries, 0u, count, 2));
   desc.workgroupBytes = workgroupBytes.empty() ? nullptr
                                                : workgroupBytes.data();
   desc.workgroupBytesSize = static_cast<uint32_t>(workgroupBytes.size());
+  std::vector<uint8_t> outputBytes = encodeFragmentOutputs(
+      moduleRecords(assetOutputs, entries, 0u, count, 1));
+  desc.fragmentOutputBytes = outputBytes.empty() ? nullptr : outputBytes.data();
+  desc.fragmentOutputBytesSize = static_cast<uint32_t>(outputBytes.size());
   visit(desc, 0u, count, entries);
   return true;
 }

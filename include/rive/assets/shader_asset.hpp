@@ -118,6 +118,19 @@ public:
         m_workgroupsSize);
   }
 
+  /// The RSTB fragment outputs section: what each fragment entry point
+  /// writes, decoded by ore. Empty when every output is a float.
+  Span<const uint8_t> fragmentOutputs() const
+  {
+    if (!m_indexed || m_fragmentOutputsSize == 0)
+    {
+      return {};
+    }
+    return Span<const uint8_t>(
+        m_bytes.data() + m_fragmentOutputsOffset,
+        m_fragmentOutputsSize);
+  }
+
   /// The decoded RSTB container, for hosts that forward it across a
   /// process or module boundary.
   Span<const uint8_t> rstb() const
@@ -160,6 +173,8 @@ private:
   size_t m_bindingNamesSize = 0;
   size_t m_workgroupsOffset = 0;
   size_t m_workgroupsSize = 0;
+  size_t m_fragmentOutputsOffset = 0;
+  size_t m_fragmentOutputsSize = 0;
 };
 } // namespace rive
 

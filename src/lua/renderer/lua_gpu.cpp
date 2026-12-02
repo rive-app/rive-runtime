@@ -964,6 +964,7 @@ static int gputexture_construct(lua_State* L)
         getOreContext(L),
         desc.format,
         false,
+        1,
         err);
   });
 

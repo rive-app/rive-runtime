@@ -5,6 +5,8 @@
 #include "rive/renderer/ore/ore_types.hpp"
 #include <catch.hpp>
 
+#include <limits>
+
 namespace rive::ore
 {
 TEST_CASE("textureFormatBytesPerTexel", "[ore_types]")
@@ -45,6 +47,29 @@ TEST_CASE("textureFormatBytesPerTexel", "[ore_types]")
   CHECK(textureFormatBytesPerTexel(TextureFormat::astc4x4) == 0);
   CHECK(textureFormatBytesPerTexel(TextureFormat::astc6x6) == 0);
   CHECK(textureFormatBytesPerTexel(TextureFormat::astc8x8) == 0);
+
+  // Unsigned integer
+  CHECK(textureFormatBytesPerTexel(TextureFormat::r32uint) == 4);
+  CHECK(textureFormatBytesPerTexel(TextureFormat::rg32uint) == 8);
+  CHECK(textureFormatBytesPerTexel(TextureFormat::rgba8uint) == 4);
+}
+
+TEST_CASE("an integer clear value is clamped to its format", "[ore_types]")
+{
+  using Cleared = std::array<uint32_t, 4>;
+  const float nan = std::numeric_limits<float>::quiet_NaN();
+  CHECK(
+      clearColorAsUint({70000.f, 2.9f, -1.f, nan}, TextureFormat::r32uint) ==
+      Cleared{70000, 2, 0, 0});
+  CHECK(
+      clearColorAsUint(
+          {4294967296.f, 1e20f, 16777216.f, 0.f},
+          TextureFormat::rg32uint) ==
+      Cleared{UINT32_MAX, UINT32_MAX, 16777216, 0});
+  CHECK(
+      clearColorAsUint(
+          {255.f, 256.f, 254.5f, -0.f},
+          TextureFormat::rgba8uint) == Cleared{255, 255, 254, 0});
 }
 
 TEST_CASE("ColorWriteMask-operators", "[ore_types]")

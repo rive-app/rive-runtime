@@ -304,4 +304,19 @@ inline bool Texture::upload(TextureDataDesc data, std::string* outError)
   return true;
 }
 
+// The clear value of an attachment whose format is an unsigned integer one,
+// false for any other, which clears to floats.
+inline bool integerClearColor(
+    const ColorAttachment& attachment,
+    std::array<uint32_t, 4>& outColor)
+{
+  const Texture* texture = attachment.view != nullptr
+                               ? attachment.view->texture()
+                               : nullptr;
+  if (texture == nullptr || !textureFormatIsUint(texture->format()))
+    return false;
+  outColor = clearColorAsUint(attachment.clearColor, texture->format());
+  return true;
+}
+
 } // namespace rive::ore
