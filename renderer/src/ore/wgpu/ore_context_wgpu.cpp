@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -1034,7 +1035,32 @@ rcp<Pipeline> ContextWGPU::makePipeline(
   rpDesc.fragment = (desc.fragmentModule != nullptr) ? &fragmentState : nullptr;
 
   pipeline->m_wgpuDevice = m_wgpuDevice;
+  // A browser can reject a pipeline the spec allows (Safari: a depth-only
+  // fragment shader with a masked color target). Drawing with it would
+  // invalidate the whole frame's commands, so its error is caught here and
+  // passes skip its draws once it is known.
+  m_wgpuDevice.PushErrorScope(wgpu::ErrorFilter::Validation);
   pipeline->m_wgpuPipeline = m_wgpuDevice.CreateRenderPipeline(&rpDesc);
+  m_wgpuDevice.PopErrorScope(
+      wgpu::CallbackMode::AllowSpontaneous,
+      [failed = pipeline->m_failed,
+       label = std::string(desc.label ? desc.label : "")](
+          wgpu::PopErrorScopeStatus status,
+          wgpu::ErrorType type,
+          wgpu::StringView message) {
+        if (status == wgpu::PopErrorScopeStatus::Success &&
+            type != wgpu::ErrorType::NoError)
+        {
+          failed->store(true, std::memory_order_relaxed);
+          fprintf(
+              stderr,
+              "Rive: render pipeline '%s' failed, its draws are "
+              "skipped: %.*s\n",
+              label.c_str(),
+              static_cast<int>(message.length),
+              message.data);
+        }
+      });
   if (!pipeline->m_wgpuPipeline)
   {
     if (outError)

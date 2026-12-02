@@ -29,6 +29,7 @@ RenderPassWGPU::~RenderPassWGPU()
 RenderPassWGPU::RenderPassWGPU(RenderPassWGPU&& other) noexcept
     : m_wgpuContext(other.m_wgpuContext)
     , m_currentPipeline(std::move(other.m_currentPipeline))
+    , m_skipDraws(other.m_skipDraws)
     , m_wgpuPassEncoder(std::move(other.m_wgpuPassEncoder))
     , m_wgpuIndexBuffer(std::move(other.m_wgpuIndexBuffer))
     , m_wgpuIndexFormat(other.m_wgpuIndexFormat)
@@ -46,6 +47,7 @@ RenderPassWGPU& RenderPassWGPU::operator=(RenderPassWGPU&& other) noexcept
 
     m_wgpuContext = other.m_wgpuContext;
     m_currentPipeline = std::move(other.m_currentPipeline);
+    m_skipDraws = other.m_skipDraws;
     m_wgpuPassEncoder = std::move(other.m_wgpuPassEncoder);
     m_wgpuIndexBuffer = std::move(other.m_wgpuIndexBuffer);
     m_wgpuIndexFormat = other.m_wgpuIndexFormat;
@@ -73,6 +75,10 @@ void RenderPassWGPU::setPipeline(Pipeline* inPipeline)
   if (pipeline != m_currentPipeline.get())
     unapplyBoundGroups();
   m_currentPipeline = ref_rcp(pipeline);
+  // Binding a pipeline the device rejected would invalidate the whole frame.
+  m_skipDraws = pipeline->m_failed->load(std::memory_order_relaxed);
+  if (m_skipDraws)
+    return;
   m_wgpuPassEncoder.SetPipeline(pipeline->m_wgpuPipeline);
 }
 
@@ -197,6 +203,8 @@ void RenderPassWGPU::draw(
 {
   validate();
   assert(m_currentPipeline != nullptr && "setPipeline must be called first");
+  if (m_skipDraws)
+    return;
 
   if (!applyBindGroups())
     return;
@@ -210,7 +218,7 @@ void RenderPassWGPU::drawIndirectImpl(
     bool indexed)
 {
   validate();
-  if (m_currentPipeline == nullptr)
+  if (m_currentPipeline == nullptr || m_skipDraws)
     return;
   if (!applyBindGroups())
     return;
@@ -230,6 +238,8 @@ void RenderPassWGPU::drawIndexed(
 {
   validate();
   assert(m_currentPipeline != nullptr && "setPipeline must be called first");
+  if (m_skipDraws)
+    return;
 
   if (!applyBindGroups())
     return;

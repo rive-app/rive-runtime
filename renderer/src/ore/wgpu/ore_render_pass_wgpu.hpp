@@ -64,6 +64,9 @@ private:
 
   ContextWGPU* m_wgpuContext = nullptr; // weak ref
   rcp<Pipeline> m_currentPipeline;
+  // The bound pipeline failed to compile, so its draws are dropped rather
+  // than invalidating the frame.
+  bool m_skipDraws = false;
   wgpu::RenderPassEncoder m_wgpuPassEncoder;
   wgpu::Buffer m_wgpuIndexBuffer;
   wgpu::IndexFormat m_wgpuIndexFormat = wgpu::IndexFormat::Uint16;
