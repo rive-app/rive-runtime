@@ -47,12 +47,14 @@ struct AssignScene
     machine->advanceAndApply(0.0f);
   }
 
+  ViewModelInstanceViewModel* property(const char* name)
+  {
+    return viewModel->propertyValue(name)->as<ViewModelInstanceViewModel>();
+  }
+
   ViewModelInstance* reference(const char* name)
   {
-    return viewModel->propertyValue(name)
-        ->as<ViewModelInstanceViewModel>()
-        ->referenceViewModelInstance()
-        .get();
+    return property(name)->referenceViewModelInstance().get();
   }
 
   void fireGo()
@@ -74,6 +76,28 @@ TEST_CASE(
   scene.fireGo();
   scene.machine->advanceAndApply(0.016f);
   CHECK(scene.reference("current") == source);
+}
+
+TEST_CASE(
+    "a listener action reads a source changed after it was bound",
+    "[state_machine][data_bind]")
+{
+  // The action's from-bind read `source` when it bound. A later change must
+  // reach that bind before the action copies it, not one action late.
+  AssignScene scene("FromProperty");
+  auto first = scene.property("current")->referenceViewModelInstance();
+  auto second = scene.property("source")->referenceViewModelInstance();
+  REQUIRE(first != nullptr);
+  REQUIRE(second != nullptr);
+  REQUIRE(first != second);
+  scene.property("source")->referenceViewModelInstance(first);
+  scene.property("current")->referenceViewModelInstance(second);
+  scene.machine->advanceAndApply(0.016f);
+  CHECK(scene.reference("current") == second.get());
+
+  scene.fireGo();
+  scene.machine->advanceAndApply(0.016f);
+  CHECK(scene.reference("current") == first.get());
 }
 
 TEST_CASE(
