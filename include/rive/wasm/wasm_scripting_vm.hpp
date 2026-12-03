@@ -432,6 +432,9 @@ public:
 
   // ScriptBackend.
   bool valid() const override;
+  /// Also sets it on the VMs of files this VM's scripts decoded.
+  void displayScale(float scale) override;
+  using ScriptBackend::displayScale;
   bool utf16Strings() const { return m_utf16Strings; }
   bool utf16HostStrings() const { return m_utf16HostStrings; }
   // An init that read data the host had not bound yet fails so it reruns,

@@ -52,7 +52,7 @@ public:
   /// scripts can size render targets in pixels. A changed value
   /// re-announces every scripted layout's size, since a display hop
   /// changes scale without reflowing anything.
-  void displayScale(float scale);
+  virtual void displayScale(float scale);
   float displayScale() const { return m_displayScale; }
 
   /// Async work a script started on this backend (a fetch, an image decode,

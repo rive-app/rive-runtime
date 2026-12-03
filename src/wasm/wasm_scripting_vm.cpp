@@ -12898,6 +12898,29 @@ WasmScriptingVM::WasmScriptingVM() : m_decodedBy(s_decodingParent)
   if (m_decodedBy != nullptr)
   {
     m_decodedBy->m_decodedVMs.push_back(this);
+    // A decoded file has no host to report its scale: it shows on the
+    // decoder's surface.
+    ScriptBackend::displayScale(m_decodedBy->displayScale());
+  }
+}
+
+void WasmScriptingVM::displayScale(float scale)
+{
+  // Decoded VMs only ever hold this VM's scale.
+  if (scale == displayScale())
+  {
+    return;
+  }
+  ScriptBackend::displayScale(scale);
+  // Their resize callbacks run script code, which can release a decoded file.
+  std::vector<WasmScriptingVM*> decoded(m_decodedVMs);
+  for (WasmScriptingVM* vm : decoded)
+  {
+    if (std::find(m_decodedVMs.begin(), m_decodedVMs.end(), vm) !=
+        m_decodedVMs.end())
+    {
+      vm->displayScale(scale);
+    }
   }
 }
 
