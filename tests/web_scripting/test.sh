@@ -477,6 +477,12 @@ node run.mjs $HARNESS fixture/spill_trap.riv --expect "spill ok on frame 2"
 node run.mjs $HARNESS fixture/collector_trap.riv \
     --expect "wasm call trapped in __riveFrameMinor" \
     --expect "script vms alive after the frames: 0"
+# The collector runs a hook a script set with no hook of the std's armed, and
+# the script's own checks still end it.
+guarded node run.mjs $HARNESS fixture/unarmed_hook.riv \
+    --expect "script error: execution exceeded 200 millisecond timeout" \
+    --expect "wasm call trapped in __riveFrameMinor" \
+    --expect "script vms alive after the frames: 0"
 # Nesting that would run librive out of stack traps the call instead.
 node run.mjs $HARNESS fixture/basic.riv --deep \
     --expect "last trap: script calls nest too deep for the host stack" \
