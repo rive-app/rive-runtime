@@ -18,6 +18,7 @@
 #include "rive/shapes/paint/shape_paint.hpp"
 #include "rive/shapes/paint/stroke.hpp"
 #include "rive/solo.hpp"
+#include "rive/scripted/scripted_transition.hpp"
 #include "rive/layout/layout_data.hpp"
 #include "rive/layout/layout_component_style.hpp"
 #include "rive/scripted/scripted_interpolator.hpp"
@@ -43,7 +44,8 @@ void LayoutComponent::addLayoutStyleApplier(LayoutStyleApplier* applier)
 
 bool rive::isTransparentLayoutContainer(Component* component)
 {
-  return component->coreType() == NodeBase::typeKey || component->is<Solo>();
+  return component->coreType() == NodeBase::typeKey || component->is<Solo>() ||
+         component->is<ScriptedTransition>();
 }
 
 bool rive::joinsLayoutThroughContainer(Component* component)
@@ -82,8 +84,8 @@ namespace
 {
 // Whether content-sizing stops here. Narrower than
 // isTransparentLayoutContainer: a plain group is a barrier (its contents are
-// free content), but a Solo is not — its children content-size just as direct
-// children of the layout do.
+// free content), but a Solo or ScriptedTransition is not — its children
+// content-size just as direct children of the layout do.
 bool stopsContentSizing(Component* component)
 {
   return component->coreType() == NodeBase::typeKey;
@@ -98,10 +100,13 @@ bool stopsContentSizing(Component* component)
 template <typename F>
 void forEachLayoutProvider(Component* from, F&& visit, bool nested = false)
 {
-  // A Solo only lets its active child through.
-  if (from->is<Solo>())
+  // Solo-style containers only let their active design child through.
+  if (from->is<Solo>() || from->is<ScriptedTransition>())
   {
-    if (auto* active = from->as<Solo>()->activeComponent())
+    auto* active = from->is<Solo>()
+                       ? from->as<Solo>()->activeComponent()
+                       : from->as<ScriptedTransition>()->activeComponent();
+    if (active != nullptr)
     {
       if (auto* provider = LayoutNodeProvider::from(active))
       {
@@ -1363,10 +1368,10 @@ void LayoutComponent::syncStyle()
     ygNode.setMeasureFunc(nullptr);
   }
 
-  // Our owning layout may sit above a transparent container (group/Solo), so
-  // walk up for it rather than reading the immediate parent — a grouped item
-  // is still laid out by the container and needs its context. Cached because
-  // layoutParent() walks the chain on each call.
+  // Our owning layout may sit above a transparent container (group, Solo or
+  // transition), so walk up for it rather than reading the immediate parent —
+  // a grouped item is still laid out by the container and needs its context.
+  // Cached because layoutParent() walks the chain on each call.
   auto* parentLayout = layoutParent();
   auto* parentLayoutStyle = parentLayout != nullptr ? parentLayout->style()
                                                     : nullptr;
@@ -1529,9 +1534,9 @@ void LayoutComponent::propagateSizeToChildren(ContainerComponent* component)
   for (auto child : component->children())
   {
     // Don't content-size nested layouts, or groups — a group's contents are
-    // free content, never content-sized from here. A Solo is not a barrier:
-    // its children content-size as direct children would. A participating
-    // child is caught by the provider check below.
+    // free content, never content-sized from here. A Solo or transition is
+    // not a barrier: its children content-size as direct children would. A
+    // participating child is caught by the provider check below.
     if (child->is<LayoutComponent>() || stopsContentSizing(child))
     {
       continue;

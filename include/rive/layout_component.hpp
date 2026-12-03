@@ -26,8 +26,8 @@ class ComponentOrigin;
 
 // Containers transparent to layout provide no layout node and no sizing of
 // their own, so the layout above descends through them. A plain group exposes
-// all its children; a Solo exposes only its active one. Anything else
-// (n-slicers, nested artboards, shapes) is opaque.
+// all its children; a Solo or ScriptedTransition exposes only its active
+// design child. Anything else (n-slicers, nested artboards, shapes) is opaque.
 bool isTransparentLayoutContainer(Component* component);
 
 // Whether a provider reached *through* a transparent container still joins the
@@ -38,8 +38,8 @@ bool isTransparentLayoutContainer(Component* component);
 bool joinsLayoutThroughContainer(Component* component);
 
 // Whether `component` can put a layout provider in front of a layout: it is a
-// provider, or a transparent container holding one. Every option of a Solo
-// counts, active or not, so the answer doesn't change when a Solo switches.
+// provider, or a transparent container holding one. Every option of a Solo or
+// ScriptedTransition counts, active or not, so switching preserves the answer.
 bool reachesLayoutProvider(Component* component);
 
 // Boolean state of a LayoutComponent, packed into one word instead of a dozen

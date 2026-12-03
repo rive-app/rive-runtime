@@ -10,6 +10,8 @@
 #include "rive/shapes/rectangle.hpp"
 #include "rive/shapes/shape.hpp"
 #include "rive/solo.hpp"
+#include "rive/scripted/scripted_transition.hpp"
+#include "yoga/Yoga.h"
 #include "rive_file_reader.hpp"
 #include "rive_testing.hpp"
 #include <catch.hpp>
@@ -767,4 +769,145 @@ TEST_CASE(
   // ...so the axis has to come from the column above it.
   REQUIRE(nested[0]->isRow() == false);
   REQUIRE(nested[0]->isStack() == false);
+}
+
+TEST_CASE(
+    "a scripted transition forwards only its active nested layout",
+    "[layoutparticipant][layout][scripted-transition-layout]")
+{
+  auto file = ReadRiveFile("assets/layout/scripted_transition_layout.riv");
+  auto artboard = file->artboardNamed("Main");
+  REQUIRE(artboard != nullptr);
+  auto* transition = artboard->find<rive::ScriptedTransition>("Transition");
+  auto* container = artboard->find<rive::LayoutComponent>("Container");
+  auto* a = artboard->find<rive::NestedArtboardLayout>("A");
+  auto* b = artboard->find<rive::NestedArtboardLayout>("B");
+  REQUIRE(transition != nullptr);
+  REQUIRE(container != nullptr);
+  REQUIRE(a != nullptr);
+  REQUIRE(b != nullptr);
+  REQUIRE(transition->activeComponent() == a);
+  artboard->width(1000);
+  artboard->height(600);
+  artboard->advance(0.0f);
+
+  auto owner = static_cast<YGNodeRef>(container->layoutNode(0));
+  auto nodeA = static_cast<YGNodeRef>(a->layoutNode(0));
+  CHECK(a->layoutBounds().width() == 1000);
+  CHECK(a->layoutBounds().height() == 600);
+  CHECK(YGNodeGetOwner(nodeA) == owner);
+  CHECK(YGNodeGetChildCount(owner) == 1);
+
+  transition->activeComponentId(artboard->idOf(b));
+  CHECK(artboard->hasDirtyLayout());
+  artboard->advance(0.0f);
+  auto nodeB = static_cast<YGNodeRef>(b->layoutNode(0));
+  CHECK(b->layoutBounds().width() == 1000);
+  CHECK(b->layoutBounds().height() == 600);
+  CHECK(YGNodeGetOwner(nodeB) == owner);
+  CHECK(YGNodeGetOwner(nodeA) == nullptr);
+
+  transition->activeComponentId(0);
+  artboard->advance(0.0f);
+  CHECK(YGNodeGetChildCount(owner) == 0);
+  CHECK(rive::reachesLayoutProvider(transition));
+}
+
+TEST_CASE(
+    "a scripted transition refreshes an incoming child's layout style",
+    "[layoutparticipant][layout][scripted-transition-layout]")
+{
+  auto file = ReadRiveFile("assets/layout/scripted_transition_layout.riv");
+  auto artboard = file->artboardNamed("Main");
+  REQUIRE(artboard != nullptr);
+  auto* transition = artboard->find<rive::ScriptedTransition>("Transition");
+  auto* container = artboard->find<rive::LayoutComponent>("Container");
+  auto* a = artboard->find<rive::NestedArtboardLayout>("A");
+  auto* b = artboard->find<rive::NestedArtboardLayout>("B");
+  REQUIRE(transition != nullptr);
+  REQUIRE(container != nullptr);
+  REQUIRE(a != nullptr);
+  REQUIRE(b != nullptr);
+  REQUIRE(transition->activeComponent() == a);
+  REQUIRE(container->style()->flexDirection() == YGFlexDirectionRow);
+  b->instanceHeightScaleType(0);
+  b->instanceHeight(100);
+  b->markLayoutNodeDirty();
+  artboard->width(1000);
+  artboard->height(600);
+  artboard->advance(0.0f);
+
+  container->style()->flexDirectionValue(YGFlexDirectionColumn);
+  artboard->advance(0.0f);
+  REQUIRE(transition->activeComponent() == a);
+  transition->activeComponentId(artboard->idOf(b));
+  artboard->advance(0.0f);
+  CHECK(b->layoutBounds().width() == 1000);
+  CHECK(b->layoutBounds().height() == 100);
+}
+
+TEST_CASE(
+    "a scripted transition cascades direction to an incoming child",
+    "[layoutparticipant][layout][scripted-transition-layout]")
+{
+  auto file = ReadRiveFile("assets/layout/scripted_transition_layout.riv");
+  auto artboard = file->artboardNamed("Main");
+  REQUIRE(artboard != nullptr);
+  auto* transition = artboard->find<rive::ScriptedTransition>("Transition");
+  auto* container = artboard->find<rive::LayoutComponent>("Container");
+  auto* a = artboard->find<rive::NestedArtboardLayout>("A");
+  auto* b = artboard->find<rive::NestedArtboardLayout>("B");
+  REQUIRE(transition != nullptr);
+  REQUIRE(container != nullptr);
+  REQUIRE(a != nullptr);
+  REQUIRE(b != nullptr);
+  REQUIRE(transition->activeComponent() == a);
+  artboard->advance(0.0f);
+
+  container->style()->directionValue(2);
+  artboard->advance(0.0f);
+  REQUIRE(transition->activeComponent() == a);
+  REQUIRE(
+      a->artboardInstance()->actualDirection() == rive::LayoutDirection::rtl);
+  REQUIRE(
+      b->artboardInstance()->actualDirection() != rive::LayoutDirection::rtl);
+
+  transition->activeComponentId(artboard->idOf(b));
+  artboard->advance(0.0f);
+  CHECK(b->artboardInstance()->actualDirection() == rive::LayoutDirection::rtl);
+}
+
+TEST_CASE(
+    "a scripted transition does not cascade through an opaque ancestor",
+    "[layoutparticipant][layout][scripted-transition-layout]")
+{
+  auto file = ReadRiveFile(
+      "assets/layout/scripted_transition_layout_opaque.riv");
+  auto artboard = file->artboardNamed("Main");
+  REQUIRE(artboard != nullptr);
+  auto* transition = artboard->find<rive::ScriptedTransition>("Transition");
+  auto* container = artboard->find<rive::LayoutComponent>("Container");
+  auto* a = artboard->find<rive::NestedArtboardLayout>("A");
+  auto* b = artboard->find<rive::NestedArtboardLayout>("B");
+  REQUIRE(transition != nullptr);
+  REQUIRE(container != nullptr);
+  REQUIRE(a != nullptr);
+  REQUIRE(b != nullptr);
+  REQUIRE(transition->parent()->is<rive::Shape>());
+  REQUIRE(transition->activeComponent() == a);
+  artboard->advance(0.0f);
+
+  container->style()->directionValue(2);
+  artboard->advance(0.0f);
+  REQUIRE(
+      YGNodeGetChildCount(static_cast<YGNodeRef>(container->layoutNode(0))) ==
+      0);
+  REQUIRE(
+      a->artboardInstance()->actualDirection() != rive::LayoutDirection::rtl);
+  REQUIRE(
+      b->artboardInstance()->actualDirection() != rive::LayoutDirection::rtl);
+
+  transition->activeComponentId(artboard->idOf(b));
+  artboard->advance(0.0f);
+  CHECK(b->artboardInstance()->actualDirection() != rive::LayoutDirection::rtl);
 }

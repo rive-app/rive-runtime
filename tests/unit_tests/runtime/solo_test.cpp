@@ -1,4 +1,5 @@
 #include <rive/solo.hpp>
+#include <rive/scripted/scripted_transition.hpp>
 #include <rive/shapes/shape.hpp>
 #include <rive/shapes/path.hpp>
 #include <rive/shapes/clipping_shape.hpp>
@@ -921,4 +922,31 @@ TEST_CASE(
   stateMachine->advanceAndApply(0.016f);
   CHECK(paneOf("A")->layoutWidth() == 400.0f);
   CHECK(paneOf("A")->layoutHeight() == 300.0f);
+}
+
+TEST_CASE(
+    "switching a scripted transition with no layout content leaves the layout clean",
+    "[solo][layout][scripted-transition-layout]")
+{
+  rive::NoOpFactory factory;
+  rive::Artboard artboard(&factory);
+  auto* transition = new rive::ScriptedTransition();
+  auto* a = new rive::NestedArtboardLeaf();
+  auto* b = new rive::NestedArtboardLeaf();
+  artboard.addObject(&artboard);
+  artboard.addObject(transition);
+  artboard.addObject(a);
+  artboard.addObject(b);
+  transition->parentId(0);
+  a->parentId(1);
+  b->parentId(1);
+  transition->activeComponentId(2);
+  REQUIRE(artboard.initialize() == rive::StatusCode::Ok);
+  artboard.advance(0.0f);
+  REQUIRE(!artboard.hasDirtyLayout());
+
+  transition->activeComponentId(3);
+  CHECK(transition->activeComponent() == b);
+  CHECK(!b->isCollapsed());
+  CHECK(!artboard.hasDirtyLayout());
 }

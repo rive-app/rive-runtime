@@ -21,6 +21,26 @@ static bool isTransitionChild(Component* child)
   return child->is<NestedArtboard>();
 }
 
+#ifdef WITH_RIVE_LAYOUT
+// The layout whose cascade reaches the transition through transparent parents.
+static LayoutComponent* owningTransitionLayout(Component* parent)
+{
+  for (Component* p = parent; p != nullptr; p = p->parent())
+  {
+    if (p->is<LayoutComponent>())
+    {
+      return p->as<LayoutComponent>();
+    }
+    if (LayoutNodeProvider::from(p) != nullptr ||
+        !isTransparentLayoutContainer(p))
+    {
+      return nullptr;
+    }
+  }
+  return nullptr;
+}
+#endif
+
 // Toggle the loop-exclusion (Hidden drawable flag) on a design child. Hidden
 // removes the child from the artboard draw walk (Drawable::isHidden()) without
 // collapsing it, so NestedArtboard::advanceComponent keeps advancing its
@@ -545,6 +565,20 @@ void ScriptedTransition::activeComponentIdChanged()
   applySelection();
 #ifdef WITH_RIVE_LAYOUT
   recollectOwningLayout();
+  if (auto* provider = LayoutNodeProvider::from(activeComponent()))
+  {
+    // An inactive child may have missed changes to its owning layout's style.
+    provider->markLayoutNodeDirty();
+    auto* from = owningTransitionLayout(parent());
+    if (from != nullptr)
+    {
+      provider->cascadeLayoutStyle(
+          from->interpolation(),
+          from->interpolator(),
+          from->interpolationTime(),
+          from->actualDirection());
+    }
+  }
 #endif
 }
 
@@ -769,6 +803,10 @@ Core* ScriptedTransition::clone() const
 #ifdef WITH_RIVE_LAYOUT
 void ScriptedTransition::recollectOwningLayout()
 {
+  if (!reachesLayoutProvider(this))
+  {
+    return;
+  }
   for (Component* p = parent(); p != nullptr; p = p->parent())
   {
     if (p->is<LayoutComponent>())

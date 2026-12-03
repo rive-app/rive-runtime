@@ -1,6 +1,6 @@
 # Layout matrix corpus
 
-Generated. 621 fixtures.
+Generated. 629 fixtures.
 
 | Fixture | Slice | Container | Wrapper | Subject | Sizing | Origin | Constraint | Collected | Known defect |
 |---|---|---|---|---|---|---|---|---|---|
@@ -40,6 +40,10 @@ Generated. 621 fixtures.
 | `s1__flex-row__solo-inactive__image__non-participant` | s1 | flexRow | soloInactive | image | fill | sourceArtboard | none | no |  |
 | `s1__flex-row__solo-inactive__nested-artboard-layout` | s1 | flexRow | soloInactive | nestedArtboardLayout | fill | sourceArtboard | none | no |  |
 | `s1__flex-row__solo-inactive__nested-artboard-leaf` | s1 | flexRow | soloInactive | nestedArtboardLeaf | fill | sourceArtboard | none | no |  |
+| `s1__flex-row__transition-active__nested-artboard-layout` | s1 | flexRow | transitionActive | nestedArtboardLayout | fill | sourceArtboard | none | yes |  |
+| `s1__flex-row__transition-active__nested-artboard-leaf` | s1 | flexRow | transitionActive | nestedArtboardLeaf | fill | sourceArtboard | none | no |  |
+| `s1__flex-row__transition-inactive__nested-artboard-layout` | s1 | flexRow | transitionInactive | nestedArtboardLayout | fill | sourceArtboard | none | no |  |
+| `s1__flex-row__transition-inactive__nested-artboard-leaf` | s1 | flexRow | transitionInactive | nestedArtboardLeaf | fill | sourceArtboard | none | no |  |
 | `s1__flex-row__group-in-solo__layout-component` | s1 | flexRow | groupInSolo | layoutComponent | fill | sourceArtboard | none | yes |  |
 | `s1__flex-row__group-in-solo__shape__participant` | s1 | flexRow | groupInSolo | shape | fill | sourceArtboard | none | yes |  |
 | `s1__flex-row__group-in-solo__shape__non-participant` | s1 | flexRow | groupInSolo | shape | fill | sourceArtboard | none | no |  |
@@ -91,6 +95,10 @@ Generated. 621 fixtures.
 | `s1__flex-column__solo-inactive__image__non-participant` | s1 | flexColumn | soloInactive | image | fill | sourceArtboard | none | no |  |
 | `s1__flex-column__solo-inactive__nested-artboard-layout` | s1 | flexColumn | soloInactive | nestedArtboardLayout | fill | sourceArtboard | none | no |  |
 | `s1__flex-column__solo-inactive__nested-artboard-leaf` | s1 | flexColumn | soloInactive | nestedArtboardLeaf | fill | sourceArtboard | none | no |  |
+| `s1__flex-column__transition-active__nested-artboard-layout` | s1 | flexColumn | transitionActive | nestedArtboardLayout | fill | sourceArtboard | none | yes |  |
+| `s1__flex-column__transition-active__nested-artboard-leaf` | s1 | flexColumn | transitionActive | nestedArtboardLeaf | fill | sourceArtboard | none | no |  |
+| `s1__flex-column__transition-inactive__nested-artboard-layout` | s1 | flexColumn | transitionInactive | nestedArtboardLayout | fill | sourceArtboard | none | no |  |
+| `s1__flex-column__transition-inactive__nested-artboard-leaf` | s1 | flexColumn | transitionInactive | nestedArtboardLeaf | fill | sourceArtboard | none | no |  |
 | `s1__flex-column__group-in-solo__layout-component` | s1 | flexColumn | groupInSolo | layoutComponent | fill | sourceArtboard | none | yes |  |
 | `s1__flex-column__group-in-solo__shape__participant` | s1 | flexColumn | groupInSolo | shape | fill | sourceArtboard | none | yes |  |
 | `s1__flex-column__group-in-solo__shape__non-participant` | s1 | flexColumn | groupInSolo | shape | fill | sourceArtboard | none | no |  |
@@ -630,9 +638,37 @@ Generated. 621 fixtures.
 
 | Combination | Why |
 |---|---|
+| `s1__flex-row__transition-active__layout-component` | transitions only select nested artboards |
+| `s1__flex-row__transition-active__shape__participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-active__shape__non-participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-active__text__participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-active__text__non-participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-active__image__participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-active__image__non-participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-inactive__layout-component` | transitions only select nested artboards |
+| `s1__flex-row__transition-inactive__shape__participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-inactive__shape__non-participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-inactive__text__participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-inactive__text__non-participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-inactive__image__participant` | transitions only select nested artboards |
+| `s1__flex-row__transition-inactive__image__non-participant` | transitions only select nested artboards |
 | `s1__flex-row__bone__layout-component` | isValidParent rejects a bone parent |
 | `s1__flex-row__bone__nested-artboard-layout` | isValidParent rejects a bone parent |
 | `s1__flex-row__bone__nested-artboard-leaf` | isValidParent rejects a bone parent |
+| `s1__flex-column__transition-active__layout-component` | transitions only select nested artboards |
+| `s1__flex-column__transition-active__shape__participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-active__shape__non-participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-active__text__participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-active__text__non-participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-active__image__participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-active__image__non-participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-inactive__layout-component` | transitions only select nested artboards |
+| `s1__flex-column__transition-inactive__shape__participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-inactive__shape__non-participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-inactive__text__participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-inactive__text__non-participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-inactive__image__participant` | transitions only select nested artboards |
+| `s1__flex-column__transition-inactive__image__non-participant` | transitions only select nested artboards |
 | `s1__flex-column__bone__layout-component` | isValidParent rejects a bone parent |
 | `s1__flex-column__bone__nested-artboard-layout` | isValidParent rejects a bone parent |
 | `s1__flex-column__bone__nested-artboard-leaf` | isValidParent rejects a bone parent |
