@@ -2071,6 +2071,12 @@ static int property_image_newindex(lua_State* L)
   {
     case (int)LuaAtoms::value:
     {
+      // nil clears the property; anything but nil or an Image is an error.
+      if (lua_isnil(L, 3))
+      {
+        propertyImage->setValue(nullptr);
+        break;
+      }
       auto image = lua_torive<ScriptedImage>(L, 3);
       propertyImage->setValue(image);
       break;
