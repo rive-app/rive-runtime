@@ -32,6 +32,7 @@ constexpr static uint32_t ARM = 0x13B5u;
 constexpr static uint32_t Qualcomm = 0x5143u;
 constexpr static uint32_t Intel = 0x8086u;
 constexpr static uint32_t Samsung = 0x144d;
+constexpr static uint32_t Huawei = 0x19E5u;
 }; // namespace vendors
 
 const char* string_from_vk_result(VkResult);
