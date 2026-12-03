@@ -232,21 +232,29 @@ BindingMap bindingMapForEntries(
     const ShaderModule* fragment,
     const char* fragmentEntry)
 {
+  // A draw runs no compute stage, so a storage row a compute entry point of
+  // the file also uses neither shows that stage nor counts toward its limit.
+  // A whole file's layout keeps it, to serve the file's dispatches too.
   if (stagesFromOneFile(vertex, fragment))
   {
-    return narrowToEntries(
+    BindingMap map = narrowToEntries(
         bindingMapForStages(vertex, fragment),
         vertex,
         vertexEntry,
         fragment,
         fragmentEntry);
+    map.dropStorageStage(BindingMap::Stage::CS);
+    return map;
   }
   // Narrowed before merging, so a binding one file declares but never uses
   // cannot stand in for what the other file binds there.
   BindingMap merged = narrowedToEntry(vertex, vertexEntry);
+  merged.dropStorageStage(BindingMap::Stage::CS);
   merged.replaceStage(
       narrowedToEntry(fragment, fragmentEntry),
       BindingMap::Stage::FS);
+  // Again, for a row only compute read that the fragment stage joined.
+  merged.dropStorageStage(BindingMap::Stage::CS);
   return merged;
 }
 
@@ -621,9 +629,35 @@ static bool integerSampleTypesAgree(
   return false;
 }
 
-bool validateIntegerTextureLayouts(
-    const PipelineDesc& desc,
+// What a layout says of an integer or a storage texture is what the shader
+// says of it.
+static bool texturesAgree(
+    const BindingMap::Entry& shaderEntry,
+    const BindGroupLayoutEntry& layoutEntry,
     std::string* outError)
+{
+  if (!integerSampleTypesAgree(shaderEntry, layoutEntry, outError))
+    return false;
+  const bool layoutStores = layoutEntry.kind == BindingKind::storageTexture;
+  const bool shaderStores = shaderEntry.kind == ResourceKind::StorageTexture;
+  if (layoutStores == shaderStores &&
+      (!layoutStores ||
+       layoutEntry.minBindingSize == shaderEntry.minBindingSize))
+    return true;
+  if (outError != nullptr)
+  {
+    const std::string tag = bindingTag(shaderEntry.group, shaderEntry.binding);
+    *outError = layoutStores == shaderStores
+                    ? tag + ": layout declares a storage texture of another "
+                            "format or access than the shader's"
+                    : tag + ": layout declares " + kindName(layoutEntry.kind) +
+                          " but shader declares " +
+                          shaderKindName(shaderEntry.kind);
+  }
+  return false;
+}
+
+bool validateTextureLayouts(const PipelineDesc& desc, std::string* outError)
 {
   if (desc.vertexModule == nullptr || desc.bindGroupLayouts == nullptr)
     return true;
@@ -644,7 +678,7 @@ bool validateIntegerTextureLayouts(
                                                         shaderEntry.binding)
                                                   : nullptr;
     if (layoutEntry != nullptr &&
-        !integerSampleTypesAgree(shaderEntry, *layoutEntry, outError))
+        !texturesAgree(shaderEntry, *layoutEntry, outError))
       return false;
   }
   return true;
@@ -737,7 +771,7 @@ bool validateLayoutsAgainstBindingMap(
           " bytes the shader's storage buffer needs");
     }
 
-    if (!integerSampleTypesAgree(shaderEntry, *layoutEntry, outError))
+    if (!texturesAgree(shaderEntry, *layoutEntry, outError))
       return false;
 
     // Texture dimension/sampleType compatibility (texture kinds only).
@@ -1157,25 +1191,6 @@ bool validateStageLimits(
     return false;
   };
 
-  // Nothing can bind a storage texture, so the pipeline could never draw.
-  for (uint32_t g = 0; g < layoutCount && layouts != nullptr; ++g)
-  {
-    if (layouts[g] == nullptr)
-      continue;
-    for (const BindGroupLayoutEntry& e : layouts[g]->entries())
-    {
-      if (e.kind != BindingKind::storageTexture)
-        continue;
-      snprintf(
-          message,
-          sizeof(message),
-          "@group(%u) @binding(%u): storage textures are not supported",
-          g,
-          e.binding);
-      return fail();
-    }
-  }
-
   uint32_t dynamicUniformBuffers = 0;
   for (uint32_t g = 0; g < layoutCount && layouts != nullptr; ++g)
   {
@@ -1185,16 +1200,20 @@ bool validateStageLimits(
     {
       dynamicUniformBuffers += e.hasDynamicOffset ? 1 : 0;
       // Vulkan and D3D11 have no such write on every device either.
-      if (e.kind == BindingKind::storageBufferRW &&
-          (e.visibility.mask & StageVisibility::kVertex) != 0)
+      const bool written = e.kind == BindingKind::storageBufferRW ||
+                           e.kind == BindingKind::storageTexture;
+      if (written && (e.visibility.mask & StageVisibility::kVertex) != 0)
       {
         snprintf(
             message,
             sizeof(message),
-            "@group(%u) @binding(%u): a read_write storage buffer cannot be "
-            "visible to the vertex stage",
+            "@group(%u) @binding(%u): a %s cannot be visible to the vertex "
+            "stage",
             g,
-            e.binding);
+            e.binding,
+            e.kind == BindingKind::storageTexture
+                ? "storage texture"
+                : "read_write storage buffer");
         return fail();
       }
     }
@@ -1541,7 +1560,8 @@ constexpr uint64_t kWebGpuMaxStorageBindingSize = 128 * 1024 * 1024;
 bool validateBindGroupDesc(
     const BindGroupDesc& desc,
     std::string* outError,
-    StorageBinding storageBinding)
+    StorageBinding storageBinding,
+    StorageBinding storageTextures)
 {
   if (desc.storageBufferCount > 0 && storageBinding == StorageBinding::refused)
   {
@@ -1742,6 +1762,39 @@ bool validateBindGroupDesc(
     }
     if (tex.view == nullptr)
       return failEmpty(tex.slot, "texture view");
+    if (entry->kind == BindingKind::storageTexture)
+    {
+      const Texture* written = tex.view->texture();
+      const char* problem =
+          storageTextures == StorageBinding::refused
+              ? "binding storage textures is not supported here"
+          : written == nullptr || !written->isStorageBinding()
+              ? "a storage texture binds a view of a texture made with "
+                "storageBinding"
+          : written->format() != storageTextureFormat(entry->minBindingSize)
+              ? "the view's format is not the one the shader declares its "
+                "storage texture with"
+          : tex.view->mipCount() != 1
+              ? "a storage texture binds a view of one mip"
+          : tex.view->dimension() != entry->textureViewDim
+              ? "the view's dimension is not the storage texture's"
+          // Direct3D 11 reaches a layer only through an array view, which
+          // its 2D declaration cannot take.
+          : written->type() != TextureType::texture2D
+              ? "a storage texture binds a view of a 2D texture, not of an "
+                "array, cube or 3D one"
+              : nullptr;
+      if (problem == nullptr)
+        continue;
+      snprintf(
+          message,
+          sizeof(message),
+          "@group(%u) @binding(%u): %s",
+          group,
+          tex.slot,
+          problem);
+      return fail();
+    }
     if (entry->kind != BindingKind::sampledTexture)
       continue;
     // A wrapped canvas or image view carries no texture to check, and is
@@ -1871,8 +1924,26 @@ void BindGroup::recordBindings(const BindGroupDesc& desc)
 {
   m_dynamicRanges.clear();
   m_storageUses.clear();
+  m_textureUses.clear();
   if (desc.layout == nullptr)
     return;
+  for (uint32_t i = 0; i < desc.textureCount; ++i)
+  {
+    const BindGroupDesc::TexEntry& bound = desc.textures[i];
+    const BindGroupLayoutEntry* entry = desc.layout->findEntry(bound.slot);
+    const Texture* texture = bound.view != nullptr ? bound.view->texture()
+                                                   : nullptr;
+    if (texture == nullptr || entry == nullptr || !texture->isStorageBinding())
+      continue;
+    m_textureUses.push_back(
+        {bound.slot,
+         texture,
+         bound.view->baseMipLevel(),
+         bound.view->mipCount(),
+         bound.view->baseLayer(),
+         bound.view->layerCount(),
+         entry->kind == BindingKind::storageTexture});
+  }
   for (uint32_t i = 0; i < desc.storageBufferCount; ++i)
   {
     const BindGroupDesc::StorageEntry& storage = desc.storageBuffers[i];
@@ -2085,6 +2156,80 @@ bool validateSampleCount(
         sampleCount,
         context->features().maxSamples);
     return scriptGuardFailed(message, outError);
+  }
+  return true;
+}
+
+bool validateStorageTextureLayouts(
+    const Context* context,
+    BindGroupLayout* const* layouts,
+    uint32_t layoutCount,
+    std::string* outError)
+{
+  const bool unsupported = context != nullptr && context->featuresKnown() &&
+                           !context->features().storageTextures;
+  for (uint32_t g = 0; g < layoutCount && layouts != nullptr; ++g)
+  {
+    if (layouts[g] == nullptr)
+      continue;
+    for (const BindGroupLayoutEntry& e : layouts[g]->entries())
+    {
+      if (e.kind != BindingKind::storageTexture)
+        continue;
+      // The bytes may be a script's own, so they are held to what a bake
+      // writes.
+      const char* problem =
+          unsupported ? "storage textures require the storageTextures "
+                        "feature, which the active backend does not support"
+          : !storageTextureIsWriteOnly(e.minBindingSize) ||
+                  !textureFormatIsStorage(
+                      storageTextureFormat(e.minBindingSize))
+              ? "the layout's storage texture is not a write only one of a "
+                "format every WebGPU device stores to"
+              : nullptr;
+      if (problem == nullptr)
+        continue;
+      char message[192];
+      snprintf(
+          message,
+          sizeof(message),
+          "@group(%u) @binding(%u): %s",
+          g,
+          e.binding,
+          problem);
+      return scriptGuardFailed(message, outError);
+    }
+  }
+  return true;
+}
+
+bool validateStorageTexture(
+    const Context* context,
+    TextureFormat format,
+    uint32_t sampleCount,
+    std::string* outError)
+{
+  if (!textureFormatIsStorage(format))
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: storageBinding takes a format every WebGPU device "
+        "stores to: rgba8unorm, rgba8snorm, rgba8uint, rgba16float, "
+        "rgba32float, rg32float, rg32uint, r32float or r32uint",
+        outError);
+  }
+  if (sampleCount > 1)
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: storageBinding takes one sample",
+        outError);
+  }
+  if (context != nullptr && context->featuresKnown() &&
+      !context->features().storageTextures)
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: storageBinding requires the storageTextures "
+        "feature, which the active backend does not support",
+        outError);
   }
   return true;
 }

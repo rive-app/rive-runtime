@@ -297,6 +297,35 @@ void BindingMap::clampToStage(Stage stage)
   }
 }
 
+void BindingMap::dropStorageStage(Stage stage)
+{
+  const size_t slotIndex = static_cast<size_t>(stage);
+  const uint8_t stageBit = static_cast<uint8_t>(1u << slotIndex);
+  std::vector<uint8_t> changed;
+  for (Entry& e : m_entries)
+  {
+    // Every other kind is baked visible to all stages.
+    const bool storage = e.kind == ResourceKind::StorageBufferRO ||
+                         e.kind == ResourceKind::StorageBufferRW ||
+                         e.kind == ResourceKind::StorageTexture;
+    if (!storage || (e.stageMask & stageBit) == 0 || e.stageMask == stageBit)
+      continue;
+    e.stageMask &= static_cast<uint8_t>(~stageBit);
+    e.backendSlot[slotIndex] = kAbsent;
+    if (std::find(changed.begin(), changed.end(), e.group) == changed.end())
+      changed.push_back(e.group);
+  }
+  for (GroupLayout& g : m_groupLayouts)
+  {
+    if (g.layoutId == kNoLayoutId ||
+        std::find(changed.begin(), changed.end(), g.group) == changed.end())
+      continue;
+    g.layoutId = (g.layoutId ^ (0x20000u | stageBit)) * 0x100000001b3ull;
+    if (g.layoutId == kNoLayoutId)
+      g.layoutId = 1;
+  }
+}
+
 static bool sameBinding(const BindingMap::Entry& a, const BindingMap::Entry& b)
 {
   return a.group == b.group && a.binding == b.binding;
@@ -305,9 +334,12 @@ static bool sameBinding(const BindingMap::Entry& a, const BindingMap::Entry& b)
 // True when one layout entry can describe both; block size may differ.
 static bool sameResource(const BindingMap::Entry& a, const BindingMap::Entry& b)
 {
+  // A storage texture keeps its format where a buffer keeps its size.
   return a.kind == b.kind && a.textureViewDim == b.textureViewDim &&
          a.textureSampleType == b.textureSampleType &&
-         a.textureMultisampled == b.textureMultisampled;
+         a.textureMultisampled == b.textureMultisampled &&
+         (a.kind != ResourceKind::StorageTexture ||
+          a.minBindingSize == b.minBindingSize);
 }
 
 const BindingMap::Entry* BindingMap::sharedBindingConflict(uint32_t group) const

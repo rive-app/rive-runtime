@@ -170,7 +170,7 @@ public:
                              desc.bindGroupLayoutCount,
                              &err) ||
                          !validateColorTargets(desc, &err) ||
-                         !validateIntegerTextureLayouts(desc, &err))
+                         !validateTextureLayouts(desc, &err))
     {
       setLastError("makePipeline: %s", err.c_str());
       if (outError != nullptr)
@@ -222,7 +222,12 @@ public:
                                                   !features().storageBuffers
                                               ? StorageBinding::refused
                                               : StorageBinding::bound;
-    if (std::string err; !validateBindGroupDesc(desc, &err, storageBinding))
+    const StorageBinding storageTextures = m_caps.featuresKnown &&
+                                                   !features().storageTextures
+                                               ? StorageBinding::refused
+                                               : StorageBinding::bound;
+    if (std::string err;
+        !validateBindGroupDesc(desc, &err, storageBinding, storageTextures))
     {
       setLastError("makeBindGroup: %s", err.c_str());
       return nullptr;

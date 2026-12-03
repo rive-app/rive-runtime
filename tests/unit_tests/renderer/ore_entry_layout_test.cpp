@@ -366,6 +366,93 @@ TEST_CASE(
   CHECK(mixedAge->entries().size() == 4);
 }
 
+// WebGPU's own layout for a draw gives its compute stage nothing, so a
+// storage row a compute entry point of the file also uses leaves it out.
+TEST_CASE(
+    "a draw's storage rows leave the compute stage out",
+    "[ore][entry_layout]")
+{
+  constexpr uint8_t kFragment = BindingMap::kStageFragment;
+  constexpr uint8_t kCompute = BindingMap::kStageCompute;
+  // A uniform, a storage buffer the fragment stage reads and one only a
+  // compute entry point reads. `shared` has that entry point read both.
+  struct File : ShaderModule
+  {
+    File(bool shared)
+    {
+      BindingMap::Entry stored = row(
+          0,
+          1,
+          ResourceKind::StorageBufferRW,
+          shared ? kFragment | kCompute : kFragment);
+      stored.backendSlot[0] = BindingMap::kAbsent;
+      if (shared)
+        stored.backendSlot[2] = 1;
+      BindingMap::Entry computed = row(
+          0,
+          2,
+          ResourceKind::StorageBufferRO,
+          kCompute);
+      computed.backendSlot[0] = BindingMap::kAbsent;
+      computed.backendSlot[1] = BindingMap::kAbsent;
+      computed.backendSlot[2] = 2;
+      m_bindingMap.push(row(0, 0, ResourceKind::UniformBuffer));
+      m_bindingMap.push(stored);
+      m_bindingMap.push(computed);
+      m_bindingMap.finalize();
+      m_bindingMap.computeLayoutIds();
+      std::vector<uint16_t> computeUse = {0x0002};
+      if (shared)
+        computeUse.insert(computeUse.begin(), 0x0001);
+      m_entryBindings = {
+          uses(0, "vs", {}),
+          uses(1, "fs", {0x0000, 0x0001}),
+          uses(2, "cs", computeUse)};
+    }
+  };
+  File shared(true);
+  File apart(false);
+
+  BindingMap draw = bindingMapForEntries(&shared, "vs", &shared, "fs");
+  REQUIRE(draw.size() == 2);
+  CHECK(draw.at(0).stageMask == kAll);
+  CHECK(draw.at(1).stageMask == kFragment);
+  CHECK(draw.at(1).backendSlot[2] == BindingMap::kAbsent);
+
+  // So it is the layout of a file whose compute entry point leaves it alone.
+  DeferredOreContext ctx(nullptr);
+  auto withCompute = makeBindGroupLayoutFromBindingMap(ctx, draw, 0);
+  auto without = makeBindGroupLayoutFromBindingMap(
+      ctx,
+      bindingMapForEntries(&apart, "vs", &apart, "fs"),
+      0);
+  REQUIRE(withCompute != nullptr);
+  REQUIRE(without != nullptr);
+  CHECK(bindGroupLayoutsMatch(*withCompute, *without));
+
+  // Under a layout id of its own, where a draw that drops nothing keeps one.
+  CHECK(draw.layoutIdForGroup(0) != BindingMap::kNoLayoutId);
+  CHECK(
+      draw.layoutIdForGroup(0) !=
+      bindingMapForEntries(&apart, "vs", &apart, "fs").layoutIdForGroup(0));
+
+  // The whole file's layout keeps the stage, so one layout given to the
+  // file's draw and its dispatch still serves both.
+  auto whole = makeBindGroupLayoutFromShader(ctx, &shared, 0);
+  REQUIRE(whole != nullptr);
+  REQUIRE(whole->findEntry(1) != nullptr);
+  CHECK(
+      whole->findEntry(1)->visibility.mask ==
+      (StageVisibility::kFragment | StageVisibility::kCompute));
+  CHECK(!bindGroupLayoutsMatch(*whole, *withCompute));
+
+  // A compute pipeline still takes its own stage alone.
+  BindingMap dispatch = bindingMapForComputeEntry(&shared, "cs");
+  REQUIRE(dispatch.size() == 2);
+  CHECK(dispatch.at(0).stageMask == kCompute);
+  CHECK(dispatch.at(1).stageMask == kCompute);
+}
+
 TEST_CASE(
     "narrowing keeps the rows the entry points use",
     "[ore][entry_layout]")
@@ -669,7 +756,7 @@ TEST_CASE(
         LayoutSlots::bound,
         &error);
     std::string recorded;
-    CHECK(validateIntegerTextureLayouts(desc, &recorded) == error.empty());
+    CHECK(validateTextureLayouts(desc, &recorded) == error.empty());
     CHECK(recorded == error);
     return error;
   };
@@ -702,7 +789,7 @@ TEST_CASE(
   flat.bindGroupLayouts = integerLayouts;
   flat.bindGroupLayoutCount = 1;
   std::string error;
-  CHECK(validateIntegerTextureLayouts(flat, &error));
+  CHECK(validateTextureLayouts(flat, &error));
 }
 
 namespace

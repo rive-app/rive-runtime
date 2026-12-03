@@ -53,7 +53,7 @@ struct TextureDescPOD
   TextureFormat format;
   TextureType type;
   bool renderTarget;
-  uint8_t pad[1];
+  bool storageBinding;
 };
 static_assert(sizeof(TextureDescPOD) == 40, "wire POD must be padding-free");
 

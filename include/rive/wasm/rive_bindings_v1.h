@@ -54,6 +54,7 @@ typedef struct rive_gpu_texture_desc_v1
     uint32_t renderTarget;
     uint32_t numMipmaps;
     uint32_t sampleCount;
+    uint32_t storageBinding;
 } rive_gpu_texture_desc_v1;
 
 typedef struct rive_gpu_texture_upload_v1

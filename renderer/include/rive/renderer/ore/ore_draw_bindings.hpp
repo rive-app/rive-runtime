@@ -84,6 +84,18 @@ public:
   // indices its draws held are free again.
   void setPass(const Pass* pass) { m_pass = pass; }
 
+  // What a render pass draws into, which it cannot also store to.
+  void setAttachments(const RenderPassDesc& desc)
+  {
+    m_attached.clear();
+    for (uint32_t i = 0; i < desc.colorCount; ++i)
+    {
+      attach(desc.colorAttachments[i].view);
+      attach(desc.colorAttachments[i].resolveTarget);
+    }
+    attach(desc.depthStencil.view);
+  }
+
   void setPipeline(Pipeline* pipeline) { m_pipeline = ref_rcp(pipeline); }
   void setPipeline(ComputePipeline* pipeline)
   {
@@ -263,21 +275,37 @@ public:
   }
 
   // Call as a render pass sets `group`. False when the pass would bind one
-  // storage buffer read_write and read only, which WebGPU refuses pass wide.
+  // storage buffer read_write and read only, or store to a texture it also
+  // reads or draws into, which WebGPU refuses pass wide.
   bool joinRenderPass(BindGroup* group, std::string* outError)
   {
-    if (group->storageUses().empty())
+    if (group->storageUses().empty() && group->textureUses().empty())
       return true;
     bool joined = false;
+    for (const rcp<BindGroup>& set : m_passGroups)
+      joined = joined || set.get() == group;
+    for (const BindGroup::TextureUse& use : group->textureUses())
+    {
+      const char* problem = textureClash(*group, use, false);
+      for (const rcp<BindGroup>& set : m_passGroups)
+      {
+        if (problem == nullptr && set.get() != group)
+          problem = textureClash(*set, use, false);
+      }
+      for (const BindGroup::TextureUse& attached : m_attached)
+      {
+        if (use.stored && use.overlaps(attached))
+          problem = "a render pass cannot store to a texture it draws into";
+      }
+      if (problem != nullptr)
+        return fail(outError, group->groupIndex(), use.slot, problem);
+    }
     for (const BindGroup::StorageUse& use : group->storageUses())
     {
       bool mixed = bindsWithOtherAccess(*group, use) ||
                    (use.writable && drawsFrom(use.buffer));
       for (const rcp<BindGroup>& set : m_passGroups)
-      {
         mixed = mixed || bindsWithOtherAccess(*set, use);
-        joined = joined || set.get() == group;
-      }
       if (mixed)
       {
         return fail(
@@ -396,6 +424,17 @@ public:
         const char* problem = use.writable ? writeClash(layouts, use) : nullptr;
         if (problem != nullptr)
           return fail(outError, g, use.slot, problem);
+      }
+      for (const BindGroup::TextureUse& use : m_groups[g]->textureUses())
+      {
+        for (uint32_t other = 0; use.stored && other < kMaxBindGroups; ++other)
+        {
+          const char* problem = groupInUse(layouts, other)
+                                    ? textureClash(*m_groups[other], use, true)
+                                    : nullptr;
+          if (problem != nullptr)
+            return fail(outError, g, use.slot, problem);
+        }
       }
     }
     return true;
@@ -567,6 +606,49 @@ private:
     return false;
   }
 
+  // Null, or why `use` cannot share a render pass, or a dispatch, with what
+  // `group` binds. WebGPU reads no texture the pass stores to, and stores to
+  // one through a single binding of a draw or dispatch, so two groups set in
+  // turn may store to the same one.
+  static const char* textureClash(
+      const BindGroup& group,
+      const BindGroup::TextureUse& use,
+      bool sameDraw)
+  {
+    for (const BindGroup::TextureUse& other : group.textureUses())
+    {
+      if (&other == &use || !use.overlaps(other))
+        continue;
+      if (use.stored != other.stored)
+      {
+        return "a texture is stored to and also read in one render pass or "
+               "dispatch";
+      }
+      if (use.stored && sameDraw)
+      {
+        return "a texture is stored to through two bindings of one draw or "
+               "dispatch";
+      }
+    }
+    return nullptr;
+  }
+
+  // Only a texture made for storing to can clash with a store.
+  void attach(const TextureView* view)
+  {
+    const Texture* texture = view != nullptr ? view->texture() : nullptr;
+    if (texture == nullptr || !texture->isStorageBinding())
+      return;
+    m_attached.push_back(
+        {0,
+         texture,
+         view->baseMipLevel(),
+         view->mipCount(),
+         view->baseLayer(),
+         view->layerCount(),
+         false});
+  }
+
   bool groupInUse(const rcp<BindGroupLayout>* layouts, uint32_t g) const
   {
     return hasEntries(layouts[g]) && m_groups[g] != nullptr;
@@ -613,10 +695,13 @@ private:
   uint64_t m_indexVersion = 0;
   // Every buffer whose indices this pass's draws hold.
   std::vector<rcp<IndexBounds>> m_held;
-  // Every group with a storage buffer the render pass has set.
+  // Every group with a storage buffer, or a texture made for storing to,
+  // that the render pass has set.
   std::vector<rcp<BindGroup>> m_passGroups;
   // The buffers its indirect draws read.
   std::vector<rcp<Buffer>> m_passIndirect;
+  // What the render pass draws into of textures made for storing to.
+  std::vector<BindGroup::TextureUse> m_attached;
 };
 
 // Makes a script's buffer, and what follows an index buffer's writes. Where

@@ -41,6 +41,7 @@ public:
   }
   uint32_t sampleCount() const { return m_sampleCount; }
   bool isRenderTarget() const { return m_renderTarget; }
+  bool isStorageBinding() const { return m_storageBinding; }
 
   // Fills the zero fields of `data`, rejects a region outside the mip level
   // or a buffer too small for it, and hands the result to the backend.
@@ -65,6 +66,7 @@ protected:
       , m_format(desc.format)
       , m_type(desc.type)
       , m_renderTarget(desc.renderTarget)
+      , m_storageBinding(desc.storageBinding)
       , m_numMipmaps(desc.numMipmaps)
       , m_sampleCount(desc.sampleCount)
   {}
@@ -77,6 +79,7 @@ protected:
       , m_format(desc.format)
       , m_type(desc.type)
       , m_renderTarget(desc.renderTarget)
+      , m_storageBinding(desc.storageBinding)
       , m_numMipmaps(desc.numMipmaps)
       , m_sampleCount(desc.sampleCount)
   {}
@@ -87,6 +90,7 @@ protected:
   TextureFormat m_format;
   TextureType m_type;
   bool m_renderTarget;
+  bool m_storageBinding;
   uint32_t m_numMipmaps;
   uint32_t m_sampleCount;
 };

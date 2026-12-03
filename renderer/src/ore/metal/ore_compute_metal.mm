@@ -64,8 +64,13 @@ void ComputePassMetal::applyBindGroup(uint32_t groupIndex)
   }
   for (auto& t : group->m_mtlTextures)
   {
-    const uint16_t slot = map.lookup(
+    uint16_t slot = map.lookup(
         groupIndex, t.binding, ResourceKind::SampledTexture, stage);
+    if (slot == BindingMap::kAbsent)
+    {
+      slot = map.lookup(
+          groupIndex, t.binding, ResourceKind::StorageTexture, stage);
+    }
     if (slot != BindingMap::kAbsent)
       [m_mtlEncoder setTexture:t.texture atIndex:slot];
   }

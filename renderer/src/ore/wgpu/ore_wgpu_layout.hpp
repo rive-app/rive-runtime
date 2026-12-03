@@ -23,6 +23,7 @@
 
 #include "rive/renderer/ore/ore_binding_map.hpp"
 #include "rive/renderer/ore/ore_types.hpp"
+#include "rive/rive_types.hpp"
 
 #include <webgpu/webgpu_cpp.h>
 
@@ -38,135 +39,72 @@ namespace rive::ore
 // (RFC v4 §9.1 / §14.2). Single source of truth in `ore_types.hpp`.
 constexpr uint32_t kWGPUMaxGroups = kMaxBindGroups;
 
-// Map `ore::TextureViewDim` → `wgpu::TextureViewDimension`. Numeric
-// values match so we could `static_cast`, but an explicit switch is
-// robust against either side reordering.
-inline wgpu::TextureViewDimension toWGPUViewDim(TextureViewDim d)
+inline wgpu::TextureFormat oreFormatToWGPU(TextureFormat fmt)
 {
-  switch (d)
+  switch (fmt)
   {
-    case TextureViewDim::Undefined:
-      // Shader reflection didn't populate this field (the entry
-      // came from a non-WebGPU allocator path that doesn't carry
-      // dimension metadata). `e2D` is the safe default — Dawn's
-      // frontend validator only checks the value when the shader
-      // also declares a dimension, so this only matters for
-      // entries the shader doesn't actually use.
-      return wgpu::TextureViewDimension::e2D;
-    case TextureViewDim::D1:
-      return wgpu::TextureViewDimension::e1D;
-    case TextureViewDim::D2:
-      return wgpu::TextureViewDimension::e2D;
-    case TextureViewDim::D2Array:
-      return wgpu::TextureViewDimension::e2DArray;
-    case TextureViewDim::Cube:
-      return wgpu::TextureViewDimension::Cube;
-    case TextureViewDim::CubeArray:
-      return wgpu::TextureViewDimension::CubeArray;
-    case TextureViewDim::D3:
-      return wgpu::TextureViewDimension::e3D;
+    case TextureFormat::r8unorm:
+      return wgpu::TextureFormat::R8Unorm;
+    case TextureFormat::rg8unorm:
+      return wgpu::TextureFormat::RG8Unorm;
+    case TextureFormat::rgba8unorm:
+      return wgpu::TextureFormat::RGBA8Unorm;
+    case TextureFormat::rgba8snorm:
+      return wgpu::TextureFormat::RGBA8Snorm;
+    case TextureFormat::bgra8unorm:
+      return wgpu::TextureFormat::BGRA8Unorm;
+    case TextureFormat::rgba16float:
+      return wgpu::TextureFormat::RGBA16Float;
+    case TextureFormat::rg16float:
+      return wgpu::TextureFormat::RG16Float;
+    case TextureFormat::r16float:
+      return wgpu::TextureFormat::R16Float;
+    case TextureFormat::rgba32float:
+      return wgpu::TextureFormat::RGBA32Float;
+    case TextureFormat::rg32float:
+      return wgpu::TextureFormat::RG32Float;
+    case TextureFormat::r32float:
+      return wgpu::TextureFormat::R32Float;
+    case TextureFormat::rgb10a2unorm:
+      return wgpu::TextureFormat::RGB10A2Unorm;
+    case TextureFormat::r11g11b10float:
+      return wgpu::TextureFormat::RG11B10Ufloat;
+    case TextureFormat::depth16unorm:
+      return wgpu::TextureFormat::Depth16Unorm;
+    case TextureFormat::depth24plusStencil8:
+      return wgpu::TextureFormat::Depth24PlusStencil8;
+    case TextureFormat::depth32float:
+      return wgpu::TextureFormat::Depth32Float;
+    case TextureFormat::depth32floatStencil8:
+      return wgpu::TextureFormat::Depth32FloatStencil8;
+    case TextureFormat::bc1unorm:
+      return wgpu::TextureFormat::BC1RGBAUnorm;
+    case TextureFormat::bc3unorm:
+      return wgpu::TextureFormat::BC3RGBAUnorm;
+    case TextureFormat::bc7unorm:
+      return wgpu::TextureFormat::BC7RGBAUnorm;
+    case TextureFormat::etc2rgb8:
+      return wgpu::TextureFormat::ETC2RGB8Unorm;
+    case TextureFormat::etc2rgba8:
+      return wgpu::TextureFormat::ETC2RGBA8Unorm;
+    case TextureFormat::astc4x4:
+      return wgpu::TextureFormat::ASTC4x4Unorm;
+    case TextureFormat::astc6x6:
+      return wgpu::TextureFormat::ASTC6x6Unorm;
+    case TextureFormat::astc8x8:
+      return wgpu::TextureFormat::ASTC8x8Unorm;
+    case TextureFormat::r32uint:
+      return wgpu::TextureFormat::R32Uint;
+    case TextureFormat::rg32uint:
+      return wgpu::TextureFormat::RG32Uint;
+    case TextureFormat::rgba8uint:
+      return wgpu::TextureFormat::RGBA8Uint;
   }
-  return wgpu::TextureViewDimension::e2D;
+  RIVE_UNREACHABLE();
 }
 
-// Map `ore::TextureSampleType` → `wgpu::TextureSampleType`. Dawn's
-// `ValidateCompatibilityOfSingleBindingWithLayout` only accepts a
-// shader `Depth` binding against a layout `Depth` or `UnfilterableFloat`;
-// `Float` is rejected — so we must emit `Depth` when the shader reflects
-// it.
-inline wgpu::TextureSampleType toWGPUSampleType(TextureSampleType s)
-{
-  switch (s)
-  {
-    case TextureSampleType::Undefined:
-    case TextureSampleType::Float:
-      return wgpu::TextureSampleType::Float;
-    case TextureSampleType::UnfilterableFloat:
-      return wgpu::TextureSampleType::UnfilterableFloat;
-    case TextureSampleType::Depth:
-      return wgpu::TextureSampleType::Depth;
-    case TextureSampleType::Sint:
-      return wgpu::TextureSampleType::Sint;
-    case TextureSampleType::Uint:
-      return wgpu::TextureSampleType::Uint;
-  }
-  return wgpu::TextureSampleType::Float;
-}
-
-// Map an `ore::ResourceKind` plus texture reflection onto a
-// `wgpu::BindGroupLayoutEntry`. UBOs with `hasDynamicOffset=true` are
-// the declared dynamic-offset case from `PipelineDesc::dynamicUBOs`.
-//
-// `textureViewDim`, `textureSampleType`, and `textureMultisampled` are
-// the shader-reflected metadata from the `BindingMap::Entry`. Dawn compares
-// these against its own Tint-reflected view of the shader module in
-// `ValidateCompatibilityOfSingleBindingWithLayout` (see
-// src/dawn/native/ShaderModule.cpp) — mismatches produce
-// "The shader's binding dimension (...) doesn't match the layout's"
-// errors at pipeline-creation time.
-inline wgpu::BindGroupLayoutEntry makeWGPUBGLEntry(
-    uint32_t binding,
-    ResourceKind kind,
-    bool hasDynamicOffset,
-    wgpu::ShaderStage visibility,
-    TextureViewDim textureViewDim = TextureViewDim::Undefined,
-    TextureSampleType textureSampleType = TextureSampleType::Undefined,
-    bool textureMultisampled = false)
-{
-  wgpu::BindGroupLayoutEntry e{};
-  e.binding = binding;
-  e.visibility = visibility;
-
-  switch (kind)
-  {
-    case ResourceKind::UniformBuffer:
-      e.buffer.type = wgpu::BufferBindingType::Uniform;
-      e.buffer.hasDynamicOffset = hasDynamicOffset;
-      break;
-    case ResourceKind::StorageBufferRO:
-      e.buffer.type = wgpu::BufferBindingType::ReadOnlyStorage;
-      break;
-    case ResourceKind::StorageBufferRW:
-      e.buffer.type = wgpu::BufferBindingType::Storage;
-      break;
-    case ResourceKind::SampledTexture:
-      e.texture.sampleType = toWGPUSampleType(textureSampleType);
-      e.texture.viewDimension = toWGPUViewDim(textureViewDim);
-      e.texture.multisampled = textureMultisampled;
-      break;
-    case ResourceKind::StorageTexture:
-      // Ore doesn't ship storage textures on day 1. When it does,
-      // `format` and `access` come from WGSL reflection. Stubbed
-      // here for forward-compat. Using the
-      // C enum constant through a cast because Dawn spells this
-      // `Rgba8Unorm` while wagyu spells it `RGBA8Unorm`; the
-      // underlying `WGPUTextureFormat_RGBA8Unorm` is stable
-      // across both.
-      e.storageTexture.access = wgpu::StorageTextureAccess::WriteOnly;
-      e.storageTexture.format = static_cast<wgpu::TextureFormat>(
-          WGPUTextureFormat_RGBA8Unorm);
-      e.storageTexture.viewDimension = toWGPUViewDim(textureViewDim);
-      break;
-    case ResourceKind::Sampler:
-      e.sampler.type = wgpu::SamplerBindingType::Filtering;
-      break;
-    case ResourceKind::ComparisonSampler:
-      e.sampler.type = wgpu::SamplerBindingType::Comparison;
-      break;
-  }
-  return e;
-}
-
-// (Legacy `buildWGPUBindGroupLayout` driven by the pipeline's BindingMap
-// was removed in Phase E. Layouts are now built from public
-// `BindGroupLayoutDesc` via `buildWGPUBindGroupLayoutFromDesc` below; the
-// pipeline composes them into a `wgpu::PipelineLayout` directly in
-// `Context::makePipeline`.)
-
-// Map `ore::BindingKind` (public layout API) → wgpu BGL entry shape.
-// Mirror of `makeWGPUBGLEntry` for the public-API path. Used by
-// `buildWGPUBindGroupLayoutFromDesc` (below) which builds from a
-// caller-supplied `BindGroupLayoutDesc` rather than the binding map.
+// One entry of a caller's `BindGroupLayoutDesc` as WebGPU's, for
+// `buildWGPUBindGroupLayoutFromDesc` below.
 inline wgpu::BindGroupLayoutEntry makeWGPUBGLEntryFromDesc(
     const BindGroupLayoutEntry& src)
 {
@@ -239,8 +177,8 @@ inline wgpu::BindGroupLayoutEntry makeWGPUBGLEntryFromDesc(
       break;
     case BindingKind::storageTexture:
       e.storageTexture.access = wgpu::StorageTextureAccess::WriteOnly;
-      e.storageTexture.format = static_cast<wgpu::TextureFormat>(
-          WGPUTextureFormat_RGBA8Unorm);
+      e.storageTexture.format = oreFormatToWGPU(
+          storageTextureFormat(src.minBindingSize));
       e.storageTexture.viewDimension = toViewDim(src.textureViewDim);
       break;
     case BindingKind::sampler:

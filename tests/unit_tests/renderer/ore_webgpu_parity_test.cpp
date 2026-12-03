@@ -7,6 +7,7 @@
 
 #include "rive/renderer/ore/cmd/ore_deferred_context.hpp"
 #include "rive/renderer/ore/ore_bind_group_layout.hpp"
+#include "rive/renderer/ore/ore_script_guards.hpp"
 
 #include <catch.hpp>
 #include <string>
@@ -281,21 +282,162 @@ TEST_CASE(
       "binds a multisampled view"));
 }
 
-TEST_CASE("a pipeline layout cannot hold a storage texture", "[ore][webgpu]")
+namespace
+{
+// A layout entry for a storage texture of `format` that a shader writes.
+BindGroupLayoutEntry written(uint32_t binding, TextureFormat format)
+{
+  BindGroupLayoutEntry e = entry(binding, BindingKind::storageTexture);
+  e.minBindingSize = 0x100 | static_cast<uint32_t>(format);
+  e.visibility.mask = StageVisibility::kFragment | StageVisibility::kCompute;
+  return e;
+}
+
+rcp<TextureView> storageView(
+    Context& ctx,
+    TextureFormat format,
+    bool storageBinding = true,
+    uint32_t mips = 1)
+{
+  TextureDesc td;
+  td.width = 4;
+  td.height = 4;
+  td.format = format;
+  td.storageBinding = storageBinding;
+  td.numMipmaps = mips;
+  rcp<Texture> tex = ctx.makeTexture(td);
+  TextureViewDesc vd;
+  vd.texture = tex.get();
+  vd.mipCount = mips;
+  return ctx.makeTextureView(vd);
+}
+} // namespace
+
+TEST_CASE("no vertex stage sees a storage texture", "[ore][webgpu]")
 {
   DeferredOreContext ctx(nullptr);
-  auto sampled = layoutOf(ctx, {entry(0, BindingKind::sampledTexture)});
-  auto stored = layoutOf(
-      ctx,
-      {entry(0, BindingKind::sampledTexture),
-       entry(2, BindingKind::storageTexture)});
-  BindGroupLayout* layouts[] = {sampled.get(), stored.get()};
+  BindGroupLayoutEntry stored = written(2, TextureFormat::rgba16float);
+  auto drawn = layoutOf(ctx, {entry(0, BindingKind::sampledTexture), stored});
+  stored.visibility.mask |= StageVisibility::kVertex;
+  auto seen = layoutOf(ctx, {stored});
+  BindGroupLayout* layouts[] = {drawn.get(), seen.get()};
   std::string error;
   CHECK(validateStageLimits(layouts, 1, &error));
   CHECK_FALSE(validateStageLimits(layouts, 2, &error));
   CHECK(contains(
       error,
-      "@group(1) @binding(2): storage textures are not supported"));
+      "@group(1) @binding(2): a storage texture cannot be visible to the "
+      "vertex stage"));
+}
+
+TEST_CASE(
+    "a pipeline's storage texture layout is one the device stores to",
+    "[ore][webgpu]")
+{
+  ReplayCaps caps;
+  caps.featuresKnown = true;
+  caps.features.storageTextures = true;
+  DeferredOreContext with(caps);
+  caps.features.storageTextures = false;
+  DeferredOreContext without(caps);
+  DeferredOreContext unknown(nullptr);
+  auto refusal = [](DeferredOreContext& ctx, const BindGroupLayoutEntry& e) {
+    auto layout = layoutOf(ctx, {entry(0, BindingKind::sampledTexture), e});
+    BindGroupLayout* layouts[] = {layout.get()};
+    std::string error;
+    validateStorageTextureLayouts(&ctx, layouts, 1, &error);
+    return error;
+  };
+  const BindGroupLayoutEntry stored = written(2, TextureFormat::r32uint);
+  CHECK(refusal(with, stored).empty());
+  CHECK(refusal(unknown, stored).empty());
+  CHECK(contains(
+      refusal(without, stored),
+      "@group(0) @binding(2): storage textures require the storageTextures "
+      "feature"));
+  // A layout whose bytes are a script's own.
+  BindGroupLayoutEntry read = stored;
+  read.minBindingSize = 0x200 | static_cast<uint32_t>(TextureFormat::r32uint);
+  BindGroupLayoutEntry unstorable = written(2, TextureFormat::r8unorm);
+  BindGroupLayoutEntry past = stored;
+  past.minBindingSize = 0x1FF;
+  for (const BindGroupLayoutEntry& bad : {read, unstorable, past})
+  {
+    CHECK(contains(
+        refusal(with, bad),
+        "@group(0) @binding(2): the layout's storage texture is not a write "
+        "only one of a format every WebGPU device stores to"));
+  }
+  // A group without one is never refused.
+  CHECK(refusal(without, entry(2, BindingKind::sampler)).empty());
+}
+
+// WebGPU would take one layer of an array or a cube. Direct3D 11 has no valid
+// view of one, so none of them binds anywhere.
+TEST_CASE(
+    "a storage texture binds a view of a plain 2D texture",
+    "[ore][webgpu]")
+{
+  DeferredOreContext ctx(nullptr);
+  const BindGroupLayoutEntry stored = written(0, TextureFormat::rgba16float);
+  const char* const kRefusal = "a storage texture binds a view of a 2D texture";
+  for (TextureType type :
+       {TextureType::array2D, TextureType::cube, TextureType::texture3D})
+  {
+    TextureDesc td;
+    td.width = 4;
+    td.height = 4;
+    td.depthOrArrayLayers = type == TextureType::cube ? 6 : 4;
+    td.format = TextureFormat::rgba16float;
+    td.storageBinding = true;
+    td.type = type;
+    rcp<Texture> texture = ctx.makeTexture(td);
+    TextureViewDesc vd;
+    vd.texture = texture.get();
+    CHECK(
+        contains(textureError(ctx, stored, ctx.makeTextureView(vd)), kRefusal));
+  }
+}
+
+TEST_CASE(
+    "a storage texture binds one mip of a texture made for it",
+    "[ore][webgpu]")
+{
+  DeferredOreContext ctx(nullptr);
+  const BindGroupLayoutEntry stored = written(0, TextureFormat::rgba16float);
+  CHECK(textureError(ctx, stored, storageView(ctx, TextureFormat::rgba16float))
+            .empty());
+  CHECK(contains(
+      textureError(
+          ctx,
+          stored,
+          storageView(ctx, TextureFormat::rgba16float, false)),
+      "a storage texture binds a view of a texture made with storageBinding"));
+  CHECK(contains(
+      textureError(ctx, stored, storageView(ctx, TextureFormat::rgba8unorm)),
+      "the view's format is not the one the shader declares"));
+  CHECK(contains(
+      textureError(
+          ctx,
+          stored,
+          storageView(ctx, TextureFormat::rgba16float, true, 2)),
+      "a storage texture binds a view of one mip"));
+
+  // A device known to have none refuses the bind.
+  ReplayCaps caps;
+  caps.featuresKnown = true;
+  DeferredOreContext without(caps);
+  CHECK(contains(
+      textureError(
+          without,
+          stored,
+          storageView(without, TextureFormat::rgba16float)),
+      "binding storage textures is not supported here"));
+  caps.features.storageTextures = true;
+  DeferredOreContext with(caps);
+  CHECK(
+      textureError(with, stored, storageView(with, TextureFormat::rgba16float))
+          .empty());
 }
 
 TEST_CASE(

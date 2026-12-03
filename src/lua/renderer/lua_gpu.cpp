@@ -555,6 +555,11 @@ static bool buildShaderEntries(
   // preview) and stale entry records would corrupt entry-point resolution.
   out->entries.clear();
 
+  // No shader, as GL has none for such a file.
+  if (oreCtx->featuresKnown() && !oreCtx->features().storageTextures &&
+      declaresStorageTexture(currentShaderTarget(oreCtx), asset))
+    return false;
+
   bool failed = false;
   bool parsed = visitShaderAssetModules(
       currentShaderTarget(oreCtx),

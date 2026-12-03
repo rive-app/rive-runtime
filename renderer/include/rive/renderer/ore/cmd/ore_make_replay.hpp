@@ -376,6 +376,7 @@ inline bool replayOreLifecycle(
       d.format = pod.format;
       d.type = pod.type;
       d.renderTarget = pod.renderTarget;
+      d.storageBinding = pod.storageBinding;
       d.numMipmaps = pod.numMipmaps;
       d.sampleCount = pod.sampleCount;
       d.label = cstr(pod.label);

@@ -37,6 +37,21 @@ inline uint8_t bindingMapTargetFor(ShaderTarget target)
   return 255;
 }
 
+// Whether the asset's variant for `target` declares a storage texture, which
+// loads only on a device that has them: GL gets no variant of such a file.
+inline bool declaresStorageTexture(
+    ShaderTarget target,
+    const ShaderAsset& asset)
+{
+  const uint8_t mapTarget = bindingMapTargetFor(target);
+  auto bytes = mapTarget == 255 ? Span<const uint8_t>{}
+                                : asset.findShader(mapTarget);
+  BindingMap map;
+  return !bytes.empty() &&
+         BindingMap::fromBlob(bytes.data(), bytes.size(), &map) &&
+         map.declares(ResourceKind::StorageTexture);
+}
+
 // Four bytes per pair in ShaderModuleDesc::texSamplerPairBytes order.
 inline std::vector<uint8_t> textureSamplerPairBytes(const ShaderAsset& asset)
 {

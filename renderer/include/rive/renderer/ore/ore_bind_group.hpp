@@ -61,6 +61,29 @@ public:
   };
   const std::vector<StorageUse>& storageUses() const { return m_storageUses; }
 
+  // The mips and layers the group binds of a texture made for storing to,
+  // the only kind a store can clash over, and whether a shader stores to them.
+  struct TextureUse
+  {
+    uint32_t slot = 0;
+    const Texture* texture = nullptr;
+    uint32_t baseMip = 0;
+    uint32_t mipCount = 1;
+    uint32_t baseLayer = 0;
+    uint32_t layerCount = 1;
+    bool stored = false;
+
+    bool overlaps(const TextureUse& other) const
+    {
+      return texture == other.texture &&
+             baseMip < other.baseMip + other.mipCount &&
+             other.baseMip < baseMip + mipCount &&
+             baseLayer < other.baseLayer + other.layerCount &&
+             other.baseLayer < baseLayer + layerCount;
+    }
+  };
+  const std::vector<TextureUse>& textureUses() const { return m_textureUses; }
+
   // Changes whenever a buffer it binds moves to a fresh backing.
   uint32_t bufferMoves() const
   {
@@ -84,6 +107,7 @@ protected:
   uint32_t m_dynamicOffsetCount = 0;
   std::vector<DynamicUBORange> m_dynamicRanges;
   std::vector<StorageUse> m_storageUses;
+  std::vector<TextureUse> m_textureUses;
 
   // Each backend's makeBindGroup calls this once the group exists.
   void recordBindings(const BindGroupDesc& desc);

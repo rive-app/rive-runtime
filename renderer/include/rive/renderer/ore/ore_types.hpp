@@ -151,6 +151,17 @@ inline bool textureFormatIsStorage(TextureFormat fmt)
   }
 }
 
+// A storage texture's binding row and layout entry keep its format and access
+// in the bytes that size a buffer: the format, then a store and a load bit.
+inline TextureFormat storageTextureFormat(uint32_t bits)
+{
+  return static_cast<TextureFormat>(bits & 0xFF);
+}
+inline bool storageTextureIsWriteOnly(uint32_t bits)
+{
+  return (bits >> 8) == 1;
+}
+
 // Returns bytes per texel for uncompressed formats, or 0 for block-compressed
 // formats (which require block-based stride calculation).
 inline uint32_t textureFormatBytesPerTexel(TextureFormat fmt)
@@ -449,6 +460,8 @@ struct TextureDesc
   TextureFormat format = TextureFormat::rgba8unorm;
   TextureType type = TextureType::texture2D;
   bool renderTarget = false;
+  // A shader may write it through a storage texture binding.
+  bool storageBinding = false;
   uint32_t numMipmaps = 1;
   uint32_t sampleCount = 1;
   const char* label = nullptr;
@@ -932,6 +945,8 @@ struct Features
   bool colorBufferPackedFloat = false;
   // The unsigned integer formats.
   bool integerTextures = false;
+  // Write only storage textures in the compute and fragment stages.
+  bool storageTextures = false;
   bool perTargetBlend = false;
   bool perTargetWriteMask = false;
   bool textureViewSampling = false;

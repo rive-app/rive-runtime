@@ -262,10 +262,9 @@ bool validateColorRequiresFragment(
 bool validateColorTargets(const PipelineDesc& desc, std::string* outError);
 
 // A layout declares an integer texture only where the pipeline's entry points
-// do, and the same kind of one.
-bool validateIntegerTextureLayouts(
-    const PipelineDesc& desc,
-    std::string* outError);
+// do, and the same kind of one, and a storage texture of the format and access
+// they declare.
+bool validateTextureLayouts(const PipelineDesc& desc, std::string* outError);
 
 // WebGPU's per stage limits, counted as Dawn counts them, and its ban on a
 // writable storage buffer in the vertex stage. Also refuses a storage texture.
@@ -315,8 +314,9 @@ bool validatePipelineDesc(
     LayoutSlots layoutSlots,
     std::string* outError);
 
-// Whether the caller binds a group's storage buffers. A backend that does
-// not must refuse them, or the shader reads a buffer nobody bound.
+// Whether the caller binds a group's storage buffers, or its storage
+// textures. A backend that does not must refuse them, or the shader reads or
+// writes one nobody bound.
 enum class StorageBinding : uint8_t
 {
   refused,
@@ -328,6 +328,7 @@ enum class StorageBinding : uint8_t
 bool validateBindGroupDesc(
     const BindGroupDesc& desc,
     std::string* outError,
-    StorageBinding storageBinding = StorageBinding::refused);
+    StorageBinding storageBinding = StorageBinding::refused,
+    StorageBinding storageTextures = StorageBinding::refused);
 
 } // namespace rive::ore

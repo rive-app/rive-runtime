@@ -1551,6 +1551,20 @@ rcp<ShaderModule> ContextVulkan::makeShaderModule(const ShaderModuleDesc& desc)
   const uint32_t* code = copy.empty() ? static_cast<const uint32_t*>(desc.code)
                                       : copy.data();
 
+  // A module with a storage image names capabilities this device was not
+  // asked for.
+  BindingMap declared;
+  if (!m_features.storageTextures &&
+      BindingMap::fromBlob(
+          desc.bindingMapBytes,
+          desc.bindingMapSize,
+          &declared) &&
+      declared.declares(ResourceKind::StorageTexture))
+  {
+    setLastError("makeShaderModule: storage textures are not supported here");
+    return nullptr;
+  }
+
   VkResult result = createVkShaderModule(
       *m_vk,
       code,

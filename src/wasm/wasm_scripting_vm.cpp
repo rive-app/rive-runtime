@@ -3065,7 +3065,13 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
     return 32;
   }
   out[32] = f.integerTextures ? 1 : 0;
-  return 33;
+  // Guests built before storage textures ask for 33.
+  if (outCount < 34)
+  {
+    return 33;
+  }
+  out[33] = f.storageTextures ? 1 : 0;
+  return 34;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -3164,6 +3170,7 @@ uint32_t gpuPassBeginImpl(
   }
   auto* host = new HostGpuPass{std::move(pass)};
   host->drawBindings.setPass(host->pass.get());
+  host->drawBindings.setAttachments(desc);
   return vm->handles().mint(WasmScriptingVM::HandleTable::Tag::gpuPass, host);
 }
 
@@ -4125,7 +4132,11 @@ uint32_t gpuTextureNewImpl(
 {
   ore::Context* oreContext = gpuOreContext(vm);
   std::string error;
-  if (oreContext == nullptr || descByteCount < sizeof(*podDesc) ||
+  // A script built before storage textures sends a desc without the flag.
+  const bool storageBinding = descByteCount >= sizeof(*podDesc) &&
+                              podDesc->storageBinding != 0;
+  if (oreContext == nullptr ||
+      descByteCount < offsetof(rive_gpu_texture_desc_v1, storageBinding) ||
       !validOre(
           vm,
           podDesc->format,
@@ -4148,7 +4159,15 @@ uint32_t gpuTextureNewImpl(
               podDesc->renderTarget != 0,
               podDesc->sampleCount,
               &error),
-          error))
+          error) ||
+      (storageBinding && !guardPassed(
+                             vm,
+                             ore::validateStorageTexture(
+                                 oreContext,
+                                 (ore::TextureFormat)podDesc->format,
+                                 podDesc->sampleCount,
+                                 &error),
+                             error)))
   {
     return 0;
   }
@@ -4159,6 +4178,7 @@ uint32_t gpuTextureNewImpl(
   desc.format = (ore::TextureFormat)podDesc->format;
   desc.type = (ore::TextureType)podDesc->textureType;
   desc.renderTarget = podDesc->renderTarget != 0;
+  desc.storageBinding = storageBinding;
   desc.numMipmaps = podDesc->numMipmaps;
   desc.sampleCount = podDesc->sampleCount;
   oreContext->clearLastError();
@@ -4428,6 +4448,12 @@ static uint32_t mintAssetEntryModule(
     uint32_t entry)
 {
   uint32_t handle = 0;
+  // The script reads no module as no shader, which is what GL gives it.
+  if (oreContext->featuresKnown() && !oreContext->features().storageTextures &&
+      ore::declaresStorageTexture(oreContext->shaderTarget(), asset))
+  {
+    return 0;
+  }
   ore::visitShaderAssetModules(
       oreContext->shaderTarget(),
       asset,
@@ -5197,6 +5223,14 @@ uint32_t gpuPipelineNewImpl(
       !guardPassed(
           vm,
           ore::validateColorTargetFormats(oreContext, desc, &error),
+          error) ||
+      !guardPassed(
+          vm,
+          ore::validateStorageTextureLayouts(
+              oreContext,
+              desc.bindGroupLayouts,
+              desc.bindGroupLayoutCount,
+              &error),
           error))
   {
     return 0;
@@ -5316,7 +5350,13 @@ uint32_t gpuComputePipelineNewImpl(
   desc.bindGroupLayoutCount = layoutCount;
   desc.label = labelText.empty() ? nullptr : labelText.c_str();
   std::string error;
-  auto pipeline = oreContext->makeComputePipeline(desc, &error);
+  auto pipeline = ore::validateStorageTextureLayouts(
+                      oreContext,
+                      groupLayouts,
+                      layoutCount,
+                      &error)
+                      ? oreContext->makeComputePipeline(desc, &error)
+                      : nullptr;
   if (pipeline == nullptr)
   {
     vm->raiseModuleError(("GPUComputePipeline: " + error).c_str());

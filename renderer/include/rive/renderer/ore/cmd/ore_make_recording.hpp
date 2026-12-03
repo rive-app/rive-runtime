@@ -45,6 +45,7 @@ inline void recordMakeTexture(
   pod.format = desc.format;
   pod.type = desc.type;
   pod.renderTarget = desc.renderTarget;
+  pod.storageBinding = desc.storageBinding;
   pod.numMipmaps = desc.numMipmaps;
   pod.sampleCount = desc.sampleCount;
   pod.label = cb.appendStringRef(desc.label);

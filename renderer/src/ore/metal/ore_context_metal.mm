@@ -422,6 +422,7 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.colorBufferHalfFloat = true;
   f.colorBufferPackedFloat = true;
   f.integerTextures = true;
+  f.storageTextures = true;
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;
@@ -588,6 +589,10 @@ inline rcp<Texture> ContextMetal::mtlMakeTexture(const TextureDesc& desc)
   if (desc.renderTarget)
   {
     td.usage |= MTLTextureUsageRenderTarget;
+  }
+  if (desc.storageBinding)
+  {
+    td.usage |= MTLTextureUsageShaderWrite;
   }
 
   TextureFormat fmt = desc.format;
@@ -974,8 +979,8 @@ inline rcp<BindGroup> ContextMetal::mtlMakeBindGroup(const BindGroupDesc& desc)
     setLastError("makeBindGroup: BindGroupDesc::layout is null");
     return nullptr;
   }
-  if (std::string err;
-      !validateBindGroupDesc(desc, &err, StorageBinding::bound))
+  if (std::string err; !validateBindGroupDesc(
+          desc, &err, StorageBinding::bound, StorageBinding::bound))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;
@@ -994,9 +999,8 @@ inline rcp<BindGroup> ContextMetal::mtlMakeBindGroup(const BindGroupDesc& desc)
   bg->m_layoutRef = ref_rcp(layout);
   bg->recordBindings(desc);
 
-  uint32_t nBufs = std::min(desc.uboCount, 8u);
-  bg->m_mtlBuffers.reserve(nBufs);
-  for (uint32_t i = 0; i < nBufs; i++)
+  bg->m_mtlBuffers.reserve(desc.uboCount);
+  for (uint32_t i = 0; i < desc.uboCount; i++)
   {
     const auto& u = desc.ubos[i];
     auto* buf = lite_rtti_cast<BufferMetal*>(u.buffer);
@@ -1036,9 +1040,8 @@ inline rcp<BindGroup> ContextMetal::mtlMakeBindGroup(const BindGroupDesc& desc)
     bg->m_retainedBuffers.push_back(ref_rcp(entry.buffer));
   }
 
-  uint32_t nTexs = std::min(desc.textureCount, 8u);
-  bg->m_mtlTextures.reserve(nTexs);
-  for (uint32_t i = 0; i < nTexs; i++)
+  bg->m_mtlTextures.reserve(desc.textureCount);
+  for (uint32_t i = 0; i < desc.textureCount; i++)
   {
     const auto& t = desc.textures[i];
     auto* view = lite_rtti_cast<TextureViewMetal*>(t.view);
@@ -1050,9 +1053,8 @@ inline rcp<BindGroup> ContextMetal::mtlMakeBindGroup(const BindGroupDesc& desc)
     bg->m_retainedViews.push_back(ref_rcp(t.view));
   }
 
-  uint32_t nSamps = std::min(desc.samplerCount, 8u);
-  bg->m_mtlSamplers.reserve(nSamps);
-  for (uint32_t i = 0; i < nSamps; i++)
+  bg->m_mtlSamplers.reserve(desc.samplerCount);
+  for (uint32_t i = 0; i < desc.samplerCount; i++)
   {
     const auto& s = desc.samplers[i];
     auto* samp = lite_rtti_cast<SamplerMetal*>(s.sampler);

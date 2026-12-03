@@ -273,6 +273,16 @@ public:
   // `WITH_RIVE_TOOLS`).
   const Entry& at(size_t i) const { return m_entries[i]; }
 
+  bool declares(ResourceKind kind) const
+  {
+    for (const Entry& e : m_entries)
+    {
+      if (e.kind == kind)
+        return true;
+    }
+    return false;
+  }
+
   // Key the runtime's layout intern cache off this.
   uint64_t layoutIdForGroup(uint32_t group) const
   {
@@ -345,6 +355,10 @@ public:
   // Keeps what `stage` reads, at that stage's slot alone. Group layout ids
   // change, so the clamped map never interns as the layout it came from.
   void clampToStage(Stage stage);
+
+  // Takes `stage` out of the storage rows another stage reads too, for a
+  // pipeline that does not run it. Their groups' layout ids change.
+  void dropStorageStage(Stage stage);
 
   // First entry in `group` whose kind or texture shape differs from another
   // entry on its binding, or null.

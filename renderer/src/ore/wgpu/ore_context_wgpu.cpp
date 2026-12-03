@@ -31,70 +31,6 @@ namespace rive::ore
 // Enum → WebGPU conversion helpers
 // ============================================================================
 
-static wgpu::TextureFormat oreFormatToWGPU(TextureFormat fmt)
-{
-  switch (fmt)
-  {
-    case TextureFormat::r8unorm:
-      return wgpu::TextureFormat::R8Unorm;
-    case TextureFormat::rg8unorm:
-      return wgpu::TextureFormat::RG8Unorm;
-    case TextureFormat::rgba8unorm:
-      return wgpu::TextureFormat::RGBA8Unorm;
-    case TextureFormat::rgba8snorm:
-      return wgpu::TextureFormat::RGBA8Snorm;
-    case TextureFormat::bgra8unorm:
-      return wgpu::TextureFormat::BGRA8Unorm;
-    case TextureFormat::rgba16float:
-      return wgpu::TextureFormat::RGBA16Float;
-    case TextureFormat::rg16float:
-      return wgpu::TextureFormat::RG16Float;
-    case TextureFormat::r16float:
-      return wgpu::TextureFormat::R16Float;
-    case TextureFormat::rgba32float:
-      return wgpu::TextureFormat::RGBA32Float;
-    case TextureFormat::rg32float:
-      return wgpu::TextureFormat::RG32Float;
-    case TextureFormat::r32float:
-      return wgpu::TextureFormat::R32Float;
-    case TextureFormat::rgb10a2unorm:
-      return wgpu::TextureFormat::RGB10A2Unorm;
-    case TextureFormat::r11g11b10float:
-      return wgpu::TextureFormat::RG11B10Ufloat;
-    case TextureFormat::depth16unorm:
-      return wgpu::TextureFormat::Depth16Unorm;
-    case TextureFormat::depth24plusStencil8:
-      return wgpu::TextureFormat::Depth24PlusStencil8;
-    case TextureFormat::depth32float:
-      return wgpu::TextureFormat::Depth32Float;
-    case TextureFormat::depth32floatStencil8:
-      return wgpu::TextureFormat::Depth32FloatStencil8;
-    case TextureFormat::bc1unorm:
-      return wgpu::TextureFormat::BC1RGBAUnorm;
-    case TextureFormat::bc3unorm:
-      return wgpu::TextureFormat::BC3RGBAUnorm;
-    case TextureFormat::bc7unorm:
-      return wgpu::TextureFormat::BC7RGBAUnorm;
-    case TextureFormat::etc2rgb8:
-      return wgpu::TextureFormat::ETC2RGB8Unorm;
-    case TextureFormat::etc2rgba8:
-      return wgpu::TextureFormat::ETC2RGBA8Unorm;
-    case TextureFormat::astc4x4:
-      return wgpu::TextureFormat::ASTC4x4Unorm;
-    case TextureFormat::astc6x6:
-      return wgpu::TextureFormat::ASTC6x6Unorm;
-    case TextureFormat::astc8x8:
-      return wgpu::TextureFormat::ASTC8x8Unorm;
-    case TextureFormat::r32uint:
-      return wgpu::TextureFormat::R32Uint;
-    case TextureFormat::rg32uint:
-      return wgpu::TextureFormat::RG32Uint;
-    case TextureFormat::rgba8uint:
-      return wgpu::TextureFormat::RGBA8Uint;
-  }
-  RIVE_UNREACHABLE();
-}
-
 static wgpu::TextureDimension oreTypeToWGPUDimension(TextureType type)
 {
   switch (type)
@@ -506,6 +442,8 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   {
     f.computeShaders = true;
     f.storageBuffers = true;
+    // Compatibility mode stores to fewer formats.
+    f.storageTextures = true;
     f.indirectDraw = true;
 #ifndef RIVE_WAGYU
     // Dawn runs nothing for a count past the limit. Wagyu is not known to.
@@ -694,6 +632,12 @@ void ContextWGPU::writeStorageBuffer(
 
 rcp<Texture> ContextWGPU::makeTexture(const TextureDesc& desc)
 {
+  // A script that recorded before the device was known gets here.
+  if (desc.storageBinding && !m_features.storageTextures)
+  {
+    setLastError("makeTexture: storage textures are not supported here");
+    return nullptr;
+  }
   auto texture = rcp<TextureWGPU>(new TextureWGPU(desc));
   texture->m_wgpuQueue = m_wgpuQueue;
 
@@ -703,15 +647,23 @@ rcp<Texture> ContextWGPU::makeTexture(const TextureDesc& desc)
     usage |= wgpu::TextureUsage::RenderAttachment;
   // Storage usage keeps Dawn's Metal backend from compressing a sampled
   // volume. Compatibility mode stores to fewer formats, so it gets none.
-  if (!desc.renderTarget && desc.type == TextureType::texture3D &&
-      m_features.storageBuffers && textureFormatIsStorage(desc.format))
+  const bool uncompressedVolume = !desc.renderTarget &&
+                                  desc.type == TextureType::texture3D &&
+                                  m_features.storageTextures &&
+                                  textureFormatIsStorage(desc.format);
+  if (desc.storageBinding || uncompressedVolume)
     usage |= wgpu::TextureUsage::StorageBinding;
 
   wgpu::TextureDescriptor wDesc{};
   wDesc.label = desc.label;
   wDesc.usage = usage;
   wDesc.dimension = oreTypeToWGPUDimension(desc.type);
-  wDesc.size = {desc.width, desc.height, desc.depthOrArrayLayers};
+  // The layers views are held to, so a 2D texture has one whatever its count.
+  wDesc.size = {
+      desc.width,
+      desc.height,
+      desc.type == TextureType::texture3D ? desc.depthOrArrayLayers
+                                          : texture->arrayLayers()};
   wDesc.format = oreFormatToWGPU(desc.format);
   wDesc.mipLevelCount = desc.numMipmaps;
   wDesc.sampleCount = oreSampleCountToWGPU(desc.sampleCount);
@@ -1095,7 +1047,20 @@ rcp<BindGroupLayout> ContextWGPU::makeBindGroupLayout(
   layout->m_groupIndex = desc.groupIndex;
   layout->m_entries.reserve(desc.entryCount);
   for (uint32_t i = 0; i < desc.entryCount; ++i)
-    layout->m_entries.push_back(desc.entries[i]);
+  {
+    const BindGroupLayoutEntry& e = desc.entries[i];
+    // The bytes may be a script's own, and a browser throws on no format.
+    if (e.kind == BindingKind::storageTexture &&
+        !textureFormatIsStorage(storageTextureFormat(e.minBindingSize)))
+    {
+      setLastError(
+          "makeBindGroupLayout: @binding(%u) is a storage texture of no "
+          "storage format",
+          e.binding);
+      return nullptr;
+    }
+    layout->m_entries.push_back(e);
+  }
 
   layout->m_wgpuBGL = buildWGPUBindGroupLayoutFromDesc(m_wgpuDevice, desc);
   if (!layout->m_wgpuBGL)
@@ -1124,7 +1089,9 @@ rcp<BindGroup> ContextWGPU::makeBindGroup(const BindGroupDesc& desc)
           desc,
           &err,
           m_features.storageBuffers ? StorageBinding::bound
-                                    : StorageBinding::refused))
+                                    : StorageBinding::refused,
+          m_features.storageTextures ? StorageBinding::bound
+                                     : StorageBinding::refused))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;
@@ -1170,12 +1137,15 @@ rcp<BindGroup> ContextWGPU::makeBindGroup(const BindGroupDesc& desc)
           binding);
       return false;
     }
-    // Sampler/comparison-sampler are interchangeable on the bind side.
+    // Sampler/comparison-sampler are interchangeable on the bind side, and a
+    // storage texture rides the texture list.
     if (le->kind != expected &&
         !((le->kind == BindingKind::sampler ||
            le->kind == BindingKind::comparisonSampler) &&
           (expected == BindingKind::sampler ||
-           expected == BindingKind::comparisonSampler)))
+           expected == BindingKind::comparisonSampler)) &&
+        !(le->kind == BindingKind::storageTexture &&
+          expected == BindingKind::sampledTexture))
     {
       setLastError(
           "makeBindGroup: (group=%u, binding=%u) layout kind "

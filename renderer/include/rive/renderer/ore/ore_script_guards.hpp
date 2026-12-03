@@ -53,6 +53,23 @@ bool validateTextureFormat(
     uint32_t sampleCount,
     std::string* outError);
 
+// A pipeline's layouts hold a storage texture only as a bake declares one,
+// and only on a device not known to lack storageTextures.
+bool validateStorageTextureLayouts(
+    const Context* context,
+    BindGroupLayout* const* layouts,
+    uint32_t layoutCount,
+    std::string* outError);
+
+// A texture made with storageBinding has a format every WebGPU device stores
+// to and one sample, and needs storageTextures once the device's features are
+// known.
+bool validateStorageTexture(
+    const Context* context,
+    TextureFormat format,
+    uint32_t sampleCount,
+    std::string* outError);
+
 // Once the device's features are known, a color target of an integer format
 // needs integerTextures, and perTargetWriteMask to be masked off beside
 // targets that are written.

@@ -92,6 +92,7 @@ PODS = [
         u32('renderTarget'),
         u32('numMipmaps'),
         u32('sampleCount'),
+        u32('storageBinding'),
     ]),
     pod('gpu_texture_upload', [
         u32('bytesPerRow'),
