@@ -1,6 +1,7 @@
 #include "rive/data_bind/context/context_value_enum.hpp"
 #include "rive/data_bind/data_values/data_value_enum.hpp"
 #include "rive/generated/core_registry.hpp"
+#include "rive/draw_rules.hpp"
 #include "rive/scripted/scripted_transition.hpp"
 
 using namespace rive;
@@ -25,7 +26,8 @@ void DataBindContextValueEnum::apply(
   {
     case CoreUintType::id:
     {
-      if (target && (target->is<Solo>() || target->is<ScriptedTransition>()))
+      if (target && (target->is<Solo>() || target->is<ScriptedTransition>() ||
+                     target->is<DrawRules>()))
       {
         // Select by the enum item's NAME: its id is meaningless as a
         // child id.
@@ -33,7 +35,16 @@ void DataBindContextValueEnum::apply(
         {
           auto dataValueEnum = m_dataValue->as<DataValueEnum>();
           auto dataEnum = dataValueEnum->dataEnum();
-          if (dataEnum)
+          if (dataEnum && target->is<DrawRules>())
+          {
+            // By the item's key, as the editor selects and the reverse sync
+            // reports: value() prefers an item's value over its key.
+            static const std::string noKey;
+            auto& values = dataEnum->values();
+            target->as<DrawRules>()->updateByName(
+                value < values.size() ? values[value]->key() : noKey);
+          }
+          else if (dataEnum)
           {
             auto valueString = dataEnum->value(value);
             if (target->is<Solo>())

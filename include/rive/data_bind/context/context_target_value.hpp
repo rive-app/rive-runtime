@@ -5,6 +5,7 @@
 namespace rive
 {
 class DataBind;
+class DrawRules;
 // `final` documents (and enforces) that no subclasses exist — letting us drop
 // the virtual destructor and save the 8 B vtable pointer per instance.
 // One DBCTV is embedded in every DataBindContextValue, so this scales with
@@ -22,6 +23,7 @@ private:
     }
     return false;
   }
+  bool syncDrawRules(DataBind* dataBind, DrawRules* rules);
 
 public:
   ~DataBindContextTargetValue();

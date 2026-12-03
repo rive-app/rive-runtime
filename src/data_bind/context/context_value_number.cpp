@@ -1,5 +1,6 @@
 #include "rive/data_bind/context/context_value_number.hpp"
 #include "rive/generated/core_registry.hpp"
+#include "rive/draw_rules.hpp"
 #include "rive/scripted/scripted_transition.hpp"
 #include <cmath>
 
@@ -30,6 +31,10 @@ void DataBindContextValueNumber::apply(
       if (target && target->is<Solo>())
       {
         target->as<Solo>()->updateByIndex((size_t)std::round(value));
+      }
+      else if (target && target->is<DrawRules>())
+      {
+        target->as<DrawRules>()->updateByIndex(value);
       }
       else if (CoreRegistry::isSignedInt(propertyKey))
       {

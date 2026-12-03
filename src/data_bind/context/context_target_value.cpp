@@ -20,6 +20,7 @@
 #include "rive/viewmodel/viewmodel_instance.hpp"
 #include "rive/viewmodel/viewmodel_instance_viewmodel.hpp"
 #include "rive/generated/core_registry.hpp"
+#include "rive/draw_rules.hpp"
 
 using namespace rive;
 
@@ -37,11 +38,12 @@ void DataBindContextTargetValue::initialize(DataBind* dataBind)
   {
     case CoreUintType::id:
     {
-      // Solos are a special case where the output type is relevant to
-      // apply the reverse conversion. In the furute we might need to
-      // traverse the full conversion chain to make sure we create the
-      // right type.
-      if (dataBind->propertyKey() == SoloBase::activeComponentIdPropertyKey)
+      // Solos (and DrawRules, which select the same way) are a special case
+      // where the output type is relevant to apply the reverse conversion. In
+      // the furute we might need to traverse the full conversion chain to make
+      // sure we create the right type.
+      if (dataBind->propertyKey() == SoloBase::activeComponentIdPropertyKey ||
+          dataBind->propertyKey() == DrawRulesBase::drawTargetIdPropertyKey)
       {
         if (dataBind->sourceOutputType() == DataType::string)
         {
@@ -119,6 +121,68 @@ void DataBindContextTargetValue::initialize(DataBind* dataBind)
   }
 }
 
+// Reports the active rule as DrawRules::updateByIndex and updateByName read it,
+// so a two-way bind round-trips. Runs on each change of the rule, which an
+// animation can make every frame, so it doesn't allocate.
+bool DataBindContextTargetValue::syncDrawRules(
+    DataBind* dataBind,
+    DrawRules* rules)
+{
+  if (m_targetValue == nullptr)
+  {
+    return false;
+  }
+  switch (dataBind->sourceOutputType())
+  {
+    case DataType::string:
+      return updateValue<DataValueString, const std::string&>(
+          rules->getActiveName());
+    case DataType::number:
+      return updateValue<DataValueNumber, float>(
+          (float)rules->getActiveIndex());
+    case DataType::enumType:
+    {
+      auto source = dataBind->source();
+      if (source == nullptr || !source->is<ViewModelInstanceEnum>() ||
+          !m_targetValue->is<DataValueInteger>())
+      {
+        return false;
+      }
+      auto property = source->as<ViewModelInstanceEnum>()->viewModelProperty();
+      if (property == nullptr || !property->is<ViewModelPropertyEnum>())
+      {
+        return false;
+      }
+      auto dataEnum = property->as<ViewModelPropertyEnum>()->dataEnum();
+      if (dataEnum == nullptr)
+      {
+        return false;
+      }
+      // Normal is the first value that names no rule: the one that selects
+      // Normal the other way.
+      bool isNormal = rules->getActiveIndex() == 0;
+      const std::string& activeName = rules->getActiveName();
+      auto& values = dataEnum->values();
+      for (size_t i = 0; i < values.size(); i++)
+      {
+        const std::string& key = values[i]->key();
+        if (isNormal ? !rules->namesRule(key) : key == activeName)
+        {
+          return updateValue<DataValueInteger, int>((int)i);
+        }
+      }
+      // No value stands for the active rule, so the source keeps its own.
+      // The first publish happens even without a change, so take the source's
+      // value: that publish then writes back what is already there.
+      updateValue<DataValueInteger, int>(
+          (int)source->as<ViewModelInstanceEnum>()->propertyValue());
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
 bool DataBindContextTargetValue::syncTargetValue(DataBind* dataBind)
 {
   if (!dataBind->target())
@@ -169,6 +233,12 @@ bool DataBindContextTargetValue::syncTargetValue(DataBind* dataBind)
             }
           }
         }
+      }
+      else if (
+          dataBind->propertyKey() == DrawRulesBase::drawTargetIdPropertyKey &&
+          dataBind->target()->is<DrawRules>())
+      {
+        return syncDrawRules(dataBind, dataBind->target()->as<DrawRules>());
       }
       else if (
           dataBind->target()->coreType() == BindablePropertyAssetBase::typeKey)

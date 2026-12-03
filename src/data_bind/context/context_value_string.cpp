@@ -1,6 +1,7 @@
 #include "rive/data_bind/context/context_value_string.hpp"
 #include "rive/data_bind/data_values/data_value_string.hpp"
 #include "rive/generated/core_registry.hpp"
+#include "rive/draw_rules.hpp"
 #include "rive/scripted/scripted_transition.hpp"
 
 using namespace rive;
@@ -31,6 +32,10 @@ void DataBindContextValueString::apply(
       else if (target && target->is<ScriptedTransition>())
       {
         target->as<ScriptedTransition>()->updateByName(value);
+      }
+      else if (target && target->is<DrawRules>())
+      {
+        target->as<DrawRules>()->updateByName(value);
       }
       break;
     }
