@@ -787,8 +787,8 @@ WasmScriptingVM::ScriptCallScope::~ScriptCallScope()
   }
 }
 
-// A debugger pauses mid call, so its sessions run unbudgeted. A metered
-// module ends its own overrun, but waits must still give up in time.
+// A metered module ends its own overrun, but its waits must still give up in
+// time. Under a debugger, which pauses mid call, fuel is the only bound.
 bool WasmScriptingVM::boundsCalls() const
 {
   return m_fuelBudget && m_timeoutMs > 0 && m_debugHooks == nullptr;
@@ -1236,12 +1236,10 @@ std::unordered_map<std::string, int64_t>& WasmScriptingVMNatives::consoleTimers(
 }
 
 // The budget a metered module arms its own fuel with around its top level,
-// as its calls do, or 0. A debugger pauses mid call, so it runs unbudgeted.
+// as its calls do, or 0. Under a debugger too: a stop at a line restarts it.
 int WasmScriptingVMNatives::startFuelMs(const WasmScriptingVM* vm)
 {
-  return vm->m_fuelBudget && vm->m_debugHooks == nullptr && vm->m_timeoutMs > 0
-             ? vm->m_timeoutMs
-             : 0;
+  return vm->m_fuelBudget && vm->m_timeoutMs > 0 ? vm->m_timeoutMs : 0;
 }
 
 // Why a host that requires bounds will not start this module, or null.
