@@ -2253,162 +2253,175 @@ void writeStorageTextures(TestingWindow* window)
   rcp<TextureView> carried = textureOf(TextureFormat::r32uint, true, false);
   rcp<TextureView> scratch = textureOf(TextureFormat::rgba8unorm, false, true);
 
-  // Two layers of known texels, so a store to the wrong one shows.
-  TextureDesc layeredDesc{};
-  layeredDesc.width = kStored;
-  layeredDesc.height = kStored;
-  layeredDesc.depthOrArrayLayers = 2;
-  layeredDesc.format = TextureFormat::rgba8unorm;
-  layeredDesc.type = TextureType::array2D;
-  layeredDesc.storageBinding = true;
-  rcp<ore::Texture> layered = ctx.makeTexture(layeredDesc);
-  INFO("makeTexture: " << ctx.lastError());
-  REQUIRE(layered != nullptr);
-  static const uint8_t kLayerTexels[2][4] = {
-      {10, 20, 30, 255},
-      {40, 50, 60, 255}};
-  for (uint32_t layer = 0; layer < 2; ++layer)
+  // An array, then a cube whose first two faces stand in for its layers.
+  for (const TextureType layeredType :
+       {TextureType::array2D, TextureType::cube})
   {
-    std::vector<uint8_t> texels;
-    for (uint32_t i = 0; i < kStored * kStored; ++i)
-      texels.insert(texels.end(), kLayerTexels[layer], kLayerTexels[layer] + 4);
-    TextureDataDesc data{};
-    data.data = texels.data();
-    data.dataSize = static_cast<uint32_t>(texels.size());
-    data.bytesPerRow = kStored * 4;
-    data.rowsPerImage = kStored;
-    data.layer = layer;
-    data.width = kStored;
-    data.height = kStored;
-    std::string uploadError;
-    INFO("upload: " << uploadError);
-    REQUIRE(layered->upload(data, &uploadError));
-  }
-  TextureViewDesc layerDesc{};
-  layerDesc.texture = layered.get();
-  layerDesc.dimension = TextureViewDimension::texture2D;
-  layerDesc.baseLayer = 1;
-  rcp<TextureView> layerOne = ctx.makeTextureView(layerDesc);
-  REQUIRE(layerOne != nullptr);
-  layerDesc.dimension = TextureViewDimension::array2D;
-  layerDesc.baseLayer = 0;
-  layerDesc.layerCount = 2;
-  rcp<TextureView> layers = ctx.makeTextureView(layerDesc);
-  REQUIRE(layers != nullptr);
+    const bool cube = layeredType == TextureType::cube;
+    // Two layers of known texels, so a store to the wrong one shows.
+    TextureDesc layeredDesc{};
+    layeredDesc.width = kStored;
+    layeredDesc.height = kStored;
+    layeredDesc.depthOrArrayLayers = cube ? 6 : 2;
+    layeredDesc.format = TextureFormat::rgba8unorm;
+    layeredDesc.type = layeredType;
+    layeredDesc.storageBinding = true;
+    rcp<ore::Texture> layered = ctx.makeTexture(layeredDesc);
+    INFO("makeTexture: " << ctx.lastError());
+    REQUIRE(layered != nullptr);
+    static const uint8_t kLayerTexels[2][4] = {
+        {10, 20, 30, 255},
+        {40, 50, 60, 255}};
+    for (uint32_t layer = 0; layer < 2; ++layer)
+    {
+      std::vector<uint8_t> texels;
+      for (uint32_t i = 0; i < kStored * kStored; ++i)
+        texels.insert(
+            texels.end(),
+            kLayerTexels[layer],
+            kLayerTexels[layer] + 4);
+      TextureDataDesc data{};
+      data.data = texels.data();
+      data.dataSize = static_cast<uint32_t>(texels.size());
+      data.bytesPerRow = kStored * 4;
+      data.rowsPerImage = kStored;
+      data.layer = layer;
+      data.width = kStored;
+      data.height = kStored;
+      std::string uploadError;
+      INFO("upload: " << uploadError);
+      REQUIRE(layered->upload(data, &uploadError));
+    }
+    TextureViewDesc layerDesc{};
+    layerDesc.texture = layered.get();
+    layerDesc.dimension = TextureViewDimension::texture2D;
+    layerDesc.baseLayer = 1;
+    rcp<TextureView> layerOne = ctx.makeTextureView(layerDesc);
+    REQUIRE(layerOne != nullptr);
+    layerDesc.dimension = TextureViewDimension::array2D;
+    layerDesc.baseLayer = 0;
+    layerDesc.layerCount = 2;
+    rcp<TextureView> layers = ctx.makeTextureView(layerDesc);
+    REQUIRE(layers != nullptr);
 
-  const Shader shader = bakedShaderAt(ctx, 14);
-  rcp<BindGroupLayout> markLayout;
-  rcp<ComputePipeline> mark = computePipelineFor(
-      ctx,
-      shader.moduleFor("cs_mark"),
-      shader.physical("cs_mark"),
-      markLayout);
-  rcp<BindGroupLayout> carryLayout;
-  rcp<ComputePipeline> carry = computePipelineFor(
-      ctx,
-      shader.moduleFor("cs_carry"),
-      shader.physical("cs_carry"),
-      carryLayout);
-  rcp<BindGroupLayout> seeLayout;
-  rcp<Pipeline> see = drawPipelineFor(
-      ctx,
-      shader.moduleFor("vs_cover"),
-      shader.physical("vs_cover"),
-      shader.moduleFor("fs_mark"),
-      shader.physical("fs_mark"),
-      seeLayout);
-  rcp<BindGroupLayout> checkLayout;
-  rcp<Pipeline> check = drawPipelineFor(
-      ctx,
-      shader.moduleFor("vs_cover"),
-      shader.physical("vs_cover"),
-      shader.moduleFor("fs_check"),
-      shader.physical("fs_check"),
-      checkLayout);
-  auto groupOf = [&](BindGroupLayout* layout,
-                     std::initializer_list<BindGroupDesc::TexEntry> textures) {
-    BindGroupDesc desc;
-    desc.layout = layout;
-    desc.textures = textures.begin();
-    desc.textureCount = static_cast<uint32_t>(textures.size());
-    ctx.clearLastError();
-    rcp<BindGroup> group = ctx.makeBindGroup(desc);
-    INFO("makeBindGroup: " << ctx.lastError());
-    REQUIRE(group != nullptr);
-    return group;
-  };
-  rcp<BindGroup> markGroup = groupOf(
-      markLayout.get(),
-      {{0, marks.get()}, {1, ids.get()}});
-  rcp<BindGroup> layerGroup = groupOf(
-      markLayout.get(),
-      {{0, layerOne.get()}, {1, ids.get()}});
-  rcp<BindGroup> carryGroup = groupOf(
-      carryLayout.get(),
-      {{3, marks.get()}, {7, carried.get()}});
-  rcp<BindGroup> seeGroup = groupOf(seeLayout.get(), {{2, seen.get()}});
-  rcp<BindGroup> checkGroup = groupOf(
-      checkLayout.get(),
-      {{3, marks.get()},
-       {4, ids.get()},
-       {5, seen.get()},
-       {6, layers.get()},
-       {8, carried.get()}});
+    const Shader shader = bakedShaderAt(ctx, 14);
+    rcp<BindGroupLayout> markLayout;
+    rcp<ComputePipeline> mark = computePipelineFor(
+        ctx,
+        shader.moduleFor("cs_mark"),
+        shader.physical("cs_mark"),
+        markLayout);
+    rcp<BindGroupLayout> carryLayout;
+    rcp<ComputePipeline> carry = computePipelineFor(
+        ctx,
+        shader.moduleFor("cs_carry"),
+        shader.physical("cs_carry"),
+        carryLayout);
+    rcp<BindGroupLayout> seeLayout;
+    rcp<Pipeline> see = drawPipelineFor(
+        ctx,
+        shader.moduleFor("vs_cover"),
+        shader.physical("vs_cover"),
+        shader.moduleFor("fs_mark"),
+        shader.physical("fs_mark"),
+        seeLayout);
+    rcp<BindGroupLayout> checkLayout;
+    rcp<Pipeline> check = drawPipelineFor(
+        ctx,
+        shader.moduleFor("vs_cover"),
+        shader.physical("vs_cover"),
+        shader.moduleFor("fs_check"),
+        shader.physical("fs_check"),
+        checkLayout);
+    auto groupOf =
+        [&](BindGroupLayout* layout,
+            std::initializer_list<BindGroupDesc::TexEntry> textures) {
+          BindGroupDesc desc;
+          desc.layout = layout;
+          desc.textures = textures.begin();
+          desc.textureCount = static_cast<uint32_t>(textures.size());
+          ctx.clearLastError();
+          rcp<BindGroup> group = ctx.makeBindGroup(desc);
+          INFO("makeBindGroup: " << ctx.lastError());
+          REQUIRE(group != nullptr);
+          return group;
+        };
+    rcp<BindGroup> markGroup = groupOf(
+        markLayout.get(),
+        {{0, marks.get()}, {1, ids.get()}});
+    rcp<BindGroup> layerGroup = groupOf(
+        markLayout.get(),
+        {{0, layerOne.get()}, {1, ids.get()}});
+    rcp<BindGroup> carryGroup = groupOf(
+        carryLayout.get(),
+        {{3, marks.get()}, {7, carried.get()}});
+    rcp<BindGroup> seeGroup = groupOf(seeLayout.get(), {{2, seen.get()}});
+    rcp<BindGroup> checkGroup = groupOf(
+        checkLayout.get(),
+        {{3, marks.get()},
+         {4, ids.get()},
+         {5, seen.get()},
+         {6, layers.get()},
+         {8, carried.get()}});
 
-  beginOreFrame(window, oreGM, renderContext);
-  std::string error;
-  auto compute = ctx.beginComputePass({}, &error);
-  INFO("beginComputePass: " << error);
-  REQUIRE(compute != nullptr);
-  compute->setPipeline(mark.get());
-  compute->setBindGroup(0, markGroup.get());
-  compute->dispatchWorkgroups(1, 1, 1);
-  compute->setBindGroup(0, layerGroup.get());
-  compute->dispatchWorkgroups(1, 1, 1);
-  // The same pass reads what its first dispatch stored.
-  compute->setPipeline(carry.get());
-  compute->setBindGroup(0, carryGroup.get());
-  compute->dispatchWorkgroups(1, 1, 1);
-  compute->finish();
-  auto pass = ctx.beginRenderPass(clearInto(scratch.get()));
-  REQUIRE(pass != nullptr);
-  pass->setViewport(0, 0, kStored, kStored);
-  pass->setPipeline(see.get());
-  pass->setBindGroup(0, seeGroup.get());
-  pass->draw(3);
-  pass->finish();
-  pass = ctx.beginRenderPass(clearInto(target.get()));
-  REQUIRE(pass != nullptr);
-  pass->setViewport(0, 0, kSize, kSize);
-  pass->setPipeline(check.get());
-  pass->setBindGroup(0, checkGroup.get());
-  pass->draw(3);
-  pass->finish();
-  INFO("frame: " << ctx.lastError());
-  CHECK(ctx.lastError().empty());
-  oreGM.endFrame(renderContext);
-  ore_gm::invalidateGLStateAfterOre(renderContext);
-  window->endFrame();
+    beginOreFrame(window, oreGM, renderContext);
+    std::string error;
+    auto compute = ctx.beginComputePass({}, &error);
+    INFO("beginComputePass: " << error);
+    REQUIRE(compute != nullptr);
+    compute->setPipeline(mark.get());
+    compute->setBindGroup(0, markGroup.get());
+    compute->dispatchWorkgroups(1, 1, 1);
+    compute->setBindGroup(0, layerGroup.get());
+    compute->dispatchWorkgroups(1, 1, 1);
+    // The same pass reads what its first dispatch stored.
+    compute->setPipeline(carry.get());
+    compute->setBindGroup(0, carryGroup.get());
+    compute->dispatchWorkgroups(1, 1, 1);
+    compute->finish();
+    auto pass = ctx.beginRenderPass(clearInto(scratch.get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kStored, kStored);
+    pass->setPipeline(see.get());
+    pass->setBindGroup(0, seeGroup.get());
+    pass->draw(3);
+    pass->finish();
+    pass = ctx.beginRenderPass(clearInto(target.get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(check.get());
+    pass->setBindGroup(0, checkGroup.get());
+    pass->draw(3);
+    pass->finish();
+    INFO("frame: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    oreGM.endFrame(renderContext);
+    ore_gm::invalidateGLStateAfterOre(renderContext);
+    window->endFrame();
 
-  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
-  static const char* const kChecks[] = {
-      "rgba8unorm a dispatch stored, far corner",
-      "rgba8unorm a dispatch stored, origin, with its size",
-      "r32uint a dispatch stored",
-      "r32uint a dispatch stored, another texel",
-      "rgba16float a fragment stage stored",
-      "rgba16float a fragment stage stored, another texel",
-      "rgba8unorm a dispatch stored to layer 1 of two, layer 0 left alone",
-      "r32uint a later dispatch of the pass stored from what the first did"};
-  const uint8_t kRight[3] = {0, 255, 0};
-  const uint8_t kUnused[3] = {0, 0, 255};
-  for (int strip = 0; strip < 16; ++strip)
-  {
-    const bool isCheck = strip < static_cast<int>(std::size(kChecks));
-    INFO(
-        "strip " << strip << ": "
-                 << (isCheck ? kChecks[strip] : "not a check"));
-    expectPixel(px, strip * 2, kSize / 2, isCheck ? kRight : kUnused);
+    const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+    const char* const kChecks[] = {
+        "rgba8unorm a dispatch stored, far corner",
+        "rgba8unorm a dispatch stored, origin, with its size",
+        "r32uint a dispatch stored",
+        "r32uint a dispatch stored, another texel",
+        "rgba16float a fragment stage stored",
+        "rgba16float a fragment stage stored, another texel",
+        cube ? "rgba8unorm a dispatch stored to face 1 of a cube, face 0 left "
+               "alone"
+             : "rgba8unorm a dispatch stored to layer 1 of two, layer 0 left "
+               "alone",
+        "r32uint a later dispatch of the pass stored from what the first did"};
+    const uint8_t kRight[3] = {0, 255, 0};
+    const uint8_t kUnused[3] = {0, 0, 255};
+    for (int strip = 0; strip < 16; ++strip)
+    {
+      const bool isCheck = strip < static_cast<int>(std::size(kChecks));
+      INFO(
+          "strip " << strip << ": "
+                   << (isCheck ? kChecks[strip] : "not a check"));
+      expectPixel(px, strip * 2, kSize / 2, isCheck ? kRight : kUnused);
+    }
   }
 }
 
