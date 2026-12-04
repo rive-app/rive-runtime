@@ -22,6 +22,7 @@ namespace rive::cmd
 {
 using scene_wire::Kind;
 using scene_wire::Reader;
+using scene_wire::Want;
 using scene_wire::Writer;
 
 ArtboardLane* DeferredFactory::makeArtboardLane(
@@ -166,7 +167,7 @@ void SceneBody::take(const uint8_t* message)
   {
     case Kind::tick:
       m_turn = reader.pod<uint64_t>();
-      m_frameWanted = reader.pod<uint8_t>() != 0 || m_frameWanted;
+      m_want = std::max(m_want, reader.pod<Want>());
       m_target = reader.pod<Target>();
       return;
     case Kind::playing:
@@ -294,10 +295,21 @@ SceneFrame SceneBody::answer()
 {
   SceneFrame finished;
   finished.turn = m_turn;
-  finished.drew = m_frameWanted;
-  if (m_frameWanted)
+  finished.drew = m_want == Want::frame;
+  if (m_want != Want::answer)
+  {
+    m_recorder.oreContext().setTarget(m_target);
+  }
+  if (finished.drew)
   {
     frame(finished);
+  }
+  else if (m_want == Want::step)
+  {
+    for (auto& [id, root] : m_roots)
+    {
+      advance(*root);
+    }
   }
   for (auto& [id, root] : m_roots)
   {
@@ -322,33 +334,47 @@ SceneFrame SceneBody::answer()
       std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::steady_clock::now() - m_began)
           .count());
-  m_frameWanted = false;
+  m_want = Want::answer;
   m_inTurn = false;
   return finished;
 }
 
-void SceneBody::collect() { scriptsFrameBoundary(*m_file); }
+void SceneBody::collect()
+{
+  if (m_uncollected)
+  {
+    m_uncollected = false;
+    scriptsFrameBoundary(*m_file);
+  }
+}
+
+void SceneBody::advance(Root& root)
+{
+  if (root.advanced)
+  {
+    root.keepGoing = advanceDecodedRoot(
+        *root.root.artboard,
+        root.root.stateMachine.get(),
+        root.seconds);
+    root.seconds = 0;
+    root.advanced = false;
+    m_uncollected = true;
+  }
+}
 
 void SceneBody::frame(SceneFrame& finished)
 {
-  m_recorder.oreContext().setTarget(m_target);
   if (m_options.beforeFrame)
   {
     m_options.beforeFrame(*m_file);
   }
   std::vector<uint32_t> groups;
+  // Its draws run scripts too.
+  m_uncollected = true;
   for (auto& [id, root] : m_roots)
   {
     ArtboardInstance* artboard = root->root.artboard.get();
-    if (root->advanced)
-    {
-      root->keepGoing = advanceDecodedRoot(
-          *artboard,
-          root->root.stateMachine.get(),
-          root->seconds);
-      root->seconds = 0;
-      root->advanced = false;
-    }
+    advance(*root);
 #ifdef WITH_RIVE_TOOLS
     artboard->settleIfImagesRevealed();
 #endif
@@ -767,6 +793,12 @@ bool SplicedScene::advance(Instance instance, float seconds)
   {
     settle();
   }
+  else if (m_takenHolds && m_asked)
+  {
+    // Undrawn since a frame was asked of it: what has come is taken before
+    // more is asked for (see below).
+    pump(true);
+  }
   // A listener may have closed it.
   Hosted* found = hosted(instance);
   if (found == nullptr)
@@ -780,13 +812,20 @@ bool SplicedScene::advance(Instance instance, float seconds)
   bool keepGoing = found->keepGoing || m_takenFrame < m_said;
   found->advanced = true;
   found->seconds += seconds;
-  if (m_skip == Skip::none)
+  if (m_skip != Skip::none)
   {
-    m_frameDue = true;
+    m_skip = Skip::begun;
+  }
+  else if (
+      m_takenHolds && m_asked && (m_takenFrame < m_frameTurn || !mayTake()))
+  {
+    // Not drawn since a frame was asked of it, and this host frame can take
+    // no other: one more would only queue, so its time is a step.
+    m_stepDue = true;
   }
   else
   {
-    m_skip = Skip::begun;
+    m_frameDue = true;
   }
   return keepGoing;
 }
@@ -814,7 +853,7 @@ void SplicedScene::post()
     // Sent all the same: its time is the lane's to keep for its next frame.
     m_skip = Skip::none;
   }
-  else if (m_outbox.empty() && !m_frameDue)
+  else if (m_outbox.empty() && !m_frameDue && !m_stepDue)
   {
     return;
   }
@@ -832,7 +871,7 @@ void SplicedScene::post()
   }
   Writer tick(m_outbox, Kind::tick);
   tick.pod(++m_turn);
-  tick.pod(static_cast<uint8_t>(m_frameDue));
+  tick.pod(m_frameDue ? Want::frame : m_stepDue ? Want::step : Want::answer);
   tick.pod(target());
   tick.finish();
   if (m_frameDue)
@@ -840,7 +879,13 @@ void SplicedScene::post()
     m_frameTurn = m_turn;
     m_frameDue = false;
     m_asked = true;
+    m_stepped = false;
   }
+  else if (m_stepDue)
+  {
+    m_stepped = true;
+  }
+  m_stepDue = false;
   m_synced = false;
   send(std::move(m_outbox));
   m_outbox.clear();
@@ -866,6 +911,10 @@ void SplicedScene::draw(
 {
   if (state() == State::ready)
   {
+    // Steps it took undrawn are not in its newest frame, where this host
+    // frame can still take another.
+    m_frameDue = m_frameDue ||
+                 (m_stepped && m_takenFrame >= m_frameTurn && mayTake());
     post();
   }
   pump(true);
@@ -1105,7 +1154,6 @@ void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
     inbox.clear();
     SceneFrame finished = body.answer();
     bool stopped = finished.stopped;
-    bool drew = finished.drew;
     {
       std::lock_guard<std::mutex> lock(shared.mutex);
       if (finished.drew)
@@ -1124,10 +1172,7 @@ void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
     {
       break;
     }
-    if (drew)
-    {
-      body.collect();
-    }
+    body.collect();
   }
 }
 #endif

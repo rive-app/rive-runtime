@@ -278,6 +278,61 @@ TEST_CASE(
   CHECK(LogPaint::alive == 0);
 }
 
+#ifdef RIVE_CANVAS
+TEST_CASE(
+    "a scene that draws into a canvas is not left behind by a host that "
+    "steps it undrawn",
+    "[deferred][splice][process][wasm][canvas]")
+{
+  childIsThisBinary();
+  const bool process = GENERATE(false, true);
+  cmd::DeferredSession host{ore::ReplayCaps()};
+  auto renderer = host.makeScreenRenderer();
+  // Built from assets/rml/canvas_game: it says how long it was advanced.
+  auto scene = open(host, read("assets/canvas_game.riv"), process);
+  auto game = scene->open(0);
+  auto elapsed = number(*scene, game, "elapsed");
+  int steps = 0;
+  auto drawnFrame = [&] {
+    scene->advance(game, kFrame);
+    steps++;
+    scene->flush();
+    scene->draw(game, *renderer, kPlenty);
+    scene->settle();
+    host.closeOpenRange();
+    host.resetFrame();
+  };
+  for (int i = 0; i < 5; i++)
+  {
+    drawnFrame();
+  }
+  REQUIRE(scene->current());
+
+  // A hidden window's host: steps at its pace, no draws, one long frame.
+  for (int i = 0; i < 60; i++)
+  {
+    tick(*scene, game);
+    steps++;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  // Its scripts ran each of those steps, before anything is drawn again.
+  auto since = Clock::now();
+  while (elapsed->propertyValue() != Approx(steps * kFrame))
+  {
+    REQUIRE(Clock::now() - since < kPlenty);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    scene->settle();
+  }
+  // Shown again, it is drawn where it has got to, not sixty frames back.
+  for (int i = 0; i < 12; i++)
+  {
+    drawnFrame();
+  }
+  CHECK(scene->current());
+  CHECK(elapsed->propertyValue() == Approx(steps * kFrame));
+}
+#endif
+
 namespace
 {
 double setting(const char* name, double fallback)

@@ -16,9 +16,8 @@ namespace rive::cmd::scene_wire
 {
 enum class Kind : uint8_t
 {
-  // To the lane. Each batch of them is a turn, ended by a tick that says
-  // whether the host wants a frame for it. Those after tick name an
-  // instance first.
+  // To the lane. Each batch is a turn, ended by a tick that says what the
+  // host wants of it (see Want). Those after tick name an instance first.
   load,
   playing,
   scale,
@@ -40,6 +39,17 @@ enum class Kind : uint8_t
   loaded,
   frame,
   ack,
+};
+
+// What a turn's tick asks of the lane, each more than the one before.
+enum class Want : uint8_t
+{
+  // What the turn's input came to.
+  answer,
+  // The instances given time advanced too, and nothing drawn.
+  step,
+  // That, and every instance drawn.
+  frame,
 };
 
 // Appends one message to out.

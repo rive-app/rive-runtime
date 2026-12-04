@@ -1118,28 +1118,71 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "a scene its host steps without drawing is asked for each step but one",
+    "a scene still inside a frame is asked for the next by a host that "
+    "draws it",
     "[deferred][splice][thread][wasm][canvas]")
 {
   CanvasHost host;
+  host.scripted = GENERATE(false, true);
+  for (int i = 0; i < 5; i++)
+  {
+    host.frame();
+  }
+  REQUIRE(host.intoCanvas);
+  *host.stalled = true;
+  int late = host.began->load() + 1;
+  host.frame(std::chrono::milliseconds(1));
+  host.untilBegun(late);
+  host.frame(std::chrono::milliseconds(1));
+  *host.stalled = false;
+  // It goes straight on to that one: a slow scene draws as fast as it can,
+  // not once for every second frame of its host's.
+  host.untilBegun(late + 1);
+}
+
+TEST_CASE(
+    "a scene its host steps without drawing keeps its time and draws no "
+    "frames",
+    "[deferred][splice][thread][wasm][canvas]")
+{
+  CanvasHost host;
+  host.scripted = GENERATE(false, true);
   host.fallBehind();
 
   // A hidden window's host goes on stepping, and sending input, for what
   // the scene's scripts do besides draw.
   uint32_t game = host.games[0];
-  auto step = [&] {
+  int before = host.began->load();
+  for (int i = 0; i < 20; i++)
+  {
     host.scene->pointer(game, ArtboardLane::Pointer::move, Vec2D(1, 1));
     tick(*host.scene, game);
-  };
-  int before = host.began->load();
-  step();
-  for (int i = 0; i < 4; i++)
-  {
-    int asked = host.began->load() + 1;
-    step();
-    host.untilBegun(asked);
+    host.frames++;
+    // A turn each, as steps a refresh apart are.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
-  CHECK(host.began->load() == before + 4);
+  auto since = Clock::now();
+  while (host.scene->busyFor().count() != 0)
+  {
+    REQUIRE(Clock::now() - since < kPlenty);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  // One frame at most: a second could not be taken until the host drew.
+  CHECK(host.began->load() <= before + 1);
+
+  // Drawn again, it is where those steps took it once it may skip a turn.
+  for (int i = 0; i < 20; i++)
+  {
+    host.frame();
+  }
+  CHECK(host.scene->current());
+  host.scene->settle();
+  auto elapsed = mirrored<ViewModelInstanceNumber>(
+      *host.scene,
+      game,
+      "elapsed");
+  REQUIRE(elapsed != nullptr);
+  CHECK(elapsed->propertyValue() == Approx(host.frames * kFrame));
 }
 
 TEST_CASE(

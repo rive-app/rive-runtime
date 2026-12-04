@@ -85,12 +85,11 @@ public:
   // One message from the host, applied at once. A tick ends a turn, which
   // an answer is then due.
   void take(const uint8_t* message);
-  // Ends the turn the messages since the last answer made: with a frame,
-  // the instances given time advanced and every one drawn, when the host
-  // asked for one.
+  // Ends the turn the messages since the last answer made, its instances
+  // advanced and drawn as its tick asked (see scene_wire::Want).
   SceneFrame answer();
-  // Collects the file's script heaps, once a frame's answer is on its way:
-  // the host's frame does not wait for it.
+  // Collects the file's script heaps after a turn that advanced or drew,
+  // once its answer is on its way: the host does not wait for it.
   void collect();
 
 private:
@@ -118,11 +117,13 @@ private:
   // In the order opened, which is the order drawn.
   std::map<uint32_t, std::unique_ptr<Root>> m_roots;
   std::unique_ptr<Renderer> m_renderer;
+  void advance(Root& root);
   void frame(SceneFrame& finished);
 
   State m_state = State::failed;
   uint64_t m_turn = 0;
-  bool m_frameWanted = false;
+  scene_wire::Want m_want = scene_wire::Want::answer;
+  bool m_uncollected = false;
   // When the turn's first message came.
   bool m_inTurn = false;
   std::chrono::steady_clock::time_point m_began;
@@ -289,9 +290,14 @@ private:
     SceneFrame::Change change;
   };
   std::vector<Pending> m_changes;
-  // The next turn asks for a frame: an instance was opened, or advanced in
-  // a turn that is not skipped.
+  // The next turn asks for a frame: an instance was opened or advanced, or
+  // a draw found steps it has no picture of (see advance() and draw()).
   bool m_frameDue = false;
+  // The next turn asks for a step: an instance was advanced that its host
+  // is not drawing (see advance()).
+  bool m_stepDue = false;
+  // A step was asked for since a frame last was.
+  bool m_stepped = false;
   // settle() ran since the last turn was sent.
   bool m_synced = false;
   // The last few frames' times, a spike among which the wait ignores.

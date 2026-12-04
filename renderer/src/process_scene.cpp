@@ -166,8 +166,7 @@ std::chrono::microseconds ProcessScene::owedFor() const
 }
 
 // A frame's changes must come before the host frame's draws of it, so only
-// a settle and a draw take frames; a question about its state takes the
-// acks before the first of them.
+// some calls take frames: any other takes the acks before the first of them.
 void ProcessScene::pump(bool frames)
 {
   ptrdiff_t got = -1;
@@ -516,7 +515,7 @@ bool SceneChildRun::answered()
     end(0);
     return false;
   }
-  if (frame.drew && !frame.stopped)
+  if (!frame.stopped)
   {
     m_body->collect();
   }
