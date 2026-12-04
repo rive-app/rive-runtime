@@ -323,6 +323,11 @@ enum class StorageBinding : uint8_t
   bound,
 };
 
+// WebGPU's rules for a view, for every backend, the recorder and both script
+// lanes. Fills a zero mip count with the rest of the texture and a zero layer
+// count with one layer, a cube's six, or the rest of an array.
+bool validateTextureViewDesc(TextureViewDesc* desc, std::string* outError);
+
 // Every backend's `makeBindGroup` runs this before touching native objects,
 // so a group Dawn refuses, or a UBO shorter than its block, fails everywhere.
 bool validateBindGroupDesc(

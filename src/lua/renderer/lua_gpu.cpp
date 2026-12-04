@@ -989,6 +989,9 @@ static int gputexture_construct(lua_State* L)
       lua_getoptionalnumberfield(L, descIdx, "mipmaps", 1));
   desc.depthOrArrayLayers = static_cast<uint32_t>(
       lua_getoptionalnumberfield(L, descIdx, "layers", 1));
+  lua_checkguard(L, [&](std::string* err) {
+    return ore::validateTextureShape(desc, err);
+  });
 
   auto* ctx = getOreContext(L);
   // Gate float render targets: without the matching capability they make an

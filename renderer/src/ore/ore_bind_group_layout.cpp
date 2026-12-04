@@ -12,6 +12,8 @@
 #include "rive/renderer/ore/ore_texture.hpp"
 
 #include <algorithm>
+#include <cstdarg>
+#include <cstring>
 #include <iterator>
 #include <cstdio>
 #include <string>
@@ -2320,6 +2322,186 @@ bool validateTextureFormat(
         "colorBufferPackedFloat feature, which the active backend does not "
         "support",
         outError);
+  }
+  return true;
+}
+
+bool validateTextureShape(const TextureDesc& desc, std::string* outError)
+{
+  // Every backend makes a cube from square faces.
+  if (desc.type == TextureType::cube && desc.width != desc.height)
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: a cube texture has square faces",
+        outError);
+  }
+  if (desc.numMipmaps == 0)
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: a texture has at least one mip level",
+        outError);
+  }
+  // The chain ends where the largest side reaches one texel.
+  uint32_t side = std::max(desc.width, desc.height);
+  if (desc.type == TextureType::texture3D)
+    side = std::max(side, desc.depthOrArrayLayers);
+  uint32_t chain = 1;
+  while ((side >>= 1) != 0)
+    ++chain;
+  if (desc.numMipmaps > chain)
+  {
+    char message[96];
+    snprintf(
+        message,
+        sizeof(message),
+        "GPUTexture.new: %u mip levels are more than the %u its size has",
+        desc.numMipmaps,
+        chain);
+    return scriptGuardFailed(message, outError);
+  }
+  if (desc.sampleCount <= 1)
+  {
+    return true;
+  }
+  const char* problem =
+      desc.type != TextureType::texture2D
+          ? "GPUTexture.new: a multisampled texture is a 2D one"
+      : !desc.renderTarget
+          ? "GPUTexture.new: a multisampled texture is made with renderTarget"
+      : desc.numMipmaps > 1
+          ? "GPUTexture.new: a multisampled texture has one mip level"
+          : nullptr;
+  return problem == nullptr || scriptGuardFailed(problem, outError);
+}
+
+// The layers a view of `dimension` spans, zero for as many as it is given.
+static uint32_t viewLayerCount(TextureViewDimension dimension)
+{
+  switch (dimension)
+  {
+    case TextureViewDimension::cube:
+      return 6;
+    case TextureViewDimension::array2D:
+      return 0;
+    default:
+      return 1;
+  }
+}
+
+static bool formatHasAspect(TextureFormat format, TextureAspect aspect)
+{
+  switch (format)
+  {
+    case TextureFormat::depth24plusStencil8:
+    case TextureFormat::depth32floatStencil8:
+      return true;
+    case TextureFormat::depth16unorm:
+    case TextureFormat::depth32float:
+      return aspect != TextureAspect::stencilOnly;
+    default:
+      return aspect == TextureAspect::all;
+  }
+}
+
+static bool viewRefused(std::string* outError, const char* format, ...)
+{
+  char message[192] = "makeTextureView: ";
+  const size_t prefix = strlen(message);
+  va_list args;
+  va_start(args, format);
+  vsnprintf(message + prefix, sizeof(message) - prefix, format, args);
+  va_end(args);
+  return scriptGuardFailed(message, outError);
+}
+
+bool validateTextureViewDesc(TextureViewDesc* desc, std::string* outError)
+{
+  const Texture* tex = desc->texture;
+  if (tex == nullptr)
+    return viewRefused(outError, "texture is null");
+  const TextureViewDimension dimension = desc->dimension;
+  const char* name = viewDimensionName(dimension);
+  // No shader of ours declares a cube array, and Vulkan views one only with
+  // a feature we do not ask for.
+  if (dimension == TextureViewDimension::cubeArray)
+    return viewRefused(outError, "cube array views are not supported");
+  if ((dimension == TextureViewDimension::texture3D) !=
+      (tex->type() == TextureType::texture3D))
+  {
+    return viewRefused(
+        outError,
+        "a 3D texture takes a 3d view and no other texture does (asked for "
+        "%s)",
+        name);
+  }
+  // A cube view of an array would need the array made cube compatible.
+  if (dimension == TextureViewDimension::cube &&
+      tex->type() != TextureType::cube)
+  {
+    return viewRefused(outError, "a cube view needs a cube texture");
+  }
+  if (tex->sampleCount() > 1 && dimension != TextureViewDimension::texture2D)
+  {
+    return viewRefused(
+        outError,
+        "a multisampled texture takes only a 2d view (asked for %s)",
+        name);
+  }
+  if (!formatHasAspect(tex->format(), desc->aspect))
+  {
+    return viewRefused(
+        outError,
+        "the texture's format has no %s aspect",
+        desc->aspect == TextureAspect::depthOnly ? "depth" : "stencil");
+  }
+  const uint32_t mips = tex->numMipmaps();
+  const uint32_t layers = tex->arrayLayers();
+  if (desc->baseMipLevel >= mips)
+  {
+    return viewRefused(
+        outError,
+        "baseMipLevel %u exceeds %u levels",
+        desc->baseMipLevel,
+        mips);
+  }
+  if (desc->baseLayer >= layers)
+  {
+    return viewRefused(
+        outError,
+        "baseLayer %u exceeds %u layers",
+        desc->baseLayer,
+        layers);
+  }
+  const uint32_t spans = viewLayerCount(dimension);
+  if (desc->mipCount == 0)
+    desc->mipCount = mips - desc->baseMipLevel;
+  if (desc->layerCount == 0)
+    desc->layerCount = spans != 0 ? spans : layers - desc->baseLayer;
+  if (desc->mipCount > mips - desc->baseMipLevel)
+  {
+    return viewRefused(
+        outError,
+        "mip range [%u, %u) exceeds %u levels",
+        desc->baseMipLevel,
+        desc->baseMipLevel + desc->mipCount,
+        mips);
+  }
+  if (desc->layerCount > layers - desc->baseLayer)
+  {
+    return viewRefused(
+        outError,
+        "layer range [%u, %u) exceeds %u layers",
+        desc->baseLayer,
+        desc->baseLayer + desc->layerCount,
+        layers);
+  }
+  if (spans != 0 && desc->layerCount != spans)
+  {
+    return viewRefused(
+        outError,
+        "a %s view cannot span %u layers",
+        name,
+        desc->layerCount);
   }
   return true;
 }

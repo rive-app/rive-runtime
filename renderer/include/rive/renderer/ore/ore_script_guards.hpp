@@ -61,6 +61,11 @@ bool validateStorageTextureLayouts(
     uint32_t layoutCount,
     std::string* outError);
 
+// A cube has square faces, and a texture from one mip level to as many as
+// its size has. A multisampled texture is 2D, a render target and of one mip
+// level, as WebGPU has it.
+bool validateTextureShape(const TextureDesc& desc, std::string* outError);
+
 // A texture made with storageBinding has a format every WebGPU device stores
 // to and one sample, and needs storageTextures once the device's features are
 // known.

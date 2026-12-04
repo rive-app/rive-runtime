@@ -372,7 +372,8 @@ TEST_CASE(
   CHECK(refusal(without, entry(2, BindingKind::sampler)).empty());
 }
 
-// WebGPU makes no 2D view of several layers or of a 3D texture.
+// WebGPU makes no 2D view of several layers or of a 3D texture, and neither
+// do we, so the refusal is left for a layout that names another dimension.
 TEST_CASE(
     "a storage texture binds one layer of a texture that is not 3D",
     "[ore][webgpu]")
@@ -395,14 +396,21 @@ TEST_CASE(
   vd.texture = layered.get();
   vd.baseLayer = 1;
   CHECK(textureError(ctx, stored, ctx.makeTextureView(vd)).empty());
-  // A script's default count, the three layers left.
+  // A script's default count is the one layer too.
   vd.layerCount = 0;
-  CHECK(contains(textureError(ctx, stored, ctx.makeTextureView(vd)), kRefusal));
+  CHECK(textureError(ctx, stored, ctx.makeTextureView(vd)).empty());
 
+  BindGroupLayoutEntry layers = stored;
+  layers.textureViewDim = TextureViewDimension::array2D;
+  vd.dimension = TextureViewDimension::array2D;
+  CHECK(contains(textureError(ctx, layers, ctx.makeTextureView(vd)), kRefusal));
+
+  BindGroupLayoutEntry deep = stored;
+  deep.textureViewDim = TextureViewDimension::texture3D;
   vd.texture = volume.get();
+  vd.dimension = TextureViewDimension::texture3D;
   vd.baseLayer = 0;
-  vd.layerCount = 1;
-  CHECK(contains(textureError(ctx, stored, ctx.makeTextureView(vd)), kRefusal));
+  CHECK(contains(textureError(ctx, deep, ctx.makeTextureView(vd)), kRefusal));
 }
 
 TEST_CASE(

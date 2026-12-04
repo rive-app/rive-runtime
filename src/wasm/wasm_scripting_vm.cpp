@@ -4209,6 +4209,10 @@ uint32_t gpuTextureNewImpl(
   desc.storageBinding = storageBinding;
   desc.numMipmaps = podDesc->numMipmaps;
   desc.sampleCount = podDesc->sampleCount;
+  if (!guardPassed(vm, ore::validateTextureShape(desc, &error), error))
+  {
+    return 0;
+  }
   oreContext->clearLastError();
   auto texture = oreContext->makeTexture(desc);
   if (texture == nullptr)
