@@ -990,7 +990,7 @@ static int gputexture_construct(lua_State* L)
   desc.depthOrArrayLayers = static_cast<uint32_t>(
       lua_getoptionalnumberfield(L, descIdx, "layers", 1));
   lua_checkguard(L, [&](std::string* err) {
-    return ore::validateTextureShape(desc, err);
+    return ore::validateTextureDesc(desc, err);
   });
 
   auto* ctx = getOreContext(L);

@@ -2326,8 +2326,35 @@ bool validateTextureFormat(
   return true;
 }
 
-bool validateTextureShape(const TextureDesc& desc, std::string* outError)
+// Core WebGPU renders to neither rgba8snorm nor a compressed format.
+static bool formatIsRenderable(TextureFormat format)
 {
+  switch (format)
+  {
+    case TextureFormat::rgba8snorm:
+    case TextureFormat::bc1unorm:
+    case TextureFormat::bc3unorm:
+    case TextureFormat::bc7unorm:
+    case TextureFormat::etc2rgb8:
+    case TextureFormat::etc2rgba8:
+    case TextureFormat::astc4x4:
+    case TextureFormat::astc6x6:
+    case TextureFormat::astc8x8:
+      return false;
+    default:
+      return true;
+  }
+}
+
+bool validateTextureDesc(const TextureDesc& desc, std::string* outError)
+{
+  if (desc.renderTarget && !formatIsRenderable(desc.format))
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: renderTarget takes a format WebGPU renders to, which "
+        "rgba8snorm and the compressed formats are not",
+        outError);
+  }
   // Every backend makes a cube from square faces.
   if (desc.type == TextureType::cube && desc.width != desc.height)
   {
@@ -2370,6 +2397,10 @@ bool validateTextureShape(const TextureDesc& desc, std::string* outError)
           ? "GPUTexture.new: a multisampled texture is made with renderTarget"
       : desc.numMipmaps > 1
           ? "GPUTexture.new: a multisampled texture has one mip level"
+      : desc.format == TextureFormat::rgba32float ||
+              desc.format == TextureFormat::rg32float
+          ? "GPUTexture.new: a multisampled texture takes a format WebGPU "
+            "multisamples, which rgba32float and rg32float are not"
           : nullptr;
   return problem == nullptr || scriptGuardFailed(problem, outError);
 }

@@ -236,29 +236,29 @@ TEST_CASE("a texture's shape follows WebGPU's rules", "[ore]")
   td.width = 8;
   td.height = 4;
   std::string error;
-  CHECK(validateTextureShape(td, &error));
+  CHECK(validateTextureDesc(td, &error));
   td.type = TextureType::cube;
-  CHECK_FALSE(validateTextureShape(td, &error));
+  CHECK_FALSE(validateTextureDesc(td, &error));
   CHECK(error.find("square") != std::string::npos);
   td.height = 8;
-  CHECK(validateTextureShape(td, &error));
+  CHECK(validateTextureDesc(td, &error));
   td.numMipmaps = 0;
-  CHECK_FALSE(validateTextureShape(td, &error));
+  CHECK_FALSE(validateTextureDesc(td, &error));
   CHECK(error.find("at least one mip level") != std::string::npos);
   // Eight texels halve to one in four levels.
   td.numMipmaps = 4;
-  CHECK(validateTextureShape(td, &error));
+  CHECK(validateTextureDesc(td, &error));
   td.numMipmaps = 5;
-  CHECK_FALSE(validateTextureShape(td, &error));
+  CHECK_FALSE(validateTextureDesc(td, &error));
   CHECK(
       error.find("5 mip levels are more than the 4 its size has") !=
       std::string::npos);
   // A 3D texture's depth counts, an array's layers do not.
   td.depthOrArrayLayers = 16;
   td.type = TextureType::array2D;
-  CHECK_FALSE(validateTextureShape(td, &error));
+  CHECK_FALSE(validateTextureDesc(td, &error));
   td.type = TextureType::texture3D;
-  CHECK(validateTextureShape(td, &error));
+  CHECK(validateTextureDesc(td, &error));
   td.type = TextureType::cube;
   td.depthOrArrayLayers = 1;
   td.numMipmaps = 1;
@@ -266,16 +266,52 @@ TEST_CASE("a texture's shape follows WebGPU's rules", "[ore]")
   // A multisampled texture is 2D, a render target and of one mip level.
   td.sampleCount = 4;
   td.renderTarget = true;
-  CHECK_FALSE(validateTextureShape(td, &error));
+  CHECK_FALSE(validateTextureDesc(td, &error));
   td.type = TextureType::array2D;
-  CHECK_FALSE(validateTextureShape(td, &error));
+  CHECK_FALSE(validateTextureDesc(td, &error));
   td.type = TextureType::texture2D;
-  CHECK(validateTextureShape(td, &error));
+  CHECK(validateTextureDesc(td, &error));
   td.renderTarget = false;
-  CHECK_FALSE(validateTextureShape(td, &error));
+  CHECK_FALSE(validateTextureDesc(td, &error));
   CHECK(error.find("renderTarget") != std::string::npos);
   td.renderTarget = true;
   td.numMipmaps = 2;
-  CHECK_FALSE(validateTextureShape(td, &error));
+  CHECK_FALSE(validateTextureDesc(td, &error));
   CHECK(error.find("one mip level") != std::string::npos);
+  td.numMipmaps = 1;
+
+  // And of a format WebGPU multisamples.
+  for (TextureFormat format :
+       {TextureFormat::rgba32float, TextureFormat::rg32float})
+  {
+    td.format = format;
+    CHECK_FALSE(validateTextureDesc(td, &error));
+    CHECK(error.find("WebGPU multisamples") != std::string::npos);
+    td.sampleCount = 1;
+    CHECK(validateTextureDesc(td, &error));
+    td.sampleCount = 4;
+  }
+  td.format = TextureFormat::r32float;
+  CHECK(validateTextureDesc(td, &error));
+
+  // A render target has a format WebGPU renders to.
+  td.sampleCount = 1;
+  for (TextureFormat format :
+       {TextureFormat::rgba8snorm,
+        TextureFormat::bc1unorm,
+        TextureFormat::bc3unorm,
+        TextureFormat::bc7unorm,
+        TextureFormat::etc2rgb8,
+        TextureFormat::etc2rgba8,
+        TextureFormat::astc4x4,
+        TextureFormat::astc6x6,
+        TextureFormat::astc8x8})
+  {
+    td.format = format;
+    td.renderTarget = true;
+    CHECK_FALSE(validateTextureDesc(td, &error));
+    CHECK(error.find("WebGPU renders to") != std::string::npos);
+    td.renderTarget = false;
+    CHECK(validateTextureDesc(td, &error));
+  }
 }

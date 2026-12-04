@@ -4209,7 +4209,7 @@ uint32_t gpuTextureNewImpl(
   desc.storageBinding = storageBinding;
   desc.numMipmaps = podDesc->numMipmaps;
   desc.sampleCount = podDesc->sampleCount;
-  if (!guardPassed(vm, ore::validateTextureShape(desc, &error), error))
+  if (!guardPassed(vm, ore::validateTextureDesc(desc, &error), error))
   {
     return 0;
   }
