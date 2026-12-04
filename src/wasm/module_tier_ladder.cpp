@@ -85,6 +85,16 @@ int x86_64Level(
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <link.h>
 #endif
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
+// The spawn action that says where a child runs, from macOS 10.15 and glibc
+// 2.29. Without it a child runs where this process does.
+#if (defined(__APPLE__) && TARGET_OS_OSX) ||                                   \
+    (defined(__GLIBC__) &&                                                     \
+     (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 29)))
+#define RIVE_SPAWN_CHDIR 1
+#endif
 
 extern char** environ;
 #endif
@@ -136,6 +146,24 @@ static bool fileExists(const std::string& path)
 {
   struct stat st;
   return stat(path.c_str(), &st) == 0;
+}
+
+// path as a child running in another directory must name it. One already
+// absolute comes back untouched.
+static std::string absolutePath(const std::string& path)
+{
+#ifdef RIVE_NX
+  return path;
+#else
+  std::error_code ec;
+  std::filesystem::path given(path);
+  if (given.is_absolute())
+  {
+    return path;
+  }
+  std::filesystem::path absolute = std::filesystem::absolute(given, ec);
+  return ec ? path : absolute.string();
+#endif
 }
 
 // Artifacts run as native code, so a cache another user can write is never
@@ -373,12 +401,14 @@ static HANDLE inheritable(HANDLE handle)
   return copy;
 }
 
-// Starts args below interactive priority with no console window. stdout goes
-// to out, or nowhere; stderr is the host's unless quiet. Only these handles
-// are inherited, so a concurrent child never holds another's pipe open.
+// Starts args below interactive priority with no console window, in cwd when
+// one is given. stdout goes to out, or nowhere; stderr is the host's unless
+// quiet. Only these handles are inherited, so a concurrent child never holds
+// another's pipe open.
 static intptr_t startChild(
     const std::vector<std::string>& args,
     std::string* failure,
+    const std::string& cwd = std::string(),
     HANDLE out = nullptr,
     bool quiet = false)
 {
@@ -440,7 +470,7 @@ static intptr_t startChild(
                 CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS |
                     EXTENDED_STARTUPINFO_PRESENT,
                 nullptr,
-                nullptr,
+                cwd.empty() ? nullptr : cwd.c_str(),
                 &si.StartupInfo,
                 &pi);
   DWORD error = ok ? 0 : GetLastError();
@@ -501,7 +531,7 @@ static bool probeWamrc(
   }
   SetHandleInformation(readEnd, HANDLE_FLAG_INHERIT, 0);
   std::string failure;
-  intptr_t child = startChild(args, &failure, writeEnd, true);
+  intptr_t child = startChild(args, &failure, std::string(), writeEnd, true);
   CloseHandle(writeEnd);
   std::string text;
   char buffer[256];
@@ -527,7 +557,8 @@ static bool probeWamrc(
 // No wamrc on device, and neither platform can spawn one.
 static intptr_t startChild(
     const std::vector<std::string>&,
-    std::string* failure)
+    std::string* failure,
+    const std::string& = std::string())
 {
   *failure = "wamrc cannot run on this platform";
   return -1;
@@ -539,11 +570,13 @@ static int waitChild(intptr_t) { return -1; }
 
 static void releaseChild(intptr_t) {}
 #else
-// Starts args below interactive priority; a compiler's stdout is noise at
-// editor runtime, stderr stays for diagnosing failed compiles.
+// Starts args below interactive priority, in cwd when one is given and the
+// platform can say so; a compiler's stdout is noise at editor runtime, stderr
+// stays for diagnosing failed compiles.
 static intptr_t startChild(
     const std::vector<std::string>& args,
-    std::string* failure)
+    std::string* failure,
+    const std::string& cwd = std::string())
 {
   std::vector<char*> argv;
   for (const std::string& arg : args)
@@ -560,7 +593,24 @@ static intptr_t startChild(
       "/dev/null",
       O_WRONLY,
       0);
-  int rc = posix_spawn(&pid, argv[0], &actions, nullptr, argv.data(), environ);
+  // The child finds its program after it has moved.
+  std::string program = args[0];
+#ifdef RIVE_SPAWN_CHDIR
+  if (!cwd.empty())
+  {
+    program = absolutePath(program);
+    posix_spawn_file_actions_addchdir_np(&actions, cwd.c_str());
+  }
+#else
+  (void)cwd;
+#endif
+  int rc = posix_spawn(
+      &pid,
+      program.c_str(),
+      &actions,
+      nullptr,
+      argv.data(),
+      environ);
   posix_spawn_file_actions_destroy(&actions);
   if (rc != 0)
   {
@@ -883,6 +933,9 @@ std::string ModuleTierLadder::artifactPath(
 // after its last compile.
 constexpr auto kStaleKeyDirAge = std::chrono::hours(24 * 7);
 constexpr uintmax_t kKeyDirBytes = 512ull << 20;
+// No compile runs this long, so a temp file this old belongs to a wamrc that
+// was killed or crashed, in this process or another.
+constexpr auto kStaleTempAge = std::chrono::hours(1);
 
 // The names every keyedCacheDir has had: a wamrc version line, then a
 // revision.
@@ -941,8 +994,9 @@ static void pruneCache(
     fs::path path;
   };
   std::vector<Artifact> artifacts;
-  std::vector<fs::path> staleMarkers;
+  std::vector<fs::path> staleFiles;
   uintmax_t total = 0;
+  auto staleTempBefore = fs::file_time_type::clock::now() - kStaleTempAge;
   ec.clear();
   for (fs::recursive_directory_iterator it(keyedDir, ec), end; !ec && it != end;
        it.increment(ec))
@@ -953,7 +1007,17 @@ static void pruneCache(
     if (extension == ".rejected" &&
         it->last_write_time(statError) < staleBefore && !statError)
     {
-      staleMarkers.push_back(it->path());
+      staleFiles.push_back(it->path());
+    }
+    // What a wamrc that never finished left: the artifact it was writing
+    // and the stack usage file it keeps beside it.
+    else if (
+        (extension == ".tmp" ||
+         (extension == ".su" &&
+          it->path().filename().string().rfind("wamrc-su-", 0) == 0)) &&
+        it->last_write_time(statError) < staleTempBefore && !statError)
+    {
+      staleFiles.push_back(it->path());
     }
     else if (
         (extension == ".aot" || extension == ".wasm") &&
@@ -970,9 +1034,9 @@ static void pruneCache(
       }
     }
   }
-  for (const fs::path& marker : staleMarkers)
+  for (const fs::path& file : staleFiles)
   {
-    fs::remove(marker, ec);
+    fs::remove(file, ec);
   }
   if (total <= kKeyDirBytes)
   {
@@ -1376,11 +1440,16 @@ std::string ModuleTierLadder::runWamrc(Job& job)
 #endif
   }
 #endif
+  // wamrc keeps a stack usage temp file in its working directory and dies
+  // where it cannot make one, as in System32, where a packaged Windows app
+  // runs. The artifact dir takes the artifact, so it takes that file too.
+  std::string workDir = absolutePath(
+      tmpPath.substr(0, tmpPath.find_last_of('/')));
   args.push_back("-o");
-  args.push_back(tmpPath);
-  args.push_back(job.wasmPath);
+  args.push_back(absolutePath(tmpPath));
+  args.push_back(absolutePath(job.wasmPath));
   std::string failure;
-  intptr_t child = startChild(args, &failure);
+  intptr_t child = startChild(args, &failure, workDir);
   if (child == -1)
   {
     fprintf(stderr, "[wasm] %s\n", failure.c_str());
