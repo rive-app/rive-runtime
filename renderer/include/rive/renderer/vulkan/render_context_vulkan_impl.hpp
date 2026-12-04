@@ -468,8 +468,13 @@ private:
   std::unique_ptr<TessellatePipeline> m_tessellatePipeline;
   rcp<vkutil::Buffer> m_tessSpanIndexBuffer;
   rcp<vkutil::Texture2D> m_tessTexture;
-  rcp<vkutil::Texture2D> m_tesselationSyncIssueWorkaroundTexture;
+  rcp<vkutil::Texture2D> m_tessellationSyncIssueWorkaroundTexture;
   rcp<vkutil::Framebuffer> m_tessTextureFramebuffer;
+
+  // Writes the tessellation texture from a compute shader instead. Null when
+  // the device doesn't support compute.
+  class TessellateComputePipeline;
+  std::unique_ptr<TessellateComputePipeline> m_tessellateComputePipeline;
 
   // Renders feathers to the feather atlas.
   class FeatherAtlasPipeline;

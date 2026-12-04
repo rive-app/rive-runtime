@@ -254,6 +254,7 @@ static wgpu::ShaderModule compile_shader_module_wgsl(
 #include "generated/shaders/common.glsl.hpp"
 #include "generated/shaders/color_ramp.glsl.hpp"
 #include "generated/shaders/bezier_utils.glsl.hpp"
+#include "generated/shaders/tessellate_common.glsl.hpp"
 #include "generated/shaders/tessellate.glsl.hpp"
 #include "generated/shaders/render_atlas.glsl.hpp"
 #include "generated/shaders/advanced_blend.glsl.hpp"
@@ -919,6 +920,7 @@ public:
       glsl << glsl::flush_uniforms << "\n";
       glsl << glsl::common << "\n";
       glsl << glsl::bezier_utils << "\n";
+      glsl << glsl::tessellate_common << "\n";
       glsl << glsl::tessellate << "\n";
 
       std::ostringstream vertexGLSL;
@@ -2004,6 +2006,9 @@ RenderContextWebGPUImpl::RenderContextWebGPUImpl(
   // WebGPU doesn't have dynamic state but we emulate it with multiple
   // wgpu::RenderPipelines on a single DrawPipeline.
   m_platformFeatures.supportsPipelineDynamicState = true;
+
+  // Compute is a core feature of WebGPU so it should always be available
+  m_platformFeatures.supportsCompute = true;
 
   m_platformFeatures.supportsTextureCompressionBC = m_device.HasFeature(
       wgpu::FeatureName::TextureCompressionBC);

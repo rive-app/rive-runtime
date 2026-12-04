@@ -711,6 +711,7 @@ RenderContextD3D12Impl::RenderContextD3D12Impl(
 {
 
   m_platformFeatures.supportsPipelineDynamicState = true;
+  m_platformFeatures.supportsCompute = true;
   m_platformFeatures.clipSpaceBottomUp = true;
   m_platformFeatures.framebufferBottomUp = false;
   m_platformFeatures

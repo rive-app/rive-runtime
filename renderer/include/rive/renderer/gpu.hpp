@@ -21,6 +21,7 @@
 #include <numeric>
 #include <functional>
 #include <optional>
+#include <tuple>
 #include <type_traits>
 
 // Use the define to run the feather LUT code
@@ -157,6 +158,9 @@ struct PlatformFeatures
   // borrowed coverage, fans, stencil reset) onto a single dynamic pipeline
   // with multiple draws and state updates in between.
   bool supportsPipelineDynamicState = false;
+  // The backend supports compute shaders. This is fixed for some backends and
+  // can vary on others (OpenGL).
+  bool supportsCompute = false;
   bool avoidFlatVaryings = false;
   // Vivo Y21 (PowerVR Rogue GE8320; OpenGL ES 3.2 build 1.13@5776728a) seems
   // to hit some sort of reset condition that corrupts pixel local storage
@@ -387,10 +391,27 @@ struct TessVertexSpan
   uint32_t contourIDWithFlags; // flags | contourID
 };
 static_assert(sizeof(TessVertexSpan) == sizeof(float) * 16);
-static_assert(256 % sizeof(TessVertexSpan) == 0);
-// Metal requires vertex buffers to be 256-byte aligned.
+// This buffer alignment requirement is due to:
+// - Metal, which requires vertex buffers to be 256-byte aligned.
+// - Compute on Vulkan, where some devices require storage buffer offsets to be
+//   256-byte aligned.
+// - TODO(ben) Add notes for other backends as they're implemented
+constexpr static size_t kTessVertexBufferAlignmentInBytes = 256;
+static_assert(kTessVertexBufferAlignmentInBytes % sizeof(TessVertexSpan) == 0);
 constexpr static size_t
-    kTessVertexBufferAlignmentInElements = 256 / sizeof(TessVertexSpan);
+    kTessVertexBufferAlignmentInElements = kTessVertexBufferAlignmentInBytes /
+                                           sizeof(TessVertexSpan);
+
+// D3D allows at most 65535 workgroups per dimension in a dispatch. Vulkan,
+// OpenGL, and WebGPU allow at least that many.
+constexpr static uint32_t MaxComputeWorkgroupCountPerDimension = 65535;
+
+// Since each workgroup dimension can't exceed
+// MaxComputeWorkgroupCountPerDimension, we use a 2D grid to get around this
+// limit. This function computes the 2D grid's x/y size (the grid can have up to
+// y - 1 extra workgroups which perform no work).
+std::tuple<uint32_t, uint32_t> tessComputeWorkgroupGrid(
+    uint32_t tessVertexSpanCount);
 
 // Tessellation spans are drawn as two distinct, 1px-tall rectangles: the span
 // and its reflection.
@@ -1905,8 +1926,14 @@ private:
   //                                    bevels by 1/2px to visually match other
   //                                    modes.
   WRITEONLY uint32_t m_tessellationMode;
+  // Number of spans in the flush. Compute tessellation can have more threads
+  // than spans, and the extra threads use this to skip their work.
+  WRITEONLY uint32_t m_tessVertexSpanCount;
+  // Number of workgroups in each row of the compute tessellation grid. Used to
+  // turn a 2D workgroup ID into a 1D index.
+  WRITEONLY uint32_t m_tessWorkgroupGridWidth;
   // Uniform blocks must be multiples of 256 bytes in size.
-  WRITEONLY uint8_t m_padTo256Bytes[256 - 120];
+  WRITEONLY uint8_t m_padTo256Bytes[256 - 128];
 };
 static_assert(sizeof(FlushUniforms) == 256);
 

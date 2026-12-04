@@ -640,6 +640,8 @@ RenderContextMetalImpl::RenderContextMetalImpl(
 
   m_platformFeatures.supportsPipelineDynamicState = true;
 
+  m_platformFeatures.supportsCompute = true;
+
   // Texture compression support varies by Apple platform family.
 #if defined(RIVE_IOS) || defined(RIVE_XROS) || defined(RIVE_APPLETVOS) ||      \
     defined(RIVE_IOS_SIMULATOR) || defined(RIVE_XROS_SIMULATOR) ||             \

@@ -604,6 +604,7 @@ RenderContextD3DImpl::RenderContextD3DImpl(
     , m_gpuContext(std::move(gpuContext))
 {
   m_platformFeatures.supportsPipelineDynamicState = true;
+  m_platformFeatures.supportsCompute = true;
   m_platformFeatures.clipSpaceBottomUp = true;
   m_platformFeatures.framebufferBottomUp = false;
   m_platformFeatures

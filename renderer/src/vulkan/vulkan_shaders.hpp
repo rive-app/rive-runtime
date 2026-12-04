@@ -14,6 +14,7 @@ extern rive::Span<const uint32_t> color_ramp_vert;
 extern rive::Span<const uint32_t> color_ramp_frag;
 extern rive::Span<const uint32_t> tessellate_vert;
 extern rive::Span<const uint32_t> tessellate_frag;
+extern rive::Span<const uint32_t> tessellate_comp;
 extern rive::Span<const uint32_t> render_atlas_vert;
 extern rive::Span<const uint32_t> render_atlas_fill_frag;
 extern rive::Span<const uint32_t> render_atlas_stroke_frag;

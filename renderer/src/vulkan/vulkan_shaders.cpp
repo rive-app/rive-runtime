@@ -15,6 +15,7 @@ namespace embedded
 #include "generated/shaders/spirv/color_ramp.frag.h"
 #include "generated/shaders/spirv/tessellate.vert.h"
 #include "generated/shaders/spirv/tessellate.frag.h"
+#include "generated/shaders/spirv/tessellate.comp.h"
 #include "generated/shaders/spirv/render_atlas.vert.h"
 #include "generated/shaders/spirv/render_atlas_fill.frag.h"
 #include "generated/shaders/spirv/render_atlas_stroke.frag.h"
@@ -134,6 +135,8 @@ rive::Span<const uint32_t> tessellate_vert = rive::make_span(
     embedded::tessellate_vert);
 rive::Span<const uint32_t> tessellate_frag = rive::make_span(
     embedded::tessellate_frag);
+rive::Span<const uint32_t> tessellate_comp = rive::make_span(
+    embedded::tessellate_comp);
 rive::Span<const uint32_t> render_atlas_vert = rive::make_span(
     embedded::render_atlas_vert);
 rive::Span<const uint32_t> render_atlas_fill_frag = rive::make_span(
@@ -399,6 +402,7 @@ void hotload_shaders(rive::Span<const uint32_t> spirvData)
   spirv::color_ramp_frag = readNextBytecodeSpan();
   spirv::tessellate_vert = readNextBytecodeSpan();
   spirv::tessellate_frag = readNextBytecodeSpan();
+  spirv::tessellate_comp = readNextBytecodeSpan();
   spirv::render_atlas_vert = readNextBytecodeSpan();
   spirv::render_atlas_fill_frag = readNextBytecodeSpan();
   spirv::render_atlas_stroke_frag = readNextBytecodeSpan();

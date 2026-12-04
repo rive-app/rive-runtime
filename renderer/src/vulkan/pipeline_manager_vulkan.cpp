@@ -53,11 +53,12 @@ static VkFilter vk_filter(rive::ImageFilter option)
 std::unique_ptr<PipelineManagerVulkan> PipelineManagerVulkan::make(
     rcp<VulkanContext> vk,
     ShaderCompilationMode mode,
-    VkImageView nullTextureView)
+    VkImageView nullTextureView,
+    bool supportsCompute)
 {
   std::unique_ptr<PipelineManagerVulkan> pipelineManager(
       new PipelineManagerVulkan(std::move(vk), mode));
-  if (!pipelineManager->init(nullTextureView))
+  if (!pipelineManager->init(nullTextureView, supportsCompute))
   {
     return nullptr;
   }
@@ -72,7 +73,9 @@ PipelineManagerVulkan::PipelineManagerVulkan(
     , m_featherAtlasFormat(VK_FORMAT_R16_SFLOAT)
 {}
 
-bool PipelineManagerVulkan::init(VkImageView nullTextureView)
+bool PipelineManagerVulkan::init(
+    VkImageView nullTextureView,
+    bool supportsCompute)
 {
   // Create the samplers.
   for (size_t i = 0; i < ImageSampler::MAX_SAMPLER_PERMUTATIONS; ++i)
@@ -103,6 +106,11 @@ bool PipelineManagerVulkan::init(VkImageView nullTextureView)
     }
   }
 
+  // Compute tessellation reads some of the perFlush bindings.
+  const VkShaderStageFlags computeStage = supportsCompute
+                                              ? VK_SHADER_STAGE_COMPUTE_BIT
+                                              : 0;
+
   // All pipelines share the same perFlush bindings.
   VkDescriptorSetLayoutBinding perFlushLayoutBindings[] = {
       {
@@ -110,7 +118,7 @@ bool PipelineManagerVulkan::init(VkImageView nullTextureView)
           .descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
           .descriptorCount = 1,
           .stageFlags = VK_SHADER_STAGE_VERTEX_BIT |
-                        VK_SHADER_STAGE_FRAGMENT_BIT,
+                        VK_SHADER_STAGE_FRAGMENT_BIT | computeStage,
       },
       {
           .binding = PATH_BUFFER_IDX,
@@ -118,13 +126,13 @@ bool PipelineManagerVulkan::init(VkImageView nullTextureView)
           .descriptorCount = 1,
           // Atomic mode reads the path buffer from the fragment shader.
           .stageFlags = VK_SHADER_STAGE_VERTEX_BIT |
-                        VK_SHADER_STAGE_FRAGMENT_BIT,
+                        VK_SHADER_STAGE_FRAGMENT_BIT | computeStage,
       },
       {
           .binding = CONTOUR_BUFFER_IDX,
           .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
           .descriptorCount = 1,
-          .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+          .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | computeStage,
       },
       {
           .binding = VIRTUAL_PATCH_BUFFER_IDX,
@@ -156,7 +164,7 @@ bool PipelineManagerVulkan::init(VkImageView nullTextureView)
           .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
           .descriptorCount = 1,
           .stageFlags = VK_SHADER_STAGE_VERTEX_BIT |
-                        VK_SHADER_STAGE_FRAGMENT_BIT,
+                        VK_SHADER_STAGE_FRAGMENT_BIT | computeStage,
           .pImmutableSamplers = &m_imageSamplers[BilinearClampImageSamplerKey],
       },
       {

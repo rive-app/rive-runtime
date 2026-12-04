@@ -402,22 +402,22 @@ public:
 
   // These methods are inlined intentionally, in order to avoid function calls
   // in the common usecase.
-  inline void prepareForVertexOrFragmentShaderRead(
-      VkCommandBuffer commandBuffer)
+  inline void prepareForShaderRead(
+      VkCommandBuffer commandBuffer,
+      VkPipelineStageFlags pipelineStages)
   {
     if (m_imageUploadBuffer != nullptr)
     {
       applyImageUploadBuffer(commandBuffer);
     }
-    constexpr static ImageAccess READ_ACCESS = {
-        .pipelineStages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+    const ImageAccess readAccess = {
+        .pipelineStages = pipelineStages,
         .accessMask = VK_ACCESS_SHADER_READ_BIT,
         .layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
     };
-    if (m_lastAccess != READ_ACCESS)
+    if (m_lastAccess != readAccess)
     {
-      barrier(commandBuffer, READ_ACCESS);
+      barrier(commandBuffer, readAccess);
     }
   }
 

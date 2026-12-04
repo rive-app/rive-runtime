@@ -45,6 +45,7 @@
 #include "generated/shaders/render_atlas.glsl.hpp"
 #include "generated/shaders/resolve_atlas.glsl.hpp"
 #include "generated/shaders/stencil_draw.glsl.hpp"
+#include "generated/shaders/tessellate_common.glsl.hpp"
 #include "generated/shaders/tessellate.glsl.hpp"
 
 #ifdef RIVE_WEBGL
@@ -218,6 +219,8 @@ RenderContextGLImpl::RenderContextGLImpl(
   // splitting out subpasses into separate draws with different pipelines.
   m_platformFeatures.supportsPipelineDynamicState = true;
 
+  m_platformFeatures.supportsCompute = m_capabilities.ARB_compute_shader;
+
   GLint maxTextureSize;
   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
   m_platformFeatures.maxTextureSize = maxTextureSize;
@@ -331,6 +334,7 @@ RenderContextGLImpl::RenderContextGLImpl(
       glsl::flush_uniforms,
       glsl::common,
       glsl::bezier_utils,
+      glsl::tessellate_common,
       glsl::tessellate};
   m_tessellateProgram.compileAndAttachShader(
       GL_VERTEX_SHADER,
@@ -3627,6 +3631,7 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
     if (capabilities.isContextVersionAtLeast(3, 1))
     {
       capabilities.ARB_shader_storage_buffer_object = true;
+      capabilities.ARB_compute_shader = true;
     }
     if (capabilities.isContextVersionAtLeast(3, 2))
     {
@@ -3642,6 +3647,7 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
     if (capabilities.isContextVersionAtLeast(4, 3))
     {
       capabilities.ARB_shader_storage_buffer_object = true;
+      capabilities.ARB_compute_shader = true;
     }
     capabilities.EXT_clip_cull_distance = true;
   }

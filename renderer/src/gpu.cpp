@@ -1207,7 +1207,33 @@ FlushUniforms::FlushUniforms(
       }
       return 0u;
     }())
+    , m_tessVertexSpanCount(flushDesc.tessVertexSpanCount)
+    , m_tessWorkgroupGridWidth(
+          std::get<0>(tessComputeWorkgroupGrid(flushDesc.tessVertexSpanCount)))
 {}
+
+static uint32_t divideRoundingUp(uint32_t numerator, uint32_t denominator)
+{
+  return (numerator + denominator - 1) / denominator;
+}
+
+std::tuple<uint32_t, uint32_t> tessComputeWorkgroupGrid(
+    uint32_t tessVertexSpanCount)
+{
+  constexpr uint32_t MaxDimension = MaxComputeWorkgroupCountPerDimension;
+  const uint32_t workgroupCount = divideRoundingUp(
+      tessVertexSpanCount,
+      TESS_WORKGROUP_SIZE);
+  const uint32_t gridHeight = divideRoundingUp(workgroupCount, MaxDimension);
+  if (gridHeight == 0)
+  {
+    return {0, 0};
+  }
+
+  assert(gridHeight <= MaxDimension);
+  const uint32_t gridWidth = divideRoundingUp(workgroupCount, gridHeight);
+  return {gridWidth, gridHeight};
+}
 
 static void write_matrix(volatile float* dst, const Mat2D& matrix)
 {

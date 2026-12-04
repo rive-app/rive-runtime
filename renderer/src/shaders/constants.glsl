@@ -5,6 +5,8 @@
 #define TESS_TEXTURE_WIDTH float(2048)
 #define TESS_TEXTURE_WIDTH_LOG2 11
 
+#define TESS_WORKGROUP_SIZE 64
+
 // # of tessellation segments spanned by each patch type. Kept in sync with
 // gpu::kMidpointFanPatchSegmentSpan and gpu::OuterCubicPatchSegmentSpan (see
 // the static_asserts in gpu.cpp).
@@ -273,6 +275,14 @@
 
 #define VULKAN_BINDINGS_SET_COUNT 3
 #define WEBGPU_BINDINGS_SET_COUNT 4
+
+// Compute tessellation uses the per-flush resources in set 0 and its own
+// resources in set 1.
+#define TESS_COMPUTE_BINDINGS_SET 1
+#define TESS_VERTEX_IMAGE_IDX 0
+// Note: this index is shared with DRAW_ARGUMENTS_UNIFORM_BUFFER_IDX but the two
+// are never bound at the same time.
+#define TESS_SPAN_BUFFER_IDX 1
 
 // Index of each pixel local storage plane.
 #define COLOR_PLANE_IDX 0

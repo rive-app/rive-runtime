@@ -1,0 +1,225 @@
+/*
+ * Copyright 2026 Rive
+ */
+
+// Tessellates curves into a texture with a compute shader.
+
+COMPUTE_IMAGE_BLOCK_BEGIN
+IMAGE_RGBA32UI_WRITEONLY(
+    TESS_COMPUTE_BINDINGS_SET,
+    TESS_VERTEX_IMAGE_IDX,
+    @tessVertexImage);
+COMPUTE_IMAGE_BLOCK_END
+
+WORKGROUP_SHARED_BLOCK_BEGIN
+// One entry per span in the workgroup. The ith entry is the sum of the spoke
+// counts for spans 0 through i (inclusive).
+WORKGROUP_SHARED_ARRAY(uint, spokeCountPrefixes, TESS_WORKGROUP_SIZE);
+// p0..p3 after tessSpanSetup(). Setup softens p1 and p2 for feathered fills,
+// and transforms all four points for depthStencil.
+WORKGROUP_SHARED_ARRAY(float4, setupP0P1s, TESS_WORKGROUP_SIZE);
+WORKGROUP_SHARED_ARRAY(float4, setupP2P3s, TESS_WORKGROUP_SIZE);
+// [joinTangent, radsPerJoinSegment, dsStrokeOutsetScale]
+WORKGROUP_SHARED_ARRAY(float4, setupJoinArgs, TESS_WORKGROUP_SIZE);
+WORKGROUP_SHARED_ARRAY(float4, setupDSViewMatrices, TESS_WORKGROUP_SIZE);
+// [totalVertexCount, parametricSegmentCount | joinSegmentCount << 16,
+//  radsPerPolarSegment, dsInsets]
+WORKGROUP_SHARED_ARRAY(uint4, setupArgs, TESS_WORKGROUP_SIZE);
+WORKGROUP_SHARED_BLOCK_END
+
+// Unpacks [x0, x1] from TessVertexSpan.x0x1 or reflectionX0X1.
+INLINE int2 unpack_x0x1(uint packedX0X1)
+{
+  int x0x1 = int(packedX0X1);
+#ifdef GLSL
+  // Pixel 8 with ARM Mali-G715 throws away "x0x1 << 16 >> 16" in the vertex
+  // shader. Compute shaders need ES 3.1, which has bitfieldExtract(), so use
+  // that instead.
+  int x0 = bitfieldExtract(x0x1, 0, 16);
+#else
+  int x0 = x0x1 << 16 >> 16;
+#endif
+  return int2(x0, x0x1 >> 16);
+}
+
+// The leftmost texel a span writes, and how many texels it writes. Both are
+// clipped to the texture, matching how the viewport clips the raster path. A
+// span that runs past the end of a row is pushed again on the next row and
+// shifted left so each copy writes only the texels in its own row. A missing
+// reflection has x0 == x1 == -1, so it doesn't write any texels.
+INLINE int clipped_x_begin(int2 x0x1) { return max(min(x0x1.x, x0x1.y), 0); }
+INLINE uint clipped_texel_count(int2 x0x1)
+{
+  int xEnd = min(max(x0x1.x, x0x1.y), int(TESS_TEXTURE_WIDTH));
+  return uint(max(xEnd - clipped_x_begin(x0x1), 0));
+}
+
+// Each workgroup tessellates (up to) TESS_WORKGROUP_SIZE consecutive
+// TessVertexSpans. First, each thread sets up one span. Then the threads split
+// all the spans' spokes evenly, so short spans don't leave most of the threads
+// idle.
+COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
+{
+  WORKGROUP_SHARED_DECLARE;
+  uint workgroupIdx = _groupID.y * uniforms.tessWorkgroupGridWidth + _groupID.x;
+  uint firstSpanIdx = workgroupIdx * uint(TESS_WORKGROUP_SIZE);
+
+  // Set up this thread's span. Threads past the last span just skip this work,
+  // but still have to reach every barrier.
+  uint spanIdx = firstSpanIdx + _localIndex;
+  uint spokeCount = 0u;
+  if (spanIdx < uniforms.tessVertexSpanCount)
+  {
+    float4 p0p1 = uintBitsToFloat(
+        STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u));
+    float4 p2p3 = uintBitsToFloat(
+        STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u + 1u));
+    float2 joinTangent = uintBitsToFloat(
+        STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u + 2u).xy);
+    // [x0x1, reflectionX0X1, segmentCounts, contourIDWithFlags]
+    uint4 args = STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u + 3u);
+
+    float2 p0 = p0p1.xy;
+    float2 p1 = p0p1.zw;
+    float2 p2 = p2p3.xy;
+    float2 p3 = p2p3.zw;
+    uint totalVertexCount;
+    uint parametricSegmentCount;
+    uint joinSegmentCount;
+    float radsPerPolarSegment;
+    float radsPerJoinSegment;
+    float dsStrokeOutsetScale;
+    float4 dsViewMatrix;
+    uint dsInsets;
+    tessSpanSetup(
+        p0,
+        p1,
+        p2,
+        p3,
+        joinTangent,
+        args.z,
+        args.w,
+        uniforms.tessellationMode,
+        totalVertexCount,
+        parametricSegmentCount,
+        joinSegmentCount,
+        radsPerPolarSegment,
+        radsPerJoinSegment,
+        dsStrokeOutsetScale,
+        dsViewMatrix,
+        dsInsets COMPUTE_CONTEXT_UNPACK);
+
+    WORKGROUP_SHARED(setupP0P1s)[_localIndex] = float4(p0, p1);
+    WORKGROUP_SHARED(setupP2P3s)[_localIndex] = float4(p2, p3);
+    WORKGROUP_SHARED(setupJoinArgs)
+    [_localIndex] = float4(
+        joinTangent,
+        radsPerJoinSegment,
+        dsStrokeOutsetScale);
+    WORKGROUP_SHARED(setupDSViewMatrices)[_localIndex] = dsViewMatrix;
+    WORKGROUP_SHARED(setupArgs)
+    [_localIndex] = uint4(
+        totalVertexCount,
+        parametricSegmentCount | (joinSegmentCount << 16),
+        floatBitsToUint(radsPerPolarSegment),
+        dsInsets);
+    spokeCount = clipped_texel_count(unpack_x0x1(args.x)) +
+                 clipped_texel_count(unpack_x0x1(args.y));
+  }
+  WORKGROUP_SHARED(spokeCountPrefixes)[_localIndex] = spokeCount;
+  WORKGROUP_BARRIER;
+
+  // Compute inclusive prefix sums for the spoke counts.
+  for (uint offset = 1u; offset < uint(TESS_WORKGROUP_SIZE); offset <<= 1)
+  {
+    uint addend = 0u;
+    if (_localIndex >= offset)
+    {
+      addend = WORKGROUP_SHARED(spokeCountPrefixes)[_localIndex - offset];
+    }
+    WORKGROUP_BARRIER;
+    WORKGROUP_SHARED(spokeCountPrefixes)[_localIndex] += addend;
+    WORKGROUP_BARRIER;
+  }
+  uint totalSpokeCount = WORKGROUP_SHARED(
+      spokeCountPrefixes)[TESS_WORKGROUP_SIZE - 1];
+
+  for (uint spokeIdx = _localIndex; spokeIdx < totalSpokeCount;
+       spokeIdx += uint(TESS_WORKGROUP_SIZE))
+  {
+    // Find the span this spoke belongs to. spokeCountPrefixes[i] is where span
+    // i + 1 starts, so the span index is the number of entries <= spokeIdx.
+    // The entries are sorted, so a binary search can count them. Spans with no
+    // spokes are skipped.
+    uint i = 0u;
+    for (uint step = uint(TESS_WORKGROUP_SIZE) >> 1; step != 0u; step >>= 1)
+    {
+      if (WORKGROUP_SHARED(spokeCountPrefixes)[i + step - 1u] <= spokeIdx)
+      {
+        i += step;
+      }
+    }
+    uint spokeIdxInSpan = spokeIdx -
+                          (i != 0u
+                               ? WORKGROUP_SHARED(spokeCountPrefixes)[i - 1u]
+                               : 0u);
+    uint ownerSpanIdx = firstSpanIdx + i;
+
+    // Setup doesn't change the ys, x ranges or contour flags, so they come
+    // straight from the span buffer instead of shared memory.
+    // [joinTangent, y, reflectionY]
+    float4 joinTan_and_ys = uintBitsToFloat(
+        STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, ownerSpanIdx * 4u + 2u));
+    // [x0x1, reflectionX0X1, segmentCounts, contourIDWithFlags]
+    uint4 args = STORAGE_BUFFER_LOAD4(
+        @tessVertexSpanBuffer,
+        ownerSpanIdx * 4u + 3u);
+    float4 p0p1 = WORKGROUP_SHARED(setupP0P1s)[i];
+    float4 p2p3 = WORKGROUP_SHARED(setupP2P3s)[i];
+    float4 joinArgs = WORKGROUP_SHARED(setupJoinArgs)[i];
+    float4 dsViewMatrix = WORKGROUP_SHARED(setupDSViewMatrices)[i];
+    uint4 setup = WORKGROUP_SHARED(setupArgs)[i];
+
+    // The forward span's spokes come first, then its reflection's.
+    int2 x0x1 = unpack_x0x1(args.x);
+    uint forwardCount = clipped_texel_count(x0x1);
+    float y = joinTan_and_ys.z;
+    if (spokeIdxInSpan >= forwardCount)
+    {
+      x0x1 = unpack_x0x1(args.y);
+      spokeIdxInSpan -= forwardCount;
+      y = joinTan_and_ys.w;
+    }
+
+    uint contourIDWithFlags = args.w;
+    if (x0x1.y < x0x1.x) // Reflections are drawn right to left.
+    {
+      contourIDWithFlags |= TESS_FLAG_MIRRORED;
+    }
+
+    int x = clipped_x_begin(x0x1) + int(spokeIdxInSpan);
+    float totalVertexCount = float(setup.x);
+    // Match the vertexIdx that the raster path interpolates at this texel's
+    // center.
+    float vertexIdx = floor(
+        totalVertexCount - abs(float(x0x1.y) - (float(x) + .5)));
+    uint4 tessData = processTessSpoke(
+        p0p1.xy,
+        p0p1.zw,
+        p2p3.xy,
+        p2p3.zw,
+        joinArgs.xy,
+        vertexIdx,
+        totalVertexCount,
+        float(setup.y & 0xffffu),
+        float(setup.y >> 16),
+        uintBitsToFloat(setup.z),
+        joinArgs.z,
+        joinArgs.w,
+        dsViewMatrix,
+        setup.w,
+        contourIDWithFlags,
+        uniforms.tessellationMode);
+    IMAGE_STOREUI(@tessVertexImage, int2(x, int(y)), tessData);
+  }
+}

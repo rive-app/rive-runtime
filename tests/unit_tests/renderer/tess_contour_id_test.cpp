@@ -41,7 +41,7 @@ RIVE_GLSL_CROSS_CONSTRUCTORS
 #define GLSL
 #include "generated/shaders/constants.minified.glsl"
 #include "generated/shaders/common.minified.glsl"
-#include "generated/shaders/tessellate.minified.glsl"
+#include "generated/shaders/tessellate_common.minified.glsl"
 } // namespace tess_glsl
 
 using namespace rive;

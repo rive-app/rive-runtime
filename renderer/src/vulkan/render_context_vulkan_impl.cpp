@@ -47,6 +47,11 @@ constexpr uint32_t PLS_TRANSIENT_CLIP_IDX = 1u;
 
 constexpr VkDeviceSize ZERO_OFFSET[1] = {0};
 
+// Tessellates with the raster pipeline even when the compute pipeline is
+// available. Don't accidentally check this in as `false` until this feature is
+// ready!
+constexpr static bool ForceRasterTessellation = true;
+
 // Access for attaching the renderTarget (or the offscreen color texture) as a
 // color attachment to be written by the render pass.
 constexpr static vkutil::ImageAccess ColorAttachmentWriteAccess = {
@@ -54,6 +59,53 @@ constexpr static vkutil::ImageAccess ColorAttachmentWriteAccess = {
     .accessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
     .layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
 };
+
+static VkPipelineStageFlags gaussianIntegralTextureReadStages(
+    bool supportsCompute)
+{
+  VkPipelineStageFlags stages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+  if (supportsCompute)
+  {
+    stages |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+  }
+  return stages;
+}
+
+// Vulkan reports compute per queue family, and we don't know which family the
+// client submits on. To be safe, only report that compute is supported if every
+// graphics family has it.
+static bool allGraphicsQueueFamiliesSupportCompute(const VulkanContext* vk)
+{
+  uint32_t familyCount = 0;
+  vk->GetPhysicalDeviceQueueFamilyProperties(
+      vk->physicalDevice,
+      &familyCount,
+      nullptr);
+  std::vector<VkQueueFamilyProperties> families(familyCount);
+  vk->GetPhysicalDeviceQueueFamilyProperties(
+      vk->physicalDevice,
+      &familyCount,
+      families.data());
+
+  bool foundGraphicsFamily = false;
+  for (const VkQueueFamilyProperties& family : families)
+  {
+    if ((family.queueFlags & VK_QUEUE_GRAPHICS_BIT) == 0)
+    {
+      continue;
+    }
+
+    if ((family.queueFlags & VK_QUEUE_COMPUTE_BIT) == 0)
+    {
+      return false;
+    }
+
+    foundGraphicsFamily = true;
+  }
+
+  return foundGraphicsFamily;
+}
 
 // Does the render area cover every pixel of the renderTarget?
 static bool coversFullRenderTarget(
@@ -947,7 +999,7 @@ private:
     m_vk->setDebugNameIfEnabled(
         uint64_t(m_renderPipeline),
         VK_OBJECT_TYPE_PIPELINE,
-        "Tesselation Pipeline");
+        "Tessellation Pipeline");
 
     return true;
   }
@@ -965,6 +1017,146 @@ public:
 private:
   VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
   VkPipeline m_renderPipeline = VK_NULL_HANDLE;
+};
+
+// Writes tessellated spokes to the tessellation texture from a compute shader.
+class RenderContextVulkanImpl::TessellateComputePipeline
+{
+public:
+  // Returns null if the driver fails to create our objects.
+  static std::unique_ptr<TessellateComputePipeline> make(
+      PipelineManagerVulkan* pipelineManager)
+  {
+    std::unique_ptr<TessellateComputePipeline> pipeline(
+        new TessellateComputePipeline(
+            ref_rcp(pipelineManager->vulkanContext())));
+    if (!pipeline->init(pipelineManager))
+    {
+      return nullptr;
+    }
+    return pipeline;
+  }
+
+  ~TessellateComputePipeline()
+  {
+    m_vk->DestroyPipeline(m_vk->device, m_computePipeline, nullptr);
+    m_vk->DestroyPipelineLayout(m_vk->device, m_pipelineLayout, nullptr);
+    m_vk->DestroyDescriptorSetLayout(
+        m_vk->device,
+        m_descriptorSetLayout,
+        nullptr);
+  }
+
+  // Layout of the TESS_COMPUTE_BINDINGS_SET descriptor set.
+  VkDescriptorSetLayout descriptorSetLayout() const
+  {
+    return m_descriptorSetLayout;
+  }
+  VkPipelineLayout pipelineLayout() const { return m_pipelineLayout; }
+  VkPipeline computePipeline() const { return m_computePipeline; }
+
+private:
+  TessellateComputePipeline(rcp<VulkanContext> vk) : m_vk(std::move(vk)) {}
+
+  bool init(PipelineManagerVulkan* pipelineManager)
+  {
+    VkDescriptorSetLayoutBinding layoutBindings[] = {
+        {
+            .binding = TESS_VERTEX_IMAGE_IDX,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+        },
+        {
+            .binding = TESS_SPAN_BUFFER_IDX,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+        },
+    };
+
+    VkDescriptorSetLayoutCreateInfo layoutInfo = {
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+        .bindingCount = std::size(layoutBindings),
+        .pBindings = layoutBindings,
+    };
+
+    m_descriptorSetLayout = VK_CREATE_HANDLE(
+        m_vk,
+        CreateDescriptorSetLayout,
+        &layoutInfo);
+    if (m_descriptorSetLayout == VK_NULL_HANDLE)
+    {
+      return false;
+    }
+
+    // The compute shader uses the same per-flush set as the draws, so it
+    // doesn't need any new descriptors for the path, contour and uniform data.
+    VkDescriptorSetLayout pipelineDescriptorSetLayouts[] = {
+        pipelineManager->perFlushDescriptorSetLayout(),
+        m_descriptorSetLayout,
+    };
+    static_assert(PER_FLUSH_BINDINGS_SET == 0);
+    static_assert(TESS_COMPUTE_BINDINGS_SET == 1);
+
+    VkPipelineLayoutCreateInfo pipelineLayoutCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .setLayoutCount = std::size(pipelineDescriptorSetLayouts),
+        .pSetLayouts = pipelineDescriptorSetLayouts,
+    };
+
+    m_pipelineLayout = VK_CREATE_HANDLE(
+        m_vk,
+        CreatePipelineLayout,
+        &pipelineLayoutCreateInfo);
+    if (m_pipelineLayout == VK_NULL_HANDLE)
+    {
+      return false;
+    }
+
+    VkShaderModuleCreateInfo shaderModuleCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = spirv::tessellate_comp.size_bytes(),
+        .pCode = spirv::tessellate_comp.data(),
+    };
+
+    ScopedShaderModule computeShader(m_vk.get());
+    if (!computeShader.create(shaderModuleCreateInfo))
+    {
+      return false;
+    }
+
+    VkComputePipelineCreateInfo pipelineCreateInfo = {
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage =
+            {
+                .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+                .module = computeShader,
+                .pName = "main",
+            },
+        .layout = m_pipelineLayout,
+    };
+
+    VK_RETURN_FALSE_ON_FAIL(m_vk->CreateComputePipelines(
+        m_vk->device,
+        m_vk->pipelineCache(),
+        1,
+        &pipelineCreateInfo,
+        nullptr,
+        &m_computePipeline));
+    m_vk->setDebugNameIfEnabled(
+        uint64_t(m_computePipeline),
+        VK_OBJECT_TYPE_PIPELINE,
+        "Tessellation Compute Pipeline");
+
+    return true;
+  }
+
+  const rcp<VulkanContext> m_vk;
+  VkDescriptorSetLayout m_descriptorSetLayout = VK_NULL_HANDLE;
+  VkPipelineLayout m_pipelineLayout = VK_NULL_HANDLE;
+  VkPipeline m_computePipeline = VK_NULL_HANDLE;
 };
 
 // Renders feathers to the atlas.
@@ -1201,7 +1393,11 @@ RenderContextVulkanImpl::RenderContextVulkanImpl(
     , m_contourBufferPool(m_vk, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     , m_virtualPatchBufferPool(m_vk, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     , m_gradSpanBufferPool(m_vk, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
-    , m_tessSpanBufferPool(m_vk, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
+    , m_tessSpanBufferPool(
+          m_vk,
+          // Compute tessellation reads the spans as a storage buffer.
+          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+              VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
     , m_triangleBufferPool(m_vk, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
     , m_imageRectInstanceBufferPool(m_vk, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
     , m_imageMeshInstanceBufferPool(m_vk, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)
@@ -1257,6 +1453,9 @@ RenderContextVulkanImpl::RenderContextVulkanImpl(
       // but a device without VK_EXT_color_write_enable emulates it with
       // VERTEX_FLAG_DISABLE_COLOR_WRITE.
       m_vk->features.apiVersion >= VK_API_VERSION_1_3;
+  m_platformFeatures.supportsCompute = !ForceRasterTessellation &&
+                                       allGraphicsQueueFamiliesSupportCompute(
+                                           m_vk.get());
   m_platformFeatures.clipSpaceBottomUp = false;
   m_platformFeatures.framebufferBottomUp = false;
   // Vulkan can't load color from a different texture into the transient MSAA
@@ -1347,20 +1546,20 @@ bool RenderContextVulkanImpl::initGPUObjects(
       nullptr)
   {
     // The Adreno 8s (at least on the Galaxy S25) have a strange
-    // synchronization issue around our tesselation texture, where the
-    // barriers appear to not work properly (leading to tesselation texture
+    // synchronization issue around our tessellation texture, where the
+    // barriers appear to not work properly (leading to tessellation texture
     // corruption, even across frames).
     // We can do a blit to a 1x1 texture, however, which seems to make the
     // synchronization play nice.
-    m_tesselationSyncIssueWorkaroundTexture = m_vk->makeTexture2D(
+    m_tessellationSyncIssueWorkaroundTexture = m_vk->makeTexture2D(
         {
             .format = VK_FORMAT_R8G8B8A8_UINT,
             .extent = {1, 1},
             .usage = VK_IMAGE_USAGE_SAMPLED_BIT |
                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         },
-        "tesselation sync bug workaround texture");
-    if (m_tesselationSyncIssueWorkaroundTexture->vkImageView() ==
+        "tessellation sync bug workaround texture");
+    if (m_tessellationSyncIssueWorkaroundTexture->vkImageView() ==
         VK_NULL_HANDLE)
     {
       return false;
@@ -1370,7 +1569,8 @@ bool RenderContextVulkanImpl::initGPUObjects(
   m_pipelineManager = PipelineManagerVulkan::make(
       m_vk,
       shaderCompilationMode,
-      m_nullImageTexture->vkImageView());
+      m_nullImageTexture->vkImageView(),
+      m_platformFeatures.supportsCompute);
   if (m_pipelineManager == nullptr)
   {
     PRINT_ERROR_LINE(
@@ -1397,6 +1597,25 @@ bool RenderContextVulkanImpl::initGPUObjects(
     PRINT_ERROR_LINE(
         "ERROR: Rive Vulkan renderer failed to create the tessellation pipeline.");
     return false;
+  }
+
+  if (m_platformFeatures.supportsCompute)
+  {
+    // Since compute tessellation reads span data as a storage buffer, make sure
+    // that the declared offset alignment actually meet's Vulkan's requirement.
+    assert(
+        gpu::kTessVertexBufferAlignmentInBytes %
+            m_vk->physicalDeviceProperties.limits
+                .minStorageBufferOffsetAlignment ==
+        0);
+    m_tessellateComputePipeline = TessellateComputePipeline::make(
+        m_pipelineManager.get());
+    if (m_tessellateComputePipeline == nullptr)
+    {
+      PRINT_ERROR_LINE("ERROR: Rive Vulkan renderer failed to create the "
+                       "compute tessellation pipeline. Falling back to "
+                       "raster tessellation.");
+    }
   }
 
   m_featherAtlasPipeline = FeatherAtlasPipeline::make(
@@ -1604,9 +1823,15 @@ void RenderContextVulkanImpl::resizeTessellationTexture(
 
   // If we are doing the Adreno synchronization workaround we also need the
   // TRANSFER_SRC bit
-  if (m_tesselationSyncIssueWorkaroundTexture != nullptr)
+  if (m_tessellationSyncIssueWorkaroundTexture != nullptr)
   {
     usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+  }
+
+  // Compute tessellation writes the texture as a storage image.
+  if (m_platformFeatures.supportsCompute)
+  {
+    usage |= VK_IMAGE_USAGE_STORAGE_BIT;
   }
 
   m_tessTexture = m_vk->makeTexture2D(
@@ -1615,7 +1840,7 @@ void RenderContextVulkanImpl::resizeTessellationTexture(
           .extent = {width, height},
           .usage = usage,
       },
-      "tesselation texture");
+      "tessellation texture");
 
   m_tessTextureFramebuffer = m_vk->makeFramebuffer({
       .renderPass = m_tessellatePipeline->renderPass(),
@@ -2037,8 +2262,10 @@ void RenderContextVulkanImpl::setCanvasQueue(
     if (void* cb = makeCommandBuffer())
     {
       auto commandBuffer = reinterpret_cast<VkCommandBuffer>(cb);
-      m_gaussianIntegralTexture->prepareForVertexOrFragmentShaderRead(
-          commandBuffer);
+      m_gaussianIntegralTexture->prepareForShaderRead(
+          commandBuffer,
+          gaussianIntegralTextureReadStages(
+              m_platformFeatures.supportsCompute));
       m_nullImageTexture->prepareForFragmentShaderRead(commandBuffer);
       commitCommandBuffer(cb);
     }
@@ -2147,17 +2374,22 @@ namespace descriptor_pool_limits
 constexpr static uint32_t kMaxUniformUpdates = 3;
 constexpr static uint32_t kMaxDynamicUniformUpdates = 1;
 constexpr static uint32_t kMaxImageTextureUpdates = 256;
-// grad, tess, feather atlas + image textures.
+// grad, gaussian integral, feather atlas + image textures.
 constexpr static uint32_t
     kMaxCombinedImageSamplerUpdates = 3 + kMaxImageTextureUpdates;
 // tess
 constexpr static uint32_t kMaxSampledImageUpdates = 1;
-// color, coverage, clip, scratch in clockwise mode.
-constexpr static uint32_t kMaxStorageImageUpdates = 4;
+constexpr static uint32_t
+    kMaxStorageImageUpdates = 4 + // clockwise color/coverage/clip/scratch
+                              1;  // tess texture in compute tessellation
 constexpr static uint32_t
     kMaxStorageBufferUpdates = 7 + // path/contour/patch/uniform buffers
-                               1;  // coverage buffer in clockwiseAtomic mode
-constexpr static uint32_t kMaxDescriptorSets = 3 + kMaxImageTextureUpdates;
+                               1 + // coverage buffer in clockwiseAtomic mode
+                               1;  // tess spans in compute tessellation
+constexpr static uint32_t kMaxDescriptorSets = 1 + // per-flush
+                                               1 + // PLS
+                                               1 + // compute tessellation
+                                               kMaxImageTextureUpdates;
 } // namespace descriptor_pool_limits
 
 RenderContextVulkanImpl::DescriptorSetPool::DescriptorSetPool(
@@ -2618,8 +2850,9 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
       desc.externalCommandBuffer);
   assert(commandBuffer != VK_NULL_HANDLE);
 
-  m_gaussianIntegralTexture->prepareForVertexOrFragmentShaderRead(
-      commandBuffer);
+  m_gaussianIntegralTexture->prepareForShaderRead(
+      commandBuffer,
+      gaussianIntegralTextureReadStages(m_platformFeatures.supportsCompute));
   m_nullImageTexture->prepareForFragmentShaderRead(commandBuffer);
 
   uint32_t pendingInstanceCount = 0;
@@ -2769,6 +3002,44 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
           .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       }});
 
+  const bool useComputeTessellation = desc.tessVertexSpanCount > 0 &&
+                                      m_tessellateComputePipeline != nullptr;
+  VkDescriptorSet tessComputeDescriptorSet = VK_NULL_HANDLE;
+  if (useComputeTessellation)
+  {
+    tessComputeDescriptorSet = descriptorSetAllocator.allocateDescriptorSet(
+        m_tessellateComputePipeline->descriptorSetLayout());
+
+    m_vk->updateImageDescriptorSets(
+        tessComputeDescriptorSet,
+        {
+            .dstBinding = TESS_VERTEX_IMAGE_IDX,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+        },
+        {{
+            .imageView = m_tessTexture->vkImageView(),
+            .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+        }});
+
+    VkDeviceSize tessSpanOffset = desc.firstTessVertexSpan *
+                                  sizeof(gpu::TessVertexSpan);
+    assert(
+        tessSpanOffset % m_vk->physicalDeviceProperties.limits
+                             .minStorageBufferOffsetAlignment ==
+        0);
+    m_vk->updateBufferDescriptorSets(
+        tessComputeDescriptorSet,
+        {
+            .dstBinding = TESS_SPAN_BUFFER_IDX,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        },
+        {{
+            .buffer = *m_tessSpanBuffer,
+            .offset = tessSpanOffset,
+            .range = desc.tessVertexSpanCount * sizeof(gpu::TessVertexSpan),
+        }});
+  }
+
   m_vk->updateImageDescriptorSets(
       descriptorSetAllocator.perFlushDescriptorSet(),
       {
@@ -2889,142 +3160,189 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
   // Tessellate all curves into vertices in the tessellation texture.
   if (desc.tessVertexSpanCount > 0)
   {
-    // Don't render new vertices until the previous flush has finished using
-    // the tessellation texture.
-    // TODO: What this barrier does is also part of the tessellation
-    // renderpass, and should be handled automatically, but on early PowerVR
-    // devices (Reno 3 Plus, Vivo Y21) tesselation is still incorrect
-    // without this explicit barrier. Figure out why.
-    m_tessTexture->barrier(
-        commandBuffer,
-        ColorAttachmentWriteAccess,
-        vkutil::ImageAccessAction::invalidateContents);
-
-    const VkRect2D tessellateArea = {
-        .extent = {gpu::kTessTextureWidth, desc.tessDataHeight},
-    };
-
-    m_tessellatePipeline->beginRenderPass(
-        commandBuffer,
-        tessellateArea,
-        *m_tessTextureFramebuffer);
-
-    m_vk->CmdSetViewport(
-        commandBuffer,
-        0,
-        1,
-        vkutil::ViewportFromRect2D(tessellateArea));
-
-    m_vk->CmdSetScissor(commandBuffer, 0, 1, &tessellateArea);
-
-    VkBuffer tessBuffer = *m_tessSpanBuffer;
-    VkDeviceSize tessOffset = desc.firstTessVertexSpan *
-                              sizeof(gpu::TessVertexSpan);
-    m_vk->CmdBindVertexBuffers(commandBuffer, 0, 1, &tessBuffer, &tessOffset);
-
-    m_vk->CmdBindIndexBuffer(
-        commandBuffer,
-        *m_tessSpanIndexBuffer,
-        0,
-        VK_INDEX_TYPE_UINT16);
-
-    m_vk->CmdBindDescriptorSets(
-        commandBuffer,
-        VK_PIPELINE_BIND_POINT_GRAPHICS,
-        m_tessellatePipeline->pipelineLayout(),
-        PER_FLUSH_BINDINGS_SET,
-        1,
-        &descriptorSetAllocator.perFlushDescriptorSet(),
-        0,
-        nullptr);
-
-    m_vk->CmdBindPipeline(
-        commandBuffer,
-        VK_PIPELINE_BIND_POINT_GRAPHICS,
-        m_tessellatePipeline->renderPipeline());
-
-    for (auto [chunkInstanceCount, chunkFirstInstance] : RangeChunker(
-             desc.tessVertexSpanCount,
-             0,
-             m_workarounds.maxInstancesPerRenderPass))
-
+    if (useComputeTessellation)
     {
-      m_tessellatePipeline->interruptRenderPassIfNeeded(
-          commandBuffer,
-          tessellateArea,
-          *m_tessTextureFramebuffer,
-          chunkInstanceCount,
-          m_workarounds);
-      m_vk->CmdDrawIndexed(
-          commandBuffer,
-          std::size(gpu::kTessSpanIndices),
-          chunkInstanceCount,
-          0,
-          0,
-          chunkFirstInstance);
-    }
-
-    m_vk->CmdEndRenderPass(commandBuffer);
-
-    // The render pass transitioned the tessellation texture to
-    // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.
-    m_tessTexture->lastAccess()
-        .layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-    if (m_tesselationSyncIssueWorkaroundTexture != nullptr)
-    {
-      // On the Adreno 8xx series drivers we've encountered, there is some
-      // sort of synchronization issue with the tesselation texture that
-      // causes the barriers to not work, and it ends up being corrupted.
-      // However, if we first just blit it to an offscreen texture (just a
-      // 1x1 texture), the render corruption goes away.
+      // Don't write new vertices until the previous flush has finished
+      // reading the tessellation texture.
       m_tessTexture->barrier(
           commandBuffer,
           {
-              .pipelineStages = VK_PIPELINE_STAGE_TRANSFER_BIT,
-              .accessMask = VK_ACCESS_TRANSFER_READ_BIT,
+              .pipelineStages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              .accessMask = VK_ACCESS_SHADER_WRITE_BIT,
               .layout = VK_IMAGE_LAYOUT_GENERAL,
-          });
+          },
+          vkutil::ImageAccessAction::invalidateContents);
 
-      // We need this transition but really only one time (if we haven't
-      // done so already)
-      if (m_tesselationSyncIssueWorkaroundTexture->lastAccess().layout !=
-          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+      m_vk->CmdBindPipeline(
+          commandBuffer,
+          VK_PIPELINE_BIND_POINT_COMPUTE,
+          m_tessellateComputePipeline->computePipeline());
+
+      static_assert(TESS_COMPUTE_BINDINGS_SET == PER_FLUSH_BINDINGS_SET + 1);
+      const VkDescriptorSet tessComputeDescriptorSets[] = {
+          descriptorSetAllocator.perFlushDescriptorSet(),
+          tessComputeDescriptorSet,
+      };
+      m_vk->CmdBindDescriptorSets(
+          commandBuffer,
+          VK_PIPELINE_BIND_POINT_COMPUTE,
+          m_tessellateComputePipeline->pipelineLayout(),
+          PER_FLUSH_BINDINGS_SET,
+          std::size(tessComputeDescriptorSets),
+          tessComputeDescriptorSets,
+          0,
+          nullptr);
+
+      auto [tessWorkgroupGridX, tessWorkgroupGridY] = gpu::
+          tessComputeWorkgroupGrid(desc.tessVertexSpanCount);
+      m_vk->CmdDispatch(
+          commandBuffer,
+          tessWorkgroupGridX,
+          tessWorkgroupGridY,
+          1);
+    }
+    else
+    {
+      // Don't render new vertices until the previous flush has finished using
+      // the tessellation texture.
+      // TODO: What this barrier does is also part of the tessellation
+      // renderpass, and should be handled automatically, but on early PowerVR
+      // devices (Reno 3 Plus, Vivo Y21) tessellation is still incorrect
+      // without this explicit barrier. Figure out why.
+      m_tessTexture->barrier(
+          commandBuffer,
+          ColorAttachmentWriteAccess,
+          vkutil::ImageAccessAction::invalidateContents);
+
+      const VkRect2D tessellateArea = {
+          .extent = {gpu::kTessTextureWidth, desc.tessDataHeight},
+      };
+
+      m_tessellatePipeline->beginRenderPass(
+          commandBuffer,
+          tessellateArea,
+          *m_tessTextureFramebuffer);
+
+      m_vk->CmdSetViewport(
+          commandBuffer,
+          0,
+          1,
+          vkutil::ViewportFromRect2D(tessellateArea));
+
+      m_vk->CmdSetScissor(commandBuffer, 0, 1, &tessellateArea);
+
+      VkBuffer tessBuffer = *m_tessSpanBuffer;
+      VkDeviceSize tessOffset = desc.firstTessVertexSpan *
+                                sizeof(gpu::TessVertexSpan);
+      m_vk->CmdBindVertexBuffers(commandBuffer, 0, 1, &tessBuffer, &tessOffset);
+
+      m_vk->CmdBindIndexBuffer(
+          commandBuffer,
+          *m_tessSpanIndexBuffer,
+          0,
+          VK_INDEX_TYPE_UINT16);
+
+      m_vk->CmdBindDescriptorSets(
+          commandBuffer,
+          VK_PIPELINE_BIND_POINT_GRAPHICS,
+          m_tessellatePipeline->pipelineLayout(),
+          PER_FLUSH_BINDINGS_SET,
+          1,
+          &descriptorSetAllocator.perFlushDescriptorSet(),
+          0,
+          nullptr);
+
+      m_vk->CmdBindPipeline(
+          commandBuffer,
+          VK_PIPELINE_BIND_POINT_GRAPHICS,
+          m_tessellatePipeline->renderPipeline());
+
+      for (auto [chunkInstanceCount, chunkFirstInstance] : RangeChunker(
+               desc.tessVertexSpanCount,
+               0,
+               m_workarounds.maxInstancesPerRenderPass))
+
       {
-        m_tesselationSyncIssueWorkaroundTexture->barrier(
+        m_tessellatePipeline->interruptRenderPassIfNeeded(
+            commandBuffer,
+            tessellateArea,
+            *m_tessTextureFramebuffer,
+            chunkInstanceCount,
+            m_workarounds);
+        m_vk->CmdDrawIndexed(
+            commandBuffer,
+            std::size(gpu::kTessSpanIndices),
+            chunkInstanceCount,
+            0,
+            0,
+            chunkFirstInstance);
+      }
+
+      m_vk->CmdEndRenderPass(commandBuffer);
+
+      // The render pass transitioned the tessellation texture to
+      // VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.
+      m_tessTexture->lastAccess()
+          .layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+      // TODO(ben) Determine whether compute tessellation also needs this
+      // workaround. (Or just use a tessellation buffer rather than a texture
+      // for compute.)
+      if (m_tessellationSyncIssueWorkaroundTexture != nullptr)
+      {
+        // On the Adreno 8xx series drivers we've encountered, there is some
+        // sort of synchronization issue with the tessellation texture that
+        // causes the barriers to not work, and it ends up being corrupted.
+        // However, if we first just blit it to an offscreen texture (just a
+        // 1x1 texture), the render corruption goes away.
+        m_tessTexture->barrier(
             commandBuffer,
             {
                 .pipelineStages = VK_PIPELINE_STAGE_TRANSFER_BIT,
-                .accessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-                .layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-            },
-            vkutil::ImageAccessAction::invalidateContents);
+                .accessMask = VK_ACCESS_TRANSFER_READ_BIT,
+                .layout = VK_IMAGE_LAYOUT_GENERAL,
+            });
+
+        // We need this transition but really only one time (if we haven't
+        // done so already)
+        if (m_tessellationSyncIssueWorkaroundTexture->lastAccess().layout !=
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL)
+        {
+          m_tessellationSyncIssueWorkaroundTexture->barrier(
+              commandBuffer,
+              {
+                  .pipelineStages = VK_PIPELINE_STAGE_TRANSFER_BIT,
+                  .accessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                  .layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+              },
+              vkutil::ImageAccessAction::invalidateContents);
+        }
+
+        m_vk->blitSubRect(
+            commandBuffer,
+            m_tessTexture->vkImage(),
+            VK_IMAGE_LAYOUT_GENERAL,
+            m_tessellationSyncIssueWorkaroundTexture->vkImage(),
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            IAABB::MakeWH(
+                m_tessellationSyncIssueWorkaroundTexture->width(),
+                m_tessellationSyncIssueWorkaroundTexture->height()));
+
+        // NOTE: Technically there should be a barrier after this blit to
+        // prevent a write-after-write hazard. However, we don't use this
+        // texture at all and thus don't care if we overwrite it, so there
+        // is intentionally no barrier here...but you will get a failure on
+        // this texture if you enable synchronization validation on a device
+        // with the workaround enabled.
       }
-
-      m_vk->blitSubRect(
-          commandBuffer,
-          m_tessTexture->vkImage(),
-          VK_IMAGE_LAYOUT_GENERAL,
-          m_tesselationSyncIssueWorkaroundTexture->vkImage(),
-          VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-          IAABB::MakeWH(
-              m_tesselationSyncIssueWorkaroundTexture->width(),
-              m_tesselationSyncIssueWorkaroundTexture->height()));
-
-      // NOTE: Technically there should be a barrier after this blit to
-      // prevent a write-after-write hazard. However, we don't use this
-      // texture at all and thus don't care if we overwrite it, so there
-      // is intentionally no barrier here...but you will get a failure on
-      // this texture if you enable synchronization validation on a device
-      // with the workaround enabled.
     }
   }
 
-  // Ensure the tessellation texture has finished rendering before the path
+  // Ensure the tessellation texture has finished being written before the path
   // vertex shaders read it.
-  // TODO: Similar to the barrier on the way into rendering the tesselation
-  // texture, this barrier should already be covered by the tesselation
-  // renderpass but fails on early PowerVR devices.
+  // TODO: With raster tessellation, similar to the barrier on the way into
+  // rendering the tessellation texture, this barrier should already be covered
+  // by the tessellation renderpass but fails on early PowerVR devices.
   m_tessTexture->barrier(
       commandBuffer,
       {
@@ -4445,8 +4763,16 @@ void RenderContextVulkanImpl::hotloadShaders(
   auto featherAtlasPipeline = FeatherAtlasPipeline::make(
       m_pipelineManager.get(),
       m_workarounds);
+  std::unique_ptr<TessellateComputePipeline> tessellateComputePipeline;
+  if (m_platformFeatures.supportsCompute)
+  {
+    tessellateComputePipeline = TessellateComputePipeline::make(
+        m_pipelineManager.get());
+  }
   if (colorRampPipeline == nullptr || tessellatePipeline == nullptr ||
-      featherAtlasPipeline == nullptr)
+      featherAtlasPipeline == nullptr ||
+      (m_platformFeatures.supportsCompute &&
+       tessellateComputePipeline == nullptr))
   {
     PRINT_ERROR_LINE("ERROR: Rive Vulkan renderer failed to hotload "
                      "shaders; keeping the previous pipelines.");
@@ -4455,6 +4781,7 @@ void RenderContextVulkanImpl::hotloadShaders(
 
   m_colorRampPipeline = std::move(colorRampPipeline);
   m_tessellatePipeline = std::move(tessellatePipeline);
+  m_tessellateComputePipeline = std::move(tessellateComputePipeline);
   m_featherAtlasPipeline = std::move(featherAtlasPipeline);
 }
 

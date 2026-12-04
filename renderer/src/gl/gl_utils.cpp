@@ -257,9 +257,13 @@ GLuint CompileShader(
   {
     shaderSource += "#define " GLSL_VERTEX "\n";
   }
-  else if (GL_FRAGMENT_SHADER)
+  else if (type == GL_FRAGMENT_SHADER)
   {
     shaderSource += "#define " GLSL_FRAGMENT "\n";
+  }
+  else if (type == GL_COMPUTE_SHADER)
+  {
+    shaderSource += "#define " GLSL_COMPUTE "\n";
   }
   for (size_t i = 0; i < numDefines; ++i)
   {

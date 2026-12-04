@@ -139,6 +139,7 @@ extern void glProvokingVertexANGLE(GLenum provokeMode);
 // compile errors, even if we won't use them.
 #define GL_SHADER_STORAGE_BUFFER 0x90D2
 #define GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS 0x90D6
+#define GL_COMPUTE_SHADER 0x91B9
 #endif
 
 struct GLCapabilities
@@ -219,6 +220,7 @@ struct GLCapabilities
   bool ARB_fragment_shader_interlock : 1;
   bool ARB_shader_image_load_store : 1;
   bool ARB_shader_storage_buffer_object : 1;
+  bool ARB_compute_shader : 1;
   bool OES_shader_image_atomic : 1;
   bool KHR_blend_equation_advanced : 1;
   bool KHR_blend_equation_advanced_coherent : 1;

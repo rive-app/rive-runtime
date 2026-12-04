@@ -7,13 +7,15 @@ OUT := out/generated
 FLAGS :=
 
 ## Shader minification.
-MINIFY_INPUTS := $(wildcard *.glsl) $(wildcard *.vert) $(wildcard *.frag)
+MINIFY_INPUTS := $(wildcard *.glsl) $(wildcard *.vert) $(wildcard *.frag) \
+                 $(wildcard *.comp)
 MINIFY_EXPORT_OUTPUTS := $(addprefix $(OUT)/, $(addsuffix .exports.h, $(MINIFY_INPUTS)))
 MINIFY_GLSL_OUTPUTS := $(addprefix $(OUT)/,\
                          $(patsubst %.glsl, %.minified.glsl,\
                          $(patsubst %.vert, %.minified.vert,\
                          $(patsubst %.frag, %.minified.frag,\
-                           $(MINIFY_INPUTS)))))
+                         $(patsubst %.comp, %.minified.comp,\
+                           $(MINIFY_INPUTS))))))
 MINIFY_HPP_OUTPUTS := $(addprefix $(OUT)/, $(addsuffix .hpp, $(MINIFY_INPUTS)))
 MINIFY_OUTPUTS := $(MINIFY_EXPORT_OUTPUTS) $(MINIFY_GLSL_OUTPUTS) $(MINIFY_HPP_OUTPUTS)
 MINIFY_STAMP := $(OUT)/glsl.stamp
@@ -154,7 +156,8 @@ $(OUT)/spirv/.: | $(OUT)/.
 # All glsl source files that need to be built
 SPIRV_STANDARD_INPUTS := $(wildcard spirv/*.main) \
 				 $(wildcard spirv/*.vert) \
-				 $(wildcard spirv/*.frag)
+				 $(wildcard spirv/*.frag) \
+				 $(wildcard spirv/*.comp)
 
 # WebGPU needs some additional shaders to be built specifically for it,
 # to ensure the proper sampler binding set is used.
@@ -228,6 +231,7 @@ spirv_typed_filename = $(basename $1).$2
 spirv_out_filename_no_ext = $(OUT)/$(call spirv_typed_filename,$1,$2)
 spirv_type = $(lastword $(subst _, ,$2))
 spirv_is_vert = $(findstring vert,$(spirv_type))
+spirv_is_comp = $(findstring comp,$(spirv_type))
 spirv_is_webgpu = $(findstring webgpu,$2)
 spirv_is_atomic_or_clockwise_atomic = $(findstring atomic,$1)
 spirv_is_not_clockwise_atomic = $(if $(findstring clockwise_atomic,$1),,1)
@@ -242,9 +246,9 @@ spirv_is_clockwise = $(and $(findstring clockwise,$1), $(call spirv_is_not_clock
 ## without those, the pipelines on the affected devices will fail to link. However, we can do
 ## more optimizations while we're here, which will reduce the binary size.
 
-## Vertex shaders can be optimized using the standard "optimize for performance" option
-## with no known issues
-SPIRV_STANDARD_VERT_OPT_PARAMS = -O
+## Vertex and compute shaders use spirv-opt's standard "optimize for performance"
+## option, with no known issues.
+SPIRV_STANDARD_OPT_PARAMS = -O
 
 ## Fragment shaders are a bit different: This is mostly a copy of the settings that spirv-opt
 ## reports for "-O" except with the --simplify-instructions option removed, which causes many
@@ -332,14 +336,12 @@ spirv_frag_params = $(if $(spirv_is_webgpu), \
 						-DPLS_IMPL_STORAGE_TEXTURE, \
 						-DPLS_IMPL_SUBPASS_LOAD))
 
-## Vertex shaders get the standard optimizations.
-## Fragment shaders get the adreno workaround options if they're in the workaround list
-## or they'll get the "atomic"
+## Fragment shaders get the workaround options above. Other stages get the
+## standard optimizations.
 spirv_opt_params = \
-	$(if $(spirv_is_vert), \
-		$(SPIRV_STANDARD_VERT_OPT_PARAMS), \
-		$(spirv_frag_opt_params) \
-	) \
+	$(if $(or $(spirv_is_vert),$(spirv_is_comp)), \
+		$(SPIRV_STANDARD_OPT_PARAMS), \
+		$(spirv_frag_opt_params))
 
 
 ## The rules/outputs for a given input/output pair
@@ -348,7 +350,8 @@ spirv_opt_params = \
 define spirv_list_rule
   $(spirv_out_filename_no_ext).spv: $1 $(MINIFY_STAMP) | $(OUT)/spirv/.
 	@glslangValidator -S $(spirv_type) -DTARGET_SPIRV \
-		$(if $(spirv_is_vert), -DVERTEX, -DFRAGMENT $(spirv_frag_params)) \
+		$(if $(spirv_is_comp), -DCOMPUTE, \
+			$(if $(spirv_is_vert), -DVERTEX, -DFRAGMENT $(spirv_frag_params))) \
 		-I$(OUT)  -V $3 -o $(spirv_out_filename_no_ext).spv.unoptimized $1
 	@spirv-opt --preserve-bindings --preserve-interface $(spirv_opt_params) \
 		$(spirv_out_filename_no_ext).spv.unoptimized -o $(spirv_out_filename_no_ext).spv
@@ -361,20 +364,24 @@ define spirv_list_rule
   SPIRV_OUTPUTS_HEADERS += $(spirv_out_filename_no_ext).h
 endef
 
+## Inputs from list $2 to build for stage $1 (vert, frag or comp). .main files
+## build as vert and frag, and other files only as the stage their extension
+## names.
+spirv_inputs_for_stage = $(filter $(if $(filter comp,$1),,%.main) %.$1,$2)
+
 ## Make a set of rules for a given set of files and output types
 ## Usage: $(eval $(call make_spirv_rules, LIST_OF_INPUT_FILES, LIST_OF_OUTPUT_TYPES [, ADDITIONAL_COMPILE_OPTIONS]))
 ##   Where LIST_OF_OUTPUT_TYPES can contain one or more of entries like "vert" or "frag" or "fixedcolor_frag"
 define make_spirv_rules
-    ## Note that the inner foreach will filter out ".frag" files from the list for any vert targets, and vice versa.
     $(foreach type,$2,\
-        $(foreach file,$(filter-out %.$(if $(findstring vert, $(type)),frag,vert),$1),\
+        $(foreach file,$(call spirv_inputs_for_stage,$(lastword $(subst _, ,$(type))),$1),\
             $(eval $(call spirv_list_rule,$(file),$(type),$3))\
         )\
     )
 endef
 
-## All .main/vert/frag files should build
-$(eval $(call make_spirv_rules, $(SPIRV_STANDARD_INPUTS), vert frag))
+## All .main/vert/frag/comp files should build
+$(eval $(call make_spirv_rules, $(SPIRV_STANDARD_INPUTS), vert frag comp))
 
 SPIRV_COMMON_WEBGPU_PARAMS = -DTARGET_WGSL -DUSE_WEBGPU_SAMPLERS
 

@@ -69,4 +69,11 @@ DECLARE_UNIFORM_FLOAT(gradTextureYBias)
 //                                    bevels by 1/2px to visually match other
 //                                    modes.
 DECLARE_UNIFORM_UINT(tessellationMode)
+// Number of spans in the flush. Compute tessellation can launch more threads
+// than there are spans, so this value is used to skip work on these extra
+// threads.
+DECLARE_UNIFORM_UINT(tessVertexSpanCount)
+// Number of workgroups in each row of the compute tessellation grid. Used to
+// turn a 2D workgroup ID into a 1D index.
+DECLARE_UNIFORM_UINT(tessWorkgroupGridWidth)
 UNIFORM_BLOCK_END(uniforms)

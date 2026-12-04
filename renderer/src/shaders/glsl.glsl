@@ -152,6 +152,15 @@
   #define FRAG_TEXTURE_BLOCK_END
 #endif
 
+#ifdef @COMPUTE
+  #define COMPUTE_TEXTURE_BLOCK_BEGIN
+  #define COMPUTE_TEXTURE_BLOCK_END
+  #define COMPUTE_IMAGE_BLOCK_BEGIN
+  #define COMPUTE_IMAGE_BLOCK_END
+  #define WORKGROUP_SHARED_BLOCK_BEGIN
+  #define WORKGROUP_SHARED_BLOCK_END
+#endif
+
 #define DYNAMIC_SAMPLER_BLOCK_BEGIN
 #define DYNAMIC_SAMPLER_BLOCK_END
 
@@ -287,10 +296,13 @@
 #define FRAG_STORAGE_BUFFER_BLOCK_BEGIN
 #define FRAG_STORAGE_BUFFER_BLOCK_END
 
+#define COMPUTE_STORAGE_BUFFER_BLOCK_BEGIN
+#define COMPUTE_STORAGE_BUFFER_BLOCK_END
+
 #ifdef @DISABLE_SHADER_STORAGE_BUFFERS
 
-  #define STORAGE_BUFFER_U32x4(IDX, GLSL_STRUCT_NAME, NAME)                    \
-    TEXTURE_RGBA32UI(PER_FLUSH_BINDINGS_SET, IDX, NAME)
+  #define STORAGE_BUFFER_U32x4(SET, IDX, GLSL_STRUCT_NAME, NAME)               \
+    TEXTURE_RGBA32UI(SET, IDX, NAME)
   #define STORAGE_BUFFER_U32x2(IDX, GLSL_STRUCT_NAME, NAME)                    \
     TEXTURE_RG32UI(PER_FLUSH_BINDINGS_SET, IDX, NAME)
   #define STORAGE_BUFFER_U32x1(IDX, GLSL_STRUCT_NAME, NAME)                    \
@@ -317,12 +329,22 @@
   #ifdef GL_ARB_shader_storage_buffer_object
     #extension GL_ARB_shader_storage_buffer_object : require
   #endif
-  #define STORAGE_BUFFER_U32x4(IDX, GLSL_STRUCT_NAME, NAME)                    \
-    layout(std430, binding = IDX) readonly buffer GLSL_STRUCT_NAME             \
-    {                                                                          \
-      uint4 _values[];                                                         \
-    }                                                                          \
-    NAME
+  #ifdef @TARGET_SPIRV
+    #define STORAGE_BUFFER_U32x4(SET, IDX, GLSL_STRUCT_NAME, NAME)             \
+      layout(std430, set = SET, binding = IDX)                                 \
+          readonly buffer GLSL_STRUCT_NAME                                     \
+      {                                                                        \
+        uint4 _values[];                                                       \
+      }                                                                        \
+      NAME
+  #else
+    #define STORAGE_BUFFER_U32x4(SET, IDX, GLSL_STRUCT_NAME, NAME)             \
+      layout(std430, binding = IDX) readonly buffer GLSL_STRUCT_NAME           \
+      {                                                                        \
+        uint4 _values[];                                                       \
+      }                                                                        \
+      NAME
+  #endif
   #define STORAGE_BUFFER_U32x2(IDX, GLSL_STRUCT_NAME, NAME)                    \
     layout(std430, binding = IDX) readonly buffer GLSL_STRUCT_NAME             \
     {                                                                          \
@@ -352,6 +374,18 @@
   #define STORAGE_BUFFER_ATOMIC_OR(NAME, I, X) atomicOr(NAME._values[I], X)
 
 #endif // DISABLE_SHADER_STORAGE_BUFFERS
+
+#ifdef @TARGET_SPIRV
+  #define IMAGE_RGBA32UI_WRITEONLY(SET, IDX, NAME)                             \
+    layout(set = SET, binding = IDX, rgba32ui)                                 \
+        uniform highp writeonly uimage2D NAME
+#else
+  #define IMAGE_RGBA32UI_WRITEONLY(SET, IDX, NAME)                             \
+    layout(binding = IDX, rgba32ui) uniform highp writeonly uimage2D NAME
+#endif
+
+#define IMAGE_STOREUI(NAME, COORD, VALUE)                                      \
+  imageStore(NAME, int2(COORD), uint4(VALUE))
 
 #ifdef @PLS_IMPL_STORAGE_BUFFER
 
@@ -652,6 +686,9 @@
 #define VERTEX_CONTEXT_DECL
 #define VERTEX_CONTEXT_UNPACK
 
+#define COMPUTE_CONTEXT_DECL
+#define COMPUTE_CONTEXT_UNPACK
+
 #define CLIP_CONTEXT_FORWARD
 #define CLIP_CONTEXT_UNPACK
 
@@ -752,6 +789,26 @@
   #define DST_COLOR_TEXTURE(NAME)                                              \
     TEXTURE_RGBA8(PER_FLUSH_BINDINGS_SET, DST_COLOR_TEXTURE_IDX, NAME)
   #define DST_COLOR_FETCH(NAME) texelFetch(NAME, ivec2(floor(_fragCoord.xy)), 0)
+#endif
+
+#ifdef @COMPUTE
+  #define _globalID gl_GlobalInvocationID
+  #define _localID gl_LocalInvocationID
+  #define _groupID gl_WorkGroupID
+  #define _localIndex gl_LocalInvocationIndex
+
+  #define COMPUTE_MAIN(NAME, X, Y, Z)                                          \
+    layout(local_size_x = X, local_size_y = Y, local_size_z = Z) in;           \
+    void main()
+
+  #define WORKGROUP_SHARED_ARRAY(TYPE, NAME, SIZE) shared TYPE NAME[SIZE]
+  #define WORKGROUP_SHARED_DECLARE
+  #define WORKGROUP_SHARED(NAME) NAME
+  // memoryBarrierShared() is required by GLSL ES 3.10, where barrier() doesn't
+  // synchronize shared memory by itself.
+  #define WORKGROUP_BARRIER                                                    \
+    memoryBarrierShared();                                                     \
+    barrier()
 #endif
 
 #define MUL(A, B) ((A) * (B))

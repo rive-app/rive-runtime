@@ -39,8 +39,16 @@ TEXTURE_R16F_1D_ARRAY(
 VERTEX_TEXTURE_BLOCK_END
 
 VERTEX_STORAGE_BUFFER_BLOCK_BEGIN
-STORAGE_BUFFER_U32x4(PATH_BUFFER_IDX, PathBuffer, @pathBuffer);
-STORAGE_BUFFER_U32x4(CONTOUR_BUFFER_IDX, ContourBuffer, @contourBuffer);
+STORAGE_BUFFER_U32x4(
+    PER_FLUSH_BINDINGS_SET,
+    PATH_BUFFER_IDX,
+    PathBuffer,
+    @pathBuffer);
+STORAGE_BUFFER_U32x4(
+    PER_FLUSH_BINDINGS_SET,
+    CONTOUR_BUFFER_IDX,
+    ContourBuffer,
+    @contourBuffer);
 // clang-format off
 // The Qualcomm compiler can't handle line breaks in #ifs.
   #if defined(@RENDER_MODE_DEPTH_STENCIL) && (defined(@DS_POLAR_STROKE) || defined(@DS_HAIRLINE_STROKE))

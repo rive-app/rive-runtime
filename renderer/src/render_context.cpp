@@ -92,7 +92,6 @@ constexpr size_t kMaxTessellationPaddingVertexCount =
 constexpr size_t kMaxTessellationVertexCountBeforePadding =
     kMaxTessellationVertexCount - kMaxTessellationPaddingVertexCount;
 
-// Metal requires vertex buffers to be 256-byte aligned.
 constexpr size_t kMaxTessellationAlignmentVertices =
     gpu::kTessVertexBufferAlignmentInElements - 1;
 
@@ -1622,7 +1621,6 @@ void RenderContext::LogicalFlush::writeResources()
   size_t initialTriangleVertexDataSize = m_ctx->m_triangleVertexData
                                              .bytesWritten();
 
-  // Metal requires vertex buffers to be 256-byte aligned.
   size_t tessAlignmentPadding = math::padding_to_align_up<
       gpu::kTessVertexBufferAlignmentInElements>(firstTessVertexSpan);
   assert(tessAlignmentPadding <= kMaxTessellationAlignmentVertices);

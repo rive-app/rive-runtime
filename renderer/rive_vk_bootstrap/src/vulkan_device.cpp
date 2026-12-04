@@ -276,13 +276,29 @@ VulkanDevice::VulkanDevice(
         m_queueFamilyProperties.data());
   }
 
-  // Now find the graphics queue in the list.
+  // Now find the graphics queue in the list. Prefer a queue with both graphics
+  // and compute (this should always be the case in practice), but fall back to
+  // a graphics-only queue if one with graphics and compute isn't found.
+  static constexpr VkQueueFlags RequiredFlags[] = {
+      VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT,
+      VK_QUEUE_GRAPHICS_BIT,
+  };
+
   m_graphicsQueueFamilyIndex = std::numeric_limits<uint32_t>::max();
-  for (uint32_t i = 0; i < m_queueFamilyProperties.size(); i++)
+  for (VkQueueFlags requiredFlags : RequiredFlags)
   {
-    if ((m_queueFamilyProperties[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0)
+    for (uint32_t i = 0; i < m_queueFamilyProperties.size(); i++)
     {
-      m_graphicsQueueFamilyIndex = i;
+      if ((m_queueFamilyProperties[i].queueFlags & requiredFlags) ==
+          requiredFlags)
+      {
+        m_graphicsQueueFamilyIndex = i;
+        break;
+      }
+    }
+
+    if (m_graphicsQueueFamilyIndex != std::numeric_limits<uint32_t>::max())
+    {
       break;
     }
   }

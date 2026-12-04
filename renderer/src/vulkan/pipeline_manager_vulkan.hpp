@@ -19,7 +19,8 @@ public:
   static std::unique_ptr<PipelineManagerVulkan> make(
       rcp<VulkanContext>,
       ShaderCompilationMode,
-      VkImageView nullTextureView);
+      VkImageView nullTextureView,
+      bool supportsCompute);
 
   ~PipelineManagerVulkan();
 
@@ -101,7 +102,7 @@ public:
 private:
   PipelineManagerVulkan(rcp<VulkanContext>, ShaderCompilationMode);
 
-  bool init(VkImageView nullTextureView);
+  bool init(VkImageView nullTextureView, bool supportsCompute);
 
   virtual std::unique_ptr<DrawShaderVulkan> createVertexShader(
       DrawType drawType,

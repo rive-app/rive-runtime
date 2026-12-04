@@ -132,6 +132,15 @@ $typedef $uint ushort;
   #define FRAG_TEXTURE_BLOCK_END
 #endif
 
+#ifdef @COMPUTE
+  #define COMPUTE_TEXTURE_BLOCK_BEGIN
+  #define COMPUTE_TEXTURE_BLOCK_END
+  #define COMPUTE_IMAGE_BLOCK_BEGIN
+  #define COMPUTE_IMAGE_BLOCK_END
+  #define WORKGROUP_SHARED_BLOCK_BEGIN
+  #define WORKGROUP_SHARED_BLOCK_END
+#endif
+
 #define DYNAMIC_SAMPLER_BLOCK_BEGIN
 #define DYNAMIC_SAMPLER_BLOCK_END
 
@@ -143,6 +152,8 @@ $typedef $uint ushort;
 #define TEXTURE_RGBA8(SET, IDX, NAME) $Texture2D<half4> NAME
 #define TEXTURE_R16F(SET, IDX, NAME) $Texture2D<half> NAME
 #define TEXTURE_R16F_1D_ARRAY(SET, IDX, NAME) $Texture2DArray<half> NAME
+#define IMAGE_RGBA32UI_WRITEONLY(SET, IDX, NAME) $RWTexture2D<uint4> NAME
+#define IMAGE_STOREUI(NAME, COORD, VALUE) NAME[COORD] = (VALUE)
 #define SAMPLED_R16F_REF(NAME, SAMPLER_NAME)                                   \
   $Texture2D<half> NAME, $SamplerState SAMPLER_NAME
 #define SAMPLED_R16F(NAME, SAMPLER_NAME) NAME, SAMPLER_NAME
@@ -322,6 +333,9 @@ INLINE uint pls_atomic_add(PLS_TEX2D<uint> plane, int2 _plsCoord, uint x)
 
 #define VERTEX_CONTEXT_DECL
 #define VERTEX_CONTEXT_UNPACK
+
+#define COMPUTE_CONTEXT_DECL
+#define COMPUTE_CONTEXT_UNPACK
 
 #define TEXTURE_CONTEXT_DECL
 #define TEXTURE_CONTEXT_FORWARD
@@ -517,6 +531,20 @@ INLINE uint pls_atomic_add(PLS_TEX2D<uint> plane, int2 _plsCoord, uint x)
   }                                                                            \
   return _fragColor;
 
+#ifdef @COMPUTE
+  #define COMPUTE_MAIN(NAME, X, Y, Z)                                          \
+    [$numthreads(X, Y, Z)] void NAME(                                          \
+        uint3 _globalID : $SV_DispatchThreadID,                                \
+        uint3 _localID : $SV_GroupThreadID,                                    \
+        uint3 _groupID : $SV_GroupID,                                          \
+        uint _localIndex : $SV_GroupIndex)
+
+  #define WORKGROUP_SHARED_ARRAY(TYPE, NAME, SIZE) $groupshared TYPE NAME[SIZE]
+  #define WORKGROUP_SHARED_DECLARE
+  #define WORKGROUP_SHARED(NAME) NAME
+  #define WORKGROUP_BARRIER $GroupMemoryBarrierWithGroupSync()
+#endif
+
 #define uintBitsToFloat $asfloat
 #define intBitsToFloat $asfloat
 #define floatBitsToInt $asint
@@ -540,7 +568,10 @@ INLINE uint pls_atomic_add(PLS_TEX2D<uint> plane, int2 _plsCoord, uint x)
 #define FRAG_STORAGE_BUFFER_BLOCK_BEGIN
 #define FRAG_STORAGE_BUFFER_BLOCK_END
 
-#define STORAGE_BUFFER_U32x4(IDX, GLSL_STRUCT_NAME, NAME)                      \
+#define COMPUTE_STORAGE_BUFFER_BLOCK_BEGIN
+#define COMPUTE_STORAGE_BUFFER_BLOCK_END
+
+#define STORAGE_BUFFER_U32x4(SET, IDX, GLSL_STRUCT_NAME, NAME)                 \
   $StructuredBuffer<uint4> NAME
 #define STORAGE_BUFFER_U32x2(IDX, GLSL_STRUCT_NAME, NAME)                      \
   $StructuredBuffer<uint2> NAME

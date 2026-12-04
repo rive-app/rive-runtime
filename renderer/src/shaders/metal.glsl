@@ -109,7 +109,14 @@
   }                                                                            \
   ;
 
-#define STORAGE_BUFFER_U32x4(IDX, GLSL_STRUCT_NAME, NAME)                      \
+#define COMPUTE_STORAGE_BUFFER_BLOCK_BEGIN                                     \
+  struct ComputeStorageBuffers                                                 \
+  {
+#define COMPUTE_STORAGE_BUFFER_BLOCK_END                                       \
+  }                                                                            \
+  ;
+
+#define STORAGE_BUFFER_U32x4(SET, IDX, GLSL_STRUCT_NAME, NAME)                 \
   $constant uint4* NAME [[$buffer(METAL_BUFFER_IDX(IDX))]]
 #define STORAGE_BUFFER_U32x2(IDX, GLSL_STRUCT_NAME, NAME)                      \
   $constant uint2* NAME [[$buffer(METAL_BUFFER_IDX(IDX))]]
@@ -135,6 +142,35 @@
   }                                                                            \
   ;
 
+#define COMPUTE_TEXTURE_BLOCK_BEGIN                                            \
+  struct ComputeTextures                                                       \
+  {
+#define COMPUTE_TEXTURE_BLOCK_END                                              \
+  }                                                                            \
+  ;
+
+// Writable images. These are in a separate struct from the sampled textures.
+#define COMPUTE_IMAGE_BLOCK_BEGIN                                              \
+  struct ComputeImages                                                         \
+  {
+#define COMPUTE_IMAGE_BLOCK_END                                                \
+  }                                                                            \
+  ;
+
+// Metal only allows threadgroup variables inside the kernel function, so the
+// shared arrays are members of a struct. WORKGROUP_SHARED_DECLARE declares one
+// in the kernel body.
+#define WORKGROUP_SHARED_BLOCK_BEGIN                                           \
+  struct WorkgroupShared                                                       \
+  {
+#define WORKGROUP_SHARED_BLOCK_END                                             \
+  }                                                                            \
+  ;
+#define WORKGROUP_SHARED_ARRAY(TYPE, NAME, SIZE) TYPE NAME[SIZE]
+#define WORKGROUP_SHARED_DECLARE $threadgroup WorkgroupShared _shared
+#define WORKGROUP_SHARED(NAME) _shared.NAME
+#define WORKGROUP_BARRIER $threadgroup_barrier($mem_flags::$mem_threadgroup)
+
 #define DYNAMIC_SAMPLER_BLOCK_BEGIN                                            \
   struct DynamicSamplers                                                       \
   {
@@ -148,6 +184,11 @@
 #define TEXTURE_R16F(SET, IDX, NAME) [[$texture(IDX)]] $texture2d<half> NAME
 #define TEXTURE_R16F_1D_ARRAY(SET, IDX, NAME)                                  \
   [[$texture(IDX)]] $texture1d_array<half> NAME
+
+#define IMAGE_RGBA32UI_WRITEONLY(SET, IDX, NAME)                               \
+  [[$texture(IDX)]] $texture2d<uint, $access::$write> NAME
+#define IMAGE_STOREUI(NAME, COORD, VALUE)                                      \
+  _images.NAME.$write(VALUE, uint2(COORD))
 
 #define SAMPLER_LINEAR(TEXTURE_IDX, NAME)                                      \
   $constexpr $sampler NAME($filter::$linear, $mip_filter::$none);
@@ -187,6 +228,11 @@
   , $constant @FlushUniforms &uniforms, VertexTextures _textures,              \
       VertexStorageBuffers _buffers
 #define VERTEX_CONTEXT_UNPACK , uniforms, _textures, _buffers
+
+#define COMPUTE_CONTEXT_DECL                                                   \
+  , $constant @FlushUniforms &uniforms, ComputeTextures _textures,             \
+      ComputeStorageBuffers _buffers
+#define COMPUTE_CONTEXT_UNPACK , uniforms, _textures, _buffers
 
 #ifdef @ENABLE_BASE_VERTEX
   #define VERTEX_MAIN(NAME, Attrs, attrs, _vertexID, _instanceID)              \
@@ -587,6 +633,20 @@ INLINE uint pls_atomic_add($thread uint& dst, uint x)
     return {._color = _fragColor, ._pls = _pls};
 
 #endif // PLS_IMPL_DEVICE_BUFFER
+
+#ifdef @COMPUTE
+  #define COMPUTE_MAIN(NAME, X, Y, Z)                                          \
+    $__attribute__(($visibility("default"))) $kernel void NAME(                \
+        uint3 _globalID [[$thread_position_in_grid]],                          \
+        uint3 _localID [[$thread_position_in_threadgroup]],                    \
+        uint3 _groupID [[$threadgroup_position_in_grid]],                      \
+        uint _localIndex [[$thread_index_in_threadgroup]],                     \
+        $constant @FlushUniforms& uniforms                                     \
+        [[$buffer(METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX))]],               \
+        ComputeTextures _textures,                                             \
+        ComputeStorageBuffers _buffers,                                        \
+        ComputeImages _images)
+#endif
 
 #define PLS_DECL4F_READONLY PLS_DECL4F
 
