@@ -44,10 +44,13 @@ private:
   uint8_t m_d3dSamplerSlotMask = 0;
 
   // A raw view of a storage buffer's bound range. Read only ones share the
-  // t registers with textures, writable ones take u registers.
+  // t registers with textures, writable ones take u registers, and so does
+  // the one mip of a storage texture.
   struct D3D12StorageBinding
   {
-    BufferD3D12* buffer = nullptr; // kept alive by m_retainedBuffers
+    BufferD3D12* buffer = nullptr;   // kept alive by m_retainedBuffers
+    TextureD3D12* texture = nullptr; // kept alive by m_retainedViews
+    uint32_t subresource = 0;
     D3D12DescriptorSlot view;
     uint32_t slot = 0;
     bool writable = false;

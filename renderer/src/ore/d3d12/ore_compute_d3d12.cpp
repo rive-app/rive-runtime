@@ -86,15 +86,20 @@ void ComputePassD3D12::dispatch(uint32_t x, uint32_t y, uint32_t z)
 {
   ID3D12GraphicsCommandList* list = m_d3d12->m_d3dCmdList;
   auto* pipeline = lite_rtti_cast<ComputePipelineD3D12*>(m_pipeline.get());
-  if (list == nullptr || pipeline == nullptr || !bind(*pipeline))
+  if (list == nullptr || pipeline == nullptr)
     return;
-  const uint32_t counts[3] = {x, y, z};
-  list->SetComputeRoot32BitConstants(
-      static_cast<UINT>(pipeline->m_d3dWorkgroupCountParam),
-      3,
-      counts,
-      0);
-  list->Dispatch(x, y, z);
+  if (bind(*pipeline))
+  {
+    const uint32_t counts[3] = {x, y, z};
+    list->SetComputeRoot32BitConstants(
+        static_cast<UINT>(pipeline->m_d3dWorkgroupCountParam),
+        3,
+        counts,
+        0);
+    list->Dispatch(x, y, z);
+  }
+  // After a bind that failed too, which may have moved some of them.
+  m_d3d12->d3d12RestStoredTextures();
 }
 
 void ComputePassD3D12::dispatchIndirect(Buffer* counts, uint32_t offset)
@@ -140,16 +145,18 @@ void ComputePassD3D12::dispatchIndirect(Buffer* counts, uint32_t offset)
       3 * sizeof(uint32_t));
 
   boundCounts(bounds);
-  if (!bind(*pipeline))
-    return;
-  m_d3d12->d3d12UseStorage(scratch, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
-  list->ExecuteIndirect(
-      signature.Get(),
-      1,
-      scratch->m_d3dBuffer.Get(),
-      DispatchBounds::kConstants,
-      nullptr,
-      0);
+  if (bind(*pipeline))
+  {
+    m_d3d12->d3d12UseStorage(scratch, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+    list->ExecuteIndirect(
+        signature.Get(),
+        1,
+        scratch->m_d3dBuffer.Get(),
+        DispatchBounds::kConstants,
+        nullptr,
+        0);
+  }
+  m_d3d12->d3d12RestStoredTextures();
 }
 
 void ComputePassD3D12::end() { m_d3d12->d3d12ClosePass(m_d3dFrameSerial); }

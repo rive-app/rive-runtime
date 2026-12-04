@@ -391,7 +391,11 @@ void RenderPassD3D11::applyUAVs()
     for (const auto& storage : group->m_d3d11Storage)
     {
       const uint32_t slot = m_currentPipeline
-                                ->slots(g, storage.binding, SlotSpace::buffer)
+                                ->slots(
+                                    g,
+                                    storage.binding,
+                                    storage.texture ? SlotSpace::texture
+                                                    : SlotSpace::buffer)
                                 .fs;
       if (storage.uav == nullptr || slot >= D3D11_1_UAV_SLOT_COUNT)
         continue;

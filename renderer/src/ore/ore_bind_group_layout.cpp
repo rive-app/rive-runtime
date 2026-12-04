@@ -1778,11 +1778,10 @@ bool validateBindGroupDesc(
               ? "a storage texture binds a view of one mip"
           : tex.view->dimension() != entry->textureViewDim
               ? "the view's dimension is not the storage texture's"
-          // Direct3D 11 reaches a layer only through an array view, which
-          // its 2D declaration cannot take.
-          : written->type() != TextureType::texture2D
-              ? "a storage texture binds a view of a 2D texture, not of an "
-                "array, cube or 3D one"
+          : tex.view->layerCount() != 1 ||
+                  written->type() == TextureType::texture3D
+              ? "a storage texture binds a view of one layer of a texture "
+                "that is not 3D"
               : nullptr;
       if (problem == nullptr)
         continue;

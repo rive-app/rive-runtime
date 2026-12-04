@@ -33,12 +33,13 @@ public:
     uint32_t binding = 0;
   };
   // A raw view of the bound range, `uav` where the shader may write it and
-  // `srv` where it only reads.
+  // `srv` where it only reads, or the `uav` of a storage texture's mip.
   struct D3D11StorageBinding
   {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
     Microsoft::WRL::ComPtr<ID3D11UnorderedAccessView> uav;
     uint32_t binding = 0;
+    bool texture = false;
   };
 
   BindGroupD3D11() = default;

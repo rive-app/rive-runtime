@@ -17,6 +17,7 @@ namespace rive::ore
 {
 class BindGroupD3D12;
 class BufferD3D12;
+class TextureD3D12;
 class PipelineD3D12;
 class D3D12DescriptorSlots;
 struct D3D12GroupRootParams;
@@ -295,9 +296,16 @@ private:
   // Moves a storage buffer to `state` for the open pass, after any copy
   // into it that is still waiting.
   void d3d12UseStorage(BufferD3D12* buffer, D3D12_RESOURCE_STATES state);
+  // Moves one mip of a texture to where a shader stores to it, for the open
+  // pass. Its other mips stay where a shader reads them.
+  void d3d12StoreTo(TextureD3D12* texture, uint32_t subresource);
   // Buffers fall back to the common state whenever the host executes the
-  // list, so a pass leaves the ones it used there.
+  // list, so a pass leaves the ones it used there, and puts back the mips it
+  // stored to.
   void d3d12RestStorage();
+  // Puts back the mips stored to. A dispatch does so as it ends, since the
+  // next one of its pass may read them.
+  void d3d12RestStoredTextures();
   // What ExecuteIndirect reads one of `pipeline`'s draws by: its arguments,
   // after its first vertex and instance when the vertex shader reads them.
   // Null, with the last error set, when Direct3D makes none.
@@ -333,6 +341,12 @@ private:
   std::vector<D3D12PendingTextureUpload> m_d3dPendingUploads;
   std::vector<D3D12PendingStorageCopy> m_d3dPendingStorageCopies;
   std::vector<rcp<Buffer>> m_d3dStorageInUse;
+  struct D3D12StoredTo
+  {
+    rcp<Texture> texture;
+    uint32_t subresource;
+  };
+  std::vector<D3D12StoredTo> m_d3dStoredTo;
   Microsoft::WRL::ComPtr<ID3D12CommandSignature> m_d3dDrawSignatures[2];
   rcp<Buffer> m_d3dDrawBaseScratch;
   // The upload buffer the next storage copies stage their bytes in, and how

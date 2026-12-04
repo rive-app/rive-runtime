@@ -94,8 +94,9 @@ void ComputePassD3D11::bind()
       const uint16_t slot = map.lookup(
           g,
           storage.binding,
-          writable ? ResourceKind::StorageBufferRW
-                   : ResourceKind::StorageBufferRO,
+          storage.texture ? ResourceKind::StorageTexture
+          : writable      ? ResourceKind::StorageBufferRW
+                          : ResourceKind::StorageBufferRO,
           stage);
       if (slot == BindingMap::kAbsent)
         continue;

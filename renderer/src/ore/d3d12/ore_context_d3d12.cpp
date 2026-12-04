@@ -605,6 +605,22 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
     f.maxComputeWorkgroupStorageSize = D3D12_CS_TGSM_REGISTER_COUNT * 4;
     f.maxComputeWorkgroupsPerDimension =
         D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+    // Every storage format has to take a typed view a shader stores to.
+    f.storageTextures = true;
+    for (TextureFormat format : kStorageTextureFormats)
+    {
+      D3D12_FEATURE_DATA_FORMAT_SUPPORT support = {};
+      support.Format = oreFormatInfoD3D12(format).srv;
+      if (FAILED(device->CheckFeatureSupport(
+              D3D12_FEATURE_FORMAT_SUPPORT,
+              &support,
+              sizeof(support))) ||
+          (support.Support1 &
+           D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW) == 0)
+      {
+        f.storageTextures = false;
+      }
+    }
   }
   f.bc = true;
   f.etc2 = false;
@@ -974,6 +990,55 @@ BufferD3D12* ContextD3D12::d3d12DrawBaseScratch()
   return lite_rtti_cast<BufferD3D12*>(m_d3dDrawBaseScratch.get());
 }
 
+// One subresource of `texture` from `before` to `after`.
+static void d3d12MoveMip(
+    ID3D12GraphicsCommandList* list,
+    ID3D12Resource* texture,
+    uint32_t subresource,
+    D3D12_RESOURCE_STATES before,
+    D3D12_RESOURCE_STATES after)
+{
+  D3D12_RESOURCE_BARRIER barrier = {};
+  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  barrier.Transition.pResource = texture;
+  barrier.Transition.StateBefore = before;
+  barrier.Transition.StateAfter = after;
+  barrier.Transition.Subresource = subresource;
+  list->ResourceBarrier(1, &barrier);
+}
+
+void ContextD3D12::d3d12StoreTo(TextureD3D12* texture, uint32_t subresource)
+{
+  for (const D3D12StoredTo& stored : m_d3dStoredTo)
+  {
+    if (stored.texture.get() == texture && stored.subresource == subresource)
+    {
+      // An earlier store of the pass has to land before the next.
+      D3D12_RESOURCE_BARRIER barrier = {};
+      barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+      barrier.UAV.pResource = texture->m_d3dTexture.Get();
+      m_d3dCmdList->ResourceBarrier(1, &barrier);
+      return;
+    }
+  }
+  // Its other mips have to rest where a shader reads them, as a draw that
+  // samples one moves the whole texture only when it rests elsewhere.
+  D3D12_RESOURCE_STATES resting = texture->m_d3dCurrentState;
+  d3d12MoveStorage(
+      m_d3dCmdList,
+      texture->m_d3dTexture.Get(),
+      resting,
+      kD3D12ShaderResourceStates);
+  texture->m_d3dCurrentState = kD3D12ShaderResourceStates;
+  d3d12MoveMip(
+      m_d3dCmdList,
+      texture->m_d3dTexture.Get(),
+      subresource,
+      kD3D12ShaderResourceStates,
+      D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  m_d3dStoredTo.push_back({ref_rcp<Texture>(texture), subresource});
+}
+
 void ContextD3D12::d3d12RestStorage()
 {
   for (const rcp<Buffer>& used : m_d3dStorageInUse)
@@ -986,6 +1051,21 @@ void ContextD3D12::d3d12RestStorage()
         D3D12_RESOURCE_STATE_COMMON);
   }
   m_d3dStorageInUse.clear();
+  d3d12RestStoredTextures();
+}
+
+void ContextD3D12::d3d12RestStoredTextures()
+{
+  for (const D3D12StoredTo& stored : m_d3dStoredTo)
+  {
+    d3d12MoveMip(
+        m_d3dCmdList,
+        static_cast<TextureD3D12*>(stored.texture.get())->m_d3dTexture.Get(),
+        stored.subresource,
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+        kD3D12ShaderResourceStates);
+  }
+  m_d3dStoredTo.clear();
 }
 #endif
 
@@ -1213,6 +1293,8 @@ rcp<Texture> ContextD3D12::d3d12MakeTexture(const TextureDesc& desc)
   {
     initialState = D3D12_RESOURCE_STATE_COPY_DEST;
   }
+  if (desc.storageBinding)
+    flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
   texture->m_d3dCurrentState = initialState;
 
   D3D12_HEAP_PROPERTIES heapProps = {};
@@ -1236,10 +1318,9 @@ rcp<Texture> ContextD3D12::d3d12MakeTexture(const TextureDesc& desc)
   else
   {
     resDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    resDesc.DepthOrArraySize = (desc.type == TextureType::cube)
-                                   ? 6
-                                   : static_cast<UINT16>(
-                                         desc.depthOrArrayLayers);
+    // The layers views are held to, so a 2D texture has one whatever its
+    // count.
+    resDesc.DepthOrArraySize = static_cast<UINT16>(texture->arrayLayers());
     texture->m_d3dArraySize = resDesc.DepthOrArraySize;
   }
 
@@ -1558,6 +1639,12 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
   // Normalize line endings (SPIRV-Cross emits \r\n on Windows).
   std::string source(desc.hlslSource, desc.hlslSourceSize);
   source.erase(std::remove(source.begin(), source.end(), '\r'), source.end());
+  if (oreD3DDeclaresStorage2D(source))
+  {
+    setLastError("makeShaderModule: this shader was baked before Direct3D "
+                 "stored to textures; export it again");
+    return nullptr;
+  }
 
   const char* target = oreD3DShaderProfile(desc.stage);
   const char* entry = (desc.hlslEntryPoint && *desc.hlslEntryPoint)
@@ -1853,7 +1940,9 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
           desc,
           &err,
           m_features.storageBuffers ? StorageBinding::bound
-                                    : StorageBinding::refused))
+                                    : StorageBinding::refused,
+          m_features.storageTextures ? StorageBinding::bound
+                                     : StorageBinding::refused))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;
@@ -1972,6 +2061,46 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     const auto& entry = desc.textures[i];
     auto view = lite_rtti_cast<TextureViewD3D12*>(entry.view);
     assert(view != nullptr);
+    const BindGroupLayoutEntry* declared = layout->findEntry(entry.slot);
+    if (declared != nullptr && declared->kind == BindingKind::storageTexture)
+    {
+      // A shader stores through a view of the one mip.
+      auto* stored = static_cast<TextureD3D12*>(view->texture());
+      BindGroupD3D12::D3D12StorageBinding binding;
+      if (!nativeSlot(
+              entry.slot,
+              BindingKind::storageTexture,
+              &binding.slot,
+              UINT8_MAX) ||
+          !d3d12TakeSlot(
+              *m_d3dCpuSrvSlots,
+              binding.view,
+              "makeBindGroup",
+              "storage texture view"))
+      {
+        return nullptr;
+      }
+      D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
+      uav.Format = oreFormatInfoD3D12(stored->format()).srv;
+      // Our HLSL declares it an array, the one form that reaches a layer,
+      // and a view has to be of the dimension declared.
+      uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+      uav.Texture2DArray.MipSlice = view->baseMipLevel();
+      uav.Texture2DArray.FirstArraySlice = view->baseLayer();
+      uav.Texture2DArray.ArraySize = 1;
+      m_d3dDevice->CreateUnorderedAccessView(
+          stored->m_d3dTexture.Get(),
+          nullptr,
+          &uav,
+          binding.view.handle());
+      binding.texture = stored;
+      binding.subresource = view->baseMipLevel() +
+                            view->baseLayer() * stored->numMipmaps();
+      binding.writable = true;
+      bg->m_d3dStorage.push_back(std::move(binding));
+      bg->m_retainedViews.push_back(ref_rcp(view));
+      continue;
+    }
     uint32_t slot = 0;
     if (!nativeSlot(
             entry.slot,
@@ -2203,10 +2332,17 @@ void ContextD3D12::d3d12SetGroupTables(
       }
       else if (const auto* storage = bg->d3d12Storage(globalSlot, writable))
       {
-        d3d12UseStorage(
-            storage->buffer,
-            writable ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
-                     : kD3D12ShaderResourceStates);
+        if (storage->texture != nullptr)
+        {
+          d3d12StoreTo(storage->texture, storage->subresource);
+        }
+        else
+        {
+          d3d12UseStorage(
+              storage->buffer,
+              writable ? D3D12_RESOURCE_STATE_UNORDERED_ACCESS
+                       : kD3D12ShaderResourceStates);
+        }
         src = storage->view.handle();
       }
       m_d3dDevice->CopyDescriptorsSimple(

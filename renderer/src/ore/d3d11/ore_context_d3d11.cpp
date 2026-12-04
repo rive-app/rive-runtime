@@ -602,6 +602,8 @@ rcp<Texture> ContextD3D11::d3d11MakeTexture(const TextureDesc& desc)
     bindFlags |= D3D11_BIND_DEPTH_STENCIL;
   else if (desc.renderTarget)
     bindFlags |= D3D11_BIND_RENDER_TARGET;
+  if (desc.storageBinding)
+    bindFlags |= D3D11_BIND_UNORDERED_ACCESS;
 
   if (desc.type == TextureType::texture3D)
   {
@@ -881,6 +883,12 @@ rcp<ShaderModule> ContextD3D11::d3d11MakeShaderModule(
       desc.hlslSource && desc.hlslSourceSize > 0 &&
       "ShaderModuleDesc::hlslSource is required for the D3D11 backend");
   module->m_hlslSource = std::string(desc.hlslSource, desc.hlslSourceSize);
+  if (oreD3DDeclaresStorage2D(module->m_hlslSource))
+  {
+    setLastError("makeShaderModule: this shader was baked before Direct3D "
+                 "stored to textures; export it again");
+    return nullptr;
+  }
   if (desc.hlslEntryPoint)
     module->m_hlslEntryPoint = desc.hlslEntryPoint;
 
@@ -1150,7 +1158,9 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
           desc,
           &err,
           m_features.storageBuffers ? StorageBinding::bound
-                                    : StorageBinding::refused))
+                                    : StorageBinding::refused,
+          m_features.storageTextures ? StorageBinding::bound
+                                     : StorageBinding::refused))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;
@@ -1171,9 +1181,8 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
   bg->recordBindings(desc);
 
   // UBO bindings.
-  uint32_t nBufs = std::min(desc.uboCount, 8u);
-  bg->m_d3d11UBOs.reserve(nBufs);
-  for (uint32_t i = 0; i < nBufs; ++i)
+  bg->m_d3d11UBOs.reserve(desc.uboCount);
+  for (uint32_t i = 0; i < desc.uboCount; ++i)
   {
     const auto& entry = desc.ubos[i];
     BindGroupD3D11::D3D11UBOBinding binding{};
@@ -1202,14 +1211,42 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
       });
 
   // Texture bindings.
-  uint32_t nTexs = std::min(desc.textureCount, 8u);
-  bg->m_d3d11Textures.reserve(nTexs);
-  for (uint32_t i = 0; i < nTexs; ++i)
+  bg->m_d3d11Textures.reserve(desc.textureCount);
+  for (uint32_t i = 0; i < desc.textureCount; ++i)
   {
     const auto& entry = desc.textures[i];
     BindGroupD3D11::D3D11TexBinding binding{};
     auto view = lite_rtti_cast<TextureViewD3D11*>(entry.view);
     assert(view);
+    const BindGroupLayoutEntry* declared = layout->findEntry(entry.slot);
+    if (declared != nullptr && declared->kind == BindingKind::storageTexture)
+    {
+      // A shader stores through a view of the one mip, not the sampled view.
+      auto* stored = static_cast<TextureD3D11*>(view->texture());
+      D3D11_UNORDERED_ACCESS_VIEW_DESC viewDesc{};
+      viewDesc.Format = oreFormatInfo(stored->format()).srv;
+      // Our HLSL declares it an array, the one form that reaches a layer,
+      // and a view has to be of the dimension declared.
+      viewDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+      viewDesc.Texture2DArray.MipSlice = view->baseMipLevel();
+      viewDesc.Texture2DArray.FirstArraySlice = view->baseLayer();
+      viewDesc.Texture2DArray.ArraySize = 1;
+      BindGroupD3D11::D3D11StorageBinding storage;
+      storage.binding = entry.slot;
+      storage.texture = true;
+      if (FAILED(m_d3d11Device->CreateUnorderedAccessView(
+              stored->m_d3d11Texture.Get(),
+              &viewDesc,
+              storage.uav.GetAddressOf())))
+      {
+        setLastError("makeBindGroup: the device could not make a storage "
+                     "texture's view");
+        return nullptr;
+      }
+      bg->m_d3d11Storage.push_back(std::move(storage));
+      bg->m_retainedViews.push_back(ref_rcp(entry.view));
+      continue;
+    }
     binding.srv = view->m_d3dSRV.Get();
     binding.binding = entry.slot;
     bg->m_d3d11Textures.push_back(binding);
@@ -1217,9 +1254,8 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
   }
 
   // Sampler bindings.
-  uint32_t nSamps = std::min(desc.samplerCount, 8u);
-  bg->m_d3d11Samplers.reserve(nSamps);
-  for (uint32_t i = 0; i < nSamps; ++i)
+  bg->m_d3d11Samplers.reserve(desc.samplerCount);
+  for (uint32_t i = 0; i < desc.samplerCount; ++i)
   {
     const auto& entry = desc.samplers[i];
     BindGroupD3D11::D3D11SamplerBinding binding{};
@@ -1830,6 +1866,19 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
     f.maxComputeWorkgroupStorageSize = D3D11_CS_TGSM_REGISTER_COUNT * 4;
     f.maxComputeWorkgroupsPerDimension =
         D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+    // Every storage format has to take a typed view a shader stores to.
+    f.storageTextures = true;
+    for (TextureFormat format : kStorageTextureFormats)
+    {
+      UINT support = 0;
+      if (FAILED(device->CheckFormatSupport(
+              oreFormatInfo(format).srv,
+              &support)) ||
+          (support & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW) == 0)
+      {
+        f.storageTextures = false;
+      }
+    }
   }
   f.bc = true;
   f.etc2 = false;

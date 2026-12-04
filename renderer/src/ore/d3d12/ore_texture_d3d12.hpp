@@ -63,8 +63,6 @@ private:
   D3D12_RESOURCE_STATES m_d3dCurrentState = D3D12_RESOURCE_STATE_COMMON;
   // Two for depth stencil formats, whose stencil is its own plane.
   uint32_t m_d3dPlaneCount = 1;
-  // The resource's array size, which a 2D texture with layers can exceed
-  // arrayLayers() by.
   uint32_t m_d3dArraySize = 1;
   bool m_d3dIsExternal = false; // true for wrapCanvasTexture.
   // The state its owner expects an external texture back in after a pass.

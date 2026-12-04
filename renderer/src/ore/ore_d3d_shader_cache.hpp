@@ -21,6 +21,14 @@ inline const char* oreD3DShaderProfile(ShaderStage stage)
                                          : "vs_5_0";
 }
 
+// Whether `source` is from a bake older than our array declaration of every
+// 2D storage texture. Its view is an array view, which Direct3D holds to the
+// declaration, so such a shader is refused.
+inline bool oreD3DDeclaresStorage2D(std::string_view source)
+{
+  return source.find("RWTexture2D<") != std::string_view::npos;
+}
+
 // fxc has no cache of its own: D3DCompile recompiles identical HLSL every time
 // it is asked, and a scripted shader takes hundreds of milliseconds at O3. The
 // script layer makes a fresh ShaderModule each time a script loads a shader

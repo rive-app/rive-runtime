@@ -372,31 +372,37 @@ TEST_CASE(
   CHECK(refusal(without, entry(2, BindingKind::sampler)).empty());
 }
 
-// WebGPU would take one layer of an array or a cube. Direct3D 11 has no valid
-// view of one, so none of them binds anywhere.
+// WebGPU makes no 2D view of several layers or of a 3D texture.
 TEST_CASE(
-    "a storage texture binds a view of a plain 2D texture",
+    "a storage texture binds one layer of a texture that is not 3D",
     "[ore][webgpu]")
 {
   DeferredOreContext ctx(nullptr);
   const BindGroupLayoutEntry stored = written(0, TextureFormat::rgba16float);
-  const char* const kRefusal = "a storage texture binds a view of a 2D texture";
-  for (TextureType type :
-       {TextureType::array2D, TextureType::cube, TextureType::texture3D})
-  {
-    TextureDesc td;
-    td.width = 4;
-    td.height = 4;
-    td.depthOrArrayLayers = type == TextureType::cube ? 6 : 4;
-    td.format = TextureFormat::rgba16float;
-    td.storageBinding = true;
-    td.type = type;
-    rcp<Texture> texture = ctx.makeTexture(td);
-    TextureViewDesc vd;
-    vd.texture = texture.get();
-    CHECK(
-        contains(textureError(ctx, stored, ctx.makeTextureView(vd)), kRefusal));
-  }
+  TextureDesc td;
+  td.width = 4;
+  td.height = 4;
+  td.depthOrArrayLayers = 4;
+  td.format = TextureFormat::rgba16float;
+  td.storageBinding = true;
+  td.type = TextureType::array2D;
+  rcp<Texture> layered = ctx.makeTexture(td);
+  td.type = TextureType::texture3D;
+  rcp<Texture> volume = ctx.makeTexture(td);
+  const char* const kRefusal = "a storage texture binds a view of one layer";
+
+  TextureViewDesc vd;
+  vd.texture = layered.get();
+  vd.baseLayer = 1;
+  CHECK(textureError(ctx, stored, ctx.makeTextureView(vd)).empty());
+  // A script's default count, the three layers left.
+  vd.layerCount = 0;
+  CHECK(contains(textureError(ctx, stored, ctx.makeTextureView(vd)), kRefusal));
+
+  vd.texture = volume.get();
+  vd.baseLayer = 0;
+  vd.layerCount = 1;
+  CHECK(contains(textureError(ctx, stored, ctx.makeTextureView(vd)), kRefusal));
 }
 
 TEST_CASE(

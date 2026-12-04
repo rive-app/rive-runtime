@@ -1425,6 +1425,89 @@ void drawFromCrowdedRegisters(TestingWindow* window)
   expectCenterPixel(window, canvas.get(), kGreen);
 }
 
+// A draw reads nine textures of one bind group, one more than Metal and
+// Direct3D 11 once bound.
+void drawFromNineTextures(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 15);
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_ninth"),
+      shader.physical("fs_ninth"),
+      layout);
+
+  constexpr uint32_t kCount = 9;
+  rcp<ore::Texture> textures[kCount];
+  rcp<TextureView> views[kCount];
+  BindGroupDesc::TexEntry entries[kCount];
+  for (uint32_t i = 0; i < kCount; ++i)
+  {
+    TextureDesc textureDesc{};
+    textureDesc.width = 1;
+    textureDesc.height = 1;
+    textureDesc.format = TextureFormat::rgba8unorm;
+    textures[i] = ctx.makeTexture(textureDesc);
+    REQUIRE(textures[i] != nullptr);
+    TextureViewDesc viewDesc{};
+    viewDesc.texture = textures[i].get();
+    views[i] = ctx.makeTextureView(viewDesc);
+    REQUIRE(views[i] != nullptr);
+    entries[i] = {i, views[i].get()};
+  }
+  BindGroupDesc groupDesc;
+  groupDesc.layout = layout.get();
+  groupDesc.textures = entries;
+  groupDesc.textureCount = kCount;
+  ctx.clearLastError();
+  rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(group != nullptr);
+
+  beginOreFrame(window, oreGM, renderContext);
+  for (uint32_t i = 0; i < kCount; ++i)
+  {
+    const bool last = i == kCount - 1;
+    const uint8_t texel[4] = {
+        static_cast<uint8_t>(last ? 0 : 10 * (i + 1)),
+        static_cast<uint8_t>(last ? 255 : 0),
+        0,
+        255};
+    TextureDataDesc data{};
+    data.data = texel;
+    data.width = 1;
+    data.height = 1;
+    data.bytesPerRow = 4;
+    data.rowsPerImage = 1;
+    textures[i]->upload(data);
+  }
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(draw.get());
+  pass->setBindGroup(0, group.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  expectCenterPixel(window, canvas.get(), kGreen);
+}
+
 // A square texture a pass can render to and a later one read, with its view.
 rcp<TextureView> makeTargetView(
     Context& ctx,
@@ -1990,8 +2073,9 @@ void renderIntegers(TestingWindow* window)
 }
 
 #if defined(ORE_TEST_COMPUTE)
-// A dispatch writes two storage textures and a draw's fragment stage a third,
-// and a second draw reads all three back as ordinary textures.
+// A dispatch writes two storage textures, a second one layer of an array, a
+// third reads the first's back into another, and a draw's fragment stage
+// writes one more. A last draw reads them all back as ordinary textures.
 void writeStorageTextures(TestingWindow* window)
 {
   window->resize(kSize, kSize);
@@ -2035,7 +2119,51 @@ void writeStorageTextures(TestingWindow* window)
   rcp<TextureView> marks = textureOf(TextureFormat::rgba8unorm, true, false);
   rcp<TextureView> ids = textureOf(TextureFormat::r32uint, true, false);
   rcp<TextureView> seen = textureOf(TextureFormat::rgba16float, true, false);
+  rcp<TextureView> carried = textureOf(TextureFormat::r32uint, true, false);
   rcp<TextureView> scratch = textureOf(TextureFormat::rgba8unorm, false, true);
+
+  // Two layers of known texels, so a store to the wrong one shows.
+  TextureDesc layeredDesc{};
+  layeredDesc.width = kStored;
+  layeredDesc.height = kStored;
+  layeredDesc.depthOrArrayLayers = 2;
+  layeredDesc.format = TextureFormat::rgba8unorm;
+  layeredDesc.type = TextureType::array2D;
+  layeredDesc.storageBinding = true;
+  rcp<ore::Texture> layered = ctx.makeTexture(layeredDesc);
+  INFO("makeTexture: " << ctx.lastError());
+  REQUIRE(layered != nullptr);
+  static const uint8_t kLayerTexels[2][4] = {
+      {10, 20, 30, 255},
+      {40, 50, 60, 255}};
+  for (uint32_t layer = 0; layer < 2; ++layer)
+  {
+    std::vector<uint8_t> texels;
+    for (uint32_t i = 0; i < kStored * kStored; ++i)
+      texels.insert(texels.end(), kLayerTexels[layer], kLayerTexels[layer] + 4);
+    TextureDataDesc data{};
+    data.data = texels.data();
+    data.dataSize = static_cast<uint32_t>(texels.size());
+    data.bytesPerRow = kStored * 4;
+    data.rowsPerImage = kStored;
+    data.layer = layer;
+    data.width = kStored;
+    data.height = kStored;
+    std::string uploadError;
+    INFO("upload: " << uploadError);
+    REQUIRE(layered->upload(data, &uploadError));
+  }
+  TextureViewDesc layerDesc{};
+  layerDesc.texture = layered.get();
+  layerDesc.dimension = TextureViewDimension::texture2D;
+  layerDesc.baseLayer = 1;
+  rcp<TextureView> layerOne = ctx.makeTextureView(layerDesc);
+  REQUIRE(layerOne != nullptr);
+  layerDesc.dimension = TextureViewDimension::array2D;
+  layerDesc.baseLayer = 0;
+  layerDesc.layerCount = 2;
+  rcp<TextureView> layers = ctx.makeTextureView(layerDesc);
+  REQUIRE(layers != nullptr);
 
   const Shader shader = bakedShaderAt(ctx, 14);
   rcp<BindGroupLayout> markLayout;
@@ -2044,6 +2172,12 @@ void writeStorageTextures(TestingWindow* window)
       shader.moduleFor("cs_mark"),
       shader.physical("cs_mark"),
       markLayout);
+  rcp<BindGroupLayout> carryLayout;
+  rcp<ComputePipeline> carry = computePipelineFor(
+      ctx,
+      shader.moduleFor("cs_carry"),
+      shader.physical("cs_carry"),
+      carryLayout);
   rcp<BindGroupLayout> seeLayout;
   rcp<Pipeline> see = drawPipelineFor(
       ctx,
@@ -2075,10 +2209,20 @@ void writeStorageTextures(TestingWindow* window)
   rcp<BindGroup> markGroup = groupOf(
       markLayout.get(),
       {{0, marks.get()}, {1, ids.get()}});
+  rcp<BindGroup> layerGroup = groupOf(
+      markLayout.get(),
+      {{0, layerOne.get()}, {1, ids.get()}});
+  rcp<BindGroup> carryGroup = groupOf(
+      carryLayout.get(),
+      {{3, marks.get()}, {7, carried.get()}});
   rcp<BindGroup> seeGroup = groupOf(seeLayout.get(), {{2, seen.get()}});
   rcp<BindGroup> checkGroup = groupOf(
       checkLayout.get(),
-      {{3, marks.get()}, {4, ids.get()}, {5, seen.get()}});
+      {{3, marks.get()},
+       {4, ids.get()},
+       {5, seen.get()},
+       {6, layers.get()},
+       {8, carried.get()}});
 
   beginOreFrame(window, oreGM, renderContext);
   std::string error;
@@ -2087,6 +2231,12 @@ void writeStorageTextures(TestingWindow* window)
   REQUIRE(compute != nullptr);
   compute->setPipeline(mark.get());
   compute->setBindGroup(0, markGroup.get());
+  compute->dispatchWorkgroups(1, 1, 1);
+  compute->setBindGroup(0, layerGroup.get());
+  compute->dispatchWorkgroups(1, 1, 1);
+  // The same pass reads what its first dispatch stored.
+  compute->setPipeline(carry.get());
+  compute->setBindGroup(0, carryGroup.get());
   compute->dispatchWorkgroups(1, 1, 1);
   compute->finish();
   auto pass = ctx.beginRenderPass(clearInto(scratch.get()));
@@ -2116,7 +2266,9 @@ void writeStorageTextures(TestingWindow* window)
       "r32uint a dispatch stored",
       "r32uint a dispatch stored, another texel",
       "rgba16float a fragment stage stored",
-      "rgba16float a fragment stage stored, another texel"};
+      "rgba16float a fragment stage stored, another texel",
+      "rgba8unorm a dispatch stored to layer 1 of two, layer 0 left alone",
+      "r32uint a later dispatch of the pass stored from what the first did"};
   const uint8_t kRight[3] = {0, 255, 0};
   const uint8_t kUnused[3] = {0, 0, 255};
   for (int strip = 0; strip < 16; ++strip)
@@ -2790,6 +2942,12 @@ TEST_CASE(
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal draws from nine textures of one bind group", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, drawFromNineTextures) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, computeReadsTextures) == 0)
@@ -2902,6 +3060,12 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawFromCrowdedRegisters) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan draws from nine textures of one bind group", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, drawFromNineTextures) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -3020,6 +3184,12 @@ TEST_CASE(
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 draws from nine textures of one bind group", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, drawFromNineTextures) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, computeReadsTextures) == 0)
@@ -3132,6 +3302,12 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawFromCrowdedRegisters) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 draws from nine textures of one bind group", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, drawFromNineTextures) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 

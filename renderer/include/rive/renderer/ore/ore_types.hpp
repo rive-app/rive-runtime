@@ -132,23 +132,26 @@ inline bool textureFormatIsUint(TextureFormat fmt)
 }
 
 // The formats core WebGPU writes through a storage texture.
+constexpr TextureFormat kStorageTextureFormats[] = {
+    TextureFormat::rgba8unorm,
+    TextureFormat::rgba8snorm,
+    TextureFormat::rgba16float,
+    TextureFormat::rgba32float,
+    TextureFormat::rg32float,
+    TextureFormat::r32float,
+    TextureFormat::r32uint,
+    TextureFormat::rg32uint,
+    TextureFormat::rgba8uint,
+};
+
 inline bool textureFormatIsStorage(TextureFormat fmt)
 {
-  switch (fmt)
+  for (TextureFormat storage : kStorageTextureFormats)
   {
-    case TextureFormat::rgba8unorm:
-    case TextureFormat::rgba8snorm:
-    case TextureFormat::rgba16float:
-    case TextureFormat::rgba32float:
-    case TextureFormat::rg32float:
-    case TextureFormat::r32float:
-    case TextureFormat::r32uint:
-    case TextureFormat::rg32uint:
-    case TextureFormat::rgba8uint:
+    if (fmt == storage)
       return true;
-    default:
-      return false;
   }
+  return false;
 }
 
 // A storage texture's binding row and layout entry keep its format and access
