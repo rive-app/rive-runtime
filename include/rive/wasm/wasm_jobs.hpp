@@ -87,6 +87,7 @@ public:
   rcp<WasmJob> run(
       uint32_t entry,
       std::vector<uint8_t> input,
+      Span<const uint32_t> holds,
       uint32_t pageThreadBudgetMs);
   /// Joins within the usableSeconds a caller may spend, infinity for none:
   /// only a caller with none runs the job here, to its end, and no wait

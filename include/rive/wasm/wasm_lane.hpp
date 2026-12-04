@@ -323,7 +323,6 @@ private:
   uint64_t m_sharedOwner = 0;
   uint32_t m_pageThreadBudgetMs = 0;
   bool holds(uint32_t id) const;
-  // The VM's thread adds holds while the lane may already run.
   std::mutex m_holdsMutex;
   std::vector<uint32_t> m_holds;
   std::vector<uint32_t> m_created;
@@ -412,9 +411,12 @@ protected:
     return lane->debugging_refcnt() == 1 && lane->over();
   }
 
-  rcp<T> add(rcp<T> lane)
+  /// Holds what the lane was started with before anything can run it, so a
+  /// release of its own finds the hold.
+  rcp<T> add(rcp<T> lane, Span<const uint32_t> holds)
   {
     lane->setSharedOwner(m_sharedOwner);
+    lane->holdShared(holds);
     std::lock_guard<std::mutex> lock(m_lanesMutex);
     m_lanes.push_back(lane);
     return lane;

@@ -12942,16 +12942,12 @@ const std::vector<uint8_t>& laneResult(WasmLane* lane)
              : static_cast<WasmWorker*>(lane)->result();
 }
 
-template <class T>
-uint32_t mintLane(WasmScriptingVM* vm, rcp<T> lane, Span<const uint32_t> holds)
+template <class T> uint32_t mintLane(WasmScriptingVM* vm, rcp<T> lane)
 {
   if (lane == nullptr)
   {
     return 0;
   }
-  // The script's handles outlive this call, so a lane already running
-  // sees them alive until it holds them.
-  lane->holdShared(holds);
   vm->watchLanes();
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::lane,
@@ -12985,16 +12981,15 @@ uint32_t lanesStartImpl(
       return vm->jobs() != nullptr
                  ? mintLane(
                        vm,
-                       vm->jobs()->run(entry, std::move(bytes), pageBudgetMs),
-                       held)
+                       vm->jobs()
+                           ->run(entry, std::move(bytes), held, pageBudgetMs))
                  : 0;
     case LaneKind::worker:
       return vm->workers() != nullptr
                  ? mintLane(
                        vm,
                        vm->workers()
-                           ->spawn(entry, std::move(bytes), pageBudgetMs),
-                       held)
+                           ->spawn(entry, std::move(bytes), held, pageBudgetMs))
                  : 0;
     case LaneKind::processor:
       return vm->processors() != nullptr
@@ -13003,8 +12998,8 @@ uint32_t lanesStartImpl(
                        vm->processors()->start(
                            entry,
                            std::move(bytes),
-                           vm->limits().audioHardBlocks),
-                       held)
+                           held,
+                           vm->limits().audioHardBlocks))
                  : 0;
   }
   return 0;

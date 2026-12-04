@@ -633,6 +633,7 @@ ProcessorTarget processorTarget()
 rcp<WasmProcessor> WasmProcessors::start(
     uint32_t entry,
     std::vector<uint8_t> input,
+    Span<const uint32_t> holds,
     uint32_t hardBlocks)
 {
   if (entry >= entryCount())
@@ -651,7 +652,7 @@ rcp<WasmProcessor> WasmProcessors::start(
       std::move(input),
       target.format,
       hardBlocks);
-  add(processor);
+  add(processor, holds);
 #if defined(__EMSCRIPTEN__) && RIVE_PROCESSOR_AUDIO()
   if (target.worklet)
   {

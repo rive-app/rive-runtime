@@ -1079,13 +1079,16 @@ WasmWorkers::~WasmWorkers()
 rcp<WasmWorker> WasmWorkers::spawn(
     uint32_t entry,
     std::vector<uint8_t> input,
+    Span<const uint32_t> holds,
     uint32_t pageThreadBudgetMs)
 {
   if (entry >= entryCount())
   {
     return nullptr;
   }
-  auto worker = add(make_rcp<WasmWorker>(m_module, entry, std::move(input)));
+  auto worker = add(
+      make_rcp<WasmWorker>(m_module, entry, std::move(input)),
+      holds);
   worker->setPageThreadBudgetMs(pageThreadBudgetMs);
 #if RIVE_POOL_THREADS()
   WasmWorkerPool::instance().add(worker);

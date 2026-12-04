@@ -124,6 +124,7 @@ public:
   rcp<WasmWorker> spawn(
       uint32_t entry,
       std::vector<uint8_t> input,
+      Span<const uint32_t> holds,
       uint32_t pageThreadBudgetMs);
   /// At each poll, steps workers where there are no threads.
   void pump();

@@ -349,13 +349,14 @@ WasmJobs::~WasmJobs()
 rcp<WasmJob> WasmJobs::run(
     uint32_t entry,
     std::vector<uint8_t> input,
+    Span<const uint32_t> holds,
     uint32_t pageThreadBudgetMs)
 {
   if (entry >= entryCount())
   {
     return nullptr;
   }
-  auto job = add(make_rcp<WasmJob>(m_module, entry, std::move(input)));
+  auto job = add(make_rcp<WasmJob>(m_module, entry, std::move(input)), holds);
   job->setPageThreadBudgetMs(pageThreadBudgetMs);
   pool().submit(job);
   return job;

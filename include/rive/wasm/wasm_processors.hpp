@@ -126,6 +126,7 @@ public:
   rcp<WasmProcessor> start(
       uint32_t entry,
       std::vector<uint8_t> input,
+      Span<const uint32_t> holds,
       uint32_t hardBlocks);
 #if RIVE_PROCESSOR_AUDIO()
   /// The host pulls blocks through render() itself, in format, so
