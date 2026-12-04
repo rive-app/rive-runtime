@@ -24,17 +24,15 @@ using scene_wire::Kind;
 using scene_wire::Reader;
 using scene_wire::Writer;
 
-// A thread's calls get a deadline they never meet, so their fuel checks go
-// on reading the clock, which is where its host ends one.
-static constexpr uint32_t kFarBudgetMs = 10u * 24 * 60 * 60 * 1000;
-
 ArtboardLane* DeferredFactory::makeArtboardLane(
     Span<const uint8_t> bytes,
     const ArtboardLaneOptions& options)
 {
   std::vector<uint8_t> file(bytes.begin(), bytes.end());
 #ifdef RIVE_PROCESS_SCENE
+#ifdef RIVE_THREADED_SCENE
   if (options.process)
+#endif
   {
     if (auto scene = ProcessScene::start(*this, file, options))
     {
@@ -42,7 +40,11 @@ ArtboardLane* DeferredFactory::makeArtboardLane(
     }
   }
 #endif
+#ifdef RIVE_THREADED_SCENE
   return new ThreadedScene(*this, std::move(file), options);
+#else
+  return nullptr;
+#endif
 }
 
 // ---- the scene's own side --------------------------------------------------
@@ -325,6 +327,8 @@ SceneFrame SceneBody::answer()
   return finished;
 }
 
+void SceneBody::collect() { scriptsFrameBoundary(*m_file); }
+
 void SceneBody::frame(SceneFrame& finished)
 {
   m_recorder.oreContext().setTarget(m_target);
@@ -367,9 +371,9 @@ ore::ReplayCaps SplicedScene::capsOf(DeferredFactory& host)
   return gpu != nullptr ? ore::ReplayCaps::from(*gpu) : ore::ReplayCaps();
 }
 
-SceneBody::Target SplicedScene::target() const
+SceneBody::Target SplicedScene::targetOf(DeferredFactory& host)
 {
-  ore::Context* gpu = m_host.ore();
+  ore::Context* gpu = host.ore();
   return gpu != nullptr ? gpu->declaredTarget() : SceneBody::Target{0, 0};
 }
 
@@ -866,7 +870,12 @@ void SplicedScene::draw(
   m_stream.draw(renderer, instance);
 }
 
+#ifdef RIVE_THREADED_SCENE
 // ---- a scene on a thread ---------------------------------------------------
+
+// A thread's calls get a deadline they never meet, so their fuel checks go
+// on reading the clock, which is where its host ends one.
+static constexpr uint32_t kFarBudgetMs = 10u * 24 * 60 * 60 * 1000;
 
 ThreadedScene::ThreadedScene(
     DeferredFactory& host,
@@ -1064,6 +1073,7 @@ void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
     inbox.clear();
     SceneFrame finished = body.answer();
     bool stopped = finished.stopped;
+    bool drew = finished.drew;
     {
       std::lock_guard<std::mutex> lock(shared.mutex);
       if (finished.drew)
@@ -1082,7 +1092,12 @@ void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
     {
       break;
     }
+    if (drew)
+    {
+      body.collect();
+    }
   }
 }
+#endif
 } // namespace rive::cmd
 #endif

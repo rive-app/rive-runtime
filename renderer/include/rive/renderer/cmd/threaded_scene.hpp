@@ -19,6 +19,12 @@
 #include <vector>
 
 #ifdef RIVE_SPLICED_SCENES
+// A page's thread starts no thread a file's scripts could begin on at once,
+// and could not end one: there a scene gets a Worker (see ProcessScene).
+#ifndef __EMSCRIPTEN__
+#define RIVE_THREADED_SCENE 1
+#endif
+
 namespace rive::cmd
 {
 // A scene's answer to one turn, as it reaches its host: a frame when the
@@ -83,6 +89,9 @@ public:
   // the instances given time advanced and every one drawn, when the host
   // asked for one.
   SceneFrame answer();
+  // Collects the file's script heaps, once a frame's answer is on its way:
+  // the host's frame does not wait for it.
+  void collect();
 
 private:
   struct Root
@@ -179,7 +188,8 @@ protected:
   // What the host's replay device can do, for the scene to record against.
   static ore::ReplayCaps capsOf(DeferredFactory& host);
   // What the host draws to now.
-  SceneBody::Target target() const;
+  static SceneBody::Target targetOf(DeferredFactory& host);
+  SceneBody::Target target() const { return targetOf(m_host); }
 
   // A turn's whole messages for the lane, the last of them its tick.
   virtual void send(std::vector<uint8_t>&& messages) = 0;
@@ -289,6 +299,7 @@ private:
   size_t m_frameCount = 0;
 };
 
+#ifdef RIVE_THREADED_SCENE
 // A scene on a thread of the host's process.
 class ThreadedScene : public SplicedScene
 {
@@ -351,5 +362,6 @@ private:
   // With a main thread's stack, which compiled scripts recurse on.
   LaneThread m_thread;
 };
+#endif
 } // namespace rive::cmd
 #endif

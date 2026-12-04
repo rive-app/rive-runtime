@@ -3,8 +3,12 @@
 #include "rive/animation/state_machine_instance.hpp"
 #include "rive/artboard.hpp"
 #include "rive/file.hpp"
+#include "rive/renderer/cmd/deferred_render_factory.hpp"
+#include "rive/renderer/cmd/process_scene.hpp"
 #include "rive/renderer/ore/cmd/ore_deferred_context.hpp"
 #include "rive/scroll_event.hpp"
+#include "rive/viewmodel/viewmodel_instance.hpp"
+#include "rive/viewmodel/viewmodel_instance_number.hpp"
 #include "rive/wasm/wasm_lane_policy.hpp"
 #include "rive/wasm/wasm_processors.hpp"
 #include "rive/wasm/wasm_scripting_vm.hpp"
@@ -86,9 +90,20 @@ static std::unique_ptr<ArtboardInstance> s_artboard;
 static std::unique_ptr<StateMachineInstance> s_machine;
 static rcp<ViewModelInstance> s_data;
 
+// A host that records its drawing, as one a decoded file's frames are
+// spliced into must: harness_record makes the files after it import with it.
+struct Recorder
+{
+  cmd::DeferredFactory factory;
+  std::unique_ptr<Renderer> renderer = factory.makeRenderer();
+};
+static std::unique_ptr<Recorder> s_recorder;
+
 static void advanceFrames(int frames)
 {
-  NoOpRenderer renderer;
+  NoOpRenderer discarding;
+  Renderer* renderer = s_recorder != nullptr ? s_recorder->renderer.get()
+                                             : &discarding;
   for (int i = 0; i < frames; i++)
   {
     if (s_machine != nullptr)
@@ -99,9 +114,13 @@ static void advanceFrames(int frames)
     {
       s_artboard->advance(1.0f / 60.0f);
     }
-    s_artboard->draw(&renderer);
+    s_artboard->draw(renderer);
     s_file->frameBoundary();
     s_factory.printBuffers();
+    if (s_recorder != nullptr)
+    {
+      s_recorder->factory.resetFrame();
+    }
   }
 }
 
@@ -109,7 +128,12 @@ extern "C"
 {
   EMSCRIPTEN_KEEPALIVE int harness_import(const uint8_t* bytes, uint32_t size)
   {
-    s_file = File::import(Span<const uint8_t>(bytes, size), &s_factory);
+    Factory* factory = &s_factory;
+    if (s_recorder != nullptr)
+    {
+      factory = &s_recorder->factory;
+    }
+    s_file = File::import(Span<const uint8_t>(bytes, size), factory);
     if (s_file != nullptr && s_errorSink)
     {
       for (auto& vm : s_file->wasmVMs())
@@ -120,6 +144,11 @@ extern "C"
       }
     }
     return s_file != nullptr;
+  }
+
+  EMSCRIPTEN_KEEPALIVE void harness_record()
+  {
+    s_recorder = std::make_unique<Recorder>();
   }
 
   // Gives the files imported after it an error sink, as rive-cli does.
@@ -341,5 +370,95 @@ extern "C"
     s_artboard = nullptr;
     s_data = nullptr;
     s_file = nullptr;
+    s_recorder = nullptr;
   }
+
+#ifdef RIVE_PROCESS_SCENE
+  // A file in a Worker of its own, with a host that records its drawing as
+  // one that can splice the file's frames must.
+  struct Lane
+  {
+    cmd::DeferredFactory host;
+    std::unique_ptr<Renderer> renderer = host.makeRenderer();
+    std::unique_ptr<ArtboardLane> lane;
+    ArtboardLane::Instance instance = 0;
+
+    ViewModelInstanceNumber* number(const char* name)
+    {
+      rcp<ViewModelInstance> data = lane->data(instance);
+      auto value = data != nullptr ? data->propertyValue(name) : nullptr;
+      return value != nullptr && value->is<ViewModelInstanceNumber>()
+                 ? value->as<ViewModelInstanceNumber>()
+                 : nullptr;
+    }
+  };
+  static std::unique_ptr<Lane> s_lane;
+
+  // limitMs is how long one of its frames may take before it is stopped.
+  EMSCRIPTEN_KEEPALIVE int harness_lane_open(
+      const uint8_t* bytes,
+      uint32_t size,
+      uint32_t limitMs)
+  {
+    s_lane = std::make_unique<Lane>();
+    ArtboardLaneOptions options;
+    options.process = true;
+    options.stopAfter = std::chrono::milliseconds(limitMs);
+    s_lane->lane.reset(s_lane->host.makeArtboardLane(
+        Span<const uint8_t>(bytes, size),
+        options));
+    if (s_lane->lane == nullptr)
+    {
+      return 0;
+    }
+    s_lane->instance = s_lane->lane->open(0);
+    return 1;
+  }
+
+  EMSCRIPTEN_KEEPALIVE int harness_lane_state()
+  {
+    return static_cast<int>(s_lane->lane->state());
+  }
+
+  // One frame of the host's: the file's time, then its draw, which waits up
+  // to waitMs for the picture that time asked for.
+  EMSCRIPTEN_KEEPALIVE void harness_lane_frame(double waitMs)
+  {
+    Lane& lane = *s_lane;
+    bool more = lane.lane->advance(lane.instance, 1.0f / 60.0f);
+    lane.lane->draw(
+        lane.instance,
+        *lane.renderer,
+        std::chrono::microseconds(static_cast<int64_t>(waitMs * 1000)));
+    lane.lane->settle();
+    ViewModelInstanceNumber* score = lane.number("score");
+    printf(
+        "lane frame current %d more %d drew %zu bytes score %g busy %lld\n",
+        lane.lane->current(),
+        more,
+        lane.host.commandBuffer().commandBytes().size(),
+        score != nullptr ? score->propertyValue() : -1.0,
+        static_cast<long long>(lane.lane->busyFor().count()));
+    lane.host.resetFrame();
+  }
+
+  EMSCRIPTEN_KEEPALIVE void harness_lane_press()
+  {
+    s_lane->lane->pointer(
+        s_lane->instance,
+        ArtboardLane::Pointer::down,
+        Vec2D(5, 5));
+  }
+
+  // Writes a number of the file's view model through its mirror.
+  EMSCRIPTEN_KEEPALIVE void harness_lane_set(const char* name, double value)
+  {
+    if (ViewModelInstanceNumber* number = s_lane->number(name))
+    {
+      number->propertyValue(static_cast<float>(value));
+    }
+  }
+
+  EMSCRIPTEN_KEEPALIVE void harness_lane_close() { s_lane = nullptr; }
+#endif
 }

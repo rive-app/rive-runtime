@@ -10,7 +10,11 @@ if _OPTIONS['web_threads'] then
     buildoptions({ '-pthread' })
     -- A browser starts a thread past the pool only once the page yields, so it
     -- covers 6 job threads, the worker scheduler and 8 workers' own threads.
-    linkoptions({ '-pthread', '-sPTHREAD_POOL_SIZE=16' })
+    -- A decoded file's own Worker starts with fewer and asks for the rest.
+    linkoptions({
+        '-pthread',
+        '-sPTHREAD_POOL_SIZE="Module[\'rivePoolThreads\']||16"',
+    })
 end
 
 local runtime = path.getabsolute('../../')
@@ -59,6 +63,15 @@ local function harness(name, environment)
                 '--pre-js ' .. path.join(runtime, 'src/wasm/web/rive_audio_worklet_pre.js'),
                 '--pre-js ' .. path.join(runtime, 'src/wasm/web/rive_threads_pre.js'),
             })
+            -- A decoded file in a Worker of its own, which shares its rings.
+            if _OPTIONS['with_rive_process_isolation'] then
+                linkoptions({
+                    '--pre-js ' .. path.join(runtime, 'src/wasm/web/rive_scene_pre.js'),
+                    '--extern-pre-js ' .. path.getabsolute('scene_factory_extern.js'),
+                    '--extern-post-js '
+                        .. path.join(runtime, 'src/wasm/web/rive_scene_extern.js'),
+                })
+            end
         end
     end
 end

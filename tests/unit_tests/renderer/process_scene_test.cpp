@@ -251,6 +251,33 @@ TEST_CASE(
   CHECK(replayer.droppedDraws() == 0);
 }
 
+TEST_CASE(
+    "a scene's script heaps are collected as its frames go by",
+    "[deferred][splice][process][wasm]")
+{
+  childIsThisBinary();
+  const bool process = GENERATE(false, true);
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  LogSink sink;
+  cmd::DeferredReplayer replayer;
+  REQUIRE(LogPaint::alive == 0);
+  {
+    // Built from assets/rml/churn_game: it lets go of a paint each frame,
+    // which only a collection frees.
+    auto scene = open(host, read("assets/churn_game.riv"), process);
+    auto game = scene->open(0);
+    for (int i = 0; i < 120; i++)
+    {
+      frame(*scene, game, *renderer);
+      replay(host, replayer, sink);
+    }
+    CHECK(LogPaint::alive < 30);
+  }
+  replayFreed(host, replayer, sink);
+  CHECK(LogPaint::alive == 0);
+}
+
 namespace
 {
 double setting(const char* name, double fallback)

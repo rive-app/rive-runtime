@@ -105,6 +105,10 @@ bool scriptsStoppable(const File& file);
 /// Tells file's scripts whether their host is playing.
 void scriptsPlaying(File& file, bool playing);
 
+/// Collects file's script heaps as its host does once a frame, and prints
+/// what that warns of: for a file no host's own boundary reaches.
+void scriptsFrameBoundary(File& file);
+
 /// Another root of like's artboard, bound to main when main is an instance
 /// of one of file's view models, else as decodedRoot; empty when like is not
 /// from file.

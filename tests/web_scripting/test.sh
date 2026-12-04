@@ -6,7 +6,8 @@ cd "$(dirname "$0")"
 
 # The link does not track its --pre-js input, so a changed bundle would
 # otherwise be silently left out.
-for BUNDLE in ../../src/wasm/web/rive_{scripting,audio_worklet,threads}_pre.js; do
+for BUNDLE in ../../src/wasm/web/rive_{scripting,audio_worklet,threads,scene}_pre.js \
+    ../../src/wasm/web/rive_scene_extern.js scene_factory_extern.js; do
     for LINKED in out/wasm{,_threads}_debug/web_scripting_{harness,page}; do
         if [[ $BUNDLE -nt $LINKED.mjs ]]; then
             rm -f $LINKED.mjs $LINKED.wasm
@@ -250,8 +251,11 @@ node run.mjs $HARNESS fixture/gpu_blob.riv "${GPU_BLOB[@]}"
 # The same jobs on pthreads, the lane a cross origin isolated page runs: pool
 # threads are browser workers, and only a pool thread can finish the job no
 # one joins, since nothing pumps the queue when threads exist.
+# It also runs a decoded file in a Worker of its own, which shares the rings
+# its frames cross, and decodeFile comes with script networking.
 RIVE_OUT=out/wasm_threads_debug build_rive.sh wasm debug --with_rive_scripting \
     --scripting_vm=wasm --with_rive_layout --with_rive_tools --web_threads \
+    --with_rive_process_isolation --with_rive_scriptnet \
     -- web_scripting_harness web_scripting_page
 THREADED=out/wasm_threads_debug/web_scripting_harness.mjs
 # A build with threads refuses at once to load where it cannot share memory.
@@ -642,6 +646,12 @@ for MODE in "" --sync; do
     done
 done
 
+# A riv in a Worker with its own instance of librive, spliced into a host
+# that records on the page's thread: first made by the host itself, then by a
+# script's decodeFile. Its game is the unit tests' own.
+LANE=(../unit_tests/assets/threaded_game.riv fixture/lane_host.riv)
+guarded node lane_test.mjs $THREADED "${LANE[@]}"
+
 # Browser pages, in Chrome when it is installed, CHROME naming another binary,
 # and in firefox and webkit when RIVE_WEB_BROWSERS names them.
 CHROME="${CHROME:-/Applications/Google Chrome.app/Contents/MacOS/Google Chrome}"
@@ -737,6 +747,7 @@ for BROWSER in "${BROWSERS[@]}"; do
             --expect "frames 600 parts $PARTS wrong 0" \
             --expect "page parallel {\"team\":$((PARTS - 1)),\"waits\":\"$WAKES\"}"
     done
+    CHROME="$CHROME" node browser_lane.mjs $PAGE "${LANE[@]}" --browser $BROWSER
     page $PAGE fixture/basic.riv --no-isolation --expect "$REFUSED"
     # A page without cross origin isolation loads the build without threads,
     # which runs lanes on the page's thread and refuses real time audio.

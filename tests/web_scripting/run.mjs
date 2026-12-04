@@ -8,6 +8,7 @@
 //                [--while-pending] [--nrdp-fault <start|silent|fetch>] [--nrdp-stall]
 //                [--forget-modules] [--worklet-throws] [--page-boundary]
 //                [--seam <address>] [--first <file.riv>] [--error-sink]
+//                [--record]
 //                [--hash <blocks>] [--no-isolation] [--job-threads <n>]
 //                [--parallel-parts <n>] [--parallel-safe] [--call-budget <ms>]
 //                [--expect <log line>]... [--expect-line <log line>]...
@@ -254,6 +255,8 @@ const Module = await createHarness({
             refusal(bytes) === null && WebAssembly.validate(bytes),
     }),
     riveScriptingLaneTwin: rest.includes('--lane-twin'),
+    // The harness is an ES module, so its Workers are module Workers.
+    riveSceneModuleWorker: true,
 }).catch((error) => {
     // A build with threads refuses a page that cannot share memory, which
     // passes only a run that expects it.
@@ -321,6 +324,10 @@ if (hardBlocks !== undefined) {
 }
 if (errorSink) {
     Module._harness_error_sink();
+}
+// A host that records its drawing, which a file on a lane is spliced into.
+if (rest.includes('--record')) {
+    Module._harness_record();
 }
 const jobThreads = valueOf('--job-threads');
 if (jobThreads !== undefined) {

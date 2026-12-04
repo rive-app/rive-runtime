@@ -6,29 +6,7 @@
 
 #ifdef RIVE_PROCESS_SCENE
 #include <algorithm>
-#include <cerrno>
-#include <csignal>
-#include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/select.h>
-#include <sys/socket.h>
-#include <sys/uio.h>
-#include <sys/un.h>
-#include <sys/wait.h>
-#include <unistd.h>
-#ifdef __APPLE__
-#include <crt_externs.h>
-#include <mach-o/dyld.h>
-#include <mach/mach.h>
-#include <pthread/qos.h>
-#include <sys/event.h>
-#include <thread>
-#else
-#include <sys/prctl.h>
-extern char** environ;
-#endif
 
 namespace rive::cmd
 {
@@ -39,26 +17,13 @@ using scene_wire::Kind;
 using scene_wire::Reader;
 using scene_wire::Writer;
 
-// A frame usually crosses in one write.
-constexpr int kSocketBytes = 4 << 20;
 constexpr size_t kReadBytes = 64 << 10;
-#ifdef __APPLE__
-constexpr int kNoSignal = 0;
-// The child is spawned with only the descriptors it is named.
-constexpr int kSocketType = SOCK_STREAM;
-#else
-constexpr int kNoSignal = MSG_NOSIGNAL;
-// Closed in every other child, which a scene starting on another thread
-// would else hand its own: an end held open there keeps a write to a killed
-// child from ever ending.
-constexpr int kSocketType = SOCK_STREAM | SOCK_CLOEXEC;
-#endif
 
 using Inbox = ProcessScene::Inbox;
 
-// Appends what the socket holds to the inbox: how much, 0 once the other
-// end is gone and -1 when there is nothing yet.
-ssize_t receiveInto(int socket, Inbox& inbox, bool wait)
+// Appends what the link holds to the inbox: how much, 0 once the other end
+// is gone and -1 when there is nothing yet.
+ptrdiff_t receiveInto(SceneLink& link, Inbox& inbox)
 {
   if (inbox.capacity - inbox.size < kReadBytes)
   {
@@ -71,17 +36,11 @@ ssize_t receiveInto(int socket, Inbox& inbox, bool wait)
     inbox.bytes = std::move(grown);
     inbox.capacity = capacity;
   }
-  ssize_t got;
-  do
-  {
-    got = recv(
-        socket,
-        inbox.bytes.get() + inbox.size,
-        inbox.capacity - inbox.size,
-        wait ? 0 : MSG_DONTWAIT);
-  } while (got < 0 && errno == EINTR);
+  ptrdiff_t got = link.read(
+      inbox.bytes.get() + inbox.size,
+      inbox.capacity - inbox.size);
   inbox.size += got > 0 ? got : 0;
-  return got < 0 && errno != EAGAIN && errno != EWOULDBLOCK ? 0 : got;
+  return got;
 }
 
 // Calls message with each whole message the inbox holds, in order, and drops
@@ -98,232 +57,37 @@ template <typename F> void takeMessages(Inbox& inbox, F message)
     memmove(inbox.bytes.get(), inbox.bytes.get() + taken, inbox.size);
   }
 }
-
-void sizeSocket(int socket)
-{
-  setsockopt(
-      socket,
-      SOL_SOCKET,
-      SO_SNDBUF,
-      &kSocketBytes,
-      sizeof(kSocketBytes));
-  setsockopt(
-      socket,
-      SOL_SOCKET,
-      SO_RCVBUF,
-      &kSocketBytes,
-      sizeof(kSocketBytes));
-}
-
-std::string executablePath()
-{
-  char path[4096];
-#ifdef __APPLE__
-  uint32_t size = sizeof(path);
-  return _NSGetExecutablePath(path, &size) == 0 ? path : "";
-#else
-  ssize_t size = readlink("/proc/self/exe", path, sizeof(path) - 1);
-  return size > 0 ? std::string(path, size) : "";
-#endif
-}
-
-std::vector<std::string>& childArguments()
-{
-  static std::vector<std::string> arguments{kSceneChildArgument};
-  return arguments;
-}
-
-// A blocking write of every part, in as few writes as it takes.
-bool sendParts(int socket, iovec* parts, int count)
-{
-  while (count > 0)
-  {
-    msghdr message{};
-    message.msg_iov = parts;
-    message.msg_iovlen = count;
-    ssize_t sent = sendmsg(socket, &message, kNoSignal);
-    if (sent < 0)
-    {
-      if (errno == EINTR)
-      {
-        continue;
-      }
-      return false;
-    }
-    while (count > 0 && static_cast<size_t>(sent) >= parts->iov_len)
-    {
-      sent -= parts->iov_len;
-      parts++;
-      count--;
-    }
-    if (count > 0)
-    {
-      parts->iov_base = static_cast<char*>(parts->iov_base) + sent;
-      parts->iov_len -= sent;
-    }
-  }
-  return true;
-}
-
-// A child whose host is gone ends, even inside a frame it never leaves. A
-// host gone before this is called left the child another parent to watch,
-// which never goes: the socket still says who the host was.
-void endWithHost(int socket)
-{
-  pid_t host = getppid();
-#ifdef __APPLE__
-  pid_t made = host;
-  socklen_t size = sizeof(made);
-  getsockopt(socket, SOL_LOCAL, LOCAL_PEERPID, &made, &size);
-#else
-  prctl(PR_SET_PDEATHSIG, SIGKILL);
-  ucred peer{host, 0, 0};
-  socklen_t size = sizeof(peer);
-  getsockopt(socket, SOL_SOCKET, SO_PEERCRED, &peer, &size);
-  pid_t made = peer.pid;
-#endif
-  if (made != host)
-  {
-    _exit(0);
-  }
-#ifdef __APPLE__
-  std::thread([host] {
-    int queue = kqueue();
-    struct kevent change, event;
-    EV_SET(&change, host, EVFILT_PROC, EV_ADD, NOTE_EXIT, 0, nullptr);
-    // Returns for a host already gone too.
-    while (kevent(queue, &change, 1, &event, 1, nullptr) < 0 && errno == EINTR)
-    {
-    }
-    _exit(0);
-  }).detach();
-#endif
-}
-
-bool sendMessage(int socket, std::vector<uint8_t>& message)
-{
-  iovec part{message.data(), message.size()};
-  return sendParts(socket, &part, 1);
-}
 } // namespace
-
-void takeInteractivePriority()
-{
-#ifdef __APPLE__
-  // Without an app's role a quality of service class gives no priority.
-  // The role and tiers are what Chromium gives each of its helpers.
-  task_category_policy_data_t role{TASK_FOREGROUND_APPLICATION};
-  task_policy_set(
-      mach_task_self(),
-      TASK_CATEGORY_POLICY,
-      reinterpret_cast<task_policy_t>(&role),
-      TASK_CATEGORY_POLICY_COUNT);
-  task_qos_policy tiers{LATENCY_QOS_TIER_0, THROUGHPUT_QOS_TIER_0};
-  task_policy_set(
-      mach_task_self(),
-      TASK_BASE_QOS_POLICY,
-      reinterpret_cast<task_policy_t>(&tiers),
-      TASK_QOS_POLICY_COUNT);
-  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-#endif
-}
-
-void ProcessScene::setChildArguments(std::vector<std::string> arguments)
-{
-  childArguments() = std::move(arguments);
-}
 
 std::unique_ptr<ProcessScene> ProcessScene::start(
     DeferredFactory& host,
     std::vector<uint8_t>& bytes,
     const Options& options)
 {
-  int sockets[2];
-  std::string path = executablePath();
-  if (path.empty() || socketpair(AF_UNIX, kSocketType, 0, sockets) != 0)
+  std::vector<uint8_t> head;
+  Writer load(head, Kind::load);
+  load.pod(capsOf(host));
+  load.pod(targetOf(host));
+  load.pod(options.displayScale);
+  load.pod(static_cast<uint32_t>(bytes.size()));
+  load.finish(bytes.size());
+  std::unique_ptr<SceneChild> child = SceneChild::start(std::move(head), bytes);
+  if (child == nullptr)
   {
-    return nullptr;
-  }
-  sizeSocket(sockets[0]);
-  sizeSocket(sockets[1]);
-  fcntl(sockets[0], F_SETFD, FD_CLOEXEC);
-#ifdef __APPLE__
-  int on = 1;
-  setsockopt(sockets[0], SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
-#endif
-
-  std::vector<char*> arguments{path.data()};
-  for (std::string& argument : childArguments())
-  {
-    arguments.push_back(argument.data());
-  }
-  arguments.push_back(nullptr);
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  posix_spawn_file_actions_adddup2(&actions, sockets[1], kSceneChildSocket);
-  posix_spawnattr_t attributes;
-  posix_spawnattr_init(&attributes);
-#ifdef __APPLE__
-  // The child takes its socket and the standard three, nothing else.
-  posix_spawnattr_setflags(&attributes, POSIX_SPAWN_CLOEXEC_DEFAULT);
-  for (int inherited : {0, 1, 2, kSceneChildSocket})
-  {
-    posix_spawn_file_actions_addinherit_np(&actions, inherited);
-  }
-  char** environment = *_NSGetEnviron();
-#else
-  char** environment = environ;
-#endif
-  pid_t child;
-  int failed = posix_spawn(
-      &child,
-      path.c_str(),
-      &actions,
-      &attributes,
-      arguments.data(),
-      environment);
-  posix_spawn_file_actions_destroy(&actions);
-  posix_spawnattr_destroy(&attributes);
-  ::close(sockets[1]);
-  if (failed != 0)
-  {
-    ::close(sockets[0]);
     return nullptr;
   }
   return std::unique_ptr<ProcessScene>(
-      new ProcessScene(host, options, child, sockets[0], std::move(bytes)));
+      new ProcessScene(host, options, std::move(child)));
 }
 
 ProcessScene::ProcessScene(
     DeferredFactory& host,
     const Options& options,
-    int child,
-    int socket,
-    std::vector<uint8_t>&& bytes)
+    std::unique_ptr<SceneChild> child)
     : SplicedScene(host, options)
-    , m_child(child)
-    , m_socket(socket)
+    , m_child(std::move(child))
     , m_owedSince(Clock::now())
-{
-  std::vector<uint8_t> head;
-  Writer load(head, Kind::load);
-  load.pod(capsOf(host));
-  load.pod(target());
-  load.pod(options.displayScale);
-  load.pod(static_cast<uint32_t>(bytes.size()));
-  load.finish(bytes.size());
-  m_loader = std::thread([socket,
-                          sent = &m_fileSent,
-                          head = std::move(head),
-                          file = std::move(bytes)]() mutable {
-    iovec parts[] = {
-        {head.data(), head.size()},
-        {file.data(), file.size()},
-    };
-    sendParts(socket, parts, 2);
-    sent->store(true);
-  });
-}
+{}
 
 ProcessScene::~ProcessScene()
 {
@@ -331,44 +95,25 @@ ProcessScene::~ProcessScene()
   m_stream.release();
 }
 
+int ProcessScene::childProcess() const
+{
+  return m_child != nullptr ? m_child->id() : -1;
+}
+
 void ProcessScene::stop()
 {
-  if (m_child > 0)
-  {
-    kill(m_child, SIGKILL);
-    int status;
-    while (waitpid(m_child, &status, 0) < 0 && errno == EINTR)
-    {
-    }
-    m_child = -1;
-  }
-  closeSocket();
+  m_child = nullptr;
+  m_outgoing.clear();
+  m_sent = 0;
   if (m_state == State::loading || m_state == State::ready)
   {
     m_state = State::stopped;
   }
 }
 
-// The loader's write ends once the child is gone, and only then may the
-// descriptor go.
-void ProcessScene::closeSocket()
-{
-  if (m_loader.joinable())
-  {
-    m_loader.join();
-  }
-  if (m_socket >= 0)
-  {
-    ::close(m_socket);
-    m_socket = -1;
-  }
-  m_outgoing.clear();
-  m_sent = 0;
-}
-
 void ProcessScene::send(std::vector<uint8_t>&& messages)
 {
-  if (m_socket < 0)
+  if (m_child == nullptr)
   {
     return;
   }
@@ -378,33 +123,28 @@ void ProcessScene::send(std::vector<uint8_t>&& messages)
     m_owedSince = Clock::now();
   }
   m_outgoing.push_back(std::move(messages));
-  flushSocket();
+  flushOutgoing();
 }
 
 // Never waits: a child inside a long frame reads nothing, and what it has
 // yet to take is kept here.
-void ProcessScene::flushSocket()
+void ProcessScene::flushOutgoing()
 {
-  while (m_fileSent.load() && !m_outgoing.empty())
+  while (m_child->started() && !m_outgoing.empty())
   {
     const std::vector<uint8_t>& message = m_outgoing.front();
-    ssize_t wrote = ::send(
-        m_socket,
+    ptrdiff_t wrote = m_child->write(
         message.data() + m_sent,
-        message.size() - m_sent,
-        MSG_DONTWAIT | kNoSignal);
+        message.size() - m_sent);
     if (wrote < 0)
     {
-      if (errno == EINTR)
-      {
-        continue;
-      }
-      if (errno != EAGAIN && errno != EWOULDBLOCK)
-      {
-        // The child is gone, which the next read says.
-        m_outgoing.clear();
-        m_sent = 0;
-      }
+      // The child is gone, which the next read says.
+      m_outgoing.clear();
+      m_sent = 0;
+      return;
+    }
+    if (wrote == 0)
+    {
       return;
     }
     m_sent += wrote;
@@ -418,7 +158,8 @@ void ProcessScene::flushSocket()
 
 std::chrono::microseconds ProcessScene::owedFor() const
 {
-  bool owes = m_socket >= 0 && m_state == State::ready && m_answered < m_turn;
+  bool owes = m_child != nullptr && m_state == State::ready &&
+              m_answered < m_turn;
   return owes ? std::chrono::duration_cast<std::chrono::microseconds>(
                     Clock::now() - m_owedSince)
               : std::chrono::microseconds(0);
@@ -429,11 +170,11 @@ std::chrono::microseconds ProcessScene::owedFor() const
 // acks before the first of them.
 void ProcessScene::pump(bool frames)
 {
-  ssize_t got = -1;
-  if (m_socket >= 0)
+  ptrdiff_t got = -1;
+  if (m_child != nullptr)
   {
-    flushSocket();
-    while ((got = receiveInto(m_socket, m_incoming, false)) > 0)
+    flushOutgoing();
+    while ((got = receiveInto(*m_child, m_incoming)) > 0)
     {
       // A child part way through an answer is not stuck, however long its
       // host took to read.
@@ -479,7 +220,7 @@ void ProcessScene::pump(bool frames)
     heedLimit();
   }
   // Over, whichever way it came to be: nothing of the child is kept.
-  if (m_state != State::loading && m_state != State::ready && m_socket >= 0)
+  if (m_state != State::loading && m_state != State::ready)
   {
     stop();
   }
@@ -606,8 +347,7 @@ void ProcessScene::await(std::chrono::microseconds patience)
 {
   auto deadline = Clock::now() + patience;
   // Only while a frame may be taken: one held back is not on its way.
-  while (mayTake() && m_takenFrame < m_frameTurn && m_socket >= 0 &&
-         m_socket < FD_SETSIZE)
+  while (mayTake() && m_takenFrame < m_frameTurn && m_child != nullptr)
   {
     auto left = std::chrono::duration_cast<std::chrono::microseconds>(
         deadline - Clock::now());
@@ -615,70 +355,92 @@ void ProcessScene::await(std::chrono::microseconds patience)
     {
       break;
     }
-    fd_set readable;
-    FD_ZERO(&readable);
-    FD_SET(m_socket, &readable);
-    timeval wait{
-        static_cast<time_t>(left.count() / 1000000),
-        static_cast<suseconds_t>(left.count() % 1000000)};
-    select(m_socket + 1, &readable, nullptr, nullptr, &wait);
+    m_child->awaitReadable(left);
     pump(true);
   }
 }
 
-int runSceneChild(int socket)
-{
-  endWithHost(socket);
-  if (const char* priority = getenv("RIVE_SCENE_PRIORITY");
-      priority == nullptr || priority[0] != '0')
-  {
-    takeInteractivePriority();
-  }
+SceneChildRun::SceneChildRun(SceneLink& host) : m_host(host) {}
+SceneChildRun::~SceneChildRun() = default;
 
-  Inbox incoming;
-  ArtboardLaneOptions options;
+void SceneChildRun::end(int code)
+{
+  m_over = true;
+  m_code = code;
+}
+
+bool SceneChildRun::step()
+{
+  if (m_over)
+  {
+    return false;
+  }
+  // Everything sent while the last turn ran makes one turn.
+  ptrdiff_t got;
+  while ((got = receiveInto(m_host, m_incoming)) > 0)
+  {
+  }
+  if (m_body == nullptr)
+  {
+    load();
+  }
+  // One turn a step: a child that steps from an event loop has to get back
+  // to it, and what came meanwhile wakes the next step.
+  bool turned = !m_over && m_body != nullptr && answered();
+  if (!m_over && !turned && got == 0)
+  {
+    // Its host is gone: before the file loaded that is a failure.
+    end(m_body == nullptr ? 1 : 0);
+  }
+  return !m_over;
+}
+
+// Imports the file once its host has sent all of it, and says what came of
+// that.
+void SceneChildRun::load()
+{
   ore::ReplayCaps caps;
   SceneBody::Target target{0, 0};
   std::vector<uint8_t> file;
-  bool loaded = false;
-  while (!loaded)
-  {
-    if (receiveInto(socket, incoming, true) <= 0)
+  bool sent = false;
+  takeMessages(m_incoming, [&](const uint8_t* at) {
+    Reader reader(at);
+    if (sent || reader.pod<Kind>() != Kind::load)
     {
-      return 1;
+      return false;
     }
-    takeMessages(incoming, [&](const uint8_t* at) {
-      Reader reader(at);
-      if (loaded || reader.pod<Kind>() != Kind::load)
-      {
-        return false;
-      }
-      caps = reader.pod<ore::ReplayCaps>();
-      target = reader.pod<SceneBody::Target>();
-      options.displayScale = reader.pod<float>();
-      Span<const uint8_t> bytes = reader.bytes();
-      file.assign(bytes.begin(), bytes.end());
-      loaded = true;
-      return true;
-    });
+    caps = reader.pod<ore::ReplayCaps>();
+    target = reader.pod<SceneBody::Target>();
+    m_options.displayScale = reader.pod<float>();
+    Span<const uint8_t> bytes = reader.bytes();
+    file.assign(bytes.begin(), bytes.end());
+    sent = true;
+    return true;
+  });
+  if (!sent)
+  {
+    return;
   }
-
   // Its host ends it by killing it, so nothing bounds its calls.
-  SceneBody
-      body(file, options, std::make_shared<ScriptCallControl>(), caps, target);
+  m_body = std::make_unique<SceneBody>(
+      file,
+      m_options,
+      std::make_shared<ScriptCallControl>(),
+      caps,
+      target);
   file = std::vector<uint8_t>();
   // The file left the inbox as large as itself.
   Inbox after;
-  after.size = after.capacity = incoming.size;
+  after.size = after.capacity = m_incoming.size;
   after.bytes.reset(new uint8_t[after.size]);
-  memcpy(after.bytes.get(), incoming.bytes.get(), after.size);
-  incoming = std::move(after);
+  memcpy(after.bytes.get(), m_incoming.bytes.get(), after.size);
+  m_incoming = std::move(after);
   std::vector<uint8_t> answer;
   {
     Writer message(answer, Kind::loaded);
-    message.pod(body.state());
-    message.pod(body.importResult());
-    std::vector<ArtboardLane::Artboard> artboards = body.artboards();
+    message.pod(m_body->state());
+    message.pod(m_body->importResult());
+    std::vector<ArtboardLane::Artboard> artboards = m_body->artboards();
     message.pod(static_cast<uint32_t>(artboards.size()));
     for (const ArtboardLane::Artboard& artboard : artboards)
     {
@@ -686,7 +448,7 @@ int runSceneChild(int socket)
       message.pod(artboard.size);
       message.pod(artboard.viewModel);
     }
-    const LaneSchema& schema = body.schema();
+    const LaneSchema& schema = m_body->schema();
     message.pod(static_cast<uint32_t>(schema.viewModels.size()));
     for (const LaneSchema::ViewModel& viewModel : schema.viewModels)
     {
@@ -711,104 +473,116 @@ int runSceneChild(int socket)
     }
     message.finish();
   }
-  if (!sendMessage(socket, answer) ||
-      body.state() != ArtboardLane::State::ready)
+  SceneLink::Bytes whole{answer.data(), answer.size()};
+  if (!m_host.writeAll(&whole, 1) ||
+      m_body->state() != ArtboardLane::State::ready)
   {
-    return 1;
+    end(1);
   }
+}
 
-  std::vector<uint8_t> head;
-  for (;;)
+// Answers the whole turns the inbox holds as one. False when it holds none,
+// and once the host is gone.
+bool SceneChildRun::answered()
+{
+  // Whole turns only: what follows the last tick here is the next one's,
+  // and would be answered under a turn it is not part of.
+  const uint8_t* tick = nullptr;
+  scene_wire::takeMessages(
+      m_incoming.bytes.get(),
+      m_incoming.size,
+      [&](const uint8_t* at) {
+        if (static_cast<Kind>(*at) == Kind::tick)
+        {
+          tick = at;
+        }
+        return true;
+      });
+  if (tick == nullptr)
   {
-    // Everything sent while the last turn ran makes one turn.
-    while (receiveInto(socket, incoming, false) > 0)
-    {
-    }
-    // Whole turns only: what follows the last tick here is the next one's,
-    // and would be answered under a turn it is not part of.
-    const uint8_t* tick = nullptr;
-    scene_wire::takeMessages(
-        incoming.bytes.get(),
-        incoming.size,
-        [&](const uint8_t* at) {
-          if (static_cast<Kind>(*at) == Kind::tick)
-          {
-            tick = at;
-          }
-          return true;
-        });
-    if (tick == nullptr)
-    {
-      if (receiveInto(socket, incoming, true) <= 0)
-      {
-        return 0;
-      }
-      continue;
-    }
-    takeMessages(incoming, [&](const uint8_t* at) {
-      if (at > tick)
-      {
-        return false;
-      }
-      body.take(at);
-      return true;
-    });
-    SceneFrame frame = body.answer();
-
-    head.clear();
-    Writer message(head, frame.drew ? Kind::frame : Kind::ack);
-    message.pod(frame.turn);
-    message.pod(static_cast<uint8_t>(frame.stopped));
-    message.pod(frame.micros);
-    message.list(frame.instances);
-    message.pod(static_cast<uint32_t>(frame.changes.size()));
-    for (const SceneFrame::Change& change : frame.changes)
-    {
-      message.pod(change.instance);
-      message.pod(change.change.slot);
-      message.pod(change.change.number);
-      message.text(change.change.text);
-    }
-    if (!frame.drew)
-    {
-      message.finish();
-      if (!sendMessage(socket, head))
-      {
-        return 0;
-      }
-      continue;
-    }
-    SplicedFrame& spliced = frame.frame;
-    message.list(spliced.images);
-    message.list(spliced.retired);
-    message.list(spliced.canvasStarts);
-    message.list(spliced.groups);
-    // The streams follow the head as they are, each its size then its bytes.
-    std::vector<uint8_t>* streams[] = {
-        &spliced.commands,
-        &spliced.blobs,
-        &spliced.oreCommands,
-        &spliced.oreBlobs,
-    };
-    size_t following = 0;
-    for (std::vector<uint8_t>* stream : streams)
-    {
-      message.pod(static_cast<uint32_t>(stream->size()));
-      following += stream->size();
-    }
-    message.finish(following);
-    iovec parts[] = {
-        {head.data(), head.size()},
-        {spliced.commands.data(), spliced.commands.size()},
-        {spliced.blobs.data(), spliced.blobs.size()},
-        {spliced.oreCommands.data(), spliced.oreCommands.size()},
-        {spliced.oreBlobs.data(), spliced.oreBlobs.size()},
-    };
-    if (!sendParts(socket, parts, 5))
-    {
-      return 0;
-    }
+    return false;
   }
+  takeMessages(m_incoming, [&](const uint8_t* at) {
+    if (at > tick)
+    {
+      return false;
+    }
+    m_body->take(at);
+    return true;
+  });
+  SceneFrame frame = m_body->answer();
+  if (!write(frame))
+  {
+    end(0);
+    return false;
+  }
+  if (frame.drew && !frame.stopped)
+  {
+    m_body->collect();
+  }
+  return true;
+}
+
+bool SceneChildRun::write(SceneFrame& frame)
+{
+  m_head.clear();
+  Writer message(m_head, frame.drew ? Kind::frame : Kind::ack);
+  message.pod(frame.turn);
+  message.pod(static_cast<uint8_t>(frame.stopped));
+  message.pod(frame.micros);
+  message.list(frame.instances);
+  message.pod(static_cast<uint32_t>(frame.changes.size()));
+  for (const SceneFrame::Change& change : frame.changes)
+  {
+    message.pod(change.instance);
+    message.pod(change.change.slot);
+    message.pod(change.change.number);
+    message.text(change.change.text);
+  }
+  if (!frame.drew)
+  {
+    message.finish();
+    SceneLink::Bytes ack{m_head.data(), m_head.size()};
+    return m_host.writeAll(&ack, 1);
+  }
+  SplicedFrame& spliced = frame.frame;
+  message.list(spliced.images);
+  message.list(spliced.retired);
+  message.list(spliced.canvasStarts);
+  message.list(spliced.groups);
+  // The streams follow the head as they are, each its size then its bytes.
+  std::vector<uint8_t>* streams[] = {
+      &spliced.commands,
+      &spliced.blobs,
+      &spliced.oreCommands,
+      &spliced.oreBlobs,
+  };
+  size_t following = 0;
+  for (std::vector<uint8_t>* stream : streams)
+  {
+    message.pod(static_cast<uint32_t>(stream->size()));
+    following += stream->size();
+  }
+  message.finish(following);
+  SceneLink::Bytes parts[] = {
+      {m_head.data(), m_head.size()},
+      {spliced.commands.data(), spliced.commands.size()},
+      {spliced.blobs.data(), spliced.blobs.size()},
+      {spliced.oreCommands.data(), spliced.oreCommands.size()},
+      {spliced.oreBlobs.data(), spliced.oreBlobs.size()},
+  };
+  return m_host.writeAll(parts, 5);
+}
+
+int runSceneChild(SceneLink& host)
+{
+  SceneChildRun run(host);
+  while (run.step())
+  {
+    // Until its host says more or is gone.
+    host.awaitReadable(std::chrono::hours(1));
+  }
+  return run.code();
 }
 } // namespace rive::cmd
 #endif

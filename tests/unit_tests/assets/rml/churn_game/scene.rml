@@ -1,0 +1,15 @@
+<Rive version="1" kind="fragment">
+<Artboard defaultStateMachineId="0:40" width="400" height="300" styleId="0:3" name="Game" id="0:2">
+    <LayoutComponentStyle name="s" id="0:3"/>
+    <LayoutComponent width="400" height="300" styleId="0:11" name="Root" id="0:10">
+        <LayoutComponentStyle layoutWidthScaleType="fill" layoutHeightScaleType="fill" widthUnitsValue="auto" heightUnitsValue="auto" name="rs" id="0:11"/>
+        <ScriptedLayout scriptAssetId="0:80" name="Engine" id="0:12"/>
+    </LayoutComponent>
+    <StateMachine name="SM" id="0:40">
+        <StateMachineLayer name="L" id="0:41">
+            <EntryState x="0" y="0" id="0:42"/>
+        </StateMachineLayer>
+    </StateMachine>
+</Artboard>
+<ScriptAsset file="game.as" name="game" id="0:80"/>
+</Rive>

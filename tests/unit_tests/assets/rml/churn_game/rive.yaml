@@ -1,0 +1,3 @@
+name: churn_game
+scripting: wasm
+main: Game

@@ -10,6 +10,7 @@
 #ifdef WITH_RIVE_SCRIPTING_WASM
 #include "rive/wasm/wasm_scripting_vm.hpp"
 #endif
+#include <cstdio>
 
 using namespace rive;
 
@@ -217,6 +218,21 @@ void rive::scriptsPlaying(File& file, bool playing)
 #endif
   (void)file;
   (void)playing;
+}
+
+void rive::scriptsFrameBoundary(File& file)
+{
+#ifdef WITH_RIVE_SCRIPTING_WASM
+  for (const auto& vm : file.wasmVMs())
+  {
+    if (const char* warning = vm->frameBoundaryWarnings())
+    {
+      fprintf(stderr, "%s\n", warning);
+    }
+  }
+#else
+  (void)file;
+#endif
 }
 
 DecodedRoot rive::decodedRootLike(

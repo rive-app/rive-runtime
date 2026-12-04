@@ -274,6 +274,43 @@ Canvas fixture draws nothing from a vertex buffer it updates every frame,
 while the machine's GPU matches WAMR exactly, and frame times there mostly
 measure the software rasterizer.
 
+## A decoded file in a Worker of its own
+
+`context.decodeFile(source, Isolation.process)`, and `Isolation.threaded` too,
+runs the file in a Worker that has its own instance of the module and its own
+memory, so ending the Worker takes everything the file held and a stuck file
+cannot hold the page. The page's side records where the script draws the
+file's artboards, as on native, and the file's frames cross to it as bytes.
+
+It is built only with threads and `--with_rive_process_isolation`, and a host
+links two more files:
+
+- `rive_scene_pre.js` with `--pre-js`: `Module.riveScene`, which starts and
+  ends the Workers and moves bytes over two shared rings for each. A page's
+  thread cannot wait for a message, but it can read a ring, so a draw can
+  wait a few milliseconds for the frame it asked for.
+- `rive_scene_extern.js` with `--extern-post-js`, and with `--extern-pre-js`
+  a file of the host's own that defines `riveSceneFactory`, which returns the
+  module's factory. The Worker loads the module's own script, as its threads
+  do, and there this makes an instance and runs the file in it.
+
+The Worker is started from `Module.mainScriptUrlOrBlob` when the host gives
+one, as a host whose script has no URL of its own does for its threads. A
+module built as an ES module sets `Module.riveSceneModuleWorker`.
+
+The Worker's instance starts its threads as the file asks for them, so a host
+links with `-sPTHREAD_POOL_SIZE` as an expression that reads
+`Module['rivePoolThreads']` first, or each file would start the host's whole
+pool again.
+
+A file in a Worker makes no sound and cannot `fetch` yet: its instance has no
+audio device to open, and no host there turns its network on.
+
+`tests/web_scripting/lane_test.mjs` runs it under node and `browser_lane.mjs`
+in a browser's page. The JS runtime's `test/browser/specs/lane.spec.mjs` runs
+it in the package it ships, and `browser_lane_rive_native.mjs` is a manual
+check of rive_native's build.
+
 ## Not done yet
 
 - **The debugger** sees no trap text on the web.
