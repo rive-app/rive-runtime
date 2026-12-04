@@ -39,6 +39,7 @@
 #include "rive/animation/listener_invocation.hpp"
 #include "rive/hit_result.hpp"
 #include "rive/lua/scripting_vm.hpp"
+#include "rive/scripted/scripted_object.hpp"
 #include "rive/refcnt.hpp"
 #ifdef WITH_RIVE_AUDIO
 #include "rive/audio/audio_engine.hpp"
@@ -1378,9 +1379,13 @@ public:
 class TransitionChild
 {
 public:
-  TransitionChild(Artboard* artboard, const Mat2D& worldTransform)
+  TransitionChild(
+      Artboard* artboard,
+      const Mat2D& worldTransform,
+      rcp<ScriptedObjectLease> lease)
       : m_artboard(artboard)
       , m_worldTransform(worldTransform)
+      , m_lease(std::move(lease))
   {}
 
   static constexpr uint8_t luaTag = LUA_T_COUNT + 68;
@@ -1392,11 +1397,20 @@ public:
   void draw(Renderer* renderer);
   float width() const;
   float height() const;
-  void invalidate() { m_artboard = nullptr; }
+  /// Pushes the child's artboard as an ArtboardView held by the
+  /// transition's lease, so it and its nodes outlive this call, or nil once
+  /// invalidated or when the transition lent it none.
+  void pushArtboard(lua_State* L);
+  void invalidate()
+  {
+    m_artboard = nullptr;
+    m_lease = nullptr;
+  }
 
 private:
   Artboard* m_artboard = nullptr;
   Mat2D m_worldTransform;
+  rcp<ScriptedObjectLease> m_lease;
 };
 
 struct DecodedRoot;
@@ -2622,26 +2636,6 @@ public:
   ScrollEvent m_event;
   float m_timeStamp = 0.f;
   HitResult m_hitResult = HitResult::none;
-};
-
-/// Whether a scripted object is still alive. The script cannot own the
-/// artboard that object lives in, so the nodes and views it is lent of that
-/// artboard hold one of these instead, and the object's context ends it as the
-/// object goes away.
-class ScriptedObjectLease : public RefCnt<ScriptedObjectLease>
-{
-public:
-  explicit ScriptedObjectLease(ScriptedObject* owner) : m_owner(owner) {}
-  bool alive() const { return m_owner != nullptr; }
-  void end() { m_owner = nullptr; }
-  /// The scripted object, null once the lease has ended.
-  ScriptedObject* owner() const { return m_owner; }
-  /// Notes a read for the update or advance running, while the owner is
-  /// alive (see ScriptedObject::trackRead).
-  void trackRead(Component* component, ComponentDirt dirt);
-
-private:
-  ScriptedObject* m_owner;
 };
 
 class ScriptedNode

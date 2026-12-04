@@ -202,6 +202,44 @@ public:
   virtual void didReinit() {}
 #endif
 };
+
+#ifdef WITH_RIVE_SCRIPTING
+/// Whether what a script was lent is still there. The script cannot own the
+/// artboard a scripted object lives in, nor the artboards of a transition's
+/// children, so the nodes and views it is lent of them hold one of these
+/// instead, and whoever lent them ends it as they go away.
+class ScriptedObjectLease : public RefCnt<ScriptedObjectLease>
+{
+public:
+  /// owner, when there is one, is the scripted object the lease is for.
+  explicit ScriptedObjectLease(ScriptedObject* owner = nullptr) : m_owner(owner)
+  {}
+  bool alive() const { return m_alive; }
+  void end()
+  {
+    m_owner = nullptr;
+    m_alive = false;
+  }
+  /// The scripted object, null once the lease has ended or when it has
+  /// none.
+  ScriptedObject* owner() const { return m_owner; }
+  /// Notes a read for the update or advance running, while the lease is
+  /// alive (see ScriptedObject::trackRead).
+  void trackRead(Component* component, ComponentDirt dirt)
+  {
+    // The lease only vouches that the component is still there; the read
+    // counts for whichever script is running.
+    if (m_alive)
+    {
+      ScriptedObject::trackRead(component, dirt);
+    }
+  }
+
+private:
+  ScriptedObject* m_owner;
+  bool m_alive = true;
+};
+#endif
 } // namespace rive
 
 #endif

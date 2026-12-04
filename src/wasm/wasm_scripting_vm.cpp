@@ -8692,13 +8692,17 @@ void artboardAnimationSetTimeImpl(
 // NodeRef's target, context:artboard() or context:node(), or a node reached
 // from one. Kept like an owned one, it reads as stale, and drops writes, once
 // the object's handle is released.
-// With neither owner nor object the node is borrowed for the host's call
+// A node with a lease is of an artboard a transition lent the script, its
+// TransitionChild.artboard or a node reached from it. Kept like an owned one,
+// it reads as stale, and drops writes, once the transition ends the lease.
+// With no owner, object or lease the node is borrowed for the host's call
 // into the module: a path effect's shape for that update.
 struct HostNode
 {
   rcp<HostArtboard> owner;
   TransformComponent* component;
   uint32_t object = 0;
+  rcp<ScriptedObjectLease> lease;
 #ifdef WITH_RIVE_TOOLS
   // Set in place of component when a host's source backs the node. A
   // borrowed one is read once per call: the guest reads a path's verbs and
@@ -8721,12 +8725,13 @@ uint32_t mintNode(
     WasmScriptingVM* vm,
     rcp<HostArtboard> owner,
     TransformComponent* component,
-    uint32_t object = 0)
+    uint32_t object = 0,
+    rcp<ScriptedObjectLease> lease = nullptr)
 {
-  bool borrowed = owner == nullptr && object == 0;
+  bool borrowed = owner == nullptr && object == 0 && lease == nullptr;
   uint32_t handle = vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::node,
-      new HostNode{std::move(owner), component, object});
+      new HostNode{std::move(owner), component, object, std::move(lease)});
   if (borrowed)
   {
     vm->scopedNodes().push_back(handle);
@@ -8942,13 +8947,17 @@ ScriptedObject* nodeObject(WasmScriptingVM* vm, const HostNode* host)
 }
 
 // Null for a stale handle, for a NodeRef's node whose object is gone (its
-// component went with the object's artboard), and in the editor for a
-// NodeRef's node whose input names no node it takes right now: id 0 would
-// read through another source.
+// component went with the object's artboard), for a transition child's node
+// whose lease ended, and in the editor for a NodeRef's node whose input names
+// no node it takes right now: id 0 would read through another source.
 HostNode* resolveNode(WasmScriptingVM* vm, uint32_t handle)
 {
   auto host = resolveNodeHandle(vm, handle);
   if (host != nullptr && host->object != 0 && nodeObject(vm, host) == nullptr)
+  {
+    return nullptr;
+  }
+  if (host != nullptr && host->lease != nullptr && !host->lease->alive())
   {
     return nullptr;
   }
@@ -8978,15 +8987,15 @@ uint32_t artboardNodeLiveImpl(WasmScriptingVM* vm, uint32_t handle)
   return 1;
 }
 
-// Notes a read of an object node, one resolveNode found live, for the update
-// or advance running (see ScriptedObject::trackRead). A node of an owned
-// artboard is not tracked.
+// Notes a read of an object or leased node, one resolveNode found live, for
+// the update or advance running (see ScriptedObject::trackRead). A node of an
+// owned artboard is not tracked.
 void trackNodeRead(
     const HostNode* host,
     Component* component,
     ComponentDirt dirt)
 {
-  if (host->object != 0)
+  if (host->object != 0 || host->lease != nullptr)
   {
     ScriptedObject::trackRead(component, dirt);
   }
@@ -8996,7 +9005,8 @@ void artboardNodeReleaseImpl(WasmScriptingVM* vm, uint32_t handle)
 {
   auto host = resolveNodeHandle(vm, handle);
   // A borrowed node is released when its path effect update returns.
-  if (host == nullptr || (host->owner == nullptr && host->object == 0))
+  if (host == nullptr ||
+      (host->owner == nullptr && host->object == 0 && host->lease == nullptr))
   {
     return;
   }
@@ -9362,7 +9372,8 @@ uint32_t artboardNodeChildrenImpl(
           vm,
           host->owner,
           child->as<TransformComponent>(),
-          host->object);
+          host->object,
+          host->lease);
     }
   }
   return count;
@@ -9393,7 +9404,8 @@ uint32_t artboardNodeParentImpl(WasmScriptingVM* vm, uint32_t handle)
       vm,
       host->owner,
       parent->as<TransformComponent>(),
-      host->object);
+      host->object,
+      host->lease);
 }
 
 uint32_t artboardNodeRefImpl(
@@ -9487,6 +9499,20 @@ uint32_t artboardHostNodeImpl(WasmScriptingVM* vm, uint32_t object)
   return mintNode(vm, nullptr, component->as<TransformComponent>(), object);
 }
 
+// A transition child's artboard as a node the module owns, held by the
+// transition's lease: it, and the nodes reached from it, go stale when the
+// transition ends the lease rather than when this call returns.
+uint32_t transitionChildArtboardImpl(WasmScriptingVM* vm, uint32_t child)
+{
+  auto ref = resolveTransitionChild(vm, child);
+  if (ref == nullptr || ref->artboard == nullptr || ref->lease == nullptr ||
+      !ref->lease->alive())
+  {
+    return 0;
+  }
+  return mintNode(vm, nullptr, ref->artboard, 0, ref_rcp(ref->lease));
+}
+
 uint32_t artboardNodeNameImpl(
     WasmScriptingVM* vm,
     uint32_t handle,
@@ -9536,7 +9562,7 @@ uint32_t artboardNodeFindImpl(
                                              std::string(name, length))
                                        : nullptr;
   return component != nullptr
-             ? mintNode(vm, host->owner, component, host->object)
+             ? mintNode(vm, host->owner, component, host->object, host->lease)
              : 0;
 }
 

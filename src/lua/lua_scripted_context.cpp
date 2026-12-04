@@ -161,6 +161,11 @@ rcp<ScriptedObjectLease> ScriptedContext::lease()
   if (m_lease == nullptr)
   {
     m_lease = make_rcp<ScriptedObjectLease>(m_scriptedObject);
+    // Asked after its object went away: what it lends is already gone.
+    if (m_scriptedObject == nullptr)
+    {
+      m_lease->end();
+    }
   }
   return m_lease;
 }
@@ -180,16 +185,6 @@ void ScriptedContext::clearScriptedObject()
   m_globalViewModels.clear();
   m_artboardView.release();
   m_node.release();
-}
-
-void ScriptedObjectLease::trackRead(Component* component, ComponentDirt dirt)
-{
-  // The owner only vouches that the component is still there; the read
-  // counts for whichever script is running.
-  if (m_owner != nullptr)
-  {
-    ScriptedObject::trackRead(component, dirt);
-  }
 }
 
 void ScriptedArtboardView::trackRead(ComponentDirt dirt)

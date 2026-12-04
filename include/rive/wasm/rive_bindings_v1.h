@@ -16,12 +16,13 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "f9f156504fd1e540"
+#define RIVE_BINDINGS_V1_CONTRACT "157c8737fd99b303"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
 #define RIVE_HOST_FEATURE_IDENTITY (1u << 1)
 #define RIVE_HOST_FEATURE_HOST_ARTBOARD (1u << 2)
+#define RIVE_HOST_FEATURE_TRANSITION_ARTBOARD (1u << 3)
 
 #define RIVE_BINDING_IMPORT(module, name)                            \
     __attribute__((import_module(module), import_name(name)))
@@ -918,6 +919,8 @@ RIVE_BINDING_IMPORT("rive_transition_v1", "child_width")
 float rive_transition_child_width(uint32_t child);
 RIVE_BINDING_IMPORT("rive_transition_v1", "child_height")
 float rive_transition_child_height(uint32_t child);
+RIVE_BINDING_IMPORT("rive_transition_v1", "child_artboard")
+uint32_t rive_transition_child_artboard(uint32_t child);
 
 // rive_renderer_v1
 RIVE_BINDING_IMPORT("rive_renderer_v1", "save")

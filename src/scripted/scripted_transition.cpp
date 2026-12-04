@@ -59,7 +59,37 @@ static void setChildHidden(Drawable* drawable, bool hidden)
   drawable->drawableFlags(flags);
 }
 
-ScriptedTransition::~ScriptedTransition() { clearListInstances(); }
+ScriptedTransition::~ScriptedTransition()
+{
+  endChildLease();
+  clearListInstances();
+}
+
+void ScriptedTransition::endChildLease()
+{
+#ifdef WITH_RIVE_SCRIPTING
+  if (m_childLease != nullptr)
+  {
+    m_childLease->end();
+    m_childLease = nullptr;
+  }
+#endif
+}
+
+void ScriptedTransition::childArtboardReplacing(NestedArtboard* child)
+{
+#ifdef WITH_RIVE_SCRIPTING
+  if (!m_transitioning || (m_from.design != child && m_to.design != child) ||
+      m_childLease == nullptr)
+  {
+    return;
+  }
+  // The transition goes on with the new instance, which the next call hands
+  // the script under a new lease; what it kept of the old one goes quiet.
+  endChildLease();
+  m_childLease = make_rcp<ScriptedObjectLease>(this);
+#endif
+}
 
 // ---------------------------------------------------------------------------
 // Design-time solo set
@@ -465,6 +495,7 @@ void ScriptedTransition::selectActiveSource(const TransitionSource& next)
   // Instant: clear any in-flight transition and settle collapse.
   if (m_transitioning)
   {
+    endChildLease();
     if (m_from.design != nullptr)
     {
       setChildHidden(m_from.design, false);
@@ -488,9 +519,15 @@ void ScriptedTransition::startTransition(
 {
   TransitionSource previousFrom = m_transitioning ? m_from : TransitionSource();
 
+  // An interrupted transition's loan ends with it: the new one lends its
+  // pair afresh, even a child the two share.
+  endChildLease();
   m_from = from;
   m_to = to;
   m_transitioning = true;
+#ifdef WITH_RIVE_SCRIPTING
+  m_childLease = make_rcp<ScriptedObjectLease>(this);
+#endif
 
   // Interruption: retire a previously-outgoing design child not in the new
   // pair (list instances need no un-hide — they are never in the draw loop).
@@ -538,6 +575,7 @@ void ScriptedTransition::completeTransition()
   }
   TransitionSource from = m_from;
   TransitionSource to = m_to;
+  endChildLease();
   m_transitioning = false;
   m_from = TransitionSource();
   m_to = TransitionSource();
@@ -625,6 +663,13 @@ void ScriptedTransition::advanceLiveInstance(
   else if (source.instance->advanceInternal(elapsedSeconds, flags))
   {
     keepGoing = true;
+  }
+  // A state machine runs the instance's update pass; without one, update()
+  // is the only one it gets. This runs after the script's advance, so what
+  // that moved in the instance, the last advance included, draws this frame.
+  if (source.instance->hasDirt(ComponentDirt::Components))
+  {
+    addDirt(ComponentDirt::Components);
   }
 }
 
@@ -783,6 +828,12 @@ ScriptBackend::TransitionChildRef ScriptedTransition::childRef(
   {
     ref.artboard = static_cast<Artboard*>(source.instance);
     ref.transform = worldTransform();
+  }
+  // Only an instance is lent: a host not instanced yet references its file's
+  // artboard, which a script must not walk or write.
+  if (ref.artboard != nullptr && ref.artboard->isInstance())
+  {
+    ref.lease = m_childLease.get();
   }
   return ref;
 }

@@ -99,6 +99,9 @@ private:
   // Something may have changed this host: wake the artboard it is in if a
   // host had it quiet.
   void wakeRow();
+  // The referenced artboard is about to be replaced or dropped: a
+  // transition that lent its nodes to a script ends that loan first.
+  void artboardReplacing();
   void nest(Artboard* artboard);
   void syncLayerMasks();
   void invalidateLayerMasks();

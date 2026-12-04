@@ -769,7 +769,11 @@ static TransitionChild* pushTransitionChild(
     lua_pushnil(L);
     return nullptr;
   }
-  return lua_newrive<TransitionChild>(L, child.artboard, child.transform);
+  return lua_newrive<TransitionChild>(
+      L,
+      child.artboard,
+      child.transform,
+      ref_rcp(child.lease));
 }
 
 void ScriptingVM::callTransitionChanged(

@@ -22,6 +22,7 @@ class RawPath;
 class Renderer;
 class ScriptedContext;
 class ScriptedObject;
+class ScriptedObjectLease;
 class ShapePaint;
 class ViewModelInstanceValue;
 
@@ -225,6 +226,12 @@ public:
   {
     Artboard* artboard = nullptr;
     Mat2D transform;
+    /// What the artboard is lent to the script under, owned by the
+    /// transition: its TransitionChild.artboard view, and the nodes reached
+    /// from it, hold it and go quiet once the transition ends it, when the
+    /// transition completes, another starts, or a child's artboard is
+    /// replaced. Null hands the script no view.
+    ScriptedObjectLease* lease = nullptr;
 
     // Defined in transition_child_ref.hpp, shared by both backends.
     void draw(Renderer* renderer) const;

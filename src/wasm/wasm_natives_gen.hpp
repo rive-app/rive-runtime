@@ -572,6 +572,7 @@ uint32_t testBlobImpl(WasmScriptingVM* vm, const char* name, uint32_t nameLength
 void transitionChildDrawImpl(WasmScriptingVM* vm, uint32_t child, uint32_t renderer);
 float transitionChildWidthImpl(WasmScriptingVM* vm, uint32_t child);
 float transitionChildHeightImpl(WasmScriptingVM* vm, uint32_t child);
+uint32_t transitionChildArtboardImpl(WasmScriptingVM* vm, uint32_t child);
 void rendererSaveImpl(WasmScriptingVM* vm, uint32_t renderer);
 void rendererRestoreImpl(WasmScriptingVM* vm, uint32_t renderer);
 void rendererTransformImpl(WasmScriptingVM* vm, uint32_t renderer, float xx, float xy, float yx, float yy, float tx, float ty);
@@ -664,7 +665,7 @@ uint32_t sharedRetainImpl(WasmScriptingVM* vm, uint32_t object);
 void sharedReleaseImpl(WasmScriptingVM* vm, uint32_t object);
 
 // What rt.features answers, and what a booting module is told.
-constexpr uint32_t kHostFeatures = 0x7u;
+constexpr uint32_t kHostFeatures = 0xfu;
 
 #ifndef __EMSCRIPTEN__
 void rtLog(wasm_exec_env_t env, int32_t level, const char* message, uint32_t length)
@@ -2564,6 +2565,11 @@ float transitionChildHeight(wasm_exec_env_t env, uint32_t child)
     WasmScriptingVM* vm = vmFromEnv(env);
     return transitionChildHeightImpl(vm, child);
 }
+uint32_t transitionChildArtboard(wasm_exec_env_t env, uint32_t child)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return transitionChildArtboardImpl(vm, child);
+}
 void rendererSave(wasm_exec_env_t env, uint32_t renderer)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -3467,6 +3473,7 @@ NativeSymbol kTransitionNatives[] = {
     {"child_draw", (void*)transitionChildDraw, "(ii)", nullptr},
     {"child_width", (void*)transitionChildWidth, "(i)f", nullptr},
     {"child_height", (void*)transitionChildHeight, "(i)f", nullptr},
+    {"child_artboard", (void*)transitionChildArtboard, "(i)i", nullptr},
 };
 
 NativeSymbol kRendererNatives[] = {

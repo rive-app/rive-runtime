@@ -79,6 +79,11 @@ public:
   void recollectOwningLayout();
 #endif
 
+  /// A design child is about to replace or drop its artboard instance. The
+  /// nodes the script was lent of it go quiet first, as they would be left
+  /// pointing into the freed instance.
+  void childArtboardReplacing(NestedArtboard* child);
+
 private:
   // A renderable source in the combined solo set: either a design-time
   // NestedArtboard child, or a list-instanced ArtboardInstance. Exactly one
@@ -100,6 +105,9 @@ private:
       const TransitionSource& from,
       const TransitionSource& to);
   void completeTransition();
+  // Ends the loan of the from and to children's artboards to the script,
+  // as the transition stops.
+  void endChildLease();
   void callChanged(const TransitionSource& from, const TransitionSource& to);
   bool scriptReady() const;
   bool scriptManagesTo() const;
@@ -145,6 +153,12 @@ private:
   bool m_manageTo = true;
   // >= 0 => active is that list instance; -1 => active is a design child.
   int m_activeListIndex = -1;
+#ifdef WITH_RIVE_SCRIPTING
+  // What the from and to children's artboards are lent to the script under
+  // for the whole transition (see TransitionChildRef::lease): made as it
+  // starts, ended as it stops.
+  rcp<ScriptedObjectLease> m_childLease;
+#endif
 
   File* m_file = nullptr;
   std::vector<rcp<ViewModelInstanceListItem>> m_listItems;

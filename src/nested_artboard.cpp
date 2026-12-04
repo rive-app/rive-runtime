@@ -22,6 +22,7 @@
 #include "rive/animation/state_machine_instance.hpp"
 #include "rive/semantic/semantic_data.hpp"
 #include "rive/semantic/semantic_manager.hpp"
+#include "rive/scripted/scripted_transition.hpp"
 #include "rive/data_bind/data_bind_path.hpp"
 #include "rive/clip_result.hpp"
 #include "rive/text/text_input.hpp"
@@ -139,8 +140,23 @@ void NestedArtboard::cloneReferencesInto(NestedArtboard* clone) const
   clone->referencedArtboard(m_referencedArtboard->instance().release());
 }
 
+void NestedArtboard::artboardReplacing()
+{
+  if (parent() != nullptr && parent()->is<ScriptedTransition>())
+  {
+    parent()->as<ScriptedTransition>()->childArtboardReplacing(this);
+  }
+}
+
 void NestedArtboard::nest(Artboard* artboard)
 {
+  // The instance this replaces is freed below. referencedArtboard has
+  // already stored the new artboard in m_referencedArtboard, so the owned
+  // instance is what tells a replacement apart.
+  if (m_Instance != nullptr && m_Instance.get() != artboard)
+  {
+    artboardReplacing();
+  }
   m_referencedArtboard = artboard;
   if (!m_referencedArtboard->isInstance())
   {
@@ -365,6 +381,10 @@ void NestedArtboard::swapArtboard(
     if (m_referencedArtboard != nullptr && m_Instance == nullptr)
     {
       m_referencedArtboard->host(nullptr);
+    }
+    if (m_Instance != nullptr)
+    {
+      artboardReplacing();
     }
     m_referencedArtboard = nullptr;
     m_Instance = nullptr;

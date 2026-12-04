@@ -1722,6 +1722,11 @@ float rive_web_transition_child_height(uint32_t vmHandle, uint32_t child)
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     return transitionChildHeightImpl(vm, child);
 }
+uint32_t rive_web_transition_child_artboard(uint32_t vmHandle, uint32_t child)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return transitionChildArtboardImpl(vm, child);
+}
 void rive_web_renderer_save(uint32_t vmHandle, uint32_t renderer)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -2572,6 +2577,7 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_transition_child_draw,
     (void*)rive_web_transition_child_width,
     (void*)rive_web_transition_child_height,
+    (void*)rive_web_transition_child_artboard,
     (void*)rive_web_renderer_save,
     (void*)rive_web_renderer_restore,
     (void*)rive_web_renderer_transform,

@@ -22,6 +22,16 @@ float TransitionChild::height() const
       .height();
 }
 
+void TransitionChild::pushArtboard(lua_State* L)
+{
+  if (m_artboard == nullptr || m_lease == nullptr || !m_lease->alive())
+  {
+    lua_pushnil(L);
+    return;
+  }
+  lua_newrive<ScriptedArtboardView>(L, m_lease, m_artboard);
+}
+
 static int transition_child_draw(lua_State* L)
 {
   auto child = lua_torive<TransitionChild>(L, 1);
@@ -69,6 +79,9 @@ static int transition_child_index(lua_State* L)
       return 1;
     case (int)LuaAtoms::height:
       lua_pushnumber(L, child->height());
+      return 1;
+    case (int)LuaAtoms::artboard:
+      child->pushArtboard(L);
       return 1;
     default:
       break;

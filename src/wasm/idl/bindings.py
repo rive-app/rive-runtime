@@ -283,6 +283,7 @@ FEATURES = [
     'parallelCalls',
     'identity',
     'hostArtboard',
+    'transitionArtboard',
 ]
 HOST_FEATURES = (1 << len(FEATURES)) - 1
 
@@ -1299,6 +1300,12 @@ NAMESPACES = [
         op('child_draw', [handle('child'), handle('renderer')]),
         op('child_width', [handle('child')], ret='f32'),
         op('child_height', [handle('child')], ret='f32'),
+        # The child's artboard as a node handle the module owns, 0 when the
+        # child has none. Unlike the child, it and the nodes reached from it
+        # (rive_artboard_v1's node ops) last the whole transition: they go
+        # stale once it completes, another starts, or the child's artboard
+        # is replaced.
+        op('child_artboard', [handle('child')], ret='u32'),
     ]),
     ns('rive_renderer_v1', 'renderer', [
         op('save', [handle('renderer')]),
