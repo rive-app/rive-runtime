@@ -191,7 +191,6 @@ bool WasmLane::holds(uint32_t id) const
 
 void WasmLane::holdShared(Span<const uint32_t> ids)
 {
-  std::lock_guard<std::mutex> guard(m_holdsMutex);
   for (uint32_t id : ids)
   {
     if (!holds(id) && SharedRegistry::retain(id, m_sharedOwner))
@@ -203,7 +202,6 @@ void WasmLane::holdShared(Span<const uint32_t> ids)
 
 void WasmLane::adoptShared(Span<const uint32_t> ids)
 {
-  std::lock_guard<std::mutex> guard(m_holdsMutex);
   for (uint32_t id : ids)
   {
     if (holds(id))
@@ -219,7 +217,6 @@ void WasmLane::adoptShared(Span<const uint32_t> ids)
 
 bool WasmLane::dropShared(uint32_t id)
 {
-  std::lock_guard<std::mutex> guard(m_holdsMutex);
   return eraseId(m_created, id) || eraseId(m_holds, id);
 }
 

@@ -224,11 +224,7 @@ public:
   void adoptShared(Span<const uint32_t> ids);
   /// What a worker or a job created, which only it may release until it
   /// is gone.
-  void addCreated(uint32_t id)
-  {
-    std::lock_guard<std::mutex> guard(m_holdsMutex);
-    m_created.push_back(id);
-  }
+  void addCreated(uint32_t id) { m_created.push_back(id); }
   /// Forgets one hold on id that it created or holds, for the caller to
   /// give back; false when it has none.
   bool dropShared(uint32_t id);
@@ -323,7 +319,7 @@ private:
   uint64_t m_sharedOwner = 0;
   uint32_t m_pageThreadBudgetMs = 0;
   bool holds(uint32_t id) const;
-  std::mutex m_holdsMutex;
+  // Once its set adds the lane, only the thread running it touches these.
   std::vector<uint32_t> m_holds;
   std::vector<uint32_t> m_created;
   // Console lines, each a two byte length, a one byte file length (255 for
