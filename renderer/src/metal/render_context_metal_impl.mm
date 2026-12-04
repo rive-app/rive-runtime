@@ -337,7 +337,6 @@ public:
       case DrawType::renderPassResolve:
       case DrawType::depthStrokes:
       case DrawType::depthAAStrokes:
-      case DrawType::depthAAOuterHairline:
         RIVE_UNREACHABLE();
     }
 
@@ -2525,7 +2524,6 @@ void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
       case DrawType::stencilOuterCubics:
       case DrawType::depthStrokes:
       case DrawType::depthAAStrokes:
-      case DrawType::depthAAOuterHairline:
       {
         assert(desc.interlockMode == gpu::InterlockMode::depthStencil);
         [encoder setRenderPipelineState:drawPipelineState];

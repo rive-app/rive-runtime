@@ -4,7 +4,7 @@
 
 #define DRAW_PATH 1
 
-#define DS_HAIRLINE_STROKE 1
+#define DS_STROKE 1
 
 #if ENABLE_CLIP_RECT
 #define NEEDS_CLIP_DISTANCE 1

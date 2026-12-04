@@ -48,6 +48,17 @@ constexpr size_t kDefaultDrawCapacity = 2048;
 constexpr uint32_t kMaxTextureHeight = 2048;
 constexpr size_t kMaxTessellationVertexCount = kMaxTextureHeight *
                                                kTessTextureWidth;
+// Real depthStencil vertex IDs (after virtual patch resolution) carry flags
+// above VERTEX_FLAGS_SHIFT. Virtual stroke vertex IDs don't, but
+// DSIndexRangeChunker still asserts they fit below it because it fits anyway.
+// Their worst case is every patch being an AA stroke, which draws as 5 virtual
+// patches.
+static_assert(
+    (5 * (kMaxTessellationVertexCount / kMidpointFanPatchSegmentSpan)
+     << DSStrokeBandShift) <= 1u << VERTEX_FLAGS_SHIFT);
+static_assert(
+    (kMaxTessellationVertexCount / kMidpointFanPatchSegmentSpan
+     << DSStrokePatchIdxShift) <= 1u << VERTEX_FLAGS_SHIFT);
 
 // Every texture that polyfills a storage buffer has to fit a single flush's
 // records within MaxStorageTextureHeight rows of STORAGE_TEXTURE_WIDTH.
@@ -64,11 +75,10 @@ static_assert(
         (sizeof(ContourData) /
          StorageBufferElementSizeInBytes(ContourData::kBufferStructure))) <=
     MaxStorageTextureHeight);
-// Inkbleed draws a virtual patch for every midpointFan patch in each of its 2
-// passes.
+// Inkbleed AA strokes draw up to 5 virtual patches per midpointFan patch.
 static_assert(
     storageTextureHeight(
-        kMaxTessellationVertexCount / kMidpointFanPatchSegmentSpan * 2 *
+        kMaxTessellationVertexCount / kMidpointFanPatchSegmentSpan * 5 *
         (sizeof(VirtualPatchData) / StorageBufferElementSizeInBytes(
                                         VirtualPatchData::kBufferStructure))) <=
     MaxStorageTextureHeight);
@@ -2231,6 +2241,22 @@ void RenderContext::LogicalFlush::writeResources()
         // depthStencil mode draws clips, strokes, fills, and even/odd with
         // different stencil settings, so these can't be batched.
         int64_t needsBreakMask = keyBuilder.mask(SortEntry::drawContents);
+        if (m_flushDesc.enableInkbleed)
+        {
+          // Inkbleed AA strokes and hairlines (which also carry the
+          // clockwiseFill flag when allSubpassesInSameDrawGroup) have identical
+          // pipeline state, so they batch together. A stroke/fill transition
+          // only needs a new ElementRange.
+          // NOTE: A non-clockwise fill sets either nonZeroFill or evenOddFill,
+          // so those still cause batch breaks. And we also still break between
+          // fills and hairlines because they have different drawTypes.
+          const int64_t strokeOrFillMask = keyBuilder.buildPartialKey(
+              {{SortEntry::drawContents,
+                gpu::DrawContents::stroke | gpu::DrawContents::clockwiseFill}});
+          needsBreakMask &= ~strokeOrFillMask;
+          barriersForKeyDiffs.push_back(
+              {strokeOrFillMask, BarrierFlags::elementRangeBreak});
+        }
         if (platformFeatures.supportsBlendAdvancedKHR)
         {
           // If using KHR_blend_equation_advanced, we also need to stop batching
@@ -2524,18 +2550,23 @@ void RenderContext::LogicalFlush::writeResources()
       {
         continue;
       }
+
+      // Build a contiguous run of virtual patches for this batch's elementRange
+      // list.
       const uint32_t firstVirtualPatch = math::lossless_numeric_cast<uint32_t>(
           m_ctx->m_virtualPatchData.elementsWritten() -
           m_flushDesc.firstVirtualPatch);
-      const uint32_t patchStrideLog2 = gpu::dsPatchStrideLog2(batch.drawType);
+      const uint32_t patchIdxShift = gpu::dsPatchIdxShift(batch.drawType);
+      const bool isInkbleedStroke = gpu::drawTypeIsDepthAAStroke(
+          batch.drawType);
       StackVector<uint32_t, 2> subpassFlags;
-      if (gpu::drawTypeIsDepthAAStroke(batch.drawType))
+      if (isInkbleedStroke)
       {
         // Inkbleed strokes (and hairlines) render in two passes: a depth-only
         // pass followed by color. We select the pass by vertex flags rather
         // than pipeline state.
         subpassFlags.push_back(
-            VERTEX_FLAG_STROKE_DEPTH_PASS | VERTEX_FLAG_DISABLE_COLOR_WRITE);
+            VERTEX_FLAG_DISABLE_COLOR_WRITE | VERTEX_FLAG_STROKE_DEPTH_PASS);
       }
       subpassFlags.push_back(0);
       // Since linked ElementRanges can overlap in pixels, and since subpasses
@@ -2543,33 +2574,58 @@ void RenderContext::LogicalFlush::writeResources()
       // before moving on to the next range.
       for (const gpu::DrawBatch::ElementRange& range : batch.elementRanges())
       {
-        for (uint32_t flags : subpassFlags)
-        {
-          const uint32_t baseVertex = range.base | flags;
+        const auto emitBand = [&](uint32_t flags, uint32_t band) {
           for (uint32_t i = 0; i < range.count; ++i)
           {
             // This is the "real" baseVertex that the shader will load for this
             // virtual patch.
             m_ctx->m_virtualPatchData.emplace_back(
-                baseVertex + (i << patchStrideLog2));
+                (range.base + (i << gpu::DSStrokePatchIdxShift)) |
+                (band << gpu::DSStrokeBandShift) | flags);
+          }
+        };
+        if (isInkbleedStroke && !(range.base & VERTEX_FLAG_HAIRLINE_STROKE))
+        {
+          // Inkbleed polar strokes are composed of 5 separate bands of virtual
+          // patches (built from 3 geometric patches):
+          //
+          //   0:   solid body color
+          //   1-2: inner/outer AA depth (to accumulate max coverage)
+          //   3-4: inner/outer AA color
+          //
+          // (Since the center body band has solid coverage, it's already max
+          // all throughout and doesn't need the depth pass, which is why we can
+          // get away with 5 instead of 6.)
+          //
+          // Emit the body band first. Since it doesn't have a depth pass, its
+          // max-coverage pixels need to go first in order to win over AA bands.
+          emitBand(subpassFlags.back(), 1);
+          for (uint32_t flags : subpassFlags)
+          {
+            emitBand(flags, 0);
+            emitBand(flags, 2);
           }
         }
+        else
+        {
+          // Hairline strokes only draw the outer AA band (lanes 0 & 1).
+          // MSAA strokes only draw the solid body band (lanes 1 & 2).
+          const bool isMSAAStroke = batch.drawType == DrawType::depthStrokes;
+          const uint32_t band = isMSAAStroke ? 1 : 0;
+          for (uint32_t flags : subpassFlags)
+            emitBand(flags, band);
+        }
       }
+
+      // Replace the batch's elementRange list with the single contiguous run
+      // of virtual patches we just built. (The virtual patch buffer carries all
+      // the flags, so the range doesn't need them anymore.)
       const uint32_t virtualPatchCount = math::lossless_numeric_cast<uint32_t>(
           m_ctx->m_virtualPatchData.elementsWritten() -
           m_flushDesc.firstVirtualPatch - firstVirtualPatch);
-      // Make sure the vertex indices won't stomp on the flags.
-      assert(
-          ((firstVirtualPatch + virtualPatchCount) << patchStrideLog2) <=
-          1u << VERTEX_FLAGS_SHIFT);
-      // The batch now draws its run of virtual patches as one range. Keep its
-      // static vertex flags because the shader needs this info (e.g., patch
-      // stride) in order to index the virtual patch buffer and get the real
-      // baseVertex.
       batch.elementRange = gpu::DrawBatch::ElementRange(
           virtualPatchCount,
-          (firstVirtualPatch << patchStrideLog2) |
-              (batch.elementRange.base & VERTEX_FLAGS_MASK));
+          firstVirtualPatch << patchIdxShift);
       batch.elementRangeTail = &batch.elementRange;
     }
   }
@@ -4229,7 +4285,6 @@ static bool drawTypeSupportsElementRangeList(gpu::DrawType drawType)
     case DrawType::stencilDynamicOuterCubics:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       return true;
 
     case DrawType::midpointFanPatches:
@@ -4270,7 +4325,6 @@ static bool drawTypeIsBatchable(
     case DrawType::stencilDynamicOuterCubics:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       // Depth strokes and dynamic-state fills are equipped to handle an
       // entire list of ElementRanges.
       assert(drawTypeSupportsElementRangeList(drawType));
@@ -4388,10 +4442,8 @@ constexpr uint32_t patchIndexCount(DrawType drawType)
     case DrawType::renderPassResolve:
       RIVE_UNREACHABLE();
     case DrawType::depthStrokes:
-    case DrawType::depthAAOuterHairline:
-      return DSStrokePatchIndexCount;
     case DrawType::depthAAStrokes:
-      return DSAAStrokePatchIndexCount;
+      return DSStrokePatchIndexCount;
   }
   RIVE_UNREACHABLE();
 }
@@ -4429,10 +4481,8 @@ constexpr uint32_t patchBaseIndex(DrawType drawType)
     case DrawType::renderPassResolve:
       RIVE_UNREACHABLE();
     case DrawType::depthStrokes:
-    case DrawType::depthAAOuterHairline:
-      return DSStrokePatchBaseIndex;
     case DrawType::depthAAStrokes:
-      return DSAAStrokePatchBaseIndex;
+      return DSStrokePatchBaseIndex;
   }
   RIVE_UNREACHABLE();
 }
@@ -4455,7 +4505,6 @@ constexpr bool drawTypeIsDepthStencilIndexPattern(DrawType drawType)
     case DrawType::stencilOuterCubicCover:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       return true;
     case DrawType::midpointFanPatches:
     case DrawType::midpointFanCenterAAPatches:
@@ -4473,8 +4522,12 @@ constexpr bool drawTypeIsDepthStencilIndexPattern(DrawType drawType)
 }
 
 // Rive-specific vertex flags that a DrawType should OR into gl_VertexID.
-constexpr int32_t dsPatchVertexFlags(DrawType drawType)
+constexpr int32_t dsPatchVertexFlags(
+    DrawType drawType,
+    gpu::DrawContents drawContents,
+    bool colorWriteEnabled)
 {
+  int32_t flags = 0;
   switch (drawType)
   {
     case DrawType::stencilMidpointFanBorrowedCoverage:
@@ -4484,20 +4537,29 @@ constexpr int32_t dsPatchVertexFlags(DrawType drawType)
     case DrawType::stencilMidpointFanWinding:
     case DrawType::stencilMidpointFanCover:
     case DrawType::depthStrokes:
-    case DrawType::depthAAOuterHairline:
-      return 0;
+      flags = 0;
+      break;
+    case DrawType::depthAAStrokes:
+      // depthAAStrokes mixes AA strokes with hairlines. Only hairlines get
+      // VERTEX_FLAG_HAIRLINE_STROKE.
+      flags = enums::is_flag_set(drawContents, gpu::DrawContents::stroke)
+                  ? 0
+                  : VERTEX_FLAG_HAIRLINE_STROKE;
+      break;
     case DrawType::stencilOuterCubicBorrowedCoverage:
     case DrawType::stencilOuterCubics:
     case DrawType::stencilOuterCubicReset:
     case DrawType::stencilDynamicOuterCubics:
     case DrawType::stencilOuterCubicWinding:
     case DrawType::stencilOuterCubicCover:
-      return VERTEX_FLAG_OUTER_CUBIC_FILL;
-    case DrawType::depthAAStrokes:
-      return VERTEX_FLAG_AA_POLAR_STROKE;
+      flags = VERTEX_FLAG_OUTER_CUBIC_FILL;
+      break;
     default:
       RIVE_UNREACHABLE();
   }
+  if (!colorWriteEnabled)
+    flags |= VERTEX_FLAG_DISABLE_COLOR_WRITE;
+  return flags;
 }
 
 static void assignDrawIndices(DrawType drawType, gpu::DrawBatch* batch)
@@ -4521,7 +4583,6 @@ static void assignDrawIndices(DrawType drawType, gpu::DrawBatch* batch)
     case DrawType::stencilOuterCubicCover:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       batch->indexCountPerInstance = patchIndexCount(drawType);
       batch->baseIndex = patchBaseIndex(drawType);
       break;
@@ -4595,24 +4656,23 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushDraw(
   }
 
   // DrawBatch::baseElement on a depthStencil draw means baseVertex.
-  uint32_t elementStrideLog2 = 0;
+  uint32_t elementIdxShift = 0;
   if (drawTypeIsDepthStencilIndexPattern(drawType))
   {
-    elementStrideLog2 = dsPatchStrideLog2(drawType);
+    elementIdxShift = gpu::drawTypeIsDepthStencilStroke(drawType)
+                          ? DSStrokePatchIdxShift
+                          : dsPatchIdxShift(drawType);
     assert(
-        (baseElement + elementCount) << elementStrideLog2 <=
+        (baseElement + elementCount) << elementIdxShift <=
         1u << VERTEX_FLAGS_SHIFT);
-    baseElement = (baseElement << elementStrideLog2) |
-                  dsPatchVertexFlags(drawType);
-    if (!gpu::get_color_write_enable(
-            drawType,
-            m_ctx->frameInterlockMode(),
-            shaderMiscFlags,
-            m_flushDesc.fixedFunctionColorOutput,
-            drawContents))
-    {
-      baseElement |= VERTEX_FLAG_DISABLE_COLOR_WRITE;
-    }
+    const bool colorWriteEnabled = gpu::get_color_write_enable(
+        drawType,
+        m_ctx->frameInterlockMode(),
+        shaderMiscFlags,
+        m_flushDesc.fixedFunctionColorOutput,
+        drawContents);
+    baseElement = (baseElement << elementIdxShift) |
+                  dsPatchVertexFlags(drawType, drawContents, colorWriteEnabled);
   }
 
   DrawBatch* batch = nullptr;
@@ -4640,7 +4700,7 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushDraw(
               gpu::BarrierFlags::elementRangeBreak))
       {
         if (elementRangeTail->base +
-                (elementRangeTail->count << elementStrideLog2) ==
+                (elementRangeTail->count << elementIdxShift) ==
             baseElement)
         {
           // Splice immediately after elementRangeTail.
@@ -4648,7 +4708,7 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushDraw(
           elementRangeTail->count += elementCount;
         }
         else if (
-            baseElement + (elementCount << elementStrideLog2) ==
+            baseElement + (elementCount << elementIdxShift) ==
             elementRangeTail->base)
         {
           // Splice immediately before elementRangeTail.
@@ -4708,10 +4768,14 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushDraw(
         (batch->drawContents & gpu::DrawContents::featheredFill) ==
         (drawContents & gpu::DrawContents::featheredFill));
 
-    // depthStencil can't mix drawContents in a batch.
+    // depthStencil can't mix drawContents in a batch. (Except depthAAStrokes,
+    // which can mix AA strokes with hairlines.)
     assert(
         m_ctx->frameInterlockMode() != gpu::InterlockMode::depthStencil ||
-        batch->drawContents == drawContents);
+        batch->drawContents == drawContents ||
+        (drawType == DrawType::depthAAStrokes &&
+         ((batch->drawContents ^ drawContents) & ~gpu::DrawContents::stroke) ==
+             gpu::DrawContents::none));
 
     // We combined with the previous batch. Update flags after asserts.
     batch->shaderMiscFlags |= shaderMiscFlags;

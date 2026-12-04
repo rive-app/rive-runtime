@@ -827,5 +827,14 @@ INLINE half4 polyfill_unpackUnorm4x8(uint u)
   // incorrectly declare this builtin on ES 3.0, leading to compiler errors if
   // we just declare it as a normal function.
   #define unpackUnorm4x8 polyfill_unpackUnorm4x8
+#endif
 
+#ifndef @TARGET_SPIRV
+// Always polyfill bitfieldExtract on OpenGL. It's missing before ES 3.1, and
+// Adreno 640 (ES 3.2) miscompiles the builtin even after ES 3.1.
+INLINE uint polyfill_bitfieldExtract(uint value, int offset, int bits)
+{
+  return (value >> offset) & ((1u << bits) - 1u);
+}
+  #define bitfieldExtract polyfill_bitfieldExtract
 #endif

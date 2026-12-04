@@ -66,7 +66,7 @@ public:
       {
         ++m_rangeCounts[batch.drawType];
       }
-      if (batch.drawType == DrawType::depthAAOuterHairline)
+      if (batch.drawType == DrawType::depthAAStrokes)
       {
         captureHairlineRuns(desc, batch);
       }
@@ -93,10 +93,10 @@ private:
   // patches they point to into contiguous runs per subpass.
   void captureHairlineRuns(const FlushDescriptor& desc, const DrawBatch& batch)
   {
-    const uint32_t patchStrideLog2 = dsPatchStrideLog2(batch.drawType);
+    const uint32_t patchIdxShift = dsPatchIdxShift(batch.drawType);
     const size_t firstEntry = desc.firstVirtualPatch +
                               ((batch.elementRange.base & DSVertexIdxMask) >>
-                               patchStrideLog2);
+                               patchIdxShift);
     REQUIRE(firstEntry + batch.elementRange.count <= m_virtualPatches.size());
     for (uint32_t i = 0; i < batch.elementRange.count; ++i)
     {
@@ -107,7 +107,7 @@ private:
           m_hairlineRuns.back().isDepthPass != isDepthPass ||
           baseVertex !=
               m_hairlineRuns.back().baseVertex +
-                  (m_hairlineRuns.back().patchCount << patchStrideLog2))
+                  (m_hairlineRuns.back().patchCount << DSStrokePatchIdxShift))
       {
         m_hairlineRuns.push_back({isDepthPass, baseVertex, 1});
       }
@@ -140,8 +140,8 @@ void checkHairlinesMatchFills(
     const CapturingRenderContext* capture,
     size_t fillRangeCount)
 {
-  CHECK(capture->count(DrawType::depthAAOuterHairline) == 1);
-  CHECK(capture->rangeCount(DrawType::depthAAOuterHairline) == 1);
+  CHECK(capture->count(DrawType::depthAAStrokes) == 1);
+  CHECK(capture->rangeCount(DrawType::depthAAStrokes) == 1);
   const auto& runs = capture->hairlineRuns();
   REQUIRE(runs.size() == fillRangeCount * 2);
   for (size_t i = 0; i < runs.size(); i += 2)

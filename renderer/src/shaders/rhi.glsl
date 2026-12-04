@@ -604,6 +604,11 @@ INLINE half4 unpackUnorm4x8(uint u)
   return half4(vals) * (1. / 255.);
 }
 
+INLINE uint bitfieldExtract(uint value, int offset, int bits)
+{
+  return (value >> offset) & ((1u << bits) - 1u);
+}
+
 INLINE float2 unpackUnorm2x16(uint u)
 {
   uint2 vals = uint2(u & 0xffffu, u >> 16);

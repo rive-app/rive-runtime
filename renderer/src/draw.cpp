@@ -1996,12 +1996,23 @@ void PathDraw::initForMidpointFan(
     if (usesDepthStencil() && (isStroke() || m_hasHairlinePass))
     {
       // depthStencil strokes use the virtual patch buffer for better batching.
-      const bool inkbleed = m_coverageType == CoverageType::inkbleed;
-      assert(!m_hasHairlinePass || inkbleed);
-      const size_t passCount = inkbleed ? 2 : 1;
-      m_resourceCounts
-          .virtualPatchCount = m_resourceCounts.midpointFanTessVertexCount /
-                               gpu::kMidpointFanPatchSegmentSpan * passCount;
+      assert(!m_hasHairlinePass || m_coverageType == CoverageType::inkbleed);
+      assert(!m_hasHairlinePass || !isStroke());
+      const size_t virtualPatchesPerPatch = [this]() {
+        if (m_coverageType != CoverageType::inkbleed)
+          return 1; // solid-coverage body band
+
+        if (m_hasHairlinePass)
+          return 2; // outer AA depth pass + outer AA color pass
+
+        return 5; // solid-coverage body band
+                  // + outer/inner AA depth pass
+                  // + outer/inner AA color pass
+      }();
+      m_resourceCounts.virtualPatchCount = m_resourceCounts
+                                               .midpointFanTessVertexCount /
+                                           gpu::kMidpointFanPatchSegmentSpan *
+                                           virtualPatchesPerPatch;
     }
   }
 }
@@ -2235,8 +2246,11 @@ void PathDraw::countSubpasses(const gpu::PlatformFeatures& platformFeatures)
   std::fill_n(m_passDrawContents.begin(), passCount, m_combinedDrawContents);
   if (m_hasHairlinePass)
   {
-    // The hairline is never opaque because it has AA.
-    m_passDrawContents[passCount - 1] &= ~gpu::DrawContents::opaquePaint;
+    // The hairline is never opaque because it has AA. It also drops
+    // clockwiseFill so its drawContents only differ from an AA stroke's by the
+    // stroke bit, which lets them batch together (see pushDraw's assert).
+    m_passDrawContents[passCount - 1] &= ~(
+        gpu::DrawContents::opaquePaint | gpu::DrawContents::clockwiseFill);
   }
 }
 
@@ -2407,7 +2421,7 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
         assert(m_triangulator == nullptr);
         return &flush->pushMidpointFanDraw(
             this,
-            gpu::DrawType::depthAAOuterHairline,
+            gpu::DrawType::depthAAStrokes,
             subpassDrawContents,
             tessVertexCount,
             m_depthStencilTessLocation);

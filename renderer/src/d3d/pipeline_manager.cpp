@@ -127,11 +127,7 @@ static std::string build_shader(
       break;
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
-      s << "#define "
-        << (drawType == DrawType::depthAAOuterHairline ? GLSL_DS_HAIRLINE_STROKE
-                                                       : GLSL_DS_POLAR_STROKE)
-        << " 1\n";
+      s << "#define " << GLSL_DS_STROKE << " 1\n";
       [[fallthrough]];
     case DrawType::stencilMidpointFanBorrowedCoverage:
     case DrawType::stencilDynamicMidpointFans:
@@ -204,7 +200,6 @@ static std::string build_shader(
       case DrawType::renderPassInitialize:
       case DrawType::depthStrokes:
       case DrawType::depthAAStrokes:
-      case DrawType::depthAAOuterHairline:
         RIVE_UNREACHABLE();
     }
   }
@@ -226,7 +221,6 @@ static std::string build_shader(
       case DrawType::stencilOuterCubics:
       case DrawType::depthStrokes:
       case DrawType::depthAAStrokes:
-      case DrawType::depthAAOuterHairline:
         s << glsl::draw_path_common << '\n';
         s << glsl::gradient_packing_common << '\n';
         s << glsl::draw_depthstencil_path << '\n';

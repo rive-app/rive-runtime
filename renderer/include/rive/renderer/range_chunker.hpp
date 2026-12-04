@@ -118,8 +118,7 @@ public:
       return {
           chunkPatchCount() * m_chunker->m_indexCountPerPatch,
           (static_cast<int32_t>(m_range->base) | m_chunker->m_vertexFlags) +
-              (static_cast<int32_t>(m_basePatch)
-               << m_chunker->m_patchStrideLog2),
+              (static_cast<int32_t>(m_basePatch) << m_chunker->m_patchIdxShift),
       };
     }
 
@@ -199,7 +198,7 @@ private:
       , m_endRange(endRange)
       , m_maxPatchesPerDraw(dsPatchMaxReps(batch.drawType))
       , m_indexCountPerPatch(batch.indexCountPerInstance)
-      , m_patchStrideLog2(dsPatchStrideLog2(batch.drawType))
+      , m_patchIdxShift(dsPatchIdxShift(batch.drawType))
       , m_vertexFlags(vertexFlags)
   {
     // Only dynamic-state fills still have a list of ranges by draw time.
@@ -213,7 +212,7 @@ private:
     {
       // Make sure the vertex indices won't stomp on the flags.
       assert(
-          (r.base & DSVertexIdxMask) + (r.count << m_patchStrideLog2) <=
+          (r.base & DSVertexIdxMask) + (r.count << m_patchIdxShift) <=
           1u << DSVertexFlagsShift);
     }
 #endif
@@ -229,7 +228,7 @@ private:
   const DrawBatch::ElementRange* const m_endRange;
   const uint32_t m_maxPatchesPerDraw;
   const uint32_t m_indexCountPerPatch;
-  const uint32_t m_patchStrideLog2;
+  const uint32_t m_patchIdxShift;
   const int32_t m_vertexFlags;
 };
 } // namespace rive::gpu

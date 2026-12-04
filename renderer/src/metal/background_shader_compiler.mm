@@ -238,12 +238,8 @@ void BackgroundShaderCompiler::threadMain()
         break;
       case DrawType::depthStrokes:
       case DrawType::depthAAStrokes:
-      case DrawType::depthAAOuterHairline:
         // "1" rather than "" because the shader branches on the value.
-        defines
-            [drawType == DrawType::depthAAOuterHairline
-                 ? @GLSL_DS_HAIRLINE_STROKE
-                 : @GLSL_DS_POLAR_STROKE] = @"1";
+        defines[@GLSL_DS_STROKE] = @"1";
         [[fallthrough]];
       case DrawType::stencilMidpointFanBorrowedCoverage:
       case DrawType::stencilDynamicMidpointFans:
@@ -287,7 +283,6 @@ void BackgroundShaderCompiler::threadMain()
         case DrawType::stencilOuterCubics:
         case DrawType::depthStrokes:
         case DrawType::depthAAStrokes:
-        case DrawType::depthAAOuterHairline:
           [source appendFormat:@"%s\n", gpu::glsl::draw_path_common];
           [source appendFormat:@"%s\n", gpu::glsl::gradient_packing_common];
           [source appendFormat:@"%s\n", gpu::glsl::draw_depthstencil_path];
@@ -366,7 +361,6 @@ void BackgroundShaderCompiler::threadMain()
         case DrawType::renderPassResolve:
         case DrawType::depthStrokes:
         case DrawType::depthAAStrokes:
-        case DrawType::depthAAOuterHairline:
           RIVE_UNREACHABLE();
       }
     }

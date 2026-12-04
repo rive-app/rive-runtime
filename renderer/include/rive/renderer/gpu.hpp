@@ -744,50 +744,31 @@ constexpr static uint32_t
 // Metal's indexBufferOffset has to be a multiple of 4 bytes.
 static_assert((DSStrokePatchBaseIndex * sizeof(uint16_t)) % 4 == 0);
 
-// Repeating 3-band triangle strip index pattern for DrawType::depthAAStrokes.
-// (2 bands with AA ramps on top and bottom, and a solid band in the middle.)
-constexpr static uint32_t DSAAStrokePatchIndexCount = DSStrokePatchIndexCount *
-                                                      3 /*3 bands*/;
-constexpr static uint32_t DSAAStrokePatchMaxReps = 1024;
-constexpr static uint32_t DSAAStrokePatchBaseIndex = DSStrokePatchBaseIndex +
-                                                     DSStrokePatchIndexCount *
-                                                         DSStrokePatchMaxReps;
-// Metal's indexBufferOffset has to be a multiple of 4 bytes.
-static_assert((DSAAStrokePatchBaseIndex * sizeof(uint16_t)) % 4 == 0);
-
-// depthStencil vertex IDs are spaced on pow2 strides per patch so the shader
-// can decode them with shifts instead of divides.
-constexpr static uint32_t DSMidpointFanFillPatchStrideLog2 = 4;
-constexpr static uint32_t DSOuterCubicFillPatchStrideLog2 = 5;
-constexpr static uint32_t DSStrokePatchStrideLog2 = 5;
-constexpr static uint32_t DSAAStrokePatchStrideLog2 = 6;
-
-// depthStencil draws encode some attributes as flags on gl_VertexID, in order
-// to avoid input attribs. (The official flags are #defines in constants.glsl;
-// these are just aliases for headers that can't access that file.)
-constexpr static int32_t DSVertexFlagsShift = 28;
+// C++ shadows of the depthStencil vertex ID constants in constants.glsl, for
+// headers that can't include that file. (gpu.cpp static_asserts they match.)
+constexpr static uint32_t DSMidpointFanFillPatchIdxShift = 4;
+constexpr static uint32_t DSOuterCubicFillPatchIdxShift = 5;
+constexpr static uint32_t DSStrokeBandShift = 5;
+constexpr static uint32_t DSStrokePatchIdxShift = 7;
+constexpr static int32_t DSVertexFlagsShift = 27;
 constexpr static uint32_t DSVertexIdxMask = (1u << DSVertexFlagsShift) - 1;
-constexpr static uint32_t DSVertexFlagsMask = ~DSVertexIdxMask;
-constexpr static int32_t DSVertexFlag_DisableColorWrite = 0x1
-                                                          << DSVertexFlagsShift;
-constexpr static int32_t DSVertexFlag_OuterCubicFill = 0x2
+constexpr static int32_t DSVertexFlag_OuterCubicFill = 0x1
                                                        << DSVertexFlagsShift;
-// Strokes alias the outerCubic bit bc stroke vs. fill is decided by spec const.
+constexpr static int32_t DSVertexFlag_DisableColorWrite = 0x2
+                                                          << DSVertexFlagsShift;
 constexpr static int32_t
-    DSVertexFlag_AAPolarStroke = DSVertexFlag_OuterCubicFill;
-// depthAAstrokes render in two passes: a depth-only pass followed by color.
-// We select the pass by vertex flags rather than pipeline state.
-constexpr static int32_t DSVertexFlag_StrokeDepthPass = 0x4
-                                                        << DSVertexFlagsShift;
+    DSVertexFlag_StrokeDepthPass = DSVertexFlag_DisableColorWrite;
+constexpr static int32_t DSVertexFlag_HairlineStroke = 0x4
+                                                       << DSVertexFlagsShift;
 
 constexpr static uint32_t
     kPatchVertexBufferCount = kMidpointFanPatchVertexCount +
                               kMidpointFanCenterAAPatchVertexCount +
                               kOuterCurvePatchVertexCount;
 
-constexpr static uint32_t kPatchIndexBufferCount = DSAAStrokePatchBaseIndex +
-                                                   DSAAStrokePatchIndexCount *
-                                                       DSAAStrokePatchMaxReps;
+constexpr static uint32_t kPatchIndexBufferCount = DSStrokePatchBaseIndex +
+                                                   DSStrokePatchIndexCount *
+                                                       DSStrokePatchMaxReps;
 
 void GeneratePatchBufferData(
     PatchVertex[kPatchVertexBufferCount],
@@ -847,12 +828,9 @@ enum class DrawType : uint8_t
   // Strokes that use the depth buffer to reject double hits.
   depthStrokes,
 
-  // Strokes that use the depth buffer to work out analytic coverage.
+  // Inkbleed strokes (and/or hairlines) that use the depth buffer to work out
+  // analytic coverage.
   depthAAStrokes,
-
-  // Only the outer AA band of a depthAAStroke. Used in inkbleed mode to
-  // antialias clockwise fills.
-  depthAAOuterHairline,
 
   // Clear or intersect (based on DrawContents) the clip value.
   clipReset,
@@ -900,7 +878,6 @@ constexpr static bool drawTypeHasPipelineDynamicState(DrawType drawType)
     case DrawType::renderPassResolve:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       return false;
   }
   RIVE_UNREACHABLE();
@@ -929,15 +906,14 @@ constexpr static uint32_t dsPatchMaxReps(DrawType drawType)
     case DrawType::stencilOuterCubicCover:
       return DSOuterCubicFillPatchMaxReps;
     case DrawType::depthStrokes:
-    case DrawType::depthAAOuterHairline:
-      return DSStrokePatchMaxReps;
     case DrawType::depthAAStrokes:
-      return DSAAStrokePatchMaxReps;
+      return DSStrokePatchMaxReps;
     default:
       RIVE_UNREACHABLE();
   }
 }
-constexpr static uint32_t dsPatchStrideLog2(DrawType drawType)
+
+constexpr static uint32_t dsPatchIdxShift(DrawType drawType)
 {
   switch (drawType)
   {
@@ -947,31 +923,30 @@ constexpr static uint32_t dsPatchStrideLog2(DrawType drawType)
     case DrawType::stencilDynamicMidpointFans:
     case DrawType::stencilMidpointFanWinding:
     case DrawType::stencilMidpointFanCover:
-      return DSMidpointFanFillPatchStrideLog2;
+      return DSMidpointFanFillPatchIdxShift;
     case DrawType::stencilOuterCubicBorrowedCoverage:
     case DrawType::stencilOuterCubics:
     case DrawType::stencilOuterCubicReset:
     case DrawType::stencilDynamicOuterCubics:
     case DrawType::stencilOuterCubicWinding:
     case DrawType::stencilOuterCubicCover:
-      return DSOuterCubicFillPatchStrideLog2;
+      return DSOuterCubicFillPatchIdxShift;
     case DrawType::depthStrokes:
-    case DrawType::depthAAOuterHairline:
-      return DSStrokePatchStrideLog2;
     case DrawType::depthAAStrokes:
-      return DSAAStrokePatchStrideLog2;
+      return DSStrokeBandShift;
     default:
       RIVE_UNREACHABLE();
   }
 }
-constexpr static bool drawTypeIsDepthStencilPolarStroke(DrawType drawType)
+
+// Draws whose shader is specialized with @DS_STROKE.
+constexpr static bool drawTypeIsDepthStencilStroke(DrawType drawType)
 {
   switch (drawType)
   {
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
       return true;
-    case DrawType::depthAAOuterHairline:
     case DrawType::midpointFanPatches:
     case DrawType::midpointFanCenterAAPatches:
     case DrawType::outerCurvePatches:
@@ -1004,8 +979,7 @@ constexpr static bool drawTypeIsDepthStencilPolarStroke(DrawType drawType)
 // together in a single draw command.
 constexpr static bool drawTypeUsesVirtualPatches(DrawType drawType)
 {
-  return drawTypeIsDepthStencilPolarStroke(drawType) ||
-         drawType == DrawType::depthAAOuterHairline;
+  return drawTypeIsDepthStencilStroke(drawType);
 }
 
 // depthStencil draws whose analytic AA renders in two passes: depth only, then
@@ -1015,7 +989,6 @@ constexpr static bool drawTypeIsDepthAAStroke(DrawType drawType)
   switch (drawType)
   {
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       return true;
     case DrawType::depthStrokes:
     case DrawType::midpointFanPatches:
@@ -1074,7 +1047,6 @@ constexpr static bool DrawTypeIsImageDraw(DrawType drawType)
     case DrawType::renderPassResolve:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       return false;
   }
   RIVE_UNREACHABLE();
@@ -1318,7 +1290,6 @@ constexpr static ShaderFeatures ShaderFeaturesMaskFor(
     case DrawType::stencilOuterCubicCover:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       mask = kAllShaderFeatures;
       break;
     case DrawType::clipReset:
@@ -2375,7 +2346,7 @@ constexpr static size_t kMaxStorageBuffers = 3;
 constexpr static uint32_t MaxStorageTextureHeight = 2048;
 
 // Mirrors STORAGE_TEXTURE_WIDTH from constants.glsl.
-constexpr static uint32_t StorageTextureWidth = 512;
+constexpr static uint32_t StorageTextureWidth = 2048;
 
 // Rows of StorageTextureWidth needed to hold elementCount elements.
 constexpr uint32_t storageTextureHeight(size_t elementCount)

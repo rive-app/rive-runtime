@@ -108,10 +108,11 @@ TEST_CASE("empty,maxPerDrawCommand==0", "[RangeChunker]")
   }
 }
 
-// DSIndexRangeChunker turns a depthStencil batch into draw arguments. The four
-// index patterns differ in index count, patch stride, reps per buffer, and
-// flags, so every case runs all of them: transposing any one inside the
-// iterator would still compile.
+// DSIndexRangeChunker turns a depthStencil batch into draw arguments. These
+// four draw types (three index patterns; both stroke types share one) differ in
+// index count, patch idx shift, reps per buffer, flags, or virtual patch count,
+// so every case runs all of them: transposing any one inside the iterator would
+// still compile.
 constexpr static DrawType DSDrawTypes[] = {
     DrawType::stencilMidpointFans,
     DrawType::stencilOuterCubics,
@@ -130,9 +131,8 @@ static uint32_t patchIndexCount(DrawType drawType)
     case DrawType::stencilDynamicOuterCubics:
       return DSOuterCubicFillPatchIndexCount;
     case DrawType::depthStrokes:
-      return DSStrokePatchIndexCount;
     case DrawType::depthAAStrokes:
-      return DSAAStrokePatchIndexCount;
+      return DSStrokePatchIndexCount;
     default:
       RIVE_UNREACHABLE();
   }
@@ -145,24 +145,23 @@ static int32_t patchFlags(DrawType drawType)
     case DrawType::stencilOuterCubics:
     case DrawType::stencilDynamicOuterCubics:
       return DSVertexFlag_OuterCubicFill;
-    case DrawType::depthAAStrokes:
-      return DSVertexFlag_AAPolarStroke;
     default:
       return 0;
   }
 }
 
-// Strokes walk their run of the virtual patch buffer, which has an entry per
-// patch per pass. (depthAAStrokes draw twice: depth only, then color.)
+// Strokes walk their run of the virtual patch buffer. (An AA stroke patch draws
+// as 5 hairline-shaped virtual patches: the middle band once, the outer 2 bands
+// in both passes.)
 static uint32_t drawnPatchCount(DrawType drawType, uint32_t patchCount)
 {
-  return drawType == DrawType::depthAAStrokes ? patchCount * 2 : patchCount;
+  return drawType == DrawType::depthAAStrokes ? patchCount * 5 : patchCount;
 }
 
 // RenderContext premultiplies a depthStencil batch's baseElement into a base
 // vertex with the patch flags ORed in, and fills in the index pattern. Fills
 // draw their patches directly; by draw time a stroke's range is its run of
-// "virtual" patches (one per patch per pass), so it looks the same.
+// "virtual" patches (see drawnPatchCount()), so it looks the same.
 static DrawBatch makeBatch(
     DrawType drawType,
     uint32_t patchCount,
@@ -173,7 +172,7 @@ static DrawBatch makeBatch(
       ShaderMiscFlags::none,
       DrawContents::none,
       drawnPatchCount(drawType, patchCount),
-      (firstPatch << dsPatchStrideLog2(drawType)) | patchFlags(drawType),
+      (firstPatch << dsPatchIdxShift(drawType)) | patchFlags(drawType),
       BlendMode::srcOver,
       ImageSampler::LinearClamp(),
       BarrierFlags::none);
@@ -189,7 +188,7 @@ static DrawBatch::ElementRange makeRange(
 {
   return DrawBatch::ElementRange(
       patchCount,
-      (firstPatch << dsPatchStrideLog2(drawType)) | patchFlags(drawType));
+      (firstPatch << dsPatchIdxShift(drawType)) | patchFlags(drawType));
 }
 
 static void checkDraw(
@@ -202,7 +201,7 @@ static void checkDraw(
   CHECK(draw.indexCount == patchCount * patchIndexCount(drawType));
   CHECK(
       draw.baseVertex ==
-      ((static_cast<int32_t>(firstPatch) << dsPatchStrideLog2(drawType)) |
+      ((static_cast<int32_t>(firstPatch) << dsPatchIdxShift(drawType)) |
        patchFlags(drawType) | extraFlags));
 }
 
@@ -318,7 +317,7 @@ TEST_CASE("AA strokes draw every pass in one run", "[DSIndexRangeChunker]")
   auto iter = DSIndexRangeChunker::drawsForBatch(batch);
   auto it = iter.begin();
   REQUIRE(it != iter.end());
-  checkDraw(*it, DrawType::depthAAStrokes, 8, 2);
+  checkDraw(*it, DrawType::depthAAStrokes, 20, 2);
   CHECK(((*it).baseVertex & DSVertexFlag_StrokeDepthPass) == 0);
   CHECK(((*it).baseVertex & DSVertexFlag_DisableColorWrite) == 0);
   ++it;

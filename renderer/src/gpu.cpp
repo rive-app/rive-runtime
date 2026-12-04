@@ -40,52 +40,46 @@ static_assert(
 static_assert(
     ContourData::InkbleedComplementShift == CONTOUR_INKBLEED_COMPLEMENT_SHIFT);
 
-static_assert(DSMidpointFanFillPatchStrideLog2 == DS_MIDPOINT_FAN_STRIDE_LOG2);
-static_assert(DSOuterCubicFillPatchStrideLog2 == DS_OUTER_CUBIC_STRIDE_LOG2);
+static_assert(
+    DSMidpointFanFillPatchIdxShift == DS_MIDPOINT_FAN_PATCH_IDX_SHIFT);
+static_assert(DSOuterCubicFillPatchIdxShift == DS_OUTER_CUBIC_PATCH_IDX_SHIFT);
 static_assert(DSVertexFlagsShift == VERTEX_FLAGS_SHIFT);
-static_assert(DSVertexIdxMask == VERTEX_IDX_MASK);
-static_assert(DSVertexFlagsMask == static_cast<uint32_t>(VERTEX_FLAGS_MASK));
 static_assert(
     DSVertexFlag_DisableColorWrite == VERTEX_FLAG_DISABLE_COLOR_WRITE);
 static_assert(DSVertexFlag_OuterCubicFill == VERTEX_FLAG_OUTER_CUBIC_FILL);
 static_assert(DSVertexFlag_StrokeDepthPass == VERTEX_FLAG_STROKE_DEPTH_PASS);
-static_assert(DSVertexFlag_AAPolarStroke == VERTEX_FLAG_AA_POLAR_STROKE);
-static_assert(DSStrokePatchStrideLog2 == DS_STROKE_STRIDE_LOG2);
-static_assert(DSAAStrokePatchStrideLog2 == DS_AA_STROKE_STRIDE_LOG2);
+static_assert(DSVertexFlag_HairlineStroke == VERTEX_FLAG_HAIRLINE_STROKE);
+static_assert(DSStrokeBandShift == DS_STROKE_BAND_SHIFT);
+static_assert(DSStrokePatchIdxShift == DS_STROKE_PATCH_IDX_SHIFT);
 
 // Fill constants.
 static_assert(DS_MIDPOINT_VERTEX_IDX == MIDPOINT_FAN_PATCH_SEGMENT_SPAN + 1);
 static_assert(
-    DS_MIDPOINT_VERTEX_IDX < DS_FILL_PATCH_STRIDE(/*outerCubic=*/false));
+    DS_MIDPOINT_VERTEX_IDX <
+    (1 << DS_FILL_PATCH_IDX_SHIFT(/*outerCubic=*/false)));
 static_assert(
-    OUTER_CUBIC_PATCH_SEGMENT_SPAN < DS_FILL_PATCH_STRIDE(/*outerCubic=*/true));
-// Since index patterns use a pow2 vertex stride, their (somewhat sparse) vertex
-// IDs span the entire uint16 range.
+    OUTER_CUBIC_PATCH_SEGMENT_SPAN <
+    (1 << DS_FILL_PATCH_IDX_SHIFT(/*outerCubic=*/true)));
+// Since vertex IDs bit-pack the patch idx above the local vertex idx, their
+// (somewhat sparse) IDs span the entire uint16 range.
 static_assert(
-    DS_FILL_PATCH_STRIDE(/*outerCubic=*/false) *
+    (1 << DS_FILL_PATCH_IDX_SHIFT(/*outerCubic=*/false)) *
         DSMidpointFanFillPatchMaxReps ==
     1u << 16);
 static_assert(
-    DS_FILL_PATCH_STRIDE(/*outerCubic=*/true) * DSOuterCubicFillPatchMaxReps ==
+    (1 << DS_FILL_PATCH_IDX_SHIFT(/*outerCubic=*/true)) *
+        DSOuterCubicFillPatchMaxReps ==
     1u << 16);
 
-// Stroke constants. (A stroke that spans N segments has N+1 spokes.)
+// Stroke constants. (A stroke that spans N segments has N+1 spokes, and 2 lanes
+// per spoke.)
 static_assert(
-    (MIDPOINT_FAN_PATCH_SEGMENT_SPAN + 1)
-        << DS_STROKE_LANES_PER_SPOKE_LOG2(/*aaStroke=*/false) <=
-    DS_STROKE_PATCH_STRIDE(/*aaStroke=*/false));
-static_assert(
-    (MIDPOINT_FAN_PATCH_SEGMENT_SPAN + 1)
-        << DS_STROKE_LANES_PER_SPOKE_LOG2(/*aaStroke=*/true) <=
-    DS_STROKE_PATCH_STRIDE(/*aaStroke=*/true));
-// Since index patterns use a pow2 vertex stride, their (somewhat sparse) vertex
-// IDs span the entire uint16 range.
-static_assert(
-    DS_STROKE_PATCH_STRIDE(/*aaStroke=*/false) * DSStrokePatchMaxReps ==
-    1u << 16);
-static_assert(
-    DS_STROKE_PATCH_STRIDE(/*aaStroke=*/true) * DSAAStrokePatchMaxReps ==
-    1u << 16);
+    (MIDPOINT_FAN_PATCH_SEGMENT_SPAN + 1) * 2 <= (1 << DS_STROKE_BAND_SHIFT));
+// (AA strokes are 3 rows of normal stroke patches, one per band.)
+static_assert(3 << DS_STROKE_BAND_SHIFT <= 1 << DS_STROKE_PATCH_IDX_SHIFT);
+// Since vertex IDs bit-pack the patch idx above the local vertex idx, their
+// (somewhat sparse) IDs span the entire uint16 range.
+static_assert((1 << DS_STROKE_BAND_SHIFT) * DSStrokePatchMaxReps == 1u << 16);
 
 static_assert(
     sizeof(PathData) /
@@ -173,7 +167,6 @@ static Span<const DrawType> get_valid_draw_types(InterlockMode mode)
           DrawType::stencilOuterCubicCover,
           DrawType::depthStrokes,
           DrawType::depthAAStrokes,
-          DrawType::depthAAOuterHairline,
           DrawType::clipReset,
           DrawType::renderPassInitialize,
           DrawType::renderPassResolve,
@@ -255,7 +248,6 @@ static ShaderMiscFlags get_valid_shader_misc_flags(
     case DrawType::stencilOuterCubicCover:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       break;
   }
 
@@ -508,37 +500,33 @@ static uint32_t drawTypeKey(DrawType drawType, InterlockMode interlockMode)
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
       assert(interlockMode == InterlockMode::depthStencil);
-      // Specialized with @DS_POLAR_STROKE, so need their own shader.
+      // Specialized with @DS_STROKE, so need their own shader.
       return 2;
-    case DrawType::depthAAOuterHairline:
-      assert(interlockMode == InterlockMode::depthStencil);
-      // Specialized with @DS_HAIRLINE_STROKE, so needs its own shader.
-      return 3;
     case DrawType::interiorTriangulation:
-      return 4;
+      return 3;
     case DrawType::featherAtlasBlit:
-      return 5;
+      return 4;
     case DrawType::imageRect:
-      return 6;
+      return 5;
     case DrawType::imageMesh:
-      return 7;
+      return 6;
     case DrawType::clipReset:
       assert(
           interlockMode == InterlockMode::clockwiseAtomic ||
           interlockMode == InterlockMode::depthStencil);
-      return 8;
+      return 7;
     case DrawType::renderPassInitialize:
       assert(
           interlockMode == InterlockMode::atomics ||
           interlockMode == InterlockMode::depthStencil ||
           interlockMode == InterlockMode::clockwiseAtomic);
-      return 9;
+      return 8;
     case DrawType::renderPassResolve:
       assert(
           interlockMode == InterlockMode::rasterOrdering ||
           interlockMode == InterlockMode::atomics ||
           interlockMode == InterlockMode::depthStencil);
-      return 10;
+      return 9;
   }
   RIVE_UNREACHABLE();
 }
@@ -889,18 +877,18 @@ static void generateDepthStencilFillIndices(
   indices += isOuterCubic ? DSOuterCubicFillBaseIndex
                           : DSMidpointFanFillBaseIndex;
 
-  // Per-patch vertex IDs are aligned on pow2 strides, specifically so the
-  // shader can decode gl_VertexID without divides and mods. (Using integer
-  // division costs 10% total framerate on PowerVR and 3% on Adreno.)
+  // Vertex IDs are bit-packed, with the patch idx above the local vertex idx,
+  // specifically so the shader can decode gl_VertexID without divmods. (Using
+  // integer division costs 10% total framerate on PowerVR and 3% on Adreno.)
   // NOTE: The patches don't actually have pow2 numbers of vertices; the index
-  // buffers just never reference those vertex IDs between the end of one
-  // patch and the beginning of another.
-  const uint32_t patchStrideLog2 = dsPatchStrideLog2(drawType);
+  // buffers just never reference the unused local vertex IDs at the end of
+  // each patch.
+  const uint32_t patchIdxShift = dsPatchIdxShift(drawType);
 
   size_t indexCount = 0;
   for (uint32_t patch = 0; patch < patchCount; ++patch)
   {
-    const uint32_t patchBaseVertex = patch << patchStrideLog2;
+    const uint32_t patchBaseVertex = patch << patchIdxShift;
     const auto emitPatchVertex = [&](uint32_t patchVertexID) {
       auto idx = math::lossless_numeric_cast<uint16_t>(
           patchBaseVertex + patchVertexID);
@@ -939,47 +927,36 @@ static void generateDepthStencilFillIndices(
                                       : DSMidpointFanFillPatchIndexCount));
 }
 
-// Writes one depthStencil stroke region, at its own base within the shared
-// patch index buffer.
+// Writes the depthStencil stroke region, at its own base within the shared
+// patch index buffer. (AA strokes draw as 3 bands of this same pattern.)
 static void generateDepthStencilStrokeIndices(
-    uint16_t indices[kPatchIndexBufferCount],
-    DrawType drawType)
+    uint16_t indices[kPatchIndexBufferCount])
 {
-  const bool isAAStroke = drawType == DrawType::depthAAStrokes;
-  assert(isAAStroke || drawType == DrawType::depthStrokes);
-  const uint32_t lanesPerSpoke = 1u
-                                 << DS_STROKE_LANES_PER_SPOKE_LOG2(isAAStroke);
-  const uint32_t bandCount = lanesPerSpoke - 1;
-  const uint32_t patchCount = dsPatchMaxReps(drawType);
-  const uint32_t patchStrideLog2 = dsPatchStrideLog2(drawType);
-  indices += isAAStroke ? DSAAStrokePatchBaseIndex : DSStrokePatchBaseIndex;
+  const uint32_t patchCount = dsPatchMaxReps(DrawType::depthStrokes);
+  const uint32_t patchIdxShift = dsPatchIdxShift(DrawType::depthStrokes);
+  indices += DSStrokePatchBaseIndex;
 
   size_t indexCount = 0;
   for (uint32_t patch = 0; patch < patchCount; ++patch)
   {
-    const uint32_t patchBaseVertex = patch << patchStrideLog2;
+    const uint32_t patchBaseVertex = patch << patchIdxShift;
     for (uint32_t seg = 0; seg < kMidpointFanPatchSegmentSpan; ++seg)
     {
-      for (uint32_t b = 0; b < bandCount; ++b)
+      // Emit the 2-triangle quad at segment 'seg'.
+      const uint16_t v0 = math::lossless_numeric_cast<uint16_t>(
+          patchBaseVertex + (seg << DS_STROKE_SPOKE_SHIFT));
+      const uint16_t v1 = v0 + (1 << DS_STROKE_SPOKE_SHIFT);
+      const uint16_t v2 = v0 + 1;
+      const uint16_t v3 = v1 + 1;
+      for (uint16_t v : {v0, v1, v2, v2, v1, v3})
       {
-        // Emit the 2-triangle quad for band 'b' at segment 'seg'.
-        // Column-major to keep shared vertices close together for
-        // the LRU post-transform vertex cache.
-        const uint32_t v0 = patchBaseVertex + seg * lanesPerSpoke + b;
-        const uint32_t v1 = v0 + lanesPerSpoke;
-        const uint32_t v2 = v0 + 1;
-        const uint32_t v3 = v1 + 1;
-        for (uint32_t v : {v0, v1, v2, v2, v1, v3})
-        {
-          assert(v != 0xffff); // 0xffff is reserved for primitive restart.
-          indices[indexCount++] = math::lossless_numeric_cast<uint16_t>(v);
-        }
+        assert(v != 0xffff); // 0xffff is reserved for primitive restart.
+        indices[indexCount++] = v;
       }
     }
   }
 
-  assert(
-      indexCount == patchCount * kMidpointFanPatchSegmentSpan * 6 * bandCount);
+  assert(indexCount == patchCount * kMidpointFanPatchSegmentSpan * 6);
 }
 
 void GeneratePatchBufferData(
@@ -1011,10 +988,7 @@ void GeneratePatchBufferData(
   {
     generateDepthStencilFillIndices(drawType, indices);
   }
-  for (auto drawType : {DrawType::depthStrokes, DrawType::depthAAStrokes})
-  {
-    generateDepthStencilStrokeIndices(indices, drawType);
-  }
+  generateDepthStencilStrokeIndices(indices);
 }
 
 void ClipRectInverseMatrix::reset(const Mat2D& clipMatrix, const AABB& clipRect)
@@ -1848,7 +1822,6 @@ DepthState get_depth_state(
 
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       return {.depthTestEnabled = true, .depthWriteEnabled = true};
       break;
 
@@ -1882,7 +1855,6 @@ StencilInfo get_stencil_info(
   {
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       // depthStrokes could be a clip, so handle that.
       if (enums::is_flag_set(drawContents, DrawContents::clipUpdate))
       {
@@ -2248,7 +2220,6 @@ CullFace get_cull_face(DrawType drawType)
     case DrawType::clipReset:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       return CullFace::counterclockwise;
     case DrawType::stencilMidpointFanBorrowedCoverage:
     case DrawType::stencilMidpointFanReset:
@@ -2443,7 +2414,6 @@ bool get_color_write_enable(
           DrawContents::clockwiseFill | DrawContents::clipUpdate);
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       return enums::no_flags_set(drawContents, DrawContents::clipUpdate);
   }
 
@@ -2629,7 +2599,6 @@ PipelineState get_pipeline_state(
     case DrawType::stencilOuterCubicCover:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       assert(interlockMode == InterlockMode::depthStencil);
       break;
 

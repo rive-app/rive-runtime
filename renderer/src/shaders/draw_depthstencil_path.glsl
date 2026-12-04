@@ -2,29 +2,28 @@
  * Copyright 2026 Rive
  */
 
-// Defined as a function because Naga doesn't accept
-// "@DS_POLAR_STROKE || @DS_HAIRLINE_STROKE".
+// Returns true if the current vertex belongs to a stroke (or hairline, which is
+// just treated as a special kind of stroke by the time we reach this shader).
+// NOTE: In C++ and the tessellator, hairlines are generalized with fills, so
+// grouping them together with strokes now is a departure from how they've been
+// treated previously.
 INLINE bool isStroke()
 {
-#ifdef @DS_POLAR_STROKE
-  if (@DS_POLAR_STROKE)
-    return true;
-#endif
-#ifdef @DS_HAIRLINE_STROKE
-  if (@DS_HAIRLINE_STROKE)
+#ifdef @DS_STROKE
+  if (@DS_STROKE)
     return true;
 #endif
   return false;
 }
 
 // Defined as a function because Naga doesn't accept any operation on a
-// specialization constant, including "!@DS_POLAR_STROKE".
+// specialization constant, including "!@DS_STROKE".
 INLINE bool isContourClosed(uint contourFlags)
 {
-  // Fills and hairlines are always closed, and strokes encode whether they are
-  // closed in their flags.
-#ifdef @DS_POLAR_STROKE
-  if (@DS_POLAR_STROKE)
+  // Fills and hairlines are always closed. Strokes (and hairlines, which share
+  // the stroke shader) encode whether they are closed in their flags.
+#ifdef @DS_STROKE
+  if (@DS_STROKE)
     return (contourFlags & CONTOUR_FLAG_CLOSED) != 0u;
 #endif
   return true;
@@ -58,100 +57,98 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   VARYING_INIT(v_image, float3);
   #endif
 
-  #ifdef @DS_POLAR_STROKE
-  const bool isPolarStroke = @DS_POLAR_STROKE;
-  #else
-  const bool isPolarStroke = false;
-  #endif
-
-  #ifdef @DS_HAIRLINE_STROKE
-  const bool isHairlineStroke = @DS_HAIRLINE_STROKE;
-  #else
-  const bool isHairlineStroke = false;
-  #endif
-
   int vertexIdx = _vertexIdx;
 
-  // Since there are no actual vertex attrib buffers, Rive smuggles in flags
-  // via vertex ID. This proves to be a very efficient way of drawing
-  // different variations of things without changing pipeline state or push
-  // constants.
-  //
-  // These flags are always valid in virtual vertexIDs as well.
-  // (i.e., for draws that use the virtual patch buffer.)
-  //
-  // NOTE: spirv-opt verifiably folds isOuterCubicPatch and isAAPolarStroke
-  // into a single value because VERTEX_FLAG_OUTER_CUBIC_FILL and
-  // VERTEX_FLAG_AA_POLAR_STROKE are equal aliases.
-  bool isOuterCubicPatch = (vertexIdx & VERTEX_FLAG_OUTER_CUBIC_FILL) != 0;
-  bool isAAPolarStroke = (vertexIdx & VERTEX_FLAG_AA_POLAR_STROKE) != 0;
-
-  int patchStrideLog2;
-  #if defined(@DS_POLAR_STROKE) || defined(@DS_HAIRLINE_STROKE)
-  if (isStroke())
-  {
-    // Strokes (and hairlines) get their baseVertex indirectly via the virtual
-    // patch buffer. This indirection allows us to batch multiple overlapping
-    // ranges and subpass flags together in a single draw command.
-    patchStrideLog2 = DS_STROKE_PATCH_STRIDE_LOG2(isAAPolarStroke);
-    int virtualVertexIdxNoFlags = vertexIdx & VERTEX_IDX_MASK;
-    // The real vertexIdx gets its baseVertex from the virtual patch buffer
-    // (flags and tessellation base index), and its localVertexOffset from the
-    // virtual vertexIdx.
-    uint virtualPatchIdx = uint(virtualVertexIdxNoFlags >> patchStrideLog2);
-    int localVertexOffset = virtualVertexIdxNoFlags &
-                            ((1 << patchStrideLog2) - 1);
-    vertexIdx = int(STORAGE_BUFFER_LOAD1(
-                    @virtualPatchBuffer,
-                    virtualPatchIdx)) +
-                localVertexOffset;
-  }
-  else
-  #endif
-  {
-    // Fills have their baseVertex built in directly to _vertexIdx.
-    patchStrideLog2 = DS_FILL_PATCH_STRIDE_LOG2(isOuterCubicPatch);
-  }
-
-  // These flags are not valid until after virtual patch resolution.
-  bool colorWriteDisabled = (vertexIdx & VERTEX_FLAG_DISABLE_COLOR_WRITE) != 0;
-  bool isStrokeDepthPass = (vertexIdx & VERTEX_FLAG_STROKE_DEPTH_PASS) != 0;
-  int vertexIdxNoFlags = vertexIdx & VERTEX_IDX_MASK;
-
-  // The index buffers align per-patch vertex IDs on pow2 strides,
-  // specifically so this shader can decode _vertexIdx without divides and
-  // mods. (Using integer division costs 10% total frame perf on PowerVR and
-  // 3% on Adreno.)
-  // NOTE: The patches don't actually have pow2 numbers of vertices; the index
-  // buffers just never reference those vertex IDs between the end of one
-  // patch and the beginning of another.
-  int patchIdx = vertexIdxNoFlags >> patchStrideLog2;
-  int patchVertexIdx = vertexIdxNoFlags & ((1 << patchStrideLog2) - 1);
+  int patchIdx;
+  int patchSpokeIdx;
+  int patchTessVertexStride;
   float outset = .0;
   float coverage = 1.;
   bool isFillMidpointVertex = false;
-  int patchSpokeIdx;
-  int patchTessVertexStride;
+
   if (isStroke())
   {
-    int lanesPerSpokeLog2 = DS_STROKE_LANES_PER_SPOKE_LOG2(isAAPolarStroke);
-    int lane = patchVertexIdx & ((1 << lanesPerSpokeLog2) - 1);
-    if (isPolarStroke && !isAAPolarStroke)
-    {
-      // Non-AA strokes only draw the solid body band (no AA bands).
-      // The body band is lanes 1 & 2.
-      ++lane;
-    }
-    outset = lane < 2 ? 1. : -1.;
-    coverage = (lane == 0 || lane == 3) ? .0 : 1.;
-    patchSpokeIdx = patchVertexIdx >> lanesPerSpokeLog2;
+    // Strokes (and hairlines) require virtual patch resolution on the vertex
+    // index. _vertexIdx arrives initially packed as follows:
+    //
+    //  31                                5 4         1 0
+    // +-----------------------------------+-----------+----------+
+    // |         virtual patch idx         |   spoke   |top/bottom|
+    // +-----------------------------------+-----------+----------+
+    // |<--- baseVertex + index buffer --->|<--- index buffer --->|
+    //
+    // (Where the "virtual patch idx" is the draw call's baseVertex
+    //  (baseVirtualPatch << 5), plus the index buffer's repetition idx.)
+    uint virtualPatchIdx = uint(vertexIdx) >> DS_VIRTUAL_STROKE_PATCH_IDX_SHIFT;
+    int patchLocalVertexIdx = int(
+        bitfieldExtract(uint(vertexIdx), 0, DS_VIRTUAL_STROKE_PATCH_IDX_SHIFT));
+
+    // Virtual patch buffer entries are packed as:
+    //
+    //  31   27 26             7 6        5 4                    0
+    // +-------+----------------+----------+----------------------+
+    // | flags | real patch idx |   band   |          0           |
+    // +-------+----------------+----------+----------------------+
+    int virtualPatchBits =
+  #ifndef @DS_STROKE
+        0; // (Unreachable. VirtualPatchBuffer is only defined for strokes.)
+  #else
+        int(STORAGE_BUFFER_LOAD1(@virtualPatchBuffer, virtualPatchIdx));
+  #endif
+
+    // Resolve vertexIdx to:
+    //
+    //  31   27 26             7 6        5 4         1 0
+    // +-------+----------------+----------+-----------+----------+
+    // | flags | real patch idx |   band   |   spoke   |top/bottom|
+    // +-------+----------------+----------+-----------+----------+
+    // |<------ virtual patch buffer ----->|<--- index buffer --->|
+    vertexIdx = virtualPatchBits | patchLocalVertexIdx;
+
+    patchIdx = int(bitfieldExtract(
+        uint(vertexIdx),
+        DS_STROKE_PATCH_IDX_SHIFT,
+        VERTEX_FLAGS_SHIFT - DS_STROKE_PATCH_IDX_SHIFT));
+    patchSpokeIdx = int(bitfieldExtract(
+        uint(vertexIdx),
+        DS_STROKE_SPOKE_SHIFT,
+        DS_STROKE_BAND_SHIFT - DS_STROKE_SPOKE_SHIFT));
     patchTessVertexStride = int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
+
+    // AA polar strokes come in with 3 bands: AA (0), solid body (1), AA (2).
+    // Hairlines come in with 1 band: AA (0).
+    // MSAA strokes come in with 1 band: solid body (1).
+    uint band = bitfieldExtract(
+        uint(vertexIdx),
+        DS_STROKE_BAND_SHIFT,
+        DS_STROKE_PATCH_IDX_SHIFT - DS_STROKE_BAND_SHIFT);
+    uint isBottom = bitfieldExtract(uint(vertexIdx), 0, DS_STROKE_SPOKE_SHIFT);
+    uint lane = band + isBottom;
+    outset = lane < 2u ? 1. : -1.;
+    if (lane == 0u || lane == 3u)
+      coverage = .0;
   }
   else
   {
-    isFillMidpointVertex = !isOuterCubicPatch &&
-                           patchVertexIdx == DS_MIDPOINT_VERTEX_IDX;
-    patchSpokeIdx = isFillMidpointVertex ? 0 : patchVertexIdx;
+    // Since there are no actual vertex attrib buffers, Rive smuggles in flags
+    // via vertex ID. This proves to be a very efficient way of drawing
+    // different variations of things without changing pipeline state or push
+    // constants.
+    bool isOuterCubicPatch = (vertexIdx & VERTEX_FLAG_OUTER_CUBIC_FILL) != 0;
+    // Fills have their baseVertex built in directly to _vertexIdx.
+    int patchIdxShift = DS_FILL_PATCH_IDX_SHIFT(isOuterCubicPatch);
+    // Vertex indices for fills are packed as:
+    //
+    //  31   27 26            patchIdxShift patchIdxShift-1      0
+    // +-------+---------------------------+----------------------+
+    // | flags |         patch idx         |   local vertex idx   |
+    // +-------+---------------------------+----------------------+
+    // |<--- baseVertex + index buffer --->|<--- index buffer --->|
+    patchIdx = int(bitfieldExtract(
+        uint(vertexIdx),
+        patchIdxShift,
+        VERTEX_FLAGS_SHIFT - patchIdxShift));
+    patchSpokeIdx = int(bitfieldExtract(uint(vertexIdx), 0, patchIdxShift));
     patchTessVertexStride =
         isOuterCubicPatch
             // outerCubics tessellate a redundant bowtie vertex at the end
@@ -160,6 +157,11 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
             // over it when indexing into the tessellation texture.
             ? int(OUTER_CUBIC_PATCH_SEGMENT_SPAN_PLUS_BOWTIE)
             : int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
+    if (!isOuterCubicPatch && patchSpokeIdx == DS_MIDPOINT_VERTEX_IDX)
+    {
+      patchSpokeIdx = 0;
+      isFillMidpointVertex = true;
+    }
   }
 
   // Fetch our tessellation spoke.
@@ -220,12 +222,32 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   // Pre-transformed by the tessellator.
   float2 screenCoord = uintBitsToFloat(tessVertexData.xy);
 
+  // Depth encodes the coverage before any fading for when stroke width < 1px.
+  // This way, the solid body band (which gets drawn without a depth prepass)
+  // still wins every overlap.
+  uint depthCoverage8;
+  if (isStroke())
+  {
+    // Quantize depth coverage to 254 discrete values. This way, the color
+    // pass can be exactly 1 (8-bit) ULP larger, allowing exactly 1 fragment
+    // to pass. (The one with largest coverage.)
+    depthCoverage8 = uint(coverage * 254.);
+    bool isStrokeDepthPass = (vertexIdx & VERTEX_FLAG_STROKE_DEPTH_PASS) != 0;
+    if (!isStrokeDepthPass)
+      ++depthCoverage8;
+  }
+  else
+  {
+    depthCoverage8 = 0xffu; // Fills always have full coverage.
+  }
+
   if (isStroke())
   {
     // NOTE: 'outset' is only ever -1, 0, or +1.
     float aaOutsetPx = (coverage == .0) ? outset : .0;
 
-    if (isPolarStroke)
+    bool isHairlineStroke = (vertexIdx & VERTEX_FLAG_HAIRLINE_STROKE) != 0;
+    if (!isHairlineStroke)
     {
       // Ensure strokes always emit clockwise triangles. A left-handed matrix
       // and a mirrored (backwards) contour each flip the outside.
@@ -327,6 +349,7 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   }
   #endif // ENABLE_CLIP_RECT
 
+  bool colorWriteDisabled = (vertexIdx & VERTEX_FLAG_DISABLE_COLOR_WRITE) != 0;
   if (colorWriteDisabled)
   {
     // No color writes. Skip the paint fetches and, in case the pipeline
@@ -339,12 +362,12 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   }
   else
   {
-    uint paintType = pathParams & 0xfu;
+    uint paintType = bitfieldExtract(pathParams, 0, 4);
     bool paintHasAdvancedBlend = false;
   #ifdef @ENABLE_ADVANCED_BLEND
     if (@ENABLE_ADVANCED_BLEND)
     {
-      uint blendMode = (pathParams >> 4) & 0xfu;
+      uint blendMode = bitfieldExtract(pathParams, 4, 4);
       v_blendMode = float(blendMode);
       paintHasAdvancedBlend = blendMode != BLEND_SRC_OVER;
     }
@@ -413,20 +436,6 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   #ifdef @POST_INVERT_Y
   pos.y = -pos.y;
   #endif
-  uint depthCoverage8;
-  if (isStroke())
-  {
-    // Quantize depth coverage to 254 discrete values. This way, the color
-    // pass can be exactly 1 (8-bit) ULP larger, allowing exactly 1 fragment
-    // to pass. (The one with largest coverage.)
-    depthCoverage8 = uint(coverage * 254.);
-    if (!isStrokeDepthPass)
-      ++depthCoverage8;
-  }
-  else
-  {
-    depthCoverage8 = 0xffu; // Fills always have full coverage.
-  }
   pos.z = packNormalizedDepth(pathZIndex, depthCoverage8);
 
   VARYING_PACK(v_paint);

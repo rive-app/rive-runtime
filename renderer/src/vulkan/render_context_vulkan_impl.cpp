@@ -2887,7 +2887,6 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
       case DrawType::stencilMidpointFanCover:
       case DrawType::depthStrokes:
       case DrawType::depthAAStrokes:
-      case DrawType::depthAAOuterHairline:
       case DrawType::clipReset:
       case DrawType::interiorTriangulation:
       case DrawType::featherAtlasBlit:
@@ -4530,7 +4529,6 @@ void RenderContextVulkanImpl::submitDrawList(
       case DrawType::stencilMidpointFanCover:
       case DrawType::depthStrokes:
       case DrawType::depthAAStrokes:
-      case DrawType::depthAAOuterHairline:
       {
         assert(desc.interlockMode == gpu::InterlockMode::depthStencil);
         if (drawPipeline == nullptr)

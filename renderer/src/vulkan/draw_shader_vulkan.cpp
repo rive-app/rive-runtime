@@ -97,7 +97,6 @@ DrawShaderVulkan::DrawShaderVulkan(
         case DrawType::renderPassInitialize:
         case DrawType::depthStrokes:
         case DrawType::depthAAStrokes:
-        case DrawType::depthAAOuterHairline:
           RIVE_UNREACHABLE();
       }
       break;
@@ -178,7 +177,6 @@ DrawShaderVulkan::DrawShaderVulkan(
         case DrawType::renderPassInitialize:
         case DrawType::depthStrokes:
         case DrawType::depthAAStrokes:
-        case DrawType::depthAAOuterHairline:
           RIVE_UNREACHABLE();
       }
       break;
@@ -255,7 +253,6 @@ DrawShaderVulkan::DrawShaderVulkan(
         case DrawType::renderPassInitialize:
         case DrawType::depthStrokes:
         case DrawType::depthAAStrokes:
-        case DrawType::depthAAOuterHairline:
           RIVE_UNREACHABLE();
       }
       break;
@@ -391,7 +388,6 @@ DrawShaderVulkan::DrawShaderVulkan(
         case DrawType::renderPassResolve:
         case DrawType::depthStrokes:
         case DrawType::depthAAStrokes:
-        case DrawType::depthAAOuterHairline:
           RIVE_UNREACHABLE();
       }
       break;
@@ -423,7 +419,6 @@ DrawShaderVulkan::DrawShaderVulkan(
         case DrawType::stencilMidpointFanCover:
         case DrawType::depthStrokes:
         case DrawType::depthAAStrokes:
-        case DrawType::depthAAOuterHairline:
         {
           const bool clipRect = enums::is_flag_set(
               shaderFeatures,

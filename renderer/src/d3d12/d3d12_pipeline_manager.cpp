@@ -218,7 +218,6 @@ std::unique_ptr<D3D12DrawVertexShader> D3D12PipelineManager::
     case DrawType::stencilOuterCubics:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       break;
     case DrawType::renderPassInitialize:
       RIVE_UNREACHABLE();
@@ -353,7 +352,6 @@ std::unique_ptr<D3D12Pipeline> D3D12PipelineManager::linkPipeline(
     case DrawType::renderPassInitialize:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       break;
   }
 

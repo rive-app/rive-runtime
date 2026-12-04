@@ -51,7 +51,7 @@ STORAGE_BUFFER_U32x4(
     @contourBuffer);
 // clang-format off
 // The Qualcomm compiler can't handle line breaks in #ifs.
-  #if defined(@RENDER_MODE_DEPTH_STENCIL) && (defined(@DS_POLAR_STROKE) || defined(@DS_HAIRLINE_STROKE))
+  #if defined(@RENDER_MODE_DEPTH_STENCIL) && defined(@DS_STROKE)
 // clang-format on
 STORAGE_BUFFER_U32x1(
     VIRTUAL_PATCH_BUFFER_IDX,

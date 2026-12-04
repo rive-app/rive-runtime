@@ -399,7 +399,6 @@ std::unique_ptr<D3D11DrawVertexShader> D3D11PipelineManager::
     case DrawType::stencilOuterCubics:
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-    case DrawType::depthAAOuterHairline:
       break;
     case DrawType::renderPassInitialize:
       RIVE_UNREACHABLE();
@@ -2688,7 +2687,6 @@ void RenderContextD3DImpl::flush(const FlushDescriptor& desc)
       case DrawType::stencilOuterCubics:
       case DrawType::depthStrokes:
       case DrawType::depthAAStrokes:
-      case DrawType::depthAAOuterHairline:
       {
         assert(desc.interlockMode == gpu::InterlockMode::depthStencil);
         RIVE_PROF_GPUNAME_L(2, "depthStencilFill");

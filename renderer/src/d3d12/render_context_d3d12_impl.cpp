@@ -2246,7 +2246,6 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
       case DrawType::stencilOuterCubics:
       case DrawType::depthStrokes:
       case DrawType::depthAAStrokes:
-      case DrawType::depthAAOuterHairline:
       {
         assert(desc.interlockMode == gpu::InterlockMode::depthStencil);
         RIVE_PROF_GPUNAME_L(2, "depthStencilFill");

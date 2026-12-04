@@ -18,29 +18,24 @@
   (OUTER_CUBIC_PATCH_SEGMENT_SPAN + 1u)
 
 // depthStencil draws use repeating index patterns instead of instancing.
-// Per-patch vertex IDs are aligned on pow2 strides, specifically so the
-// shader can decode gl_VertexID without divides and mods. (Using integer
-// division costs 10% total framerate on PowerVR and 3% on Adreno.)
+// Vertex IDs are bit-packed, with the patch idx above the patch-local vertex
+// idx, specifically so the shader can decode gl_VertexID without divmods.
+// (Integer division costs 10% total framerate on PowerVR and 3% on Adreno.)
 // NOTE: The patches don't actually have pow2 numbers of vertices; the index
-// buffers just never reference those vertex IDs between the end of one patch
-// and the beginning of another.
-#define DS_MIDPOINT_FAN_STRIDE_LOG2 4
-#define DS_OUTER_CUBIC_STRIDE_LOG2 5
-#define DS_FILL_PATCH_STRIDE_LOG2(IS_OUTER_CUBIC)                              \
-  ((IS_OUTER_CUBIC) ? DS_OUTER_CUBIC_STRIDE_LOG2 : DS_MIDPOINT_FAN_STRIDE_LOG2)
-#define DS_FILL_PATCH_STRIDE(IS_OUTER_CUBIC)                                   \
-  (1 << DS_FILL_PATCH_STRIDE_LOG2(IS_OUTER_CUBIC))
-#define DS_STROKE_STRIDE_LOG2 5
-#define DS_AA_STROKE_STRIDE_LOG2 6
-#define DS_STROKE_PATCH_STRIDE_LOG2(IS_AA_STROKE)                              \
-  ((IS_AA_STROKE) ? DS_AA_STROKE_STRIDE_LOG2 : DS_STROKE_STRIDE_LOG2)
-#define DS_STROKE_PATCH_STRIDE(IS_AA_STROKE)                                   \
-  (1 << DS_STROKE_PATCH_STRIDE_LOG2(IS_AA_STROKE))
-// Normal strokes are a single triangle strip with 2 lanes of vertices (top,
-// bottom).
-// AA strokes have an AA band on top and bottom, making 4 lanes of vertices and
-// 3 bands of triangle strips (top AA ramp, body, bottom AA ramp).
-#define DS_STROKE_LANES_PER_SPOKE_LOG2(IS_AA_STROKE) ((IS_AA_STROKE) ? 2 : 1)
+// buffers just never reference the unused local vertex IDs at the end of each
+// patch.
+#define DS_MIDPOINT_FAN_PATCH_IDX_SHIFT 4
+#define DS_OUTER_CUBIC_PATCH_IDX_SHIFT 5
+#define DS_FILL_PATCH_IDX_SHIFT(IS_OUTER_CUBIC)                                \
+  ((IS_OUTER_CUBIC) ? DS_OUTER_CUBIC_PATCH_IDX_SHIFT                           \
+                    : DS_MIDPOINT_FAN_PATCH_IDX_SHIFT)
+// Strokes are triangle strips with 2 horizontal lanes of vertices (top/bottom).
+#define DS_STROKE_SPOKE_SHIFT 1
+// Inkbleed polar strokes are composed of 3 separate bands (top AA, solid body,
+// bottom AA).
+#define DS_STROKE_BAND_SHIFT 5
+#define DS_VIRTUAL_STROKE_PATCH_IDX_SHIFT DS_STROKE_BAND_SHIFT
+#define DS_STROKE_PATCH_IDX_SHIFT 7
 
 // One vertex of the midpointFan pattern is reserved for the contour's midpoint
 // rather than tessellation points.
@@ -49,18 +44,19 @@
 // depthStencil draws encode some attributes as flags on gl_VertexID, in order
 // to avoid input attribs.
 // NOTE: vertexIDs are 16-bit in the index buffer, but they get offset per draw
-// into the tessellation texture. So these flags have to live above the entire
-// tessellation range. Hence a shift of 28 and not 16.
-#define VERTEX_FLAGS_SHIFT 28
-#define VERTEX_IDX_MASK ((1 << VERTEX_FLAGS_SHIFT) - 1)
-#define VERTEX_FLAGS_MASK (~VERTEX_IDX_MASK)
-#define VERTEX_FLAG_DISABLE_COLOR_WRITE (0x1 << VERTEX_FLAGS_SHIFT)
-#define VERTEX_FLAG_OUTER_CUBIC_FILL (0x2 << VERTEX_FLAGS_SHIFT)
-// Strokes alias the outerCubic bit bc stroke vs. fill is decided by spec const.
-#define VERTEX_FLAG_AA_POLAR_STROKE VERTEX_FLAG_OUTER_CUBIC_FILL
+// by the patch idx. So these flags have to live above the largest packed
+// vertex ID (virtual stroke IDs at the max tessellation size: 5 per patch).
+// Hence a shift of 27 and not 16.
+#define VERTEX_FLAGS_SHIFT 27
+#define VERTEX_FLAG_OUTER_CUBIC_FILL (0x1 << VERTEX_FLAGS_SHIFT)
+#define VERTEX_FLAG_DISABLE_COLOR_WRITE (0x2 << VERTEX_FLAGS_SHIFT)
 // depthAAstrokes render in two passes: a depth-only pass followed by color.
-// We select the pass by vertex flags rather than pipeline state.
-#define VERTEX_FLAG_STROKE_DEPTH_PASS (0x4 << VERTEX_FLAGS_SHIFT)
+// We select the pass by vertex flags rather than pipeline state. (Every stroke
+// depth pass also disables color, so it aliases the color-write disable bit.
+// Conversely, a stroke with color writes disabled, e.g. a clip update, runs all
+// of its passes as depth passes.)
+#define VERTEX_FLAG_STROKE_DEPTH_PASS VERTEX_FLAG_DISABLE_COLOR_WRITE
+#define VERTEX_FLAG_HAIRLINE_STROKE (0x4 << VERTEX_FLAGS_SHIFT)
 
 #define GRAD_TEXTURE_WIDTH float(512)
 #define GRAD_TEXTURE_INVERSE_WIDTH float(0.001953125)
@@ -95,14 +91,15 @@
 
 // Width to use for a texture that emulates a storage buffer.
 //
-// Minimize width since the texture needs to be updated in entire rows from the
-// resource buffer. The virtualPatchBuffer is the bottleneck here: a flush can
-// write one record per midpointFan patch for each of its 2 passes, which needs
-// a width of 512 to sit within the minimum-required texture height of 2048.
+// We would ideally minimize width since the texture needs to be updated in
+// entire rows from the resource buffer, but the virtualPatchBuffer is the
+// bottleneck here and needs the full GLES min spec of 2048. A flush can write
+// up to 5 records per midpointFan patch (inkbleed AA strokes), which needs the
+// full width of 2048 to sit within the height, which is also 2048.
 // (See the static_asserts in render_context.cpp.)
-#define STORAGE_TEXTURE_WIDTH 512
-#define STORAGE_TEXTURE_SHIFT_Y 9
-#define STORAGE_TEXTURE_MASK_X 0x1ffu
+#define STORAGE_TEXTURE_WIDTH 2048
+#define STORAGE_TEXTURE_SHIFT_Y 11
+#define STORAGE_TEXTURE_MASK_X 0x7ffu
 
 // Flags that state whether/how we need to render solid-color borders to the
 // left and/or right side of a GradientSpan. (Borders of complex gradients
@@ -433,9 +430,8 @@
 #define STORE_COLOR_CLEAR_SPECIALIZATION_IDX 13
 #define LOAD_COLOR_FROM_DST_TEXTURE_SPECIALIZATION_IDX 14
 #define VULKAN_VENDOR_ARM_SPECIALIZATION_IDX 15
-#define DS_POLAR_STROKE_SPECIALIZATION_IDX 16
-#define DS_HAIRLINE_STROKE_SPECIALIZATION_IDX 17
-#define SPECIALIZATION_COUNT 18
+#define DS_STROKE_SPECIALIZATION_IDX 16
+#define SPECIALIZATION_COUNT 17
 
 // When rendering to an r32i feather atlas, use 16:16 fixed point.
 #define ATLAS_R32I_FIXED_POINT_FACTOR 65536.
