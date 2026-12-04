@@ -732,6 +732,7 @@ void SplicedScene::take(
   if (answer.drew)
   {
     m_stream.submit(frame);
+    m_takenHolds = m_stream.drawn();
     m_takenFrame = answer.turn;
     m_frameTimes[m_frameCount++ % m_frameTimes.size()] = answer.micros;
   }
@@ -779,7 +780,14 @@ bool SplicedScene::advance(Instance instance, float seconds)
   bool keepGoing = found->keepGoing || m_takenFrame < m_said;
   found->advanced = true;
   found->seconds += seconds;
-  m_frameDue = true;
+  if (m_skip == Skip::none)
+  {
+    m_frameDue = true;
+  }
+  else
+  {
+    m_skip = Skip::begun;
+  }
   return keepGoing;
 }
 
@@ -801,7 +809,12 @@ void SplicedScene::flush()
 void SplicedScene::post()
 {
   sendWrites();
-  if (m_outbox.empty() && !m_frameDue)
+  if (m_skip == Skip::begun)
+  {
+    // Sent all the same: its time is the lane's to keep for its next frame.
+    m_skip = Skip::none;
+  }
+  else if (m_outbox.empty() && !m_frameDue)
   {
     return;
   }
@@ -826,6 +839,7 @@ void SplicedScene::post()
   {
     m_frameTurn = m_turn;
     m_frameDue = false;
+    m_asked = true;
   }
   m_synced = false;
   send(std::move(m_outbox));
@@ -855,8 +869,9 @@ void SplicedScene::draw(
     post();
   }
   pump(true);
+  bool waits = usualFrameMicros() <= patience.count();
   if (m_state == State::ready && mayTake() && m_takenFrame < m_frameTurn &&
-      usualFrameMicros() <= patience.count())
+      waits)
   {
     // Only for what is left of the wait: a lane that has owed this frame
     // that long already is behind, and is drawn from its last one.
@@ -866,6 +881,23 @@ void SplicedScene::draw(
       await(left);
       pump(true);
     }
+  }
+  if (m_asked)
+  {
+    m_asked = false;
+    // Behind a late frame that drew into a canvas, each frame asked for
+    // finds the host's frame held by the one before and trails by a frame.
+    bool trails = m_takenHolds && !mayTake() && m_takenFrame < m_frameTurn;
+    // One turn that asks for none ends that for a lane that keeps up. Any
+    // other only loses the step, so it is seldom done.
+    bool skip = trails && waits && m_sinceSkip >= kSkipEvery;
+    m_skip = skip ? Skip::due : m_skip;
+    m_sinceSkip = skip ? 0 : std::min<uint8_t>(m_sinceSkip + 1, kSkipEvery);
+  }
+  else if (m_skip == Skip::due && m_takenFrame >= m_frameTurn)
+  {
+    // A host that drew again before it advanced has what trailed already.
+    m_skip = Skip::none;
   }
   m_stream.draw(renderer, instance);
 }

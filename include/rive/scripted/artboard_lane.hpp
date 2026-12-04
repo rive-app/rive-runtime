@@ -285,9 +285,10 @@ public:
   /// asked for no more frames.
   virtual bool advance(Instance instance, float seconds) = 0;
   /// Sends the lane what was said since the last flush, as one turn for it
-  /// to answer: with a frame when an instance was advanced or opened, else
-  /// with only what the input came to. A host calls it once every instance
-  /// it advances has its time, and after input; draw() does otherwise.
+  /// to answer: with a frame when an instance was opened, or advanced and
+  /// due one, else with only what the input came to. A host calls it once
+  /// every instance it advances has its time, and after input; draw() does
+  /// otherwise.
   virtual void flush() = 0;
   /// Takes what the lane has answered and shows the mirrors what it changed,
   /// which runs their listeners. The first advance() after a flush does it,

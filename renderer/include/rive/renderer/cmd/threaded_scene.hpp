@@ -289,14 +289,32 @@ private:
     SceneFrame::Change change;
   };
   std::vector<Pending> m_changes;
-  // An instance was advanced or opened since the last turn, which then
-  // asks for a frame.
+  // The next turn asks for a frame: an instance was opened, or advanced in
+  // a turn that is not skipped.
   bool m_frameDue = false;
   // settle() ran since the last turn was sent.
   bool m_synced = false;
   // The last few frames' times, a spike among which the wait ignores.
   std::array<uint32_t, 5> m_frameTimes{};
   size_t m_frameCount = 0;
+  // The newest frame taken drew into a canvas, which holds the host's frame
+  // from when it is taken.
+  bool m_takenHolds = false;
+  // A frame was asked for since a draw last looked.
+  bool m_asked = false;
+  // One turn whose advances ask for no frame (see draw()): due, then begun
+  // by an advance, then sent.
+  enum class Skip : uint8_t
+  {
+    none,
+    due,
+    begun,
+  };
+  Skip m_skip = Skip::none;
+  // Draws that asked for a frame since a turn was last skipped, counted up
+  // to how many there must be between two.
+  static constexpr uint8_t kSkipEvery = 8;
+  uint8_t m_sinceSkip = kSkipEvery;
 };
 
 #ifdef RIVE_THREADED_SCENE

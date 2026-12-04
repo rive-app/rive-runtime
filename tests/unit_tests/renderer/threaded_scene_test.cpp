@@ -961,6 +961,205 @@ TEST_CASE(
   CHECK(sink.renderer.colors.size() == 1);
   CHECK(replayer.droppedDraws() == 0);
 }
+
+#ifdef RIVE_CANVAS
+// Built from assets/rml/canvas_game.
+constexpr const char* kCanvasGame = "assets/canvas_game.riv";
+
+// A canvas game on a thread, its host a session, and frames of that host.
+struct CanvasHost
+{
+  cmd::DeferredSession host{ore::ReplayCaps()};
+  std::unique_ptr<Renderer> renderer = host.makeScreenRenderer();
+  // While set, the game's next frame does not finish.
+  std::shared_ptr<std::atomic<bool>>
+      stalled = std::make_shared<std::atomic<bool>>(false);
+  // Frames the game began.
+  std::shared_ptr<std::atomic<int>> began = std::make_shared<std::atomic<int>>(
+      0);
+  std::unique_ptr<cmd::ThreadedScene> scene;
+  std::vector<uint32_t> games;
+  // Flushes before its draws and settles after them, as a script's host
+  // does: it meets a late frame in its next draw, not its next advance.
+  bool scripted = false;
+  int frames = 0;
+  bool intoCanvas = false;
+
+  explicit CanvasHost(int instances = 1)
+  {
+    ArtboardLane::Options options;
+    options.beforeFrame = [stalled = stalled, began = began](File&) {
+      (*began)++;
+      while (stalled->load())
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    };
+    scene = std::make_unique<cmd::ThreadedScene>(
+        host,
+        read(kCanvasGame),
+        options);
+    for (int i = 0; i < instances; i++)
+    {
+      games.push_back(scene->open(0));
+    }
+    untilLoaded(*scene);
+    REQUIRE(scene->state() == ArtboardLane::State::ready);
+    for (uint32_t game : games)
+    {
+      REQUIRE(scene->data(game) != nullptr);
+    }
+  }
+
+  void frame(std::chrono::microseconds patience = kPlenty)
+  {
+    for (uint32_t game : games)
+    {
+      scene->advance(game, kFrame);
+    }
+    if (scripted)
+    {
+      scene->flush();
+    }
+    frames++;
+    draw(patience);
+  }
+
+  // A host frame that only draws, as one whose scene is paused does.
+  void draw(std::chrono::microseconds patience = kPlenty)
+  {
+    for (uint32_t game : games)
+    {
+      scene->draw(game, *renderer, patience);
+    }
+    if (scripted)
+    {
+      scene->settle();
+    }
+    host.closeOpenRange();
+    for (const cmd::DeferredSegment& segment : host.recordedSegments())
+    {
+      intoCanvas = intoCanvas || segment.target == Target::canvas;
+    }
+    host.resetFrame();
+  }
+
+  void untilBegun(int frame)
+  {
+    auto since = Clock::now();
+    while (began->load() < frame)
+    {
+      REQUIRE(Clock::now() - since < kPlenty);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  }
+
+  // In step, then a frame the game is still inside when its host draws,
+  // then the host frame that finds the next one trailing it.
+  void fallBehind()
+  {
+    for (int i = 0; i < 5; i++)
+    {
+      frame();
+      REQUIRE(scene->current());
+    }
+    REQUIRE(intoCanvas);
+    *stalled = true;
+    int late = began->load() + 1;
+    frame(std::chrono::milliseconds(50));
+    REQUIRE_FALSE(scene->current());
+    // Inside it before it may finish, or the next ask could join it.
+    untilBegun(late);
+    *stalled = false;
+    auto since = Clock::now();
+    while (scene->busyFor().count() != 0)
+    {
+      REQUIRE(Clock::now() - since < kPlenty);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    int asked = began->load() + 1;
+    frame();
+    REQUIRE_FALSE(scene->current());
+    // Begun apart from the next, or the game would answer both as one and
+    // be in step by chance.
+    untilBegun(asked);
+  }
+};
+
+TEST_CASE(
+    "a scene that draws into a canvas is drawn in step again after a late "
+    "frame",
+    "[deferred][splice][thread][wasm][canvas]")
+{
+  CanvasHost host(GENERATE(1, 2));
+  host.scripted = GENERATE(false, true);
+  host.fallBehind();
+
+  // One host frame draws the frame that trailed and asks for none, then
+  // each draws the frame it asked for.
+  host.frame();
+  CHECK(host.scene->current());
+  for (int i = 0; i < 4; i++)
+  {
+    host.frame();
+    CHECK(host.scene->current());
+  }
+  // The turn that asked for no frame kept its time.
+  host.scene->settle();
+  for (uint32_t game : host.games)
+  {
+    auto elapsed = mirrored<ViewModelInstanceNumber>(
+        *host.scene,
+        game,
+        "elapsed");
+    REQUIRE(elapsed != nullptr);
+    CHECK(elapsed->propertyValue() == Approx(host.frames * kFrame));
+  }
+}
+
+TEST_CASE(
+    "a scene its host steps without drawing is asked for each step but one",
+    "[deferred][splice][thread][wasm][canvas]")
+{
+  CanvasHost host;
+  host.fallBehind();
+
+  // A hidden window's host goes on stepping, and sending input, for what
+  // the scene's scripts do besides draw.
+  uint32_t game = host.games[0];
+  auto step = [&] {
+    host.scene->pointer(game, ArtboardLane::Pointer::move, Vec2D(1, 1));
+    tick(*host.scene, game);
+  };
+  int before = host.began->load();
+  step();
+  for (int i = 0; i < 4; i++)
+  {
+    int asked = host.began->load() + 1;
+    step();
+    host.untilBegun(asked);
+  }
+  CHECK(host.began->load() == before + 4);
+}
+
+TEST_CASE(
+    "a scene whose host pauses once it trails is asked for its next step",
+    "[deferred][splice][thread][wasm][canvas]")
+{
+  CanvasHost host;
+  host.scripted = GENERATE(false, true);
+  host.fallBehind();
+
+  // Drawn again with no time given, the host has the frame that trailed,
+  // so its next step has nothing to wait for.
+  host.draw();
+  REQUIRE(host.scene->current());
+  int asked = host.began->load() + 1;
+  host.frame();
+  CHECK(host.began->load() == asked);
+  CHECK(host.scene->current());
+}
+#endif
 #endif
 
 #if defined(WITH_RIVE_SCRIPTING_WASM) && defined(WITH_RIVE_TOOLS) &&           \
