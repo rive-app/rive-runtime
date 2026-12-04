@@ -301,8 +301,10 @@ public:
   /// more (the override mechanism it used to gate was removed —
   /// see [[clone-only-playback-state]]). The flag lives here
   /// because the hook is editor-installed but it needs a
-  /// process-wide signal to detect animation context across the
-  /// runtime's per-Core setter dispatch.
+  /// signal outside any one Core to detect animation context across
+  /// the runtime's per-Core setter dispatch. It is per thread: a
+  /// scene playing on one thread must not make playback writes of
+  /// what another thread sets.
   static bool isAnimationContextActive() { return s_animationContextActive; }
   static void setAnimationContextActive(bool active)
   {
@@ -314,7 +316,7 @@ private:
   static inline OnStringChangingCallback s_onStringChanging = nullptr;
   static inline OnFractionalIndexChangingCallback
       s_onFractionalIndexChanging = nullptr;
-  static inline bool s_animationContextActive = false;
+  static inline thread_local bool s_animationContextActive = false;
 
 public:
 #ifdef WITH_RIVE_EDITOR
