@@ -1508,6 +1508,137 @@ void drawFromNineTextures(TestingWindow* window)
   expectCenterPixel(window, canvas.get(), kGreen);
 }
 
+// A draw reads one layer of an array and one face of a cube as plain 2D
+// textures, through 2D views of them.
+void sampleLayersThrough2DViews(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (!ctx.features().textureViewSampling)
+  {
+    WARN("no sampling through texture views on this backend; skipping");
+    return;
+  }
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 16);
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_layers"),
+      shader.physical("fs_layers"),
+      layout);
+
+  // Every layer holds its own texel, so a view of the wrong one shows.
+  auto layered = [&](TextureType type, uint32_t layers) {
+    TextureDesc desc{};
+    desc.width = 2;
+    desc.height = 2;
+    desc.depthOrArrayLayers = layers;
+    desc.format = TextureFormat::rgba8unorm;
+    desc.type = type;
+    rcp<ore::Texture> texture = ctx.makeTexture(desc);
+    INFO("makeTexture: " << ctx.lastError());
+    REQUIRE(texture != nullptr);
+    return texture;
+  };
+  auto viewOf = [&](ore::Texture* texture, uint32_t layer) {
+    TextureViewDesc desc{};
+    desc.texture = texture;
+    desc.dimension = TextureViewDimension::texture2D;
+    desc.baseLayer = layer;
+    rcp<TextureView> view = ctx.makeTextureView(desc);
+    INFO("makeTextureView: " << ctx.lastError());
+    REQUIRE(view != nullptr);
+    return view;
+  };
+  rcp<ore::Texture> stack = layered(TextureType::array2D, 2);
+  rcp<ore::Texture> cube = layered(TextureType::cube, 6);
+  rcp<TextureView> lower = viewOf(stack.get(), 0);
+  rcp<TextureView> upper = viewOf(stack.get(), 1);
+  rcp<TextureView> face = viewOf(cube.get(), 3);
+  rcp<Sampler> pointed = ctx.makeSampler(SamplerDesc{});
+  REQUIRE(pointed != nullptr);
+  const BindGroupDesc::TexEntry textures[] = {
+      {0, lower.get()},
+      {1, upper.get()},
+      {2, face.get()}};
+  const BindGroupDesc::SampEntry sampler = {3, pointed.get()};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = layout.get();
+  groupDesc.textures = textures;
+  groupDesc.textureCount = 3;
+  groupDesc.samplers = &sampler;
+  groupDesc.samplerCount = 1;
+  ctx.clearLastError();
+  rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(group != nullptr);
+
+  beginOreFrame(window, oreGM, renderContext);
+  auto fill = [&](ore::Texture* texture, uint32_t layer, uint8_t from) {
+    const uint8_t texel[4] = {
+        from,
+        static_cast<uint8_t>(from + 10),
+        static_cast<uint8_t>(from + 20),
+        255};
+    uint8_t texels[4 * 4];
+    for (int i = 0; i < 4; ++i)
+      memcpy(texels + i * 4, texel, 4);
+    TextureDataDesc data{};
+    data.data = texels;
+    data.dataSize = sizeof(texels);
+    data.bytesPerRow = 8;
+    data.rowsPerImage = 2;
+    data.layer = layer;
+    data.width = 2;
+    data.height = 2;
+    std::string error;
+    INFO("upload: " << error);
+    REQUIRE(texture->upload(data, &error));
+  };
+  fill(stack.get(), 0, 10);
+  fill(stack.get(), 1, 40);
+  for (uint32_t f = 0; f < 6; ++f)
+    fill(cube.get(), f, f == 3 ? 70 : static_cast<uint8_t>(100 + 20 * f));
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(draw.get());
+  pass->setBindGroup(0, group.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  static const char* const kChecks[] = {
+      "layer 0 of an array",
+      "layer 1 of an array",
+      "layer 1 of an array, through a sampler",
+      "face 3 of a cube"};
+  const uint8_t kRight[3] = {0, 255, 0};
+  const uint8_t kUnused[3] = {0, 0, 255};
+  for (int strip = 0; strip < 16; ++strip)
+  {
+    const bool isCheck = strip < static_cast<int>(std::size(kChecks));
+    INFO(
+        "strip " << strip << ": "
+                 << (isCheck ? kChecks[strip] : "not a check"));
+    expectPixel(px, strip * 2, kSize / 2, isCheck ? kRight : kUnused);
+  }
+}
+
 // A square texture a pass can render to and a later one read, with its view.
 rcp<TextureView> makeTargetView(
     Context& ctx,
@@ -2948,6 +3079,12 @@ TEST_CASE("ore metal draws from nine textures of one bind group", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal reads a layer and a cube face through 2d views", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, sampleLayersThrough2DViews) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, computeReadsTextures) == 0)
@@ -3066,6 +3203,12 @@ TEST_CASE(
 TEST_CASE("ore vulkan draws from nine textures of one bind group", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawFromNineTextures) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan reads a layer and a cube face through 2d views", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, sampleLayersThrough2DViews) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -3190,6 +3333,12 @@ TEST_CASE("ore d3d11 draws from nine textures of one bind group", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 reads a layer and a cube face through 2d views", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, sampleLayersThrough2DViews) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, computeReadsTextures) == 0)
@@ -3308,6 +3457,12 @@ TEST_CASE(
 TEST_CASE("ore d3d12 draws from nine textures of one bind group", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawFromNineTextures) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 reads a layer and a cube face through 2d views", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, sampleLayersThrough2DViews) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 

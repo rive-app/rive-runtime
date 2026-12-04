@@ -700,8 +700,10 @@ rcp<TextureView> ContextD3D11::d3d11MakeTextureView(const TextureViewDesc& desc)
         {
           srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
         }
-        else if (desc.layerCount > 1)
+        else if (tex->arrayLayers() > 1)
         {
+          // A 2D view of an array or a cube has no slice to name, so one
+          // layer is an array view of it, which a 2D declaration takes.
           srvDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
           srvDesc.Texture2DArray.MostDetailedMip = desc.baseMipLevel;
           srvDesc.Texture2DArray.MipLevels = desc.mipCount;
