@@ -675,24 +675,46 @@ WasmScriptingVM::WaitScope::~WaitScope()
                     : std::chrono::duration<double>(Clock::now() - m_start)
                               .count() -
                           m_usable;
-  auto shift = std::chrono::duration_cast<Clock::duration>(
-      std::chrono::duration<double>(std::max(0.0, over)));
-  if (over <= 0 || m_vm == nullptr)
+  if (m_vm != nullptr)
+  {
+    m_vm->moveCallEnd(over);
+  }
+}
+
+void WasmScriptingVM::moveCallEnd(double seconds)
+{
+  if (seconds <= 0)
   {
     return;
   }
   Clock::time_point deadline = callDeadline();
   if (deadline != Clock::time_point::max())
   {
-    restoreCallDeadline(deadline + shift);
+    restoreCallDeadline(
+        deadline + std::chrono::duration_cast<Clock::duration>(
+                       std::chrono::duration<double>(seconds)));
   }
   // A metered module times its own budget, so it moves its deadline on,
   // rounded up so it never falls behind the host's.
-  if (m_vm->m_fuelShift && m_vm->m_fuelBudget)
+  if (m_fuelShift && m_fuelBudget)
   {
-    uint32_t args[1] = {(uint32_t)std::ceil(over * 1000)};
-    m_vm->callModule("__riveFuelShift", 1, args);
+    uint32_t args[1] = {(uint32_t)std::ceil(seconds * 1000)};
+    callModule("__riveFuelShift", 1, args);
   }
+}
+
+WasmScriptingVM::HostWorkScope::HostWorkScope(WasmScriptingVM* vm)
+    : m_vm(vm)
+    , m_start(Clock::now())
+{}
+
+WasmScriptingVM::HostWorkScope::~HostWorkScope()
+{
+  // Capped, so a script cannot hold its thread by compiling without end.
+  double spent = std::chrono::duration<double>(Clock::now() - m_start).count();
+  double given = std::min(spent, kHostWorkSeconds - m_vm->m_hostWorkSeconds);
+  m_vm->m_hostWorkSeconds += std::max(0.0, given);
+  m_vm->moveCallEnd(given);
 }
 
 bool WasmScriptingVM::inModuleCallOnThread() { return t_moduleCalls != 0; }
@@ -718,6 +740,7 @@ WasmScriptingVM::ScriptCallScope::ScriptCallScope(
     // it.
     vm->m_budgetRaised = false;
     vm->m_thrownRaised = false;
+    vm->m_hostWorkSeconds = 0;
   }
   m_deadlineArmed = budgeted && vm->armDeadline();
   if (!outermost)
@@ -4429,13 +4452,24 @@ uint32_t gpuShaderAssetIdImpl(
   return asset != nullptr ? asset->assetId() : 0;
 }
 
+// Runs an Ore call that may compile shaders, seconds for a large one on fxc:
+// D3D12 compiles with the module and D3D11 with the pipeline. The scope ends
+// before the caller raises anything, since ending it calls the module.
+template <typename Make> auto compiling(WasmScriptingVM* vm, Make&& make)
+{
+  WasmScriptingVM::HostWorkScope work(vm);
+  return make();
+}
+
 uint32_t mintShaderModule(
     WasmScriptingVM* vm,
     ore::Context* oreContext,
     const ore::ShaderModuleDesc& desc)
 {
   oreContext->clearLastError();
-  auto shaderModule = oreContext->makeShaderModule(desc);
+  auto shaderModule = compiling(vm, [&] {
+    return oreContext->makeShaderModule(desc);
+  });
   if (shaderModule == nullptr)
   {
     return gpuRejected(vm, oreContext, "Shader");
@@ -5266,7 +5300,7 @@ uint32_t gpuPipelineNewImpl(
   desc.sampleCount = podDesc->sampleCount;
 
   oreContext->clearLastError();
-  auto pipeline = oreContext->makePipeline(desc);
+  auto pipeline = compiling(vm, [&] { return oreContext->makePipeline(desc); });
   if (pipeline == nullptr)
   {
     return gpuRejected(vm, oreContext, "GPUPipeline");
@@ -5360,7 +5394,13 @@ uint32_t gpuComputePipelineNewImpl(
                       groupLayouts,
                       layoutCount,
                       &error)
-                      ? oreContext->makeComputePipeline(desc, &error)
+                      ? compiling(
+                            vm,
+                            [&] {
+                              return oreContext->makeComputePipeline(
+                                  desc,
+                                  &error);
+                            })
                       : nullptr;
   if (pipeline == nullptr)
   {

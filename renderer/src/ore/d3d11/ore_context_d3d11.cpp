@@ -880,7 +880,7 @@ rcp<ShaderModule> ContextD3D11::d3d11MakeShaderModule(
   module->m_stage = desc.stage;
 
   // HLSL source compiled at first pipeline use via ensureD3DShaders.
-  // AMD drivers crash on cross-process DXBC, so we never ingest it.
+  // Bytecode baked elsewhere is never ingested.
   assert(
       desc.hlslSource && desc.hlslSourceSize > 0 &&
       "ShaderModuleDesc::hlslSource is required for the D3D11 backend");

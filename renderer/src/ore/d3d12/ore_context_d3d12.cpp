@@ -16,7 +16,7 @@
 #include "rive/renderer/d3d12/render_context_d3d12_impl.hpp"
 #include "rive/rive_types.hpp"
 #include "ore_d3d12_root_sig.hpp"
-#include "../ore_d3d_shader_cache.hpp"
+#include "../ore_d3d_compile.hpp"
 
 #include <d3d12.h>
 #include <d3dcompiler.h>
@@ -1632,8 +1632,8 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
 #if defined(ORE_BACKEND_D3D12)
   auto module = rcp<ShaderModuleD3D12>(new ShaderModuleD3D12(m_manager));
 
-  // HLSL source compiled in-process via D3DCompile. AMD drivers crash on
-  // cross-process DXBC, so we never ingest pre-compiled bytecode.
+  // HLSL source compiled on this machine via D3DCompile. Bytecode baked
+  // elsewhere is never ingested.
   assert(
       desc.hlslSource && desc.hlslSourceSize > 0 &&
       "ShaderModuleDesc::hlslSource is required for the D3D12 backend");
@@ -1663,37 +1663,19 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
   if (m_d3dShaderCache->lookup(cacheKey, &module->m_d3dBytecode))
     return module;
 
-  ComPtr<ID3DBlob> compiled;
-  ComPtr<ID3DBlob> errors;
-  HRESULT hr = D3DCompile(
-      source.c_str(),
-      source.size(),
-      nullptr,
-      nullptr,
-      nullptr,
-      entry,
-      target,
-      D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-      0,
-      compiled.GetAddressOf(),
-      errors.GetAddressOf());
-  if (FAILED(hr))
+  std::string compileError;
+  if (!oreD3DCompile(
+          cacheKey,
+          source,
+          entry,
+          target,
+          &module->m_d3dBytecode,
+          &compileError))
   {
-    const char* errMsg = errors ? static_cast<const char*>(
-                                      errors->GetBufferPointer())
-                                : "(no error log)";
-    setLastError(
-        "Ore D3D12: D3DCompile failed (entry=%s target=%s hr=0x%08x): %s",
-        entry,
-        target,
-        static_cast<unsigned>(hr),
-        errMsg);
+    setLastError("Ore D3D12: %s", compileError.c_str());
     return nullptr;
   }
 
-  const uint8_t* bytes = static_cast<const uint8_t*>(
-      compiled->GetBufferPointer());
-  module->m_d3dBytecode.assign(bytes, bytes + compiled->GetBufferSize());
   m_d3dShaderCache->store(
       cacheKey,
       module->m_d3dBytecode,

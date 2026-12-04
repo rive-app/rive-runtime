@@ -4,6 +4,7 @@
 
 #include "rive/renderer/ore/ore_shader_module.hpp"
 #include "ore_shader_module_d3d11.hpp"
+#include "../ore_d3d_compile.hpp"
 #include <d3d11.h>
 #include <d3dcompiler.h>
 namespace rive::ore
@@ -53,49 +54,24 @@ void ShaderModuleD3D11::ensureD3DShadersImpl(
     return;
   }
 
-  Microsoft::WRL::ComPtr<ID3DBlob> compiledBlob;
-  Microsoft::WRL::ComPtr<ID3DBlob> errors;
-  HRESULT hr = D3DCompile(
-      m_hlslSource.c_str(),
-      m_hlslSource.size(),
-      nullptr,
-      nullptr,
-      nullptr,
-      entry,
-      target,
-      D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3,
-      0,
-      compiledBlob.GetAddressOf(),
-      errors.GetAddressOf());
-  if (FAILED(hr))
+  std::string compileError;
+  if (!oreD3DCompile(
+          cacheKey,
+          m_hlslSource,
+          entry,
+          target,
+          &m_bytecode,
+          &compileError))
   {
     if (outError)
     {
-      const char* errMsg = errors ? static_cast<const char*>(
-                                        errors->GetBufferPointer())
-                                  : "(no error log)";
-      // Unbounded tail: the compiler log carries the line numbers the
-      // author needs and overflows any fixed buffer.
-      char prefix[128];
-      snprintf(
-          prefix,
-          sizeof(prefix),
-          "D3DCompile failed (entry=%s target=%s "
-          "hr=0x%08x): ",
-          entry,
-          target,
-          static_cast<unsigned>(hr));
-      *outError = std::string(prefix) + errMsg;
+      *outError = std::move(compileError);
     }
     return;
   }
-
-  const void* code = compiledBlob->GetBufferPointer();
-  SIZE_T codeSize = compiledBlob->GetBufferSize();
-  // Store compiled bytecode for CreateInputLayout.
-  m_bytecode.assign(
-      static_cast<const uint8_t*>(code),
-      static_cast<const uint8_t*>(code) + codeSize);
+  // m_bytecode also serves CreateInputLayout.
+  const void* code = m_bytecode.data();
+  SIZE_T codeSize = m_bytecode.size();
 
   HRESULT createHr;
   if (m_stage == ShaderStage::fragment)

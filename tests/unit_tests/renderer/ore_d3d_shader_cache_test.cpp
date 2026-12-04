@@ -107,3 +107,60 @@ TEST_CASE(
   REQUIRE(cache.lookup("k2", &out));
   CHECK(out == "22222222");
 }
+
+namespace
+{
+std::filesystem::path freshStoreDirectory(const char* name)
+{
+  std::filesystem::path dir = std::filesystem::temp_directory_path() / name;
+  std::filesystem::remove_all(dir);
+  return dir;
+}
+} // namespace
+
+TEST_CASE("the disk store keeps bytecode by key", "[ore_d3d_shader_cache]")
+{
+  using rive::ore::D3DShaderDiskStore;
+  const std::filesystem::path dir = freshStoreDirectory("rive_d3d_store_test");
+  const std::vector<uint8_t> bytecode = {1, 2, 3, 0, 4};
+  std::vector<uint8_t> out;
+
+  CHECK_FALSE(D3DShaderDiskStore(dir).load("k1", &out));
+  D3DShaderDiskStore(dir).save("k1", bytecode);
+  // A second store stands for the next launch.
+  REQUIRE(D3DShaderDiskStore(dir).load("k1", &out));
+  CHECK(out == bytecode);
+  CHECK_FALSE(D3DShaderDiskStore(dir).load("k2", &out));
+
+  // No directory turns it off.
+  D3DShaderDiskStore off{std::filesystem::path()};
+  off.save("k1", bytecode);
+  CHECK_FALSE(off.load("k1", &out));
+  std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("a full disk store drops its oldest files", "[ore_d3d_shader_cache]")
+{
+  using rive::ore::D3DShaderDiskStore;
+  const std::filesystem::path dir = freshStoreDirectory(
+      "rive_d3d_store_prune_test");
+  {
+    D3DShaderDiskStore store(dir);
+    for (int i = 0; i < 6; i++)
+    {
+      store.save("k" + std::to_string(i), {uint8_t(i + 1)});
+    }
+  }
+  auto count = [&] {
+    return std::distance(
+        std::filesystem::directory_iterator(dir),
+        std::filesystem::directory_iterator());
+  };
+  // A file the store did not write stays.
+  std::ofstream(dir / "notes.txt") << "kept";
+  CHECK(count() == 7);
+  D3DShaderDiskStore reopened(dir, 4);
+  CHECK(count() == 3);
+  CHECK(std::filesystem::exists(dir / "notes.txt"));
+  std::filesystem::remove_all(dir);
+}

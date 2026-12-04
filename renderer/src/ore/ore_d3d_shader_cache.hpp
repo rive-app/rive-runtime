@@ -5,12 +5,21 @@
 #pragma once
 
 #include "rive/renderer/ore/ore_types.hpp"
+#include <algorithm>
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <list>
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
+#include <vector>
 
 namespace rive::ore
 {
@@ -138,6 +147,142 @@ private:
   std::list<Entry> m_entries;
   std::unordered_map<std::string_view, typename std::list<Entry>::iterator>
       m_index;
+};
+
+// Bytecode kept across launches: fxc takes seconds on a large shader, and
+// every launch of a title would pay it again. One file per key, named by the
+// key's hash and opening with the key, so a hash collision reads as a miss.
+class D3DShaderDiskStore
+{
+public:
+  // RIVE_D3D_SHADER_CACHE_DIR moves the store, and turns it off when empty.
+  // Kept as a path throughout: a user name may not fit the code page.
+  static std::filesystem::path defaultDirectory()
+  {
+#ifdef _WIN32
+    if (const wchar_t* env = _wgetenv(L"RIVE_D3D_SHADER_CACHE_DIR"))
+#else
+    if (const char* env = getenv("RIVE_D3D_SHADER_CACHE_DIR"))
+#endif
+    {
+      return env;
+    }
+    std::error_code ec;
+    std::filesystem::path temp = std::filesystem::temp_directory_path(ec);
+    return ec ? std::filesystem::path() : temp / "rive_d3d_shader_cache";
+  }
+
+  explicit D3DShaderDiskStore(
+      std::filesystem::path directory = defaultDirectory(),
+      size_t maxFiles = 1024)
+      : m_directory(std::move(directory))
+  {
+    if (m_directory.empty())
+    {
+      return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(m_directory, ec);
+    prune(maxFiles);
+  }
+
+  bool load(const std::string& key, std::vector<uint8_t>* bytecode) const
+  {
+    if (m_directory.empty())
+    {
+      return false;
+    }
+    std::ifstream file(pathFor(key), std::ios::binary);
+    std::string stored(key.size(), '\0');
+    if (!file.read(stored.data(), stored.size()) || stored != key)
+    {
+      return false;
+    }
+    bytecode->assign(
+        std::istreambuf_iterator<char>(file),
+        std::istreambuf_iterator<char>());
+    return !bytecode->empty();
+  }
+
+  void save(const std::string& key, const std::vector<uint8_t>& bytecode) const
+  {
+    if (m_directory.empty())
+    {
+      return;
+    }
+    // Written aside and renamed, so a reader never sees half a file. Each
+    // writer has its own aside file, since two may hold different bytes.
+    static std::atomic<uint32_t> writes{0};
+    std::filesystem::path path = pathFor(key);
+    std::filesystem::path aside = path;
+    aside += "." +
+             std::to_string(
+                 std::hash<std::thread::id>()(std::this_thread::get_id())) +
+             "." + std::to_string(writes++) + kAsideExtension;
+    std::ofstream file(aside, std::ios::binary | std::ios::trunc);
+    file.write(key.data(), key.size());
+    file.write(reinterpret_cast<const char*>(bytecode.data()), bytecode.size());
+    file.close();
+    std::error_code ec;
+    if (file)
+    {
+      std::filesystem::rename(aside, path, ec);
+    }
+    if (!file || ec)
+    {
+      std::filesystem::remove(aside, ec);
+    }
+  }
+
+private:
+  static constexpr const char* kExtension = ".dxbc";
+  static constexpr const char* kAsideExtension = ".tmp";
+
+  std::filesystem::path pathFor(const std::string& key) const
+  {
+    uint64_t hash = 14695981039346656037ull;
+    for (unsigned char c : key)
+    {
+      hash = (hash ^ c) * 1099511628211ull;
+    }
+    char name[32];
+    snprintf(name, sizeof(name), "%016llx", (unsigned long long)hash);
+    return m_directory / (std::string(name) + kExtension);
+  }
+
+  // Every edit of a shader is a new file, so a full directory drops its
+  // oldest files until it is half full. Only files the store wrote: the
+  // directory may be one the user pointed us at.
+  void prune(size_t maxFiles) const
+  {
+    using Clock = std::filesystem::file_time_type;
+    std::error_code ec;
+    std::vector<std::pair<Clock, std::filesystem::path>> files;
+    for (std::filesystem::directory_iterator it(m_directory, ec), end;
+         !ec && it != end;
+         it.increment(ec))
+    {
+      std::error_code entryError;
+      std::filesystem::path extension = it->path().extension();
+      if (it->is_regular_file(entryError) &&
+          (extension == kExtension || extension == kAsideExtension))
+      {
+        files.emplace_back(it->last_write_time(entryError), it->path());
+      }
+    }
+    if (files.size() <= maxFiles)
+    {
+      return;
+    }
+    std::sort(files.begin(), files.end());
+    files.resize(files.size() - maxFiles / 2);
+    for (const auto& file : files)
+    {
+      std::filesystem::remove(file.second, ec);
+    }
+  }
+
+  std::filesystem::path m_directory;
 };
 
 } // namespace rive::ore

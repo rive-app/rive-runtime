@@ -535,10 +535,8 @@ struct ShaderModuleDesc
   ShaderStage stage = ShaderStage::autoDetect;
   const char* label = nullptr;
 
-  // D3D11 only: HLSL source for runtime compilation via D3DCompile.
-  // When set, the shader is compiled at first use (ensureD3DShaders)
-  // rather than from pre-compiled DXBC. This is required on AMD because
-  // D3DCompile produces different DXBC per process context.
+  // D3D only: HLSL source D3DCompile compiles on the user's machine, at
+  // first use on D3D11 and when the module is made on D3D12.
   const char* hlslSource = nullptr;
   uint32_t hlslSourceSize = 0;
   const char* hlslEntryPoint = nullptr;

@@ -35,8 +35,7 @@ public:
   ~ShaderModuleD3D11() override = default; // ComPtrs released automatically
 
   // Lazily compiles m_hlslSource into m_d3dVertexShader / m_d3dPixelShader
-  // on the first pipeline build. AMD drivers crash on cross-process DXBC,
-  // so compilation is deferred until a device context is available.
+  // on the first pipeline build, once a device is available.
   void ensureD3DShaders(
       ID3D11Device* device,
       D3D11ShaderCache& cache,

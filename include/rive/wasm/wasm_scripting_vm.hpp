@@ -269,6 +269,21 @@ public:
     std::chrono::steady_clock::time_point m_start;
   };
 
+  /// Brackets work the host does for a call that is not the script's own
+  /// running time, a shader compile. All of it moves the call's deadlines
+  /// on, up to kHostWorkSeconds a call.
+  class HostWorkScope
+  {
+  public:
+    static constexpr double kHostWorkSeconds = 10;
+    explicit HostWorkScope(WasmScriptingVM* vm);
+    ~HostWorkScope();
+
+  private:
+    WasmScriptingVM* m_vm;
+    std::chrono::steady_clock::time_point m_start;
+  };
+
   /// Tokens start at 1, so 0 takes every open frame.
   uint64_t nextCanvasFrameToken() const { return m_nextCanvasFrameToken; }
   void registerOpenCanvasFrame(uint32_t canvas)
@@ -1214,6 +1229,9 @@ private:
   /// The rest are trusted to run unbounded.
   bool m_fuelBudget = false;
   bool m_fuelShift = false;
+  // What HostWorkScope has given the running call.
+  double m_hostWorkSeconds = 0;
+  void moveCallEnd(double seconds);
   /// Module exports __riveFetchStreamBody: it reads a fetched body as it
   /// arrives.
   bool m_fetchStreamBody = false;
