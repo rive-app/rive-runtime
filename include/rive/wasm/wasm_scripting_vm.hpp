@@ -6,6 +6,7 @@
 #include "rive/async/threading.hpp"
 #include "rive/refcnt.hpp"
 #include "rive/scripted/script_backend.hpp"
+#include "rive/scripted/artboard_lane.hpp"
 #include "rive/span.hpp"
 #include "rive/viewmodel/write_attribution.hpp"
 #include "rive/wasm/wasm_lane_layout_gen.hpp"
@@ -183,6 +184,8 @@ public:
       // context:decodeFile's files and their bindable artboards.
       riveFile,
       bindableArtboard,
+      // A script's handle on the lane a decoded file's artboards run on.
+      artboardLane,
       // rive_lanes_v1's jobs, workers and audio processors.
       lane,
       count,
@@ -411,6 +414,21 @@ public:
   uint32_t watchLane(uint32_t lane);
   /// Settled with the stream's handle once its first records are queued.
   uint32_t watchStream(uint32_t stream);
+  /// The same for a file loading on a lane of its own, settled with a
+  /// FileDecodeWire status.
+  uint32_t watchApartFile(uint32_t file);
+  /// The artboard lanes the module holds, each flushed when the module's
+  /// outermost call returns: by then every artboard it advanced has its
+  /// time, so one frame of the lane covers them all.
+  void artboardLaneOpened(ArtboardLane* lane)
+  {
+    m_artboardLanes.push_back(lane);
+  }
+  void artboardLaneClosed(ArtboardLane* lane);
+  /// How many of them are loading or running.
+  size_t runningArtboardLanes() const;
+  /// Whether these scripts are themselves a file on an artboard lane.
+  bool onArtboardLane() const { return m_callControl != nullptr; }
   uint32_t waitOnMain(uint32_t signal, double after, double timeoutSeconds);
   /// Drops the await token answers, whose promise was cancelled.
   void cancelMainWait(uint32_t token);
@@ -437,6 +455,8 @@ public:
   using ScriptBackend::displayScale;
   bool utf16Strings() const { return m_utf16Strings; }
   bool utf16HostStrings() const { return m_utf16HostStrings; }
+  /// A call of the module can be ended from outside it, at a fuel check.
+  bool interruptible() const { return m_fuelBudget; }
   // An init that read data the host had not bound yet fails so it reruns,
   // as the Luau context's missingRequestedData does.
   void noteMissingRequestedData() { m_missingRequestedData = true; }
@@ -799,6 +819,9 @@ public:
   /// (armed metering costs about 5 percent on loop heavy scripts). Starts
   /// at the limits' main call budget.
   void setTimeoutMs(int ms);
+  /// Ends the call under way when the VM is an artboard lane's and the
+  /// lane's host let go of it. A fuel check asks as it reads the clock.
+  bool endCallLetGo();
   int timeoutMs() const { return m_timeoutMs; }
   /// What a lane's run may take while it holds the page's thread, as a call
   /// may: the call budget where it bounds calls, else 0.
@@ -994,8 +1017,20 @@ private:
   WasmDebugHooks* m_debugHooks = nullptr;
   std::vector<std::string> m_unresolvedImports;
   ScriptingLimits m_limits = ScriptingLimits::get();
-  int m_timeoutMs = (int)m_limits.mainCallBudgetMs;
+  /// Set on an artboard lane's thread, whose host it answers to.
+  std::shared_ptr<ScriptCallControl>
+      m_callControl = ArtboardLane::threadCallControl();
+  /// Its host let go of it, so a call ending now is nothing to report.
+  bool letGo() const
+  {
+    return m_callControl != nullptr && m_callControl->cut.load();
+  }
+  int m_timeoutMs = (int)(m_callControl != nullptr
+                              ? m_callControl->budgetMs.load()
+                              : m_limits.mainCallBudgetMs);
   TestBlobLookup m_testBlobs;
+  // Before the handles, which hold the lanes and say when one goes.
+  std::vector<ArtboardLane*> m_artboardLanes;
   HandleTable m_handles;
   std::vector<uint32_t> m_scopedNodes;
 #ifdef WITH_RIVE_TOOLS
@@ -1115,7 +1150,10 @@ private:
     rcp<WasmAudioDecode> decode;
     // The handle of a stream that is not ready yet, released on a cancel.
     uint32_t stream = 0;
+    // The handle of a file still loading on a lane of its own.
+    uint32_t apartFile = 0;
   };
+  void flushArtboardLanes();
   /// Stops what a wait no one will settle still runs or holds.
   void abandonWait(const MainWait& wait);
   std::vector<MainWait> m_mainWaits;

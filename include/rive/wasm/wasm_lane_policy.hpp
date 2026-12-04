@@ -40,6 +40,11 @@ struct ScriptingLimits
   /// 4 GB of address space but no RAM. 0 turns them off. Native only.
   uint32_t hardwareBoundsMemories = kHardwareBoundsDefault;
 
+  /// How many decoded files one file's scripts may have running on lanes
+  /// of their own at once, each a thread or a process: a decode past it
+  /// fails. A stopped lane is not counted.
+  uint32_t artboardLanes = 16;
+
   /// Safe from any thread.
   static void set(const ScriptingLimits& limits);
   static ScriptingLimits get();

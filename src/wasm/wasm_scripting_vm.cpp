@@ -80,6 +80,7 @@
 #include "rive/math/path_measure.hpp"
 #include "rive/renderer.hpp"
 #include "rive/scripted/decoded_file.hpp"
+#include "rive/scripted/artboard_lane.hpp"
 #include "rive/scripted/scripted_mesh.hpp"
 #include "rive/scripted/scripted_node_bounds.hpp"
 #include "rive/scripted/scripted_object.hpp"
@@ -741,6 +742,7 @@ WasmScriptingVM::ScriptCallScope::~ScriptCallScope()
   }
   if (--m_vm->m_callDepth == 0)
   {
+    m_vm->flushArtboardLanes();
     // A trap can unwind out of an exclusive section with its lock held.
     restoreHeldRegion(m_outerRegionId, m_outerRegion);
     // Borrowed nodes, a script's NodeRef targets among them, last the call.
@@ -1034,7 +1036,7 @@ void WasmScriptingVM::recordTrap(const char* where, const char* exception)
     exception = "execution exceeded timeout";
   }
   m_lastTrap.message = exception != nullptr ? exception : "";
-  if (exception == nullptr || m_quietTraps)
+  if (exception == nullptr || m_quietTraps || letGo())
   {
     return;
   }
@@ -1539,6 +1541,11 @@ double rtNowImpl(WasmScriptingVM* vm)
     return 0;
   }
 #endif
+  // As a call of a file whose lane its host let go of does.
+  if (vm != nullptr && vm->endCallLetGo())
+  {
+    return 0;
+  }
   // Same dev hook as rtDateNowImpl. A pinned clock also parks the module's
   // execution budget.
   static const bool fixed = getenv("RIVE_WASM_FIXED_DATE") != nullptr;
@@ -7821,6 +7828,33 @@ uint32_t dataContextIdentityImpl(WasmScriptingVM* vm, uint32_t handle)
 
 // --- rive_artboard_v1: host-owned artboard inputs ---------------------------
 
+// A decoded file's lane, shared by the handles on the file, on its artboards
+// and on the lane itself, so it ends with the last of them.
+struct HostArtboardLane
+{
+  HostArtboardLane(WasmScriptingVM* owner, std::unique_ptr<ArtboardLane> made)
+      : vm(owner)
+      , lane(std::move(made))
+  {
+    vm->artboardLaneOpened(lane.get());
+  }
+  ~HostArtboardLane()
+  {
+    vm->artboardLaneClosed(lane.get());
+    // Letting go of a thread waits a moment for it, which is not the
+    // script's own time to lose.
+    WasmScriptingVM::WaitScope wait(vm);
+    lane = nullptr;
+  }
+
+  WasmScriptingVM* vm;
+  std::unique_ptr<ArtboardLane> lane;
+  // How long a draw waits at most for the frame it asked for.
+  float patienceMs = 4;
+  // What the lane's scripts were last told of the host's.
+  bool playing = false;
+};
+
 // Mirrors ScriptReffedArtboard: the host owns the instance, its default state
 // machine, and the bound view model instance; module userdata share it by ref.
 struct HostArtboard : public RefCnt<HostArtboard>
@@ -7832,6 +7866,11 @@ struct HostArtboard : public RefCnt<HostArtboard>
   rcp<DataContext> parentDataContext;
   // Set on a RiveFile.artboard root, which pins its file.
   rcp<File> decodedFile;
+  // Set instead of all the above on an artboard of a file on a lane of its
+  // own: nothing of it is here but its place on the lane.
+  std::shared_ptr<HostArtboardLane> apart;
+  ArtboardLane::Instance instance = 0;
+  size_t apartArtboard = 0;
 
   HostArtboard(
       File* fileValue,
@@ -7873,8 +7912,20 @@ struct HostArtboard : public RefCnt<HostArtboard>
       , decodedFile(std::move(decoded))
   {}
 
+  HostArtboard(std::shared_ptr<HostArtboardLane> lane, size_t index)
+      : apart(std::move(lane))
+      , instance(apart->lane->open(index))
+      , apartArtboard(index)
+  {}
+
+  ArtboardLane& lane() const { return *apart->lane; }
+
   ~HostArtboard()
   {
+    if (apart != nullptr)
+    {
+      apart->lane->close(instance);
+    }
     // State machine before artboard; its destructor touches the artboard.
     stateMachine = nullptr;
     artboard = nullptr;
@@ -7884,11 +7935,7 @@ struct HostArtboard : public RefCnt<HostArtboard>
   {
     if (decodedFile != nullptr)
     {
-      // A root, which no host frame advances: the per-frame entry point for a
-      // machine; without one, keep ticking while async work is pending.
-      return stateMachine != nullptr ? stateMachine->advanceAndApply(seconds)
-                                     : artboard->advance(seconds) ||
-                                           artboard->hasPendingAsyncWork();
+      return advanceDecodedRoot(*artboard, stateMachine.get(), seconds);
     }
     if (stateMachine != nullptr)
     {
@@ -7900,7 +7947,7 @@ struct HostArtboard : public RefCnt<HostArtboard>
 };
 
 // A ref, so the artboard outlives a native whose script callbacks release it.
-rcp<HostArtboard> resolveArtboard(WasmScriptingVM* vm, uint32_t handle)
+rcp<HostArtboard> resolveAnyArtboard(WasmScriptingVM* vm, uint32_t handle)
 {
   if (vm == nullptr)
   {
@@ -7911,9 +7958,23 @@ rcp<HostArtboard> resolveArtboard(WasmScriptingVM* vm, uint32_t handle)
       WasmScriptingVM::HandleTable::Tag::artboard)));
 }
 
+// An artboard the host holds; one on a lane of its own is none, so what
+// needs the artboard itself finds nothing there.
+rcp<HostArtboard> resolveArtboard(WasmScriptingVM* vm, uint32_t handle)
+{
+  auto host = resolveAnyArtboard(vm, handle);
+  return host != nullptr && host->apart == nullptr ? host : nullptr;
+}
+
+rcp<HostArtboard> resolveApartArtboard(WasmScriptingVM* vm, uint32_t handle)
+{
+  auto host = resolveAnyArtboard(vm, handle);
+  return host != nullptr && host->apart != nullptr ? host : nullptr;
+}
+
 void artboardReleaseImpl(WasmScriptingVM* vm, uint32_t handle)
 {
-  auto host = resolveArtboard(vm, handle);
+  auto host = resolveAnyArtboard(vm, handle);
   if (vm == nullptr || host == nullptr)
   {
     return;
@@ -7927,8 +7988,44 @@ uint32_t artboardAdvanceImpl(
     uint32_t handle,
     float seconds)
 {
+  if (auto apart = resolveApartArtboard(vm, handle))
+  {
+    HostArtboardLane& lane = *apart->apart;
+#ifdef WITH_RIVE_TOOLS
+    // A file a script decodes plays while the script's own does.
+    if (bool playing = vm->isPlaying(); playing != lane.playing)
+    {
+      lane.playing = playing;
+      lane.lane->playing(playing);
+    }
+#endif
+    return lane.lane->advance(apart->instance, seconds) ? 1 : 0;
+  }
   auto host = resolveArtboard(vm, handle);
   return host != nullptr && host->advance(seconds) ? 1 : 0;
+}
+
+// Draws an artboard on a lane of its own from the lane's newest frame.
+static bool drawApartArtboard(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    Renderer* renderer)
+{
+  auto apart = resolveApartArtboard(vm, handle);
+  if (apart == nullptr)
+  {
+    return false;
+  }
+  if (renderer != nullptr)
+  {
+    apart->lane().draw(
+        apart->instance,
+        *renderer,
+        std::chrono::microseconds((int64_t)(apart->apart->patienceMs * 1000)));
+    // What the frame just taken changed shows now, not a host frame later.
+    apart->lane().settle();
+  }
+  return true;
 }
 
 void artboardDrawImpl(
@@ -7936,8 +8033,12 @@ void artboardDrawImpl(
     uint32_t handle,
     uint32_t rendererHandle)
 {
-  auto host = resolveArtboard(vm, handle);
   auto renderer = resolveRenderer(vm, rendererHandle);
+  if (drawApartArtboard(vm, handle, renderer))
+  {
+    return;
+  }
+  auto host = resolveArtboard(vm, handle);
   if (host != nullptr && renderer != nullptr)
   {
 #ifdef WITH_RIVE_TOOLS
@@ -8010,6 +8111,11 @@ void artboardDrawVisitImpl(
     uint32_t handle,
     uint32_t rendererHandle)
 {
+  // An artboard on a lane of its own shows no properties to visit.
+  if (drawApartArtboard(vm, handle, resolveRenderer(vm, rendererHandle)))
+  {
+    return;
+  }
   auto host = resolveArtboard(vm, handle);
   auto renderer = resolveHostRenderer(vm, rendererHandle);
   if (host == nullptr || renderer == nullptr)
@@ -8030,8 +8136,12 @@ void artboardDrawModulatedImpl(
     uint32_t rendererHandle,
     uint32_t key)
 {
-  auto host = resolveArtboard(vm, handle);
   auto renderer = resolveRenderer(vm, rendererHandle);
+  if (drawApartArtboard(vm, handle, renderer))
+  {
+    return;
+  }
+  auto host = resolveArtboard(vm, handle);
   if (host != nullptr && renderer != nullptr)
   {
 #ifdef WITH_RIVE_TOOLS
@@ -8162,6 +8272,14 @@ uint32_t artboardInstanceImpl(
     uint32_t handle,
     uint32_t vmiHandle)
 {
+  if (auto apart = resolveApartArtboard(vm, handle))
+  {
+    // Another of the same artboard on the same lane, bound to its file's
+    // own data: nothing of the host's can be bound across.
+    return vm->handles().mint(
+        WasmScriptingVM::HandleTable::Tag::artboard,
+        new HostArtboard(apart->apart, apart->apartArtboard));
+  }
   auto host = resolveArtboard(vm, handle);
   if (vm == nullptr || host == nullptr)
   {
@@ -8197,24 +8315,72 @@ uint32_t artboardInstanceImpl(
 
 uint32_t artboardDataImpl(WasmScriptingVM* vm, uint32_t handle)
 {
-  auto host = resolveArtboard(vm, handle);
-  if (vm == nullptr || host == nullptr || host->viewModelInstance == nullptr)
+  auto host = resolveAnyArtboard(vm, handle);
+  if (host == nullptr)
+  {
+    return 0;
+  }
+  // A mirror of the lane's, for an artboard there.
+  rcp<ViewModelInstance> data = host->apart != nullptr
+                                    ? host->apart->lane->data(host->instance)
+                                    : host->viewModelInstance;
+  if (data == nullptr)
   {
     return 0;
   }
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::viewModelInstance,
-      new HostViewModelInstance{host->viewModelInstance});
+      new HostViewModelInstance{std::move(data)});
+}
+
+// The size the host last knew or set for an artboard on a lane of its own.
+static bool apartSize(WasmScriptingVM* vm, uint32_t handle, Vec2D& size)
+{
+  auto apart = resolveApartArtboard(vm, handle);
+  if (apart != nullptr)
+  {
+    size = apart->lane().size(apart->instance);
+  }
+  return apart != nullptr;
+}
+
+static bool apartResize(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    const float* width,
+    const float* height)
+{
+  auto apart = resolveApartArtboard(vm, handle);
+  if (apart != nullptr)
+  {
+    ArtboardLane& lane = apart->lane();
+    Vec2D size = lane.size(apart->instance);
+    lane.resize(
+        apart->instance,
+        width != nullptr ? *width : size.x,
+        height != nullptr ? *height : size.y);
+  }
+  return apart != nullptr;
 }
 
 float artboardWidthImpl(WasmScriptingVM* vm, uint32_t handle)
 {
+  Vec2D size;
+  if (apartSize(vm, handle, size))
+  {
+    return size.x;
+  }
   auto host = resolveArtboard(vm, handle);
   return host != nullptr ? host->artboard->width() : 0.0f;
 }
 
 float artboardHeightImpl(WasmScriptingVM* vm, uint32_t handle)
 {
+  Vec2D size;
+  if (apartSize(vm, handle, size))
+  {
+    return size.y;
+  }
   auto host = resolveArtboard(vm, handle);
   return host != nullptr ? host->artboard->height() : 0.0f;
 }
@@ -8222,7 +8388,7 @@ float artboardHeightImpl(WasmScriptingVM* vm, uint32_t handle)
 void artboardSetWidthImpl(WasmScriptingVM* vm, uint32_t handle, float value)
 {
   auto host = resolveArtboard(vm, handle);
-  if (host != nullptr)
+  if (!apartResize(vm, handle, &value, nullptr) && host != nullptr)
   {
     host->artboard->width(value);
   }
@@ -8231,7 +8397,7 @@ void artboardSetWidthImpl(WasmScriptingVM* vm, uint32_t handle, float value)
 void artboardSetHeightImpl(WasmScriptingVM* vm, uint32_t handle, float value)
 {
   auto host = resolveArtboard(vm, handle);
-  if (host != nullptr)
+  if (!apartResize(vm, handle, nullptr, &value) && host != nullptr)
   {
     host->artboard->height(value);
   }
@@ -8239,6 +8405,10 @@ void artboardSetHeightImpl(WasmScriptingVM* vm, uint32_t handle, float value)
 
 uint32_t artboardFrameOriginImpl(WasmScriptingVM* vm, uint32_t handle)
 {
+  if (auto apart = resolveApartArtboard(vm, handle))
+  {
+    return apart->lane().frameOrigin(apart->instance) ? 1 : 0;
+  }
   auto host = resolveArtboard(vm, handle);
   return host != nullptr && host->artboard->frameOrigin() ? 1 : 0;
 }
@@ -8248,6 +8418,11 @@ void artboardSetFrameOriginImpl(
     uint32_t handle,
     uint32_t value)
 {
+  if (auto apart = resolveApartArtboard(vm, handle))
+  {
+    apart->lane().frameOrigin(apart->instance, value != 0);
+    return;
+  }
   auto host = resolveArtboard(vm, handle);
   if (host != nullptr)
   {
@@ -8261,6 +8436,14 @@ void artboardBoundsImpl(
     float* out,
     uint32_t outCount)
 {
+  Vec2D size;
+  if (outCount >= 4 && apartSize(vm, handle, size))
+  {
+    out[0] = out[1] = 0;
+    out[2] = size.x;
+    out[3] = size.y;
+    return;
+  }
   auto host = resolveArtboard(vm, handle);
   if (host == nullptr || outCount < 4)
   {
@@ -8281,12 +8464,29 @@ uint32_t artboardPointerEventImpl(
     float x,
     float y)
 {
+  Vec2D position(x, y);
+  if (auto apart = resolveApartArtboard(vm, handle))
+  {
+    static_assert(
+        ArtboardWire::pointerDown == (uint32_t)ArtboardLane::Pointer::down &&
+        ArtboardWire::pointerExit == (uint32_t)ArtboardLane::Pointer::exit);
+    if (kind > ArtboardWire::pointerExit)
+    {
+      return 0;
+    }
+    ArtboardLane& lane = apart->lane();
+    lane.pointer(
+        apart->instance,
+        (ArtboardLane::Pointer)kind,
+        position,
+        (uint8_t)pointerId);
+    return lane.answers(apart->instance).pointer;
+  }
   auto host = resolveArtboard(vm, handle);
   if (host == nullptr || host->stateMachine == nullptr)
   {
     return 0;
   }
-  Vec2D position(x, y);
   switch (kind)
   {
     case ArtboardWire::pointerDown:
@@ -8320,13 +8520,22 @@ uint32_t artboardScrollEventImpl(
     uint32_t precise,
     float timeStamp)
 {
-  auto host = resolveArtboard(vm, handle);
-  if (host == nullptr || host->stateMachine == nullptr ||
-      phase > (uint32_t)ScrollPhase::inertiaCancel)
+  if (phase > (uint32_t)ScrollPhase::inertiaCancel)
   {
     return 0;
   }
   ScrollEvent event{Vec2D(dx, dy), (ScrollPhase)phase, precise != 0};
+  if (auto apart = resolveApartArtboard(vm, handle))
+  {
+    ArtboardLane& lane = apart->lane();
+    lane.scroll(apart->instance, Vec2D(x, y), event, timeStamp, (int)pointerId);
+    return lane.answers(apart->instance).scroll;
+  }
+  auto host = resolveArtboard(vm, handle);
+  if (host == nullptr || host->stateMachine == nullptr)
+  {
+    return 0;
+  }
   return (uint32_t)(int)host->stateMachine
       ->pointerScroll(Vec2D(x, y), event, timeStamp, (int)pointerId);
 }
@@ -8585,6 +8794,13 @@ uint32_t artboardGamepadEventImpl(
     const uint8_t* payload,
     uint32_t byteCount)
 {
+  if (auto apart = resolveApartArtboard(vm, handle))
+  {
+    apart->lane().gamepad(
+        apart->instance,
+        Span<const uint8_t>(payload, byteCount));
+    return 0;
+  }
   auto host = resolveArtboard(vm, handle);
   GamepadWire wire;
   if (host == nullptr || host->stateMachine == nullptr ||
@@ -8619,6 +8835,17 @@ uint32_t artboardKeyboardEventImpl(
     uint32_t isPressed,
     uint32_t isRepeat)
 {
+  if (auto apart = resolveApartArtboard(vm, handle))
+  {
+    ArtboardLane& lane = apart->lane();
+    lane.key(
+        apart->instance,
+        (Key)(uint16_t)key,
+        (KeyModifiers)(uint8_t)modifiers,
+        isPressed != 0,
+        isRepeat != 0);
+    return lane.answers(apart->instance).key ? 1 : 0;
+  }
   auto host = resolveArtboard(vm, handle);
   if (host == nullptr || host->stateMachine == nullptr)
   {
@@ -8639,6 +8866,12 @@ uint32_t artboardTextEventImpl(
     const char* text,
     uint32_t length)
 {
+  if (auto apart = resolveApartArtboard(vm, handle))
+  {
+    ArtboardLane& lane = apart->lane();
+    lane.text(apart->instance, std::string(text, length));
+    return lane.answers(apart->instance).text ? 1 : 0;
+  }
   auto host = resolveArtboard(vm, handle);
   if (host == nullptr || host->stateMachine == nullptr)
   {
@@ -10251,6 +10484,17 @@ uint32_t blobAssetReadImpl(
 struct HostRiveFile
 {
   rcp<File> file;
+  // Set instead for a file decoded onto a lane of its own.
+  std::shared_ptr<HostArtboardLane> apart;
+};
+
+// A script's handle on a lane, which does not keep the lane: that lasts as
+// long as its file or one of its artboards is held.
+struct HostLaneRef
+{
+  std::weak_ptr<HostArtboardLane> lane;
+  // The main lane, which a file decoded with no isolation runs on.
+  bool main = false;
 };
 
 using HostBindableArtboard = DecodedBindable;
@@ -10344,14 +10588,262 @@ uint32_t fileDecodeBlobImpl(
       statusCount);
 }
 
+// A script's limit in whole milliseconds, a short one rounded up so it is
+// not none. False for NaN, which changes nothing.
+static bool limitFrom(double ms, std::chrono::milliseconds& limit)
+{
+  if (std::isnan(ms))
+  {
+    return false;
+  }
+  limit = std::chrono::milliseconds(
+      (int64_t)std::ceil(std::min(std::max(ms, 0.0), 1e12)));
+  return true;
+}
+
+// The file on a lane of its own where the host has one to give, which only
+// a recording factory with threads does. Elsewhere the file still runs, on
+// the caller's thread, and the host is told.
+uint32_t fileDecodeApartImpl(
+    WasmScriptingVM* vm,
+    const uint8_t* bytes,
+    uint32_t byteCount,
+    uint32_t mode,
+    double stopAfterMs,
+    uint32_t* statusOut,
+    uint32_t statusCount)
+{
+#ifdef WITH_RIVE_SCRIPTNET
+  if (vm != nullptr && vm->factory() != nullptr && byteCount != 0 &&
+      (mode == IsolationWire::threaded || mode == IsolationWire::process))
+  {
+    if (vm->runningArtboardLanes() >= vm->limits().artboardLanes)
+    {
+      if (statusCount > 0)
+      {
+        statusOut[0] = FileDecodeWire::statusTooManyLanes;
+      }
+      return 0;
+    }
+    ArtboardLaneOptions options;
+    options.process = mode == IsolationWire::process;
+    options.displayScale = vm->displayScale();
+    limitFrom(stopAfterMs, options.stopAfter);
+    // A file on a lane is apart from its host already, and what it decodes
+    // runs with it: lanes do not nest.
+    std::unique_ptr<ArtboardLane> lane(
+        vm->onArtboardLane() ? nullptr
+                             : vm->factory()->makeArtboardLane(
+                                   Span<const uint8_t>(bytes, byteCount),
+                                   options));
+    if (lane != nullptr)
+    {
+      if (statusCount > 0)
+      {
+        statusOut[0] = FileDecodeWire::statusOk;
+      }
+      return vm->handles().mint(
+          WasmScriptingVM::HandleTable::Tag::riveFile,
+          new HostRiveFile{
+              nullptr,
+              std::make_shared<HostArtboardLane>(vm, std::move(lane))});
+    }
+    static const char warning[] =
+        "decodeFile: a file cannot run apart from its host here, so the file "
+        "runs on the host's own thread\n";
+    auto lock = WasmScriptingVMNatives::lockPrint(vm);
+    WasmScriptingVMNatives::print(vm, warning, sizeof(warning) - 1);
+  }
+#else
+  (void)mode;
+  (void)stopAfterMs;
+#endif
+  return fileDecodeImpl(vm, bytes, byteCount, statusOut, statusCount);
+}
+
+uint32_t fileDecodeBlobApartImpl(
+    WasmScriptingVM* vm,
+    uint32_t blob,
+    uint32_t mode,
+    double stopAfterMs,
+    uint32_t* statusOut,
+    uint32_t statusCount)
+{
+  auto found = vm == nullptr
+                   ? nullptr
+                   : SharedRegistry::find<SharedBlob>(blob, vm->sharedOwner());
+  return fileDecodeApartImpl(
+      vm,
+      found == nullptr ? nullptr : found->bytes(),
+      found == nullptr ? 0 : found->size(),
+      mode,
+      stopAfterMs,
+      statusOut,
+      statusCount);
+}
+
+// What a file's loading on its lane came to, statusOk while it loads.
+static uint32_t apartStatus(ArtboardLane& lane, ArtboardLane::State state)
+{
+  if (state != ArtboardLane::State::failed)
+  {
+    return FileDecodeWire::statusOk;
+  }
+  switch (lane.importResult())
+  {
+    case ImportResult::unsupportedVersion:
+      return FileDecodeWire::statusUnsupportedVersion;
+    // Its process went before the import said anything.
+    case ImportResult::success:
+      return FileDecodeWire::statusLaneEnded;
+    default:
+      return FileDecodeWire::statusMalformed;
+  }
+}
+
+uint32_t fileLoadedImpl(WasmScriptingVM* vm, uint32_t file)
+{
+  auto host = resolveRiveFile(vm, file);
+  return host != nullptr && host->apart != nullptr ? vm->watchApartFile(file)
+                                                   : 0;
+}
+
+// Whether a watchApartFile wait is over, and with what.
+bool apartFileLoaded(WasmScriptingVM* vm, uint32_t file, double& status)
+{
+  auto host = resolveRiveFile(vm, file);
+  if (host == nullptr || host->apart == nullptr)
+  {
+    status = FileDecodeWire::statusStopped;
+    return true;
+  }
+  ArtboardLane::State state = host->apart->lane->state();
+  status = apartStatus(*host->apart->lane, state);
+  return state != ArtboardLane::State::loading;
+}
+
+static uint32_t isolationOf(const std::shared_ptr<HostArtboardLane>& lane)
+{
+  return lane == nullptr           ? IsolationWire::local
+         : lane->lane->inProcess() ? IsolationWire::process
+                                   : IsolationWire::threaded;
+}
+
+uint32_t fileIsolationImpl(WasmScriptingVM* vm, uint32_t file)
+{
+  auto host = resolveRiveFile(vm, file);
+  return host != nullptr ? isolationOf(host->apart) : IsolationWire::local;
+}
+
+static uint32_t mintLaneRef(
+    WasmScriptingVM* vm,
+    const std::shared_ptr<HostArtboardLane>& lane)
+{
+  return vm->handles().mint(
+      WasmScriptingVM::HandleTable::Tag::artboardLane,
+      new HostLaneRef{lane, lane == nullptr});
+}
+
+uint32_t fileLaneImpl(WasmScriptingVM* vm, uint32_t file)
+{
+  auto host = resolveRiveFile(vm, file);
+  return host != nullptr ? mintLaneRef(vm, host->apart) : 0;
+}
+
+uint32_t artboardLaneImpl(WasmScriptingVM* vm, uint32_t artboard)
+{
+  auto host = resolveAnyArtboard(vm, artboard);
+  return host != nullptr ? mintLaneRef(vm, host->apart) : 0;
+}
+
+// A handle on an artboard lane, the main lane included; null for any other.
+static HostLaneRef* resolveLaneRef(WasmScriptingVM* vm, uint32_t handle)
+{
+  return vm == nullptr ? nullptr
+                       : static_cast<HostLaneRef*>(vm->handles().resolve(
+                             handle,
+                             WasmScriptingVM::HandleTable::Tag::artboardLane));
+}
+
+// The lane behind a handle, held for the call; null for the main lane, for
+// a lane that is gone and for no handle.
+static std::shared_ptr<HostArtboardLane> resolveArtboardLane(
+    WasmScriptingVM* vm,
+    uint32_t handle)
+{
+  HostLaneRef* ref = resolveLaneRef(vm, handle);
+  return ref != nullptr ? ref->lane.lock() : nullptr;
+}
+
+uint32_t fileLaneIsolationImpl(WasmScriptingVM* vm, uint32_t lane)
+{
+  return isolationOf(resolveArtboardLane(vm, lane));
+}
+
+uint32_t fileLaneStoppableImpl(WasmScriptingVM* vm, uint32_t lane)
+{
+  auto host = resolveArtboardLane(vm, lane);
+  return host != nullptr && host->lane->stoppable() ? 1 : 0;
+}
+
+double fileLaneBusyMsImpl(WasmScriptingVM* vm, uint32_t lane)
+{
+  auto host = resolveArtboardLane(vm, lane);
+  return host != nullptr ? (double)host->lane->busyFor().count() : 0;
+}
+
+double fileLaneStopAfterMsImpl(WasmScriptingVM* vm, uint32_t lane)
+{
+  auto host = resolveArtboardLane(vm, lane);
+  return host != nullptr ? (double)host->lane->stopAfter().count() : 0;
+}
+
+void fileLaneSetStopAfterMsImpl(WasmScriptingVM* vm, uint32_t lane, double ms)
+{
+  std::chrono::milliseconds limit;
+  if (auto host = resolveArtboardLane(vm, lane); host && limitFrom(ms, limit))
+  {
+    host->lane->stopAfter(limit);
+  }
+}
+
+double fileLanePatienceMsImpl(WasmScriptingVM* vm, uint32_t lane)
+{
+  auto host = resolveArtboardLane(vm, lane);
+  return host != nullptr ? host->patienceMs : 0;
+}
+
+void fileLaneSetPatienceMsImpl(WasmScriptingVM* vm, uint32_t lane, double ms)
+{
+  // Bounded well inside any call budget.
+  constexpr double kMostPatienceMs = 50;
+  if (auto host = resolveArtboardLane(vm, lane); host && !std::isnan(ms))
+  {
+    host->patienceMs = (float)std::min(std::max(ms, 0.0), kMostPatienceMs);
+  }
+}
+
 void fileReleaseImpl(WasmScriptingVM* vm, uint32_t file)
 {
   releaseHostHandle(vm, file, WasmScriptingVM::HandleTable::Tag::riveFile);
 }
 
+// The artboards of a file on a lane of its own, null for any other file.
+static const std::vector<ArtboardLane::Artboard>* apartArtboards(
+    HostRiveFile* host)
+{
+  return host != nullptr && host->apart != nullptr
+             ? &host->apart->lane->artboards()
+             : nullptr;
+}
+
 uint32_t fileArtboardCountImpl(WasmScriptingVM* vm, uint32_t file)
 {
   auto host = resolveRiveFile(vm, file);
+  if (auto artboards = apartArtboards(host))
+  {
+    return (uint32_t)artboards->size();
+  }
   return host == nullptr ? 0 : (uint32_t)host->file->artboardCount();
 }
 
@@ -10364,6 +10856,15 @@ uint32_t fileArtboardNameImpl(
     uint32_t capacity)
 {
   auto host = resolveRiveFile(vm, file);
+  if (auto artboards = apartArtboards(host))
+  {
+    return index < artboards->size() ? fillModuleString(
+                                           vm,
+                                           (*artboards)[index].name,
+                                           buffer,
+                                           capacity)
+                                     : 0;
+  }
   if (host == nullptr || index >= host->file->artboardCount())
   {
     return 0;
@@ -10390,7 +10891,8 @@ uint32_t fileBindableImpl(
     uint32_t useDefault)
 {
   auto host = resolveRiveFile(vm, file);
-  if (host == nullptr)
+  // Nothing of a file on a lane of its own can be bound into the host's.
+  if (host == nullptr || host->apart != nullptr)
   {
     return 0;
   }
@@ -10471,6 +10973,27 @@ uint32_t fileArtboardImpl(
     uint32_t useDefault)
 {
   auto host = resolveRiveFile(vm, file);
+  if (auto artboards = apartArtboards(host))
+  {
+    // The first is the file's default; a name matches whole, as the
+    // decoded_file lookups match one.
+    size_t index = 0;
+    if (useDefault == 0)
+    {
+      std::string wanted(name != nullptr ? name : "", nameLength);
+      while (index < artboards->size() && (*artboards)[index].name != wanted)
+      {
+        index++;
+      }
+    }
+    if (index >= artboards->size())
+    {
+      return 0;
+    }
+    return vm->handles().mint(
+        WasmScriptingVM::HandleTable::Tag::artboard,
+        new HostArtboard(host->apart, index));
+  }
   if (host == nullptr)
   {
     return 0;
@@ -12489,6 +13012,30 @@ uint32_t lanesStartImpl(
 
 uint32_t lanesStateImpl(WasmScriptingVM* vm, uint32_t lane)
 {
+  if (HostLaneRef* ref = resolveLaneRef(vm, lane))
+  {
+    // The main lane is the one asking.
+    if (ref->main)
+    {
+      return (uint32_t)LaneState::running;
+    }
+    auto held = ref->lane.lock();
+    if (held == nullptr)
+    {
+      return (uint32_t)LaneState::stopped;
+    }
+    switch (held->lane->state())
+    {
+      case ArtboardLane::State::loading:
+        return (uint32_t)LaneState::starting;
+      case ArtboardLane::State::ready:
+        return (uint32_t)LaneState::running;
+      case ArtboardLane::State::stopped:
+        return (uint32_t)LaneState::stopped;
+      case ArtboardLane::State::failed:
+        return (uint32_t)LaneState::failed;
+    }
+  }
   WasmLane* found = resolveLane(vm, lane);
   if (found == nullptr)
   {
@@ -12537,6 +13084,14 @@ uint32_t lanesFailedImpl(
 
 void lanesStopImpl(WasmScriptingVM* vm, uint32_t lane)
 {
+  if (HostLaneRef* ref = resolveLaneRef(vm, lane))
+  {
+    if (auto held = ref->lane.lock())
+    {
+      held->lane->stop();
+    }
+    return;
+  }
   if (WasmLane* found = resolveLane(vm, lane))
   {
     found->stop();
@@ -12545,6 +13100,15 @@ void lanesStopImpl(WasmScriptingVM* vm, uint32_t lane)
 
 void lanesReleaseImpl(WasmScriptingVM* vm, uint32_t lane)
 {
+  if (resolveLaneRef(vm, lane) != nullptr)
+  {
+    // Only the handle: the lane lasts as long as its file or an artboard.
+    releaseHostHandle(
+        vm,
+        lane,
+        WasmScriptingVM::HandleTable::Tag::artboardLane);
+    return;
+  }
   WasmLane* found = resolveLane(vm, lane);
   if (found == nullptr)
   {
@@ -12788,6 +13352,9 @@ void deleteHostObject(
     case Tag::bindableArtboard:
       delete static_cast<HostBindableArtboard*>(object);
       break;
+    case Tag::artboardLane:
+      delete static_cast<HostLaneRef*>(object);
+      break;
 #ifdef WITH_RIVE_AUDIO
     case Tag::audioSource:
       delete static_cast<HostAudioSource*>(object);
@@ -12959,6 +13526,11 @@ void WasmScriptingVM::displayScale(float scale)
     {
       vm->displayScale(scale);
     }
+  }
+  // A file on a lane of its own hears it with its next turn.
+  for (ArtboardLane* lane : m_artboardLanes)
+  {
+    lane->displayScale(scale);
   }
 }
 
@@ -14220,6 +14792,40 @@ uint32_t WasmScriptingVM::watchStream(uint32_t stream)
   return m_nextMainWait++;
 }
 
+uint32_t WasmScriptingVM::watchApartFile(uint32_t file)
+{
+  watchLanes();
+  m_mainWaits.push_back({SignalWait(m_nextMainWait), 0, nullptr, 0, file});
+  return m_nextMainWait++;
+}
+
+void WasmScriptingVM::artboardLaneClosed(ArtboardLane* lane)
+{
+  m_artboardLanes.erase(
+      std::remove(m_artboardLanes.begin(), m_artboardLanes.end(), lane),
+      m_artboardLanes.end());
+}
+
+size_t WasmScriptingVM::runningArtboardLanes() const
+{
+  size_t running = 0;
+  for (ArtboardLane* lane : m_artboardLanes)
+  {
+    ArtboardLane::State state = lane->state();
+    running += state == ArtboardLane::State::loading ||
+               state == ArtboardLane::State::ready;
+  }
+  return running;
+}
+
+void WasmScriptingVM::flushArtboardLanes()
+{
+  for (ArtboardLane* lane : m_artboardLanes)
+  {
+    lane->flush();
+  }
+}
+
 uint32_t WasmScriptingVM::waitOnMain(
     uint32_t signal,
     double after,
@@ -14334,6 +14940,10 @@ void WasmScriptingVM::settleMainWaits()
       value = stream != nullptr ? it->stream : 0;
     }
 #endif
+    else if (it->apartFile != 0)
+    {
+      fire = apartFileLoaded(this, it->apartFile, value);
+    }
     else if (it->lane != 0)
     {
       WasmLane* lane = resolveLane(this, it->lane);
@@ -14532,6 +15142,17 @@ void WasmScriptingVM::setBootHook(BootHook hook)
 void WasmScriptingVM::requireBounds(bool on) { s_requireBounds.store(on); }
 void WasmScriptingVM::requireAot(bool on) { s_requireAot.store(on); }
 void WasmScriptingVM::bootQuickTier(bool on) { s_bootQuickTier.store(on); }
+
+bool WasmScriptingVM::endCallLetGo()
+{
+  // Only on the lane's own thread: a job of the file's reads the clock too.
+  if (!letGo() || ArtboardLane::threadCallControl() != m_callControl)
+  {
+    return false;
+  }
+  raiseModuleError("stopped by its host");
+  return true;
+}
 
 void WasmScriptingVM::setTimeoutMs(int ms)
 {
@@ -15513,6 +16134,8 @@ static const char* handleTagName(WasmScriptingVM::HandleTable::Tag tag)
       return "riveFile";
     case Tag::bindableArtboard:
       return "bindableArtboard";
+    case Tag::artboardLane:
+      return "artboardLane";
     case Tag::lane:
       return "lane";
     case Tag::empty:

@@ -1,0 +1,355 @@
+/*
+ * Copyright 2026 Rive
+ */
+#pragma once
+
+#include "rive/async/job_pool.hpp"
+#include "rive/renderer/cmd/scene_wire.hpp"
+#include "rive/renderer/cmd/stream_splice.hpp"
+#include "rive/scripted/artboard_lane.hpp"
+#include "rive/scripted/decoded_file.hpp"
+#include "rive/viewmodel/viewmodel.hpp"
+#include "rive/viewmodel/viewmodel_instance.hpp"
+#include <array>
+#include <condition_variable>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+#ifdef RIVE_SPLICED_SCENES
+namespace rive::cmd
+{
+// A scene's answer to one turn, as it reaches its host: a frame when the
+// host asked for one, else only what the turn's input came to.
+struct SceneFrame
+{
+  // An instance the frame drew, with its ArtboardLane::Answers.
+  struct Instance
+  {
+    uint32_t id;
+    uint8_t keepGoing;
+    uint8_t pointer;
+    uint8_t scroll;
+    uint8_t key;
+    uint8_t text;
+  };
+  struct Change
+  {
+    uint32_t instance = 0;
+    LaneData::Change change;
+  };
+
+  uint64_t turn = 0;
+  bool stopped = false;
+  bool drew = false;
+  // How long the turn took the scene.
+  uint32_t micros = 0;
+  // Every open instance, in the order drawn.
+  std::vector<Instance> instances;
+  std::vector<Change> changes;
+  SplicedFrame frame;
+};
+
+// A scene's own side, on the lane that owns it: the file, the artboards
+// instanced from it and the session they record into, which needs no device.
+class SceneBody
+{
+public:
+  using State = ArtboardLane::State;
+  using Target = ore::Context::TargetDesc;
+
+  // Imports bytes. options outlives the body. caps are those of the device
+  // its host replays on, and target what the host draws to, zero wide while
+  // hidden: its scripts decide how to draw their GPU work by it.
+  SceneBody(
+      const std::vector<uint8_t>& bytes,
+      const ArtboardLaneOptions& options,
+      std::shared_ptr<ScriptCallControl> control,
+      const ore::ReplayCaps& caps,
+      const Target& target);
+
+  State state() const { return m_state; }
+  ImportResult importResult() const { return m_importResult; }
+  bool stoppable() const;
+  std::vector<ArtboardLane::Artboard> artboards() const;
+  const LaneSchema& schema() const { return m_schema; }
+
+  // One message from the host, applied at once. A tick ends a turn, which
+  // an answer is then due.
+  void take(const uint8_t* message);
+  // Ends the turn the messages since the last answer made: with a frame,
+  // the instances given time advanced and every one drawn, when the host
+  // asked for one.
+  SceneFrame answer();
+
+private:
+  struct Root
+  {
+    explicit Root(DecodedRoot&& decoded) : root(std::move(decoded)) {}
+    DecodedRoot root;
+    // Its view model's index in the schema.
+    size_t viewModel = 0;
+    float seconds = 0;
+    bool advanced = false;
+    bool keepGoing = true;
+    ArtboardLane::Answers answers;
+    // Set once the host mirrors it.
+    std::unique_ptr<LaneData> data;
+    bool unsent = false;
+  };
+  void open(uint32_t instance, size_t artboard);
+
+  const ArtboardLaneOptions& m_options;
+  DeferredSession m_recorder;
+  ImportResult m_importResult = ImportResult::malformed;
+  rcp<File> m_file;
+  LaneSchema m_schema;
+  // In the order opened, which is the order drawn.
+  std::map<uint32_t, std::unique_ptr<Root>> m_roots;
+  std::unique_ptr<Renderer> m_renderer;
+  void frame(SceneFrame& finished);
+
+  State m_state = State::failed;
+  uint64_t m_turn = 0;
+  bool m_frameWanted = false;
+  // When the turn's first message came.
+  bool m_inTurn = false;
+  std::chrono::steady_clock::time_point m_began;
+  Target m_target{0, 0};
+};
+
+// The host's side of a scene whose frames are spliced into the host's
+// stream where the host draws each instance. What carries bytes to the lane
+// and frames back is its subclass's.
+class SplicedScene : public ArtboardLane
+{
+public:
+  State state() const override;
+  ImportResult importResult() const override;
+  bool stoppable() const override;
+  std::chrono::milliseconds busyFor() const override;
+  std::chrono::milliseconds stopAfter() const override { return m_limit; }
+  void stopAfter(std::chrono::milliseconds limit) override;
+  const std::vector<Artboard>& artboards() const override;
+
+  Instance open(size_t artboard) override;
+  void close(Instance instance) override;
+  rcp<ViewModelInstance> data(Instance instance) override;
+  Vec2D size(Instance instance) const override;
+  void resize(Instance instance, float width, float height) override;
+  bool frameOrigin(Instance instance) const override;
+  void frameOrigin(Instance instance, bool on) override;
+  Answers answers(Instance instance) const override;
+  void pointer(Instance instance, Pointer kind, Vec2D position, int id = 0)
+      override;
+  void scroll(
+      Instance instance,
+      Vec2D position,
+      const ScrollEvent& event,
+      float timeStamp,
+      int id = 0) override;
+  void key(
+      Instance instance,
+      Key key,
+      KeyModifiers modifiers,
+      bool pressed,
+      bool repeat) override;
+  void text(Instance instance, const std::string& text) override;
+  void gamepad(Instance instance, Span<const uint8_t> payload) override;
+  void playing(bool on) override;
+  void displayScale(float scale) override;
+  bool advance(Instance instance, float seconds) override;
+  void flush() override;
+  void settle() override;
+  void draw(
+      Instance instance,
+      Renderer& renderer,
+      std::chrono::microseconds patience) override;
+  using ArtboardLane::draw;
+  bool current() const override { return m_takenFrame >= m_frameTurn; }
+
+protected:
+  SplicedScene(DeferredFactory& host, const Options& options)
+      : m_host(host)
+      , m_stream(host)
+      , m_limit(options.stopAfter)
+  {}
+  // What the host's replay device can do, for the scene to record against.
+  static ore::ReplayCaps capsOf(DeferredFactory& host);
+  // What the host draws to now.
+  SceneBody::Target target() const;
+
+  // A turn's whole messages for the lane, the last of them its tick.
+  virtual void send(std::vector<uint8_t>&& messages) = 0;
+  // Takes what the lane has said so far, in order: that it loaded, and its
+  // answers up to the first frame, or with frames those too, unless the
+  // host's frame already drew one.
+  virtual void pump(bool frames) = 0;
+  // Waits up to patience for the frame last asked for.
+  virtual void await(std::chrono::microseconds patience) = 0;
+  // How long the lane has owed an answer, zero when it owes none.
+  virtual std::chrono::microseconds owedFor() const = 0;
+  // Stops a lane that has owed one for longer than it may. Each pump ends
+  // with it.
+  void heedLimit();
+
+  // A message for the lane's next frame.
+  scene_wire::Writer say(scene_wire::Kind kind);
+
+  // False once the host's frame holds the scene's draws: its next frame
+  // then waits for the host's next (see SplicedStream::drawn).
+  bool mayTake() const { return !m_stream.drawn(); }
+  void loaded(
+      State state,
+      ImportResult importResult,
+      bool stoppable,
+      std::vector<Artboard> artboards,
+      LaneSchema schema);
+  // The scene's next answer. None may be skipped. What it changed is kept
+  // for settle().
+  void take(
+      const SceneFrame& answer,
+      Span<const SceneFrame::Instance> instances,
+      std::vector<SceneFrame::Change>& changes,
+      const SplicedFrame::View& frame);
+
+  DeferredFactory& m_host;
+  SplicedStream m_stream;
+  State m_state = State::loading;
+  ImportResult m_importResult = ImportResult::success;
+  std::chrono::milliseconds m_limit;
+  // When the limit was last set, which is when it began to count again.
+  std::chrono::steady_clock::time_point m_limitFrom;
+  // When the host last looked, and how much of what the lane owes passed
+  // with the host away.
+  std::chrono::steady_clock::time_point
+      m_heeded = std::chrono::steady_clock::now();
+  std::chrono::microseconds m_unseen{0};
+  // What waits for the next flush.
+  std::vector<uint8_t> m_outbox;
+  // The last turn sent, the last that asked for a frame, and the turn of
+  // the newest frame taken.
+  uint64_t m_turn = 0;
+  uint64_t m_frameTurn = 0;
+  uint64_t m_takenFrame = 0;
+  // The turn that carries what the lane was last told.
+  uint64_t m_said = 0;
+
+private:
+  struct Hosted
+  {
+    size_t artboard = 0;
+    Vec2D size;
+    bool frameOrigin = false;
+    float seconds = 0;
+    bool advanced = false;
+    bool keepGoing = true;
+    Answers answers;
+    // Shared, so a listener that closes the instance does not free it under
+    // the change being shown.
+    std::shared_ptr<LaneData> data;
+    rcp<ViewModelInstance> mirror;
+    // By slot, the turn that carried the host's last write: what the lane
+    // said of it before then is stale.
+    std::vector<uint64_t> held;
+  };
+  Hosted* hosted(Instance instance);
+  const Hosted* hosted(Instance instance) const;
+  scene_wire::Writer say(scene_wire::Kind kind, Instance instance);
+  // Queues what the host wrote to its mirrors, to go with the next turn.
+  void sendWrites();
+  // Sends what is queued as a turn, with a frame asked for when one is due.
+  void post();
+  // What the lane's frames have lately taken it, zero until one has come.
+  uint32_t usualFrameMicros() const;
+
+  bool m_stoppable = false;
+  std::vector<Artboard> m_artboards;
+  LaneSchema m_schema;
+  std::vector<rcp<ViewModel>> m_definitions;
+  std::unordered_map<Instance, Hosted> m_instances;
+  Instance m_nextInstance = 1;
+  // What the lane changed, by the turn of the answer that said so, until
+  // settle() shows it.
+  struct Pending
+  {
+    uint64_t turn;
+    SceneFrame::Change change;
+  };
+  std::vector<Pending> m_changes;
+  // An instance was advanced or opened since the last turn, which then
+  // asks for a frame.
+  bool m_frameDue = false;
+  // settle() ran since the last turn was sent.
+  bool m_synced = false;
+  // The last few frames' times, a spike among which the wait ignores.
+  std::array<uint32_t, 5> m_frameTimes{};
+  size_t m_frameCount = 0;
+};
+
+// A scene on a thread of the host's process.
+class ThreadedScene : public SplicedScene
+{
+public:
+  // Starts the thread, which imports bytes. host outlives the scene.
+  ThreadedScene(
+      DeferredFactory& host,
+      std::vector<uint8_t> bytes,
+      Options options = Options());
+  ~ThreadedScene() override;
+
+  bool inProcess() const override { return false; }
+  void stop() override;
+
+protected:
+  void send(std::vector<uint8_t>&& messages) override;
+  void pump(bool frames) override;
+  void await(std::chrono::microseconds patience) override;
+  std::chrono::microseconds owedFor() const override;
+
+private:
+  // What the host and the scene's thread share. The thread holds it too,
+  // since a host does not wait for a scene inside a long frame.
+  struct Shared
+  {
+    Options options;
+    ore::ReplayCaps caps;
+    SceneBody::Target target{0, 0};
+    std::shared_ptr<ScriptCallControl>
+        control = std::make_shared<ScriptCallControl>();
+    std::mutex mutex;
+    std::condition_variable wake; // the scene: a tick or a stop
+    std::condition_variable done; // the host: a frame, a state or the end
+    State state = State::loading;
+    ImportResult importResult = ImportResult::success;
+    bool stoppable = false;
+    std::vector<Artboard> artboards;
+    LaneSchema schema;
+    // Whole messages, the last a tick.
+    std::vector<uint8_t> inbox;
+    // Whether the scene is inside a turn, and since when.
+    bool busy = false;
+    std::chrono::steady_clock::time_point began;
+    bool stop = false;
+    bool ended = false;
+    // Every answer in order: each frame is a delta on the one before.
+    std::vector<SceneFrame> finished;
+    // The turn of the newest of them that is a frame.
+    uint64_t finishedFrame = 0;
+  };
+
+  static std::shared_ptr<Shared> share(
+      DeferredFactory& host,
+      Options options,
+      SceneBody::Target target);
+  static void run(Shared& shared, std::vector<uint8_t> bytes);
+
+  std::shared_ptr<Shared> m_shared;
+  bool m_loaded = false;
+  // With a main thread's stack, which compiled scripts recurse on.
+  LaneThread m_thread;
+};
+} // namespace rive::cmd
+#endif

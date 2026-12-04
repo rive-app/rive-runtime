@@ -555,6 +555,9 @@ NAMESPACES = [
         # 1 when it was taken.
         op('text_event', [handle('artboard'), string('text', 'length')],
            ret='u32'),
+        # A handle on the lane the artboard runs on, as rive_file_v1.lane
+        # gives one: the main lane unless its file was decoded onto another.
+        op('lane', [handle('artboard')], ret='u32'),
         op('animation', [handle('artboard'), string('name', 'length')],
            ret='u32'),
         op('animation_release', [handle('animation')]),
@@ -1430,6 +1433,44 @@ NAMESPACES = [
         # global view model instances; 0 when absent.
         op('artboard', [handle('file'), string('name', 'nameLength'),
                         u32('useDefault')], ret='u32'),
+        # decode onto a lane of the file's own (ArtboardLane): mode is
+        # IsolationWire's threaded or process, and stopAfterMs how long the
+        # lane may stay busy before it is stopped, 0 for never. The file
+        # loads there, so its handle answers nothing until its loaded token
+        # settles. A host with no such lane to give decodes as decode does
+        # and warns.
+        op('decode_apart', [buf('uint8_t', 'bytes', 'byteCount'),
+                            u32('mode'), f64('stopAfterMs'),
+                            mutbuf('uint32_t', 'statusOut', 'statusCount')],
+           ret='u32'),
+        op('decode_blob_apart', [u32('blob'), u32('mode'),
+                                 f64('stopAfterMs'),
+                                 mutbuf('uint32_t', 'statusOut',
+                                        'statusCount')],
+           ret='u32'),
+        # A main lane await that settles once the file has loaded on its
+        # lane, with a FileDecodeWire status; 0 for a file with nothing to
+        # wait for.
+        op('loaded', [handle('file')], ret='u32'),
+        # IsolationWire: where the file lives.
+        op('isolation', [handle('file')], ret='u32'),
+        # A handle on the lane the file's artboards run on, the main lane
+        # for a file decoded by decode. rive_lanes_v1 reads its state, stops
+        # it and releases the handle; the lane itself lasts as long as the
+        # file or one of its artboards is held.
+        op('lane', [handle('file')], ret='u32'),
+        op('lane_isolation', [handle('lane')], ret='u32'),
+        # Whether stopping it can end a script call it is inside.
+        op('lane_stoppable', [handle('lane')], ret='u32'),
+        # Milliseconds the lane has been inside the frame it is on, 0
+        # between frames.
+        op('lane_busy_ms', [handle('lane')], ret='f64'),
+        op('lane_stop_after_ms', [handle('lane')], ret='f64'),
+        op('lane_set_stop_after_ms', [handle('lane'), f64('ms')]),
+        # How long a draw of one of the lane's artboards waits for the frame
+        # the last advance asked for.
+        op('lane_patience_ms', [handle('lane')], ret='f64'),
+        op('lane_set_patience_ms', [handle('lane'), f64('ms')]),
     ]),
     # Jobs, workers and audio processors, each an instance of its lane module;
     # kinds and states are lane_layout.py's.

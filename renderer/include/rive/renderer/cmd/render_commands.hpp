@@ -92,9 +92,14 @@ enum class RenderCmd : uint8_t
   // A layer mask composite, scheduled as the frame of its result canvas.
   composeLayerMask, // ComposeLayerMaskPOD
 
+  // A spliced stream draws one frame again until its recorder finishes the
+  // next, so the versions those draws pinned outlive a replay until released.
+  retainVersions,  // ResourceRefPOD
+  releaseVersions, // ResourceRefPOD
+
   // Keep equal to the last real opcode so replay rejects corrupt type bytes
   // instead of desyncing.
-  lastRenderCmd = composeLayerMask,
+  lastRenderCmd = releaseVersions,
 };
 
 // A bare resource id payload.
@@ -126,6 +131,12 @@ struct ResourceVersionPOD
   uint8_t kind; // ResourceKind
   RenderHandle id;
   uint32_t version;
+};
+
+struct ResourceRefPOD
+{
+  uint8_t kind; // ResourceKind
+  RenderHandle id;
 };
 
 // make* that carries only its id.
@@ -454,7 +465,9 @@ struct ComposeLayerMaskPOD
   X(canvasContentEnd, ResIdPOD)                                                \
   X(resourceNewVersion, ResourceVersionPOD)                                    \
   X(canvasSample, ResIdPOD)                                                    \
-  X(composeLayerMask, ComposeLayerMaskPOD)
+  X(composeLayerMask, ComposeLayerMaskPOD)                                     \
+  X(retainVersions, ResourceRefPOD)                                            \
+  X(releaseVersions, ResourceRefPOD)
 
 namespace detail
 {

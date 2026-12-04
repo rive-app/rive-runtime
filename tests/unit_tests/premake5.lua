@@ -47,6 +47,8 @@ end
 -- So the runtime builds its script transport here too. Linux's is over our
 -- curl, which only the monorepo carries, so only it tests that one.
 _OPTIONS['with_rive_scriptnet'] = ''
+-- So a scene in a child process builds and its tests run.
+_OPTIONS['with_rive_process_isolation'] = ''
 local scriptnetCurl = rive_target_os == 'linux'
     and os.isfile(path.getabsolute('../../../rive_net/premake5_curl.lua'))
 if scriptnetCurl then

@@ -4415,11 +4415,11 @@ bool StateMachineInstance::hasScrollLatch()
 }
 
 #ifdef TESTING
-uint64_t StateMachineInstance::sm_settledLayerSkips = 0;
-uint64_t StateMachineInstance::sm_capturePassVisits = 0;
-uint64_t StateMachineInstance::sm_frozenLayerAdvances = 0;
-uint64_t StateMachineInstance::sm_frozenPoseAdvances = 0;
-uint64_t StateMachineInstance::sm_asyncSkips = 0;
+thread_local uint64_t StateMachineInstance::sm_settledLayerSkips = 0;
+thread_local uint64_t StateMachineInstance::sm_capturePassVisits = 0;
+thread_local uint64_t StateMachineInstance::sm_frozenLayerAdvances = 0;
+thread_local uint64_t StateMachineInstance::sm_frozenPoseAdvances = 0;
+thread_local uint64_t StateMachineInstance::sm_asyncSkips = 0;
 bool StateMachineInstance::sm_verifyAsyncSkips = true;
 
 const LayerState* StateMachineInstance::layerState(size_t index)

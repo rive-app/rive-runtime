@@ -105,6 +105,10 @@ static void analyze_frame_redundancy(const rive::cmd::RenderCommandBuffer& cmd)
       case RenderCmd::resourceNewVersion:
         r.read<ResourceVersionPOD>();
         break;
+      case RenderCmd::retainVersions:
+      case RenderCmd::releaseVersions:
+        r.read<ResourceRefPOD>();
+        break;
       case RenderCmd::drawImage:
         r.read<DrawImagePOD>();
         break;

@@ -12,6 +12,7 @@
 #include "rive/renderer/cmd/deferred_render_resource.hpp"
 #include "rive/renderer/cmd/render_command_buffer.hpp"
 #include "rive/renderer/cmd/render_commands.hpp"
+#include "rive/renderer/cmd/scene_child.hpp"
 #include <cassert>
 #include <cstdio>
 #include <vector>
@@ -30,6 +31,8 @@ namespace rive::cmd
 // need record time width and height for layout. Defined in
 // src/deferred_cmd.cpp.
 bool sniffImageSize(Span<const uint8_t> b, int& w, int& h);
+
+class DeferredRouteHost;
 
 class DeferredFactory : public Factory
 {
@@ -56,12 +59,44 @@ public:
       ForeignImageRegistry* canvases = nullptr);
   const RenderCommandBuffer& commandBuffer() const { return m_buffer; }
   RenderCommandBuffer& commandBuffer() { return m_buffer; }
+  // Null without a session.
+  ForeignImageRegistry* canvasRegistry() const { return m_canvasRegistry; }
+  virtual DeferredRouteHost* routeHost() { return nullptr; }
+#ifdef RIVE_SPLICED_SCENES
+  // Defined in src/threaded_scene.cpp. Only where a lane can be made, so a
+  // build that carries the recorder's headers alone still links.
+  ArtboardLane* makeArtboardLane(
+      Span<const uint8_t> bytes,
+      const ArtboardLaneOptions& options) override;
+#endif
 
   // Images are at most the file; the frame's other blobs and their 8 byte
   // padding ride on top, so a little more keeps the buffer from doubling.
   void reserveForImport(size_t fileBytes) override
   {
     m_buffer.reserveBlobs(fileBytes + fileBytes / 8 + (64 << 10));
+  }
+
+  // Where a kind's ids come from, for a stream spliced in from another
+  // recorder, whose resources need ids of this one's.
+  IdAllocator<RenderHandle>& idAllocator(ResourceKind kind)
+  {
+    switch (kind)
+    {
+      case ResourceKind::path:
+        return m_pathIds;
+      case ResourceKind::paint:
+        return m_paintIds;
+      case ResourceKind::shader:
+        return m_shaderIds;
+      case ResourceKind::image:
+        return m_imageIds;
+      case ResourceKind::buffer:
+        return m_bufferIds;
+      case ResourceKind::imageMeshInstances:
+        break;
+    }
+    return m_instancesIds;
   }
 
   // Clear the ordered stream for the next frame; consumer keeps resources.

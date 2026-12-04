@@ -1,0 +1,1088 @@
+/*
+ * Copyright 2026 Rive
+ */
+
+#include "rive/renderer/cmd/process_scene.hpp"
+
+#include "rive/animation/state_machine_instance.hpp"
+#include "rive/artboard.hpp"
+#include "rive/input/focus_manager.hpp"
+#include "rive/scripted/decoded_file.hpp"
+#include "rive/scroll_event.hpp"
+#include "rive/viewmodel/viewmodel.hpp"
+#include "rive/viewmodel/viewmodel_instance.hpp"
+#include "rive/wasm/gamepad_wire.hpp"
+#include <algorithm>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
+
+#ifdef RIVE_SPLICED_SCENES
+namespace rive::cmd
+{
+using scene_wire::Kind;
+using scene_wire::Reader;
+using scene_wire::Writer;
+
+// A thread's calls get a deadline they never meet, so their fuel checks go
+// on reading the clock, which is where its host ends one.
+static constexpr uint32_t kFarBudgetMs = 10u * 24 * 60 * 60 * 1000;
+
+ArtboardLane* DeferredFactory::makeArtboardLane(
+    Span<const uint8_t> bytes,
+    const ArtboardLaneOptions& options)
+{
+  std::vector<uint8_t> file(bytes.begin(), bytes.end());
+#ifdef RIVE_PROCESS_SCENE
+  if (options.process)
+  {
+    if (auto scene = ProcessScene::start(*this, file, options))
+    {
+      return scene.release();
+    }
+  }
+#endif
+  return new ThreadedScene(*this, std::move(file), options);
+}
+
+// ---- the scene's own side --------------------------------------------------
+
+// The thread becomes the scene's own before anything of the file is made.
+static rcp<File> importScene(
+    const std::vector<uint8_t>& bytes,
+    std::shared_ptr<ScriptCallControl> control,
+    DeferredSession& recorder,
+    const SceneBody::Target& target,
+    ImportResult& result)
+{
+  ArtboardLane::ownThread(std::move(control));
+  recorder.oreContext().setTarget(target);
+  recorder.commandBuffer().bindRecordingThread();
+  return importDecodedFile(bytes, &recorder, &result);
+}
+
+SceneBody::SceneBody(
+    const std::vector<uint8_t>& bytes,
+    const ArtboardLaneOptions& options,
+    std::shared_ptr<ScriptCallControl> control,
+    const ore::ReplayCaps& caps,
+    const Target& target)
+    : m_options(options)
+    , m_recorder(caps)
+    , m_file(importScene(
+          bytes,
+          std::move(control),
+          m_recorder,
+          target,
+          m_importResult))
+    , m_target(target)
+{
+  if (m_file != nullptr)
+  {
+    m_file->displayScale(options.displayScale);
+    m_state = scriptsStopped(*m_file) ? State::stopped : State::ready;
+    m_schema = LaneSchema::of(*m_file);
+    m_renderer = m_recorder.makeScreenRenderer();
+  }
+}
+
+bool SceneBody::stoppable() const
+{
+  return m_file != nullptr && scriptsStoppable(*m_file);
+}
+
+std::vector<ArtboardLane::Artboard> SceneBody::artboards() const
+{
+  std::vector<ArtboardLane::Artboard> artboards;
+  for (size_t i = 0; m_file != nullptr && i < m_file->artboardCount(); i++)
+  {
+    const Artboard* header = m_file->artboardHeader(i);
+    size_t viewModel = header->viewModelId();
+    artboards.push_back(
+        {header->name(),
+         Vec2D(header->width(), header->height()),
+         viewModel < m_schema.viewModels.size()
+             ? static_cast<int32_t>(viewModel)
+             : -1});
+  }
+  return artboards;
+}
+
+void SceneBody::open(uint32_t instance, size_t artboard)
+{
+  if (artboard >= m_file->artboardCount())
+  {
+    return;
+  }
+  DecodedRoot decoded = decodedRoot(*m_file, artboard);
+  if (decoded.artboard == nullptr)
+  {
+    return;
+  }
+  auto root = std::make_unique<Root>(std::move(decoded));
+  root->viewModel = m_file->artboardHeader(artboard)->viewModelId();
+  // Its first frame draws it, advanced or not.
+  root->advanced = true;
+  m_roots[instance] = std::move(root);
+}
+
+static void gamepadInput(
+    StateMachineInstance* machine,
+    Span<const uint8_t> bytes)
+{
+  GamepadWire wire;
+  if (machine == nullptr || !decodeGamepadWire(
+                                bytes.data(),
+                                static_cast<uint32_t>(bytes.size()),
+                                wire))
+  {
+    return;
+  }
+  auto invocation = decodeGamepadInvocation(wire, bytes.data());
+  if (!invocation)
+  {
+    return;
+  }
+  ScriptedDrawable* dispatched = nullptr;
+  if (auto* focus = machine->focusManager())
+  {
+    (void)focus->gamepadDispatch(*invocation, &dispatched);
+  }
+  machine->broadcastGamepadToScriptedDrawables(*invocation, dispatched);
+}
+
+void SceneBody::take(const uint8_t* message)
+{
+  if (!m_inTurn)
+  {
+    m_inTurn = true;
+    m_began = std::chrono::steady_clock::now();
+  }
+  Reader reader(message);
+  auto kind = reader.pod<Kind>();
+  switch (kind)
+  {
+    case Kind::tick:
+      m_turn = reader.pod<uint64_t>();
+      m_frameWanted = reader.pod<uint8_t>() != 0 || m_frameWanted;
+      m_target = reader.pod<Target>();
+      return;
+    case Kind::playing:
+      scriptsPlaying(*m_file, reader.pod<uint8_t>() != 0);
+      return;
+    case Kind::scale:
+      m_file->displayScale(reader.pod<float>());
+      return;
+    default:
+      break;
+  }
+  auto instance = reader.pod<uint32_t>();
+  if (kind == Kind::open)
+  {
+    open(instance, reader.pod<uint32_t>());
+    return;
+  }
+  auto found = m_roots.find(instance);
+  if (found == m_roots.end())
+  {
+    return;
+  }
+  Root& root = *found->second;
+  ArtboardInstance* artboard = root.root.artboard.get();
+  StateMachineInstance* machine = root.root.stateMachine.get();
+  switch (kind)
+  {
+    case Kind::close:
+      m_roots.erase(found);
+      break;
+    case Kind::mirror:
+      root.data = std::make_unique<LaneData>();
+      root.data->bind(m_schema, root.viewModel, root.root.viewModel.get());
+      root.unsent = true;
+      break;
+    case Kind::pointer:
+    {
+      auto pointer = reader.pod<ArtboardLane::Pointer>();
+      auto position = reader.pod<Vec2D>();
+      auto id = reader.pod<int32_t>();
+      HitResult hit = HitResult::none;
+      if (machine != nullptr)
+      {
+        switch (pointer)
+        {
+          case ArtboardLane::Pointer::down:
+            hit = machine->pointerDown(position, id);
+            break;
+          case ArtboardLane::Pointer::move:
+            hit = machine->pointerMove(position, 0, id);
+            break;
+          case ArtboardLane::Pointer::up:
+            hit = machine->pointerUp(position, id);
+            break;
+          case ArtboardLane::Pointer::exit:
+            hit = machine->pointerExit(position, id);
+            break;
+        }
+      }
+      root.answers.pointer = static_cast<uint8_t>(hit);
+      break;
+    }
+    case Kind::scroll:
+    {
+      auto position = reader.pod<Vec2D>();
+      auto event = reader.pod<ScrollEvent>();
+      auto timeStamp = reader.pod<float>();
+      auto id = reader.pod<int32_t>();
+      root.answers.scroll = machine != nullptr
+                                ? static_cast<uint8_t>(machine->pointerScroll(
+                                      position,
+                                      event,
+                                      timeStamp,
+                                      id))
+                                : 0;
+      break;
+    }
+    case Kind::key:
+    {
+      auto key = reader.pod<Key>();
+      auto modifiers = reader.pod<KeyModifiers>();
+      bool pressed = reader.pod<uint8_t>() != 0;
+      bool repeat = reader.pod<uint8_t>() != 0;
+      root.answers.key = machine != nullptr &&
+                         machine->keyInput(key, modifiers, pressed, repeat);
+      break;
+    }
+    case Kind::text:
+      root.answers.text = machine != nullptr &&
+                          machine->textInput(reader.text());
+      break;
+    case Kind::gamepad:
+      gamepadInput(machine, reader.bytes());
+      break;
+    case Kind::resize:
+    {
+      auto width = reader.pod<float>();
+      artboard->width(width);
+      artboard->height(reader.pod<float>());
+      break;
+    }
+    case Kind::frameOrigin:
+      artboard->frameOrigin(reader.pod<uint8_t>() != 0);
+      break;
+    case Kind::set:
+      if (root.data != nullptr)
+      {
+        LaneData::Change change;
+        change.slot = reader.pod<uint32_t>();
+        change.number = reader.pod<double>();
+        change.text = reader.text();
+        root.data->apply(change, true);
+      }
+      break;
+    case Kind::advance:
+      root.seconds += reader.pod<float>();
+      root.advanced = true;
+      break;
+    default:
+      break;
+  }
+}
+
+SceneFrame SceneBody::answer()
+{
+  SceneFrame finished;
+  finished.turn = m_turn;
+  finished.drew = m_frameWanted;
+  if (m_frameWanted)
+  {
+    frame(finished);
+  }
+  for (auto& [id, root] : m_roots)
+  {
+    finished.instances.push_back(
+        {id,
+         static_cast<uint8_t>(root->keepGoing),
+         root->answers.pointer,
+         root->answers.scroll,
+         static_cast<uint8_t>(root->answers.key),
+         static_cast<uint8_t>(root->answers.text)});
+    if (root->data != nullptr)
+    {
+      for (LaneData::Change& change : root->data->take(root->unsent))
+      {
+        finished.changes.push_back({id, std::move(change)});
+      }
+      root->unsent = false;
+    }
+  }
+  finished.stopped = scriptsStopped(*m_file);
+  finished.micros = static_cast<uint32_t>(
+      std::chrono::duration_cast<std::chrono::microseconds>(
+          std::chrono::steady_clock::now() - m_began)
+          .count());
+  m_frameWanted = false;
+  m_inTurn = false;
+  return finished;
+}
+
+void SceneBody::frame(SceneFrame& finished)
+{
+  m_recorder.oreContext().setTarget(m_target);
+  if (m_options.beforeFrame)
+  {
+    m_options.beforeFrame(*m_file);
+  }
+  std::vector<uint32_t> groups;
+  for (auto& [id, root] : m_roots)
+  {
+    ArtboardInstance* artboard = root->root.artboard.get();
+    if (root->advanced)
+    {
+      root->keepGoing = advanceDecodedRoot(
+          *artboard,
+          root->root.stateMachine.get(),
+          root->seconds);
+      root->seconds = 0;
+      root->advanced = false;
+    }
+#ifdef WITH_RIVE_TOOLS
+    artboard->settleIfImagesRevealed();
+#endif
+    // A top level save to restore run is what tells its draws from the
+    // next instance's.
+    m_renderer->save();
+    artboard->drawInternal(m_renderer.get());
+    m_renderer->restore();
+    groups.push_back(id);
+  }
+  finished.frame = takeSplicedFrame(m_recorder);
+  finished.frame.groups = std::move(groups);
+}
+
+// ---- the host's side -------------------------------------------------------
+
+ore::ReplayCaps SplicedScene::capsOf(DeferredFactory& host)
+{
+  ore::Context* gpu = host.ore();
+  return gpu != nullptr ? ore::ReplayCaps::from(*gpu) : ore::ReplayCaps();
+}
+
+SceneBody::Target SplicedScene::target() const
+{
+  ore::Context* gpu = m_host.ore();
+  return gpu != nullptr ? gpu->declaredTarget() : SceneBody::Target{0, 0};
+}
+
+ArtboardLane::State SplicedScene::state() const
+{
+  const_cast<SplicedScene*>(this)->pump(false);
+  return m_state;
+}
+
+ImportResult SplicedScene::importResult() const
+{
+  const_cast<SplicedScene*>(this)->pump(false);
+  return m_importResult;
+}
+
+bool SplicedScene::stoppable() const
+{
+  const_cast<SplicedScene*>(this)->pump(false);
+  return m_stoppable;
+}
+
+std::chrono::milliseconds SplicedScene::busyFor() const
+{
+  const_cast<SplicedScene*>(this)->pump(false);
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+      owedFor() - m_unseen);
+}
+
+void SplicedScene::stopAfter(std::chrono::milliseconds limit)
+{
+  m_limitFrom = std::chrono::steady_clock::now();
+  m_limit = limit;
+}
+
+void SplicedScene::heedLimit()
+{
+  // Time its host was not there to see, asleep or held itself, is not the
+  // lane's to answer for: a host that looks again after longer than this
+  // was away for the rest.
+  constexpr auto kLongestLook = std::chrono::seconds(1);
+  auto now = std::chrono::steady_clock::now();
+  auto owed = owedFor();
+  auto away = std::chrono::duration_cast<std::chrono::microseconds>(
+      now - m_heeded - kLongestLook);
+  m_heeded = now;
+  m_unseen = std::min(m_unseen + std::max(away, away.zero()), owed);
+  if (m_limit.count() <= 0 || m_state != State::ready)
+  {
+    return;
+  }
+  auto sinceSet = std::chrono::duration_cast<std::chrono::microseconds>(
+      now - m_limitFrom);
+  if (std::min(owed - m_unseen, sinceSet) > m_limit)
+  {
+    stop();
+  }
+}
+
+const std::vector<ArtboardLane::Artboard>& SplicedScene::artboards() const
+{
+  const_cast<SplicedScene*>(this)->pump(false);
+  return m_artboards;
+}
+
+void SplicedScene::loaded(
+    State state,
+    ImportResult importResult,
+    bool stoppable,
+    std::vector<Artboard> artboards,
+    LaneSchema schema)
+{
+  // One stopped while it loaded stays stopped.
+  if (m_state != State::loading)
+  {
+    return;
+  }
+  m_state = state;
+  m_importResult = importResult;
+  m_stoppable = stoppable;
+  m_artboards = std::move(artboards);
+  m_schema = std::move(schema);
+  for (auto& [id, hosted] : m_instances)
+  {
+    if (hosted.artboard < m_artboards.size() && hosted.size == Vec2D())
+    {
+      hosted.size = m_artboards[hosted.artboard].size;
+    }
+  }
+}
+
+SplicedScene::Hosted* SplicedScene::hosted(Instance instance)
+{
+  auto found = m_instances.find(instance);
+  return found != m_instances.end() ? &found->second : nullptr;
+}
+
+const SplicedScene::Hosted* SplicedScene::hosted(Instance instance) const
+{
+  auto found = m_instances.find(instance);
+  return found != m_instances.end() ? &found->second : nullptr;
+}
+
+// What the host wrote to a mirror before saying this goes before it.
+Writer SplicedScene::say(Kind kind)
+{
+  sendWrites();
+  m_said = m_turn + 1;
+  return Writer(m_outbox, kind);
+}
+
+Writer SplicedScene::say(Kind kind, Instance instance)
+{
+  Writer message = say(kind);
+  message.pod(instance);
+  return message;
+}
+
+ArtboardLane::Instance SplicedScene::open(size_t artboard)
+{
+  Instance instance = m_nextInstance++;
+  Hosted& made = m_instances[instance];
+  made.artboard = artboard;
+  if (artboard < artboards().size())
+  {
+    made.size = m_artboards[artboard].size;
+  }
+  Writer message = say(Kind::open, instance);
+  message.pod(static_cast<uint32_t>(artboard));
+  message.finish();
+  // Its first picture, advanced or not.
+  m_frameDue = true;
+  return instance;
+}
+
+void SplicedScene::close(Instance instance)
+{
+  if (hosted(instance) == nullptr)
+  {
+    return;
+  }
+  // What the host last wrote to its mirror goes before it does.
+  sendWrites();
+  m_instances.erase(instance);
+  say(Kind::close, instance).finish();
+}
+
+rcp<ViewModelInstance> SplicedScene::data(Instance instance)
+{
+  Hosted* found = hosted(instance);
+  if (found == nullptr)
+  {
+    return nullptr;
+  }
+  if (found->mirror == nullptr && found->artboard < artboards().size() &&
+      m_artboards[found->artboard].viewModel >= 0)
+  {
+    if (m_definitions.empty())
+    {
+      m_definitions = m_schema.define();
+    }
+    found->data = std::make_shared<LaneData>();
+    found->mirror = found->data->mirror(
+        m_schema,
+        m_artboards[found->artboard].viewModel,
+        m_definitions);
+    found->held.assign(found->data->slotCount(), 0);
+    say(Kind::mirror, instance).finish();
+  }
+  return found->mirror;
+}
+
+Vec2D SplicedScene::size(Instance instance) const
+{
+  const Hosted* found = hosted(instance);
+  return found != nullptr ? found->size : Vec2D();
+}
+
+void SplicedScene::resize(Instance instance, float width, float height)
+{
+  if (Hosted* found = hosted(instance))
+  {
+    found->size = Vec2D(width, height);
+    Writer message = say(Kind::resize, instance);
+    message.pod(width);
+    message.pod(height);
+    message.finish();
+  }
+}
+
+bool SplicedScene::frameOrigin(Instance instance) const
+{
+  const Hosted* found = hosted(instance);
+  return found != nullptr && found->frameOrigin;
+}
+
+void SplicedScene::frameOrigin(Instance instance, bool on)
+{
+  if (Hosted* found = hosted(instance))
+  {
+    found->frameOrigin = on;
+    Writer message = say(Kind::frameOrigin, instance);
+    message.pod(static_cast<uint8_t>(on));
+    message.finish();
+  }
+}
+
+ArtboardLane::Answers SplicedScene::answers(Instance instance) const
+{
+  const Hosted* found = hosted(instance);
+  return found != nullptr ? found->answers : Answers();
+}
+
+void SplicedScene::pointer(
+    Instance instance,
+    Pointer kind,
+    Vec2D position,
+    int id)
+{
+  Writer message = say(Kind::pointer, instance);
+  message.pod(kind);
+  message.pod(position);
+  message.pod(static_cast<int32_t>(id));
+  message.finish();
+}
+
+void SplicedScene::scroll(
+    Instance instance,
+    Vec2D position,
+    const ScrollEvent& event,
+    float timeStamp,
+    int id)
+{
+  Writer message = say(Kind::scroll, instance);
+  message.pod(position);
+  message.pod(event);
+  message.pod(timeStamp);
+  message.pod(static_cast<int32_t>(id));
+  message.finish();
+}
+
+void SplicedScene::key(
+    Instance instance,
+    Key key,
+    KeyModifiers modifiers,
+    bool pressed,
+    bool repeat)
+{
+  Writer message = say(Kind::key, instance);
+  message.pod(key);
+  message.pod(modifiers);
+  message.pod(static_cast<uint8_t>(pressed));
+  message.pod(static_cast<uint8_t>(repeat));
+  message.finish();
+}
+
+void SplicedScene::text(Instance instance, const std::string& text)
+{
+  Writer message = say(Kind::text, instance);
+  message.text(text);
+  message.finish();
+}
+
+void SplicedScene::gamepad(Instance instance, Span<const uint8_t> payload)
+{
+  Writer message = say(Kind::gamepad, instance);
+  message.bytes(payload.data(), payload.size());
+  message.finish();
+}
+
+void SplicedScene::playing(bool on)
+{
+  Writer message = say(Kind::playing);
+  message.pod(static_cast<uint8_t>(on));
+  message.finish();
+}
+
+void SplicedScene::displayScale(float scale)
+{
+  Writer message = say(Kind::scale);
+  message.pod(scale);
+  message.finish();
+}
+
+void SplicedScene::sendWrites()
+{
+  uint64_t next = m_turn + 1;
+  for (auto& [id, found] : m_instances)
+  {
+    if (found.data == nullptr)
+    {
+      continue;
+    }
+    for (const LaneData::Change& change : found.data->take())
+    {
+      // A fire is no value the lane's own could be stale against.
+      if (!found.data->trigger(change.slot))
+      {
+        found.held[change.slot] = next;
+      }
+      m_said = next;
+      Writer message(m_outbox, Kind::set);
+      message.pod(id);
+      message.pod(change.slot);
+      message.pod(change.number);
+      message.text(change.text);
+      message.finish();
+    }
+  }
+}
+
+// The host's writes first: what the lane said of a slot before it heard one
+// would undo it.
+void SplicedScene::settle()
+{
+  m_synced = true;
+  if (state() == State::ready)
+  {
+    sendWrites();
+  }
+  pump(true);
+  std::vector<Pending> changes;
+  changes.swap(m_changes);
+  for (const Pending& pending : changes)
+  {
+    // Found again each time: a listener may close an instance.
+    Hosted* found = hosted(pending.change.instance);
+    const LaneData::Change& change = pending.change.change;
+    if (found != nullptr && found->data != nullptr &&
+        change.slot < found->held.size() &&
+        pending.turn >= found->held[change.slot])
+    {
+      std::shared_ptr<LaneData> data = found->data;
+      data->apply(change, false);
+      // What a listener wrote in answer is newer than the changes left.
+      sendWrites();
+    }
+  }
+}
+
+void SplicedScene::take(
+    const SceneFrame& answer,
+    Span<const SceneFrame::Instance> instances,
+    std::vector<SceneFrame::Change>& changes,
+    const SplicedFrame::View& frame)
+{
+  // The turn a lane was stopped in is cut short: the frame before stays.
+  if (m_state != State::ready)
+  {
+    return;
+  }
+  if (answer.stopped)
+  {
+    m_state = State::stopped;
+    return;
+  }
+  if (answer.drew)
+  {
+    m_stream.submit(frame);
+    m_takenFrame = answer.turn;
+    m_frameTimes[m_frameCount++ % m_frameTimes.size()] = answer.micros;
+  }
+  for (const SceneFrame::Instance& open : instances)
+  {
+    if (Hosted* found = hosted(open.id))
+    {
+      found->keepGoing = open.keepGoing != 0;
+      found->answers =
+          {open.pointer, open.scroll, open.key != 0, open.text != 0};
+    }
+  }
+  for (SceneFrame::Change& change : changes)
+  {
+    m_changes.push_back({answer.turn, std::move(change)});
+  }
+}
+
+bool SplicedScene::advance(Instance instance, float seconds)
+{
+  State now = state();
+  if (now != State::ready || hosted(instance) == nullptr)
+  {
+    return now == State::loading;
+  }
+  // A second advance of one instance begins the next frame.
+  if (hosted(instance)->advanced)
+  {
+    post();
+  }
+  if (!m_synced)
+  {
+    settle();
+  }
+  // A listener may have closed it.
+  Hosted* found = hosted(instance);
+  if (found == nullptr)
+  {
+    return false;
+  }
+  // What it was told since its newest frame may have started it again,
+  // what the host only now wrote included. A frame still on its way says
+  // nothing new of a lane at rest that was told nothing.
+  sendWrites();
+  bool keepGoing = found->keepGoing || m_takenFrame < m_said;
+  found->advanced = true;
+  found->seconds += seconds;
+  m_frameDue = true;
+  return keepGoing;
+}
+
+void SplicedScene::flush()
+{
+  State now = state();
+  if (now == State::ready)
+  {
+    post();
+  }
+  else if (now != State::loading)
+  {
+    // Kept while it loads, for when it has; of no use once it is over.
+    m_outbox.clear();
+    m_frameDue = false;
+  }
+}
+
+void SplicedScene::post()
+{
+  sendWrites();
+  if (m_outbox.empty() && !m_frameDue)
+  {
+    return;
+  }
+  for (auto& [id, found] : m_instances)
+  {
+    if (found.advanced)
+    {
+      Writer message(m_outbox, Kind::advance);
+      message.pod(id);
+      message.pod(found.seconds);
+      message.finish();
+      found.advanced = false;
+      found.seconds = 0;
+    }
+  }
+  Writer tick(m_outbox, Kind::tick);
+  tick.pod(++m_turn);
+  tick.pod(static_cast<uint8_t>(m_frameDue));
+  tick.pod(target());
+  tick.finish();
+  if (m_frameDue)
+  {
+    m_frameTurn = m_turn;
+    m_frameDue = false;
+  }
+  m_synced = false;
+  send(std::move(m_outbox));
+  m_outbox.clear();
+}
+
+// The middle of the last few, so one slow frame does not end the waiting.
+uint32_t SplicedScene::usualFrameMicros() const
+{
+  size_t count = std::min(m_frameCount, m_frameTimes.size());
+  if (count == 0)
+  {
+    return 0;
+  }
+  std::array<uint32_t, 5> sorted = m_frameTimes;
+  std::sort(sorted.begin(), sorted.begin() + count);
+  return sorted[count / 2];
+}
+
+void SplicedScene::draw(
+    Instance instance,
+    Renderer& renderer,
+    std::chrono::microseconds patience)
+{
+  if (state() == State::ready)
+  {
+    post();
+  }
+  pump(true);
+  if (m_state == State::ready && mayTake() && m_takenFrame < m_frameTurn &&
+      usualFrameMicros() <= patience.count())
+  {
+    // Only for what is left of the wait: a lane that has owed this frame
+    // that long already is behind, and is drawn from its last one.
+    auto left = patience - owedFor();
+    if (left.count() > 0)
+    {
+      await(left);
+      pump(true);
+    }
+  }
+  m_stream.draw(renderer, instance);
+}
+
+// ---- a scene on a thread ---------------------------------------------------
+
+ThreadedScene::ThreadedScene(
+    DeferredFactory& host,
+    std::vector<uint8_t> bytes,
+    Options options)
+    : SplicedScene(host, options)
+    , m_shared(share(host, std::move(options), target()))
+    , m_thread(LaneThread::start(
+          [shared = m_shared, bytes = std::move(bytes)]() mutable {
+            run(*shared, std::move(bytes));
+            {
+              std::lock_guard<std::mutex> lock(shared->mutex);
+              shared->ended = true;
+            }
+            shared->done.notify_all();
+          }))
+{}
+
+// Its budget is set before its thread makes any script VM.
+std::shared_ptr<ThreadedScene::Shared> ThreadedScene::share(
+    DeferredFactory& host,
+    Options options,
+    SceneBody::Target target)
+{
+  std::shared_ptr<Shared> shared(
+      new Shared{std::move(options), capsOf(host), target});
+  shared->control->budgetMs = kFarBudgetMs;
+  return shared;
+}
+
+ThreadedScene::~ThreadedScene()
+{
+  // Long enough for a scene between frames or inside an ordinary one, then
+  // for a call that is cut short to unwind.
+  constexpr auto kPatience = std::chrono::milliseconds(20);
+  constexpr auto kUnwind = std::chrono::milliseconds(250);
+  Shared& shared = *m_shared;
+  bool ended;
+  {
+    std::unique_lock<std::mutex> lock(shared.mutex);
+    shared.stop = true;
+    shared.wake.notify_all();
+    auto over = [&] { return shared.ended; };
+    ended = shared.done.wait_for(lock, kPatience, over);
+    if (!ended)
+    {
+      // Ends the call it is inside at its next fuel check, so its memory
+      // goes without waiting out the call's budget.
+      shared.control->cut = true;
+      ended = shared.done.wait_for(lock, kUnwind, over);
+    }
+  }
+  if (ended)
+  {
+    m_thread.join();
+  }
+  else
+  {
+    // Inside a call nothing can end: its thread goes when that returns.
+    m_thread.detach();
+  }
+  m_stream.release();
+}
+
+std::chrono::microseconds ThreadedScene::owedFor() const
+{
+  std::lock_guard<std::mutex> lock(m_shared->mutex);
+  return m_shared->busy
+             ? std::chrono::duration_cast<std::chrono::microseconds>(
+                   std::chrono::steady_clock::now() - m_shared->began)
+             : std::chrono::microseconds(0);
+}
+
+void ThreadedScene::stop()
+{
+  m_shared->control->cut = true;
+  {
+    std::lock_guard<std::mutex> lock(m_shared->mutex);
+    m_shared->stop = true;
+  }
+  m_shared->wake.notify_all();
+  if (m_state == State::loading || m_state == State::ready)
+  {
+    m_state = State::stopped;
+  }
+}
+
+void ThreadedScene::send(std::vector<uint8_t>&& messages)
+{
+  {
+    std::lock_guard<std::mutex> lock(m_shared->mutex);
+    m_shared->inbox.insert(
+        m_shared->inbox.end(),
+        messages.begin(),
+        messages.end());
+  }
+  m_shared->wake.notify_all();
+}
+
+void ThreadedScene::pump(bool frames)
+{
+  Shared& shared = *m_shared;
+  for (;;)
+  {
+    SceneFrame answer;
+    {
+      std::lock_guard<std::mutex> lock(shared.mutex);
+      if (!m_loaded && shared.state != State::loading)
+      {
+        m_loaded = true;
+        loaded(
+            shared.state,
+            shared.importResult,
+            shared.stoppable,
+            std::move(shared.artboards),
+            std::move(shared.schema));
+      }
+      // In order, so an ack waits behind a frame that has to. Asked of each
+      // frame: the one before it may now hold the host's.
+      if (shared.finished.empty() ||
+          (shared.finished.front().drew && !(frames && mayTake())))
+      {
+        break;
+      }
+      answer = std::move(shared.finished.front());
+      shared.finished.erase(shared.finished.begin());
+    }
+    take(
+        answer,
+        Span<const SceneFrame::Instance>(
+            answer.instances.data(),
+            answer.instances.size()),
+        answer.changes,
+        answer.frame.view());
+  }
+  heedLimit();
+}
+
+void ThreadedScene::await(std::chrono::microseconds patience)
+{
+  Shared& shared = *m_shared;
+  std::unique_lock<std::mutex> lock(shared.mutex);
+  shared.done.wait_for(lock, patience, [&] {
+    return shared.finishedFrame >= m_frameTurn || shared.ended;
+  });
+}
+
+// On the scene's thread, where everything it makes also goes.
+void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
+{
+#ifdef __APPLE__
+  // The host's frame waits on this thread, which the default class would
+  // leave behind an interactive app's own.
+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
+  SceneBody
+      body(bytes, shared.options, shared.control, shared.caps, shared.target);
+  bytes = std::vector<uint8_t>();
+  {
+    std::lock_guard<std::mutex> lock(shared.mutex);
+    shared.importResult = body.importResult();
+    shared.stoppable = body.stoppable();
+    shared.artboards = body.artboards();
+    shared.schema = body.schema();
+    shared.state = body.state();
+  }
+  shared.done.notify_all();
+  if (body.state() != State::ready)
+  {
+    return;
+  }
+  std::vector<uint8_t> inbox;
+  for (;;)
+  {
+    {
+      std::unique_lock<std::mutex> lock(shared.mutex);
+      shared.wake.wait(lock, [&] {
+        return shared.stop || !shared.inbox.empty();
+      });
+      if (shared.stop)
+      {
+        break;
+      }
+      inbox.swap(shared.inbox);
+      shared.busy = true;
+      shared.began = std::chrono::steady_clock::now();
+    }
+    scene_wire::takeMessages(
+        inbox.data(),
+        inbox.size(),
+        [&](const uint8_t* message) {
+          body.take(message);
+          return true;
+        });
+    inbox.clear();
+    SceneFrame finished = body.answer();
+    bool stopped = finished.stopped;
+    {
+      std::lock_guard<std::mutex> lock(shared.mutex);
+      if (finished.drew)
+      {
+        shared.finishedFrame = finished.turn;
+      }
+      shared.finished.push_back(std::move(finished));
+      shared.busy = false;
+      if (stopped)
+      {
+        shared.state = State::stopped;
+      }
+    }
+    shared.done.notify_all();
+    if (stopped)
+    {
+      break;
+    }
+  }
+}
+} // namespace rive::cmd
+#endif

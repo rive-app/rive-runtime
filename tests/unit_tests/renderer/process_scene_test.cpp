@@ -1,0 +1,479 @@
+/*
+ * Copyright 2026 Rive
+ */
+
+#include "rive/renderer/cmd/process_scene.hpp"
+
+#ifndef __has_feature
+#define __has_feature(x) 0
+#endif
+
+// ASan's larger frames overflow WAMR's native stack check at instantiate.
+#if defined(RIVE_PROCESS_SCENE) && defined(WITH_RIVE_SCRIPTING_WASM) &&        \
+    defined(WITH_RIVE_TOOLS) && !defined(__SANITIZE_ADDRESS__) &&              \
+    !__has_feature(address_sanitizer)
+#include "rive/renderer/cmd/deferred_replayer.hpp"
+#include "rive/viewmodel/viewmodel_instance.hpp"
+#include "rive/viewmodel/viewmodel_instance_number.hpp"
+#include "splice_test_helpers.hpp"
+
+#include <algorithm>
+#include <cerrno>
+#include <csignal>
+#include <cstdlib>
+#include <memory>
+#include <string>
+#include <unistd.h>
+
+using namespace rive;
+using namespace splice_test;
+using deferred_test::TestSink;
+using Clock = std::chrono::steady_clock;
+
+namespace
+{
+// Built from assets/rml/threaded_game.
+constexpr const char* kGame = "assets/threaded_game.riv";
+
+// A scene's child is this binary, at the test below.
+void childIsThisBinary()
+{
+  cmd::ProcessScene::setChildArguments({"[scene-child]"});
+}
+
+// The file on a lane of the kind asked for, loaded.
+std::unique_ptr<ArtboardLane> open(
+    cmd::DeferredFactory& host,
+    const std::vector<uint8_t>& bytes,
+    bool process,
+    ArtboardLane::Options options = ArtboardLane::Options())
+{
+  options.process = process;
+  std::unique_ptr<ArtboardLane> scene(host.makeArtboardLane(
+      Span<const uint8_t>(bytes.data(), bytes.size()),
+      options));
+  REQUIRE(scene != nullptr);
+  REQUIRE(scene->inProcess() == process);
+  untilLoaded(*scene);
+  REQUIRE(scene->state() == ArtboardLane::State::ready);
+  return scene;
+}
+
+ViewModelInstanceNumber* number(
+    ArtboardLane& scene,
+    uint32_t instance,
+    const char* name)
+{
+  auto data = scene.data(instance);
+  REQUIRE(data != nullptr);
+  auto value = data->propertyValue(name);
+  REQUIRE(value != nullptr);
+  return value->as<ViewModelInstanceNumber>();
+}
+
+bool alive(int process) { return kill(process, 0) == 0 || errno != ESRCH; }
+} // namespace
+
+TEST_CASE("a scene's child process", "[.scene-child]")
+{
+  _exit(cmd::runSceneChild(cmd::kSceneChildSocket));
+}
+
+TEST_CASE(
+    "a scene in a process draws what one on a thread does",
+    "[deferred][splice][process][wasm]")
+{
+  childIsThisBinary();
+  auto bytes = read(kGame);
+  auto drawn = [&](bool process) {
+    cmd::DeferredFactory host;
+    auto renderer = host.makeRenderer();
+    TestSink sink;
+    cmd::DeferredReplayer replayer;
+    {
+      auto scene = open(host, bytes, process);
+      auto game = scene->open(0);
+      for (int i = 0; i < 6; i++)
+      {
+        if (i == 3)
+        {
+          scene->pointer(game, ArtboardLane::Pointer::down, Vec2D(5, 5));
+        }
+        frame(*scene, game, *renderer);
+        REQUIRE(scene->current());
+        replay(host, replayer, sink);
+      }
+    }
+    CHECK(replayer.droppedDraws() == 0);
+    return made(sink);
+  };
+  CHECK(drawn(true) == drawn(false));
+}
+
+TEST_CASE(
+    "a scene in a process hears its host and mirrors its view model",
+    "[deferred][splice][process][wasm]")
+{
+  childIsThisBinary();
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  auto scene = open(host, read(kGame), true);
+  REQUIRE(scene->artboards().size() == 1);
+  CHECK(scene->stoppable());
+  auto game = scene->open(0);
+  CHECK(scene->size(game) == Vec2D(400, 300));
+  auto score = number(*scene, game, "score");
+
+  auto host_frame = [&] {
+    host.resetFrame();
+    frame(*scene, game, *renderer);
+  };
+  host_frame();
+  scene->pointer(game, ArtboardLane::Pointer::down, Vec2D(5, 5));
+  host_frame();
+  // What a frame changed shows with the host's next advance.
+  host_frame();
+  CHECK(score->propertyValue() == 1);
+  CHECK(scene->answers(game).pointer != 0);
+  host.resetFrame();
+}
+
+TEST_CASE(
+    "a scene stuck in a process is killed where it is",
+    "[deferred][splice][process][wasm]")
+{
+  childIsThisBinary();
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  auto scene = open(host, read(kGame), true);
+  auto game = scene->open(0);
+  int child = static_cast<cmd::ProcessScene&>(*scene).childProcess();
+  frame(*scene, game, *renderer);
+  number(*scene, game, "stall")->propertyValue(600000);
+  auto began = Clock::now();
+  while (scene->busyFor() < std::chrono::milliseconds(50))
+  {
+    REQUIRE(Clock::now() - began < kPlenty);
+    host.resetFrame();
+    frame(*scene, game, *renderer, std::chrono::milliseconds(1));
+    // A host's frames come no faster.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(scene->state() == ArtboardLane::State::ready);
+  REQUIRE(alive(child));
+
+  began = Clock::now();
+  scene.reset();
+  CHECK(Clock::now() - began < std::chrono::seconds(1));
+  CHECK_FALSE(alive(child));
+  host.resetFrame();
+}
+
+TEST_CASE(
+    "a scene in a process given bytes that are no file fails, and stays so",
+    "[deferred][splice][process]")
+{
+  childIsThisBinary();
+  cmd::DeferredFactory host;
+  ArtboardLane::Options options;
+  options.process = true;
+  const std::vector<uint8_t> bytes{1, 2, 3, 4};
+  std::unique_ptr<ArtboardLane> scene(host.makeArtboardLane(
+      Span<const uint8_t>(bytes.data(), bytes.size()),
+      options));
+  REQUIRE(scene != nullptr);
+  REQUIRE(scene->inProcess());
+  int child = static_cast<cmd::ProcessScene&>(*scene).childProcess();
+  untilLoaded(*scene);
+  CHECK(scene->state() == ArtboardLane::State::failed);
+  CHECK(scene->importResult() == ImportResult::malformed);
+  // Its process going is not the scene being stopped.
+  CHECK_FALSE(alive(child));
+  CHECK(scene->state() == ArtboardLane::State::failed);
+}
+
+TEST_CASE(
+    "a scene whose process ends while it loads fails",
+    "[deferred][splice][process]")
+{
+  // This binary run for a tag no test has: it ends without a word.
+  cmd::ProcessScene::setChildArguments({"[no-such-scene-child]"});
+  cmd::DeferredFactory host;
+  ArtboardLane::Options options;
+  options.process = true;
+  std::unique_ptr<ArtboardLane> scene(
+      host.makeArtboardLane(read(kGame), options));
+  REQUIRE(scene != nullptr);
+  REQUIRE(scene->inProcess());
+  untilLoaded(*scene);
+  CHECK(scene->state() == ArtboardLane::State::failed);
+  // No import said why.
+  CHECK(scene->importResult() == ImportResult::success);
+}
+
+TEST_CASE(
+    "a scene in a process that stays busy past its limit is killed",
+    "[deferred][splice][process][wasm]")
+{
+  childIsThisBinary();
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  LogSink sink;
+  cmd::DeferredReplayer replayer;
+  ArtboardLane::Options options;
+  options.stopAfter = std::chrono::milliseconds(200);
+  // Its loading, a process to start and a file to send, is not held to it.
+  auto scene = open(host, read(kGame), true, options);
+  auto game = scene->open(0);
+  int child = static_cast<cmd::ProcessScene&>(*scene).childProcess();
+  frame(*scene, game, *renderer);
+  replay(host, replayer, sink);
+  REQUIRE(sink.renderer.colors.size() == 1);
+
+  number(*scene, game, "stall")->propertyValue(600000);
+  auto began = Clock::now();
+  while (scene->state() != ArtboardLane::State::stopped)
+  {
+    REQUIRE(Clock::now() - began < kPlenty);
+    frame(*scene, game, *renderer, std::chrono::milliseconds(1));
+    // A host's frames come no faster.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    replay(host, replayer, sink);
+  }
+  CHECK(Clock::now() - began < std::chrono::seconds(15));
+  CHECK_FALSE(alive(child));
+
+  // What it last drew stays.
+  CHECK_FALSE(scene->advance(game, kFrame));
+  scene->draw(game, *renderer, kPlenty);
+  replay(host, replayer, sink);
+  CHECK(sink.renderer.colors.size() == 1);
+  CHECK(replayer.droppedDraws() == 0);
+}
+
+namespace
+{
+double setting(const char* name, double fallback)
+{
+  const char* text = getenv(name);
+  return text != nullptr ? atof(text) : fallback;
+}
+
+double microseconds(Clock::duration time)
+{
+  return std::chrono::duration<double, std::micro>(time).count();
+}
+
+// The share of sorted at or under which a part of them fall.
+double part(const std::vector<double>& sorted, double share)
+{
+  return sorted.empty() ? 0
+                        : sorted[std::min(
+                              sorted.size() - 1,
+                              static_cast<size_t>(share * sorted.size()))];
+}
+
+void say(const char* what, std::vector<double> times)
+{
+  std::sort(times.begin(), times.end());
+  fprintf(
+      stderr,
+      "  %-34s p50 %7.0f  p95 %7.0f  p99 %7.0f  max %7.0f us  (%zu)\n",
+      what,
+      part(times, 0.5),
+      part(times, 0.95),
+      part(times, 0.99),
+      times.empty() ? 0 : times.back(),
+      times.size());
+}
+
+void showPriority(const char* whose, int process)
+{
+  std::string command = "ps -M -p " + std::to_string(process) +
+                        " | grep -oE '[0-9]+[TRF] ' | tr '\\n' ' ' >&2";
+  fprintf(stderr, "  %s thread priorities: ", whose);
+  (void)system(command.c_str());
+  fprintf(stderr, "\n");
+}
+} // namespace
+
+// What a game's frame costs to reach its host, from a thread and from a
+// process. Run from tests/unit_tests with a release build:
+//   SCENE_MODE=process out/wasm_release/unit_tests "[scene-bench]"
+// Settings, all optional: SCENE_MODE thread or process, SCENE_FILE,
+// SCENE_HZ, SCENE_FRAMES, SCENE_STALL_MS a frame of the game's scripts,
+// SCENE_PATIENCE_US the host's wait at its draw, SCENE_HOST_PRIORITY 1 to
+// give the host an app's priority, SCENE_INPUT_FLUSH 1 to send each input
+// event as a script's handler call does, on its own, SCENE_MOVES pointer
+// moves a host frame, RIVE_SCENE_PRIORITY 0 to leave a child
+// without it.
+TEST_CASE("what a scene's frame costs to reach its host", "[.scene-bench]")
+{
+  childIsThisBinary();
+  const char* mode = getenv("SCENE_MODE");
+  const bool process = mode != nullptr && std::string(mode) == "process";
+  const char* path = getenv("SCENE_FILE");
+  const double hz = setting("SCENE_HZ", 120);
+  const int frames = static_cast<int>(setting("SCENE_FRAMES", 1200));
+  const double stall = setting("SCENE_STALL_MS", 0);
+  const bool inputFlush = setting("SCENE_INPUT_FLUSH", 0) != 0;
+  const int moves = static_cast<int>(setting("SCENE_MOVES", 0));
+  const auto patience = std::chrono::microseconds(
+      static_cast<int64_t>(setting("SCENE_PATIENCE_US", 2000)));
+  if (setting("SCENE_HOST_PRIORITY", 0) != 0)
+  {
+    cmd::takeInteractivePriority();
+  }
+  ArtboardLane::Options options;
+  options.stopAfter = std::chrono::milliseconds(0);
+
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  LogSink sink;
+  cmd::DeferredReplayer replayer;
+  auto began = Clock::now();
+  auto scene = open(
+      host,
+      read(path != nullptr ? path : kGame),
+      process,
+      options);
+  double opened = microseconds(Clock::now() - began) / 1000;
+  auto game = scene->open(0);
+  auto scored = number(*scene, game, "score");
+  number(*scene, game, "stall")->propertyValue(static_cast<float>(stall));
+
+  const auto period = std::chrono::duration_cast<Clock::duration>(
+      std::chrono::duration<double>(1 / hz));
+  std::vector<double> roundTrips, hostFrames, advances, inputs, pressTrips;
+  std::vector<double> answers;
+  int fresh = 0, sameFrame = 0, pressed = -1;
+  double score = 0;
+  size_t bytes = 0;
+  Clock::time_point pressedAt;
+  auto next = Clock::now();
+  // The first frames carry what the file makes once.
+  const int warmUp = 30;
+  for (int i = -warmUp; i < frames; i++)
+  {
+    auto start = Clock::now();
+    // As the end of a script's handler call does.
+    auto handled = [&] {
+      if (inputFlush)
+      {
+        scene->flush();
+      }
+    };
+    for (int move = 0; move < moves; move++)
+    {
+      scene->pointer(
+          game,
+          ArtboardLane::Pointer::move,
+          Vec2D(200.0f + move, 200));
+      handled();
+    }
+    const bool pressing = i >= 0 && i % 20 == 0;
+    if (pressing)
+    {
+      scene->pointer(game, ArtboardLane::Pointer::down, Vec2D(5, 5));
+      handled();
+      // How soon what the press changed is back, with no frame asked for.
+      while (inputFlush && scored->propertyValue() == score &&
+             Clock::now() - start < std::chrono::milliseconds(5))
+      {
+        scene->settle();
+      }
+      if (inputFlush && scored->propertyValue() != score)
+      {
+        answers.push_back(microseconds(Clock::now() - start));
+      }
+      scene->pointer(game, ArtboardLane::Pointer::up, Vec2D(5, 5));
+      handled();
+      pressed = i;
+      pressedAt = start;
+    }
+    scene->advance(game, static_cast<float>(1 / hz));
+    scene->flush();
+    auto advanced = Clock::now();
+    scene->draw(game, *renderer, patience);
+    // As a script's draw does.
+    scene->settle();
+    auto drawn = Clock::now();
+    bool current = scene->current();
+    size_t frameBytes = replay(host, replayer, sink);
+    if (i >= 0)
+    {
+      bytes += frameBytes;
+      hostFrames.push_back(microseconds(drawn - start));
+      advances.push_back(microseconds(advanced - start));
+      if (current)
+      {
+        fresh++;
+        (pressing ? pressTrips : roundTrips)
+            .push_back(microseconds(drawn - start));
+      }
+      double now = scored->propertyValue();
+      if (pressed >= 0 && now > score)
+      {
+        sameFrame += i == pressed;
+        inputs.push_back(microseconds(drawn - pressedAt));
+        pressed = -1;
+      }
+      score = now;
+    }
+    next += period;
+    std::this_thread::sleep_until(next);
+  }
+
+  double load[1] = {0};
+  getloadavg(load, 1);
+  fprintf(
+      stderr,
+      "\n%s  %.0f Hz  game %.1f ms  input %s, %d moves  patience %lld us  "
+      "load %.0f  (%s, %.0f bytes a host frame)\n",
+      process ? "PROCESS" : "THREAD ",
+      hz,
+      stall,
+      inputFlush ? "each on its own" : "with the frame",
+      moves,
+      static_cast<long long>(patience.count()),
+      load[0],
+      path != nullptr ? path : kGame,
+      static_cast<double>(bytes) / frames);
+  showPriority("host", getpid());
+  if (process)
+  {
+    showPriority(
+        "child",
+        static_cast<cmd::ProcessScene&>(*scene).childProcess());
+  }
+  fprintf(
+      stderr,
+      "  fresh in its own host frame        %5.1f%%  (%d of %d)\n",
+      100.0 * fresh / frames,
+      fresh,
+      frames);
+  say("advance to spliced, fresh frames", roundTrips);
+  say("the same on a frame with a press", pressTrips);
+  say("press to what it changed, no frame", answers);
+  say("host's advance and draw, all", hostFrames);
+  say("host's advance alone", advances);
+  if (!inputs.empty())
+  {
+    fprintf(
+        stderr,
+        "  press seen in its own host frame   %5.1f%%  (%d of %zu)\n",
+        100.0 * sameFrame / inputs.size(),
+        sameFrame,
+        inputs.size());
+    say("press to its frame spliced", inputs);
+  }
+  began = Clock::now();
+  scene.reset();
+  fprintf(
+      stderr,
+      "  open %.1f ms  close %.2f ms\n",
+      opened,
+      microseconds(Clock::now() - began) / 1000);
+  host.resetFrame();
+}
+#endif

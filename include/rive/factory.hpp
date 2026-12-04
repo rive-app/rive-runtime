@@ -28,6 +28,8 @@ namespace cmd
 {
 class DeferredCanvasHost;
 }
+class ArtboardLane;
+struct ArtboardLaneOptions;
 
 class Factory
 {
@@ -130,6 +132,17 @@ public:
   virtual cmd::DeferredCanvasHost* canvasContentHost()
   {
     return deferredCanvasHost();
+  }
+
+  // The file in bytes on a thread or in a process of its own, its artboards
+  // drawn into what this factory draws, for the caller to own. Only a
+  // factory that records can make one, and only where the runtime has
+  // threads; null otherwise.
+  virtual ArtboardLane* makeArtboardLane(
+      Span<const uint8_t> /*bytes*/,
+      const ArtboardLaneOptions&)
+  {
+    return nullptr;
   }
 
   // An image from width * height premultiplied RGBA8 pixels, mipmapped like

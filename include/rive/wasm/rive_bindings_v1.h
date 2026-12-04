@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "32caf486bbec6d9c"
+#define RIVE_BINDINGS_V1_CONTRACT "f9f156504fd1e540"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -448,6 +448,8 @@ RIVE_BINDING_IMPORT("rive_artboard_v1", "keyboard_event")
 uint32_t rive_artboard_keyboard_event(uint32_t artboard, uint32_t key, uint32_t modifiers, uint32_t isPressed, uint32_t isRepeat);
 RIVE_BINDING_IMPORT("rive_artboard_v1", "text_event")
 uint32_t rive_artboard_text_event(uint32_t artboard, const char* text, uint32_t length);
+RIVE_BINDING_IMPORT("rive_artboard_v1", "lane")
+uint32_t rive_artboard_lane(uint32_t artboard);
 RIVE_BINDING_IMPORT("rive_artboard_v1", "animation")
 uint32_t rive_artboard_animation(uint32_t artboard, const char* name, uint32_t length);
 RIVE_BINDING_IMPORT("rive_artboard_v1", "animation_release")
@@ -982,6 +984,30 @@ RIVE_BINDING_IMPORT("rive_file_v1", "bindable_identity")
 uint32_t rive_file_bindable_identity(uint32_t bindable);
 RIVE_BINDING_IMPORT("rive_file_v1", "artboard")
 uint32_t rive_file_artboard(uint32_t file, const char* name, uint32_t nameLength, uint32_t useDefault);
+RIVE_BINDING_IMPORT("rive_file_v1", "decode_apart")
+uint32_t rive_file_decode_apart(const uint8_t* bytes, uint32_t byteCount, uint32_t mode, double stopAfterMs, uint32_t* statusOut, uint32_t statusCount);
+RIVE_BINDING_IMPORT("rive_file_v1", "decode_blob_apart")
+uint32_t rive_file_decode_blob_apart(uint32_t blob, uint32_t mode, double stopAfterMs, uint32_t* statusOut, uint32_t statusCount);
+RIVE_BINDING_IMPORT("rive_file_v1", "loaded")
+uint32_t rive_file_loaded(uint32_t file);
+RIVE_BINDING_IMPORT("rive_file_v1", "isolation")
+uint32_t rive_file_isolation(uint32_t file);
+RIVE_BINDING_IMPORT("rive_file_v1", "lane")
+uint32_t rive_file_lane(uint32_t file);
+RIVE_BINDING_IMPORT("rive_file_v1", "lane_isolation")
+uint32_t rive_file_lane_isolation(uint32_t lane);
+RIVE_BINDING_IMPORT("rive_file_v1", "lane_stoppable")
+uint32_t rive_file_lane_stoppable(uint32_t lane);
+RIVE_BINDING_IMPORT("rive_file_v1", "lane_busy_ms")
+double rive_file_lane_busy_ms(uint32_t lane);
+RIVE_BINDING_IMPORT("rive_file_v1", "lane_stop_after_ms")
+double rive_file_lane_stop_after_ms(uint32_t lane);
+RIVE_BINDING_IMPORT("rive_file_v1", "lane_set_stop_after_ms")
+void rive_file_lane_set_stop_after_ms(uint32_t lane, double ms);
+RIVE_BINDING_IMPORT("rive_file_v1", "lane_patience_ms")
+double rive_file_lane_patience_ms(uint32_t lane);
+RIVE_BINDING_IMPORT("rive_file_v1", "lane_set_patience_ms")
+void rive_file_lane_set_patience_ms(uint32_t lane, double ms);
 
 // rive_lanes_v1
 RIVE_BINDING_IMPORT("rive_lanes_v1", "start")

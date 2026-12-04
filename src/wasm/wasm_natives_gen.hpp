@@ -311,6 +311,7 @@ uint32_t artboardScrollEventImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_
 uint32_t artboardGamepadEventImpl(WasmScriptingVM* vm, uint32_t artboard, const uint8_t* payload, uint32_t byteCount);
 uint32_t artboardKeyboardEventImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t key, uint32_t modifiers, uint32_t isPressed, uint32_t isRepeat);
 uint32_t artboardTextEventImpl(WasmScriptingVM* vm, uint32_t artboard, const char* text, uint32_t length);
+uint32_t artboardLaneImpl(WasmScriptingVM* vm, uint32_t artboard);
 uint32_t artboardAnimationImpl(WasmScriptingVM* vm, uint32_t artboard, const char* name, uint32_t length);
 void artboardAnimationReleaseImpl(WasmScriptingVM* vm, uint32_t animation);
 float artboardAnimationDurationImpl(WasmScriptingVM* vm, uint32_t animation);
@@ -601,6 +602,18 @@ uint32_t fileHostBindableImpl(WasmScriptingVM* vm, uint32_t object, const char* 
 uint32_t fileBindableEqualImpl(WasmScriptingVM* vm, uint32_t a, uint32_t b);
 uint32_t fileBindableIdentityImpl(WasmScriptingVM* vm, uint32_t bindable);
 uint32_t fileArtboardImpl(WasmScriptingVM* vm, uint32_t file, const char* name, uint32_t nameLength, uint32_t useDefault);
+uint32_t fileDecodeApartImpl(WasmScriptingVM* vm, const uint8_t* bytes, uint32_t byteCount, uint32_t mode, double stopAfterMs, uint32_t* statusOut, uint32_t statusCount);
+uint32_t fileDecodeBlobApartImpl(WasmScriptingVM* vm, uint32_t blob, uint32_t mode, double stopAfterMs, uint32_t* statusOut, uint32_t statusCount);
+uint32_t fileLoadedImpl(WasmScriptingVM* vm, uint32_t file);
+uint32_t fileIsolationImpl(WasmScriptingVM* vm, uint32_t file);
+uint32_t fileLaneImpl(WasmScriptingVM* vm, uint32_t file);
+uint32_t fileLaneIsolationImpl(WasmScriptingVM* vm, uint32_t lane);
+uint32_t fileLaneStoppableImpl(WasmScriptingVM* vm, uint32_t lane);
+double fileLaneBusyMsImpl(WasmScriptingVM* vm, uint32_t lane);
+double fileLaneStopAfterMsImpl(WasmScriptingVM* vm, uint32_t lane);
+void fileLaneSetStopAfterMsImpl(WasmScriptingVM* vm, uint32_t lane, double ms);
+double fileLanePatienceMsImpl(WasmScriptingVM* vm, uint32_t lane);
+void fileLaneSetPatienceMsImpl(WasmScriptingVM* vm, uint32_t lane, double ms);
 uint32_t lanesStartImpl(WasmScriptingVM* vm, uint32_t kind, uint32_t entry, const uint8_t* input, uint32_t inputByteCount, const uint32_t* holds, uint32_t holdCount);
 uint32_t lanesStateImpl(WasmScriptingVM* vm, uint32_t lane);
 uint32_t lanesFailedImpl(WasmScriptingVM* vm, uint32_t lane, char* buffer, uint32_t capacity);
@@ -1241,6 +1254,11 @@ uint32_t artboardTextEvent(wasm_exec_env_t env, uint32_t artboard, const char* t
     WasmScriptingVM* vm = vmFromEnv(env);
     WasmStringArg textUtf8(vm, text, length);
     return artboardTextEventImpl(vm, artboard, textUtf8.data(), textUtf8.size());
+}
+uint32_t artboardLane(wasm_exec_env_t env, uint32_t artboard)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return artboardLaneImpl(vm, artboard);
 }
 uint32_t artboardAnimation(wasm_exec_env_t env, uint32_t artboard, const char* name, uint32_t length)
 {
@@ -2707,6 +2725,74 @@ uint32_t fileArtboard(wasm_exec_env_t env, uint32_t file, const char* name, uint
     WasmStringArg nameUtf8(vm, name, nameLength);
     return fileArtboardImpl(vm, file, nameUtf8.data(), nameUtf8.size(), useDefault);
 }
+uint32_t fileDecodeApart(wasm_exec_env_t env, const uint8_t* bytes, uint32_t byteCount, uint32_t mode, double stopAfterMs, uint32_t* statusOut, uint32_t statusCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (statusCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)statusOut, (uint64_t)statusCount * 4))
+    {
+        return {};
+    }
+    return fileDecodeApartImpl(vm, bytes, byteCount, mode, stopAfterMs, statusOut, statusCount);
+}
+uint32_t fileDecodeBlobApart(wasm_exec_env_t env, uint32_t blob, uint32_t mode, double stopAfterMs, uint32_t* statusOut, uint32_t statusCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (statusCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)statusOut, (uint64_t)statusCount * 4))
+    {
+        return {};
+    }
+    return fileDecodeBlobApartImpl(vm, blob, mode, stopAfterMs, statusOut, statusCount);
+}
+uint32_t fileLoaded(wasm_exec_env_t env, uint32_t file)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return fileLoadedImpl(vm, file);
+}
+uint32_t fileIsolation(wasm_exec_env_t env, uint32_t file)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return fileIsolationImpl(vm, file);
+}
+uint32_t fileLane(wasm_exec_env_t env, uint32_t file)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return fileLaneImpl(vm, file);
+}
+uint32_t fileLaneIsolation(wasm_exec_env_t env, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return fileLaneIsolationImpl(vm, lane);
+}
+uint32_t fileLaneStoppable(wasm_exec_env_t env, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return fileLaneStoppableImpl(vm, lane);
+}
+double fileLaneBusyMs(wasm_exec_env_t env, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return fileLaneBusyMsImpl(vm, lane);
+}
+double fileLaneStopAfterMs(wasm_exec_env_t env, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return fileLaneStopAfterMsImpl(vm, lane);
+}
+void fileLaneSetStopAfterMs(wasm_exec_env_t env, uint32_t lane, double ms)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    fileLaneSetStopAfterMsImpl(vm, lane, ms);
+}
+double fileLanePatienceMs(wasm_exec_env_t env, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return fileLanePatienceMsImpl(vm, lane);
+}
+void fileLaneSetPatienceMs(wasm_exec_env_t env, uint32_t lane, double ms)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    fileLaneSetPatienceMsImpl(vm, lane, ms);
+}
 uint32_t lanesStart(wasm_exec_env_t env, uint32_t kind, uint32_t entry, const uint8_t* input, uint32_t inputByteCount, const uint32_t* holds, uint32_t holdCount)
 {
     WasmScriptingVM* vm = bootVmFromEnv(env);
@@ -3072,6 +3158,7 @@ NativeSymbol kArtboardNatives[] = {
     {"gamepad_event", (void*)artboardGamepadEvent, "(i*~)i", nullptr},
     {"keyboard_event", (void*)artboardKeyboardEvent, "(iiiii)i", nullptr},
     {"text_event", (void*)artboardTextEvent, "(i*~)i", nullptr},
+    {"lane", (void*)artboardLane, "(i)i", nullptr},
     {"animation", (void*)artboardAnimation, "(i*~)i", nullptr},
     {"animation_release", (void*)artboardAnimationRelease, "(i)", nullptr},
     {"animation_duration", (void*)artboardAnimationDuration, "(i)f", nullptr},
@@ -3419,6 +3506,18 @@ NativeSymbol kFileNatives[] = {
     {"bindable_equal", (void*)fileBindableEqual, "(ii)i", nullptr},
     {"bindable_identity", (void*)fileBindableIdentity, "(i)i", nullptr},
     {"artboard", (void*)fileArtboard, "(i*~i)i", nullptr},
+    {"decode_apart", (void*)fileDecodeApart, "(*~iF*~)i", nullptr},
+    {"decode_blob_apart", (void*)fileDecodeBlobApart, "(iiF*~)i", nullptr},
+    {"loaded", (void*)fileLoaded, "(i)i", nullptr},
+    {"isolation", (void*)fileIsolation, "(i)i", nullptr},
+    {"lane", (void*)fileLane, "(i)i", nullptr},
+    {"lane_isolation", (void*)fileLaneIsolation, "(i)i", nullptr},
+    {"lane_stoppable", (void*)fileLaneStoppable, "(i)i", nullptr},
+    {"lane_busy_ms", (void*)fileLaneBusyMs, "(i)F", nullptr},
+    {"lane_stop_after_ms", (void*)fileLaneStopAfterMs, "(i)F", nullptr},
+    {"lane_set_stop_after_ms", (void*)fileLaneSetStopAfterMs, "(iF)", nullptr},
+    {"lane_patience_ms", (void*)fileLanePatienceMs, "(i)F", nullptr},
+    {"lane_set_patience_ms", (void*)fileLaneSetPatienceMs, "(iF)", nullptr},
 };
 
 NativeSymbol kLanesNatives[] = {

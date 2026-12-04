@@ -182,8 +182,9 @@ GrInnerFanTriangulator* RiveRenderPath::cachedTriangulator() const
     // Make sure no queued draw is holding this mesh before we reset the
     // allocator. Otherwise, the draw would be left with dangling pointers.
     // (It shouldn't happen -- the mutation that made this stale would have
-    // had to happen under that same lock.)
-    assert(m_rawPathMutationLockCount == 0);
+    // had to happen under that draw's lock. A draw that strokes the path
+    // also locks it but holds no mesh, so it may well be queued here.)
+    assert(m_triangulationHoldCount == 0);
     assert(m_triangulatorAllocator != nullptr);
     m_triangulatorAllocator->reset();
   }
@@ -196,7 +197,7 @@ GrInnerFanTriangulator* RiveRenderPath::createTriangulator(
   // Call cachedTriangulator() first and only come here on a miss. It frees
   // whatever it found stale, which is what leaves the allocator empty for us
   // here. We only reset the allocator in cachedTriangulator() because it can
-  // guarantee m_rawPathMutationLockCount == 0.
+  // guarantee m_triangulationHoldCount == 0.
   assert(m_cachedTriangulator == nullptr);
   assert(
       m_triangulatorAllocator == nullptr || m_triangulatorAllocator->empty());

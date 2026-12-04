@@ -308,7 +308,7 @@ private:
   // threads must not end it.
   static thread_local uint64_t sm_frameId;
 #ifdef TESTING
-  static uint64_t sm_layoutPassCount;
+  static thread_local uint64_t sm_layoutPassCount;
 #endif
   // Non-null only on top level instances vended by File for a file whose
   // manifest carries a watermark. Released as soon as the watermark finishes.

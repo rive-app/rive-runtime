@@ -49,6 +49,13 @@ public:
     writeRaw(&pod, sizeof(pod));
   }
 
+  // Append commands already encoded, as a splice of another stream does.
+  void appendCommands(Span<const uint8_t> bytes)
+  {
+    m_recordingThread.check();
+    writeRaw(bytes.data(), bytes.size());
+  }
+
   // Append just a type byte (commands with no payload).
   void appendType(uint8_t type)
   {

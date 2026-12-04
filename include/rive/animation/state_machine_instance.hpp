@@ -634,20 +634,20 @@ public:
   bool hasLayerChangeWindows() const;
   // Transition searches skipped because the layer had settled, across every
   // instance (see StateMachineLayerInstance::updateState).
-  static uint64_t sm_settledLayerSkips;
+  static thread_local uint64_t sm_settledLayerSkips;
   // Layer advances skipped because the layer was frozen: settled in a state
   // that keys nothing and waits on no exit time.
-  static uint64_t sm_frozenLayerAdvances;
+  static thread_local uint64_t sm_frozenLayerAdvances;
   // The subset of those resting on a pose whose values were already in place
   // (each one verified against the artboard).
-  static uint64_t sm_frozenPoseAdvances;
+  static thread_local uint64_t sm_frozenPoseAdvances;
   // Machines visited by capturePointer, across every instance. Stays put
   // while nothing in the process has a capture listener.
-  static uint64_t sm_capturePassVisits;
+  static thread_local uint64_t sm_capturePassVisits;
   // Advances advanceAndApply(float) skipped, across every instance, because
   // the machine had settled with only its scripts' async work outstanding
   // and nothing woke it since (see Artboard::markQuietAwaitingAsync).
-  static uint64_t sm_asyncSkips;
+  static thread_local uint64_t sm_asyncSkips;
   // Whether each skipped advance runs anyway and stops loudly if it did
   // work, as ArtboardComponentList::sm_verifyQuietRows does for quiet rows.
   // On by default.

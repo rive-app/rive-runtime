@@ -3,6 +3,13 @@
 #include "rive/data_bind/data_context.hpp"
 #include "rive/viewmodel/viewmodel.hpp"
 #include "rive/viewmodel/viewmodel_instance.hpp"
+#ifdef WITH_RIVE_SCRIPTING_LUAU
+#include "rive/lua/rive_lua_libs.hpp"
+#include "rive/lua/scripting_vm.hpp"
+#endif
+#ifdef WITH_RIVE_SCRIPTING_WASM
+#include "rive/wasm/wasm_scripting_vm.hpp"
+#endif
 
 using namespace rive;
 
@@ -138,6 +145,78 @@ DecodedRoot rive::decodedRoot(const File& file, const char* name, size_t length)
       name != nullptr ? file.artboard(std::string(name, length))
                       : file.artboard(),
       nullptr);
+}
+
+DecodedRoot rive::decodedRoot(const File& file, size_t index)
+{
+  return bindRoot(file, file.artboard(index), nullptr);
+}
+
+bool rive::advanceDecodedRoot(
+    Artboard& artboard,
+    StateMachineInstance* machine,
+    float seconds)
+{
+  return machine != nullptr
+             ? machine->advanceAndApply(seconds)
+             : artboard.advance(seconds) || artboard.hasPendingAsyncWork();
+}
+
+bool rive::scriptsStopped(const File& file)
+{
+#ifdef WITH_RIVE_SCRIPTING_WASM
+  for (const auto& vm : file.wasmVMs())
+  {
+    if (vm->poisoned() || vm->lastTrap().budget)
+    {
+      return true;
+    }
+  }
+#else
+  (void)file;
+#endif
+  return false;
+}
+
+bool rive::scriptsStoppable(const File& file)
+{
+#ifdef WITH_RIVE_SCRIPTING_LUAU
+  // Nothing ends a Luau call from outside it.
+  if (file.scriptingVM() != nullptr)
+  {
+    return false;
+  }
+#endif
+#ifdef WITH_RIVE_SCRIPTING_WASM
+  for (const auto& vm : file.wasmVMs())
+  {
+    if (!vm->interruptible())
+    {
+      return false;
+    }
+  }
+#else
+  (void)file;
+#endif
+  return true;
+}
+
+void rive::scriptsPlaying(File& file, bool playing)
+{
+#if defined(WITH_RIVE_SCRIPTING_LUAU) && defined(WITH_RIVE_TOOLS)
+  if (ScriptingVM* vm = file.scriptingVM())
+  {
+    vm->context()->isPlaying(playing);
+  }
+#endif
+#if defined(WITH_RIVE_SCRIPTING_WASM) && defined(WITH_RIVE_TOOLS)
+  for (const auto& vm : file.wasmVMs())
+  {
+    vm->isPlaying(playing);
+  }
+#endif
+  (void)file;
+  (void)playing;
 }
 
 DecodedRoot rive::decodedRootLike(

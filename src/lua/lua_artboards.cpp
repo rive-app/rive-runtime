@@ -414,11 +414,7 @@ bool ScriptedArtboard::advance(float seconds)
   auto machine = stateMachine();
   if (m_scriptReffedArtboard->decodedFile() != nullptr)
   {
-    // A root, which no host frame advances: the per-frame entry point for a
-    // machine; without one, keep ticking while async work is pending.
-    return machine != nullptr ? machine->advanceAndApply(seconds)
-                              : artboard()->advance(seconds) ||
-                                    artboard()->hasPendingAsyncWork();
+    return advanceDecodedRoot(*artboard(), machine, seconds);
   }
   if (machine)
   {

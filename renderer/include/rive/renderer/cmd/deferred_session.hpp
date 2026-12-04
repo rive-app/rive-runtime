@@ -167,6 +167,7 @@ public:
   using OreRecorder = NoOreRecorder;
 #endif
   OreRecorder& oreContext() { return m_ore; }
+  DeferredRouteHost* routeHost() override { return this; }
   void bindReplayCaps(const ore::ReplayCaps& caps)
   {
     m_ore.bindCaps(caps);
@@ -552,6 +553,10 @@ public:
     // A snapshot already carried these to its frame; an inline replay,
     // done on this thread, drops what is left here.
     m_canvasRetirer->take();
+    if (!m_goneCanvasesTaken)
+    {
+      m_canvasRetirer->takeGone();
+    }
     m_canvases.reset();
     m_contentCanvases.clear();
     m_canvasRenderers.clear();
@@ -662,6 +667,19 @@ public:
   std::vector<RetiredCanvasBacking> takeRetiredCanvasBackings()
   {
     return m_canvasRetirer->take();
+  }
+  // How a frame names a canvas to a replay that shares no objects with the
+  // session (see CanvasRetirer::made).
+  uint64_t canvasSerial(const RenderImage* image) const
+  {
+    return m_canvasRetirer->serialOf(image);
+  }
+  // Whoever asks once is told of every one that dies from then on, those a
+  // frame's reset lets go of included.
+  std::vector<uint64_t> takeGoneCanvases()
+  {
+    m_goneCanvasesTaken = true;
+    return m_canvasRetirer->takeGone();
   }
 
 private:
@@ -828,6 +846,7 @@ private:
   std::unordered_map<uint64_t, std::unique_ptr<Renderer>> m_screenRenderers;
   bool m_hasOreMarker = false;
   bool m_composedLayerMask = false;
+  bool m_goneCanvasesTaken = false;
   std::shared_ptr<std::atomic<bool>>
       m_layerMaskFailed = std::make_shared<std::atomic<bool>>(false);
   // Scheduler segments recorded this frame, in script issue order.

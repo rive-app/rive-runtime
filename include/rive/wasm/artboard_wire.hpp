@@ -56,6 +56,21 @@ struct FileDecodeWire
   static constexpr uint32_t statusNoFactory = 3;
   /// The host was built without fetch() support.
   static constexpr uint32_t statusUnavailable = 4;
+  /// The file was let go of before it had loaded on its lane.
+  static constexpr uint32_t statusStopped = 5;
+  /// The scripts already run as many files on lanes as their host allows.
+  static constexpr uint32_t statusTooManyLanes = 6;
+  /// The file's lane ended before the file had loaded on it.
+  static constexpr uint32_t statusLaneEnded = 7;
+};
+
+/// rive_file_v1's isolation codes, mirrored by the std: where a decoded
+/// file lives.
+struct IsolationWire
+{
+  static constexpr uint32_t local = 0;
+  static constexpr uint32_t threaded = 1;
+  static constexpr uint32_t process = 2;
 };
 
 } // namespace rive

@@ -400,6 +400,11 @@ public:
     }
   }
 
+  TargetDesc declaredTarget() const override
+  {
+    return m_targetHidden ? TargetDesc{0, 0} : m_target;
+  }
+
   // Set before scripts init, which is when they decide on a fallback.
   void setExposesTarget(bool exposes) { m_exposesTarget = exposes; }
   bool exposesTarget() const override { return m_exposesTarget; }
@@ -589,6 +594,13 @@ public:
         width,
         height,
         canvas->renderImage());
+  }
+
+  // What replay asks of a context for a sampleView wrap. A stream replayed
+  // into a recorder, to be recorded again, must reserve here too.
+  rcp<TextureView> wrapCanvasSampleView(gpu::RenderCanvas* canvas) override
+  {
+    return recordWrapCanvasImage(canvas, canvas->width(), canvas->height());
   }
 
   // A foreign image has no mint id, so the registry assigns one. The flag

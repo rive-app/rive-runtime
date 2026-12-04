@@ -277,6 +277,11 @@ public:
   // and keep a gpuCanvas instead.
   virtual bool exposesTarget() const { return false; }
 
+  // The target a recording context was told of, zero wide while it is
+  // hidden: what a second recorder that draws into this one's frame tells
+  // its own scripts.
+  virtual TargetDesc declaredTarget() const { return {0, 0}; }
+
   // Set by the host around each Ore frame it replays.
   void setRenderTarget(gpu::RenderTarget* target) { m_renderTarget = target; }
   gpu::RenderTarget* renderTarget() const { return m_renderTarget; }

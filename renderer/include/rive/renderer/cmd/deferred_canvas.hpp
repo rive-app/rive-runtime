@@ -6,6 +6,7 @@
 #include "rive/refcnt.hpp"
 #include "rive/renderer/render_canvas.hpp"
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 // A recording hands out canvases whose pixels the replay thread allocates; the
@@ -53,9 +54,46 @@ public:
     m_retired.clear();
   }
 
+  // A canvas image's serial names it to a replay its objects never reach,
+  // such as another process: 0 for an image that is no live canvas of the
+  // session's.
+  void made(const RenderImage* image)
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_serials[image] = ++m_lastSerial;
+  }
+  void gone(const RenderImage* image)
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_serials.find(image);
+    if (it != m_serials.end())
+    {
+      if (!m_closed)
+      {
+        m_gone.push_back(it->second);
+      }
+      m_serials.erase(it);
+    }
+  }
+  uint64_t serialOf(const RenderImage* image)
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    auto it = m_serials.find(image);
+    return it != m_serials.end() ? it->second : 0;
+  }
+  // The serials of the canvases that died since the last call.
+  std::vector<uint64_t> takeGone()
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return std::move(m_gone);
+  }
+
 private:
   std::mutex m_mutex;
   std::vector<RetiredCanvasBacking> m_retired;
+  std::unordered_map<const RenderImage*, uint64_t> m_serials;
+  std::vector<uint64_t> m_gone;
+  uint64_t m_lastSerial = 0;
   bool m_closed = false;
 };
 
@@ -68,10 +106,13 @@ public:
       uint32_t height)
       : gpu::RenderCanvasImage(width, height)
       , m_retirer(std::move(retirer))
-  {}
+  {
+    m_retirer->made(this);
+  }
 
   ~DeferredRenderCanvasImage() override
   {
+    m_retirer->gone(this);
     m_retirer->retire(ref_rcp(getTexture()), nullptr);
     resetTexture(nullptr);
   }

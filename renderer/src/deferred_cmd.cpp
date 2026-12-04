@@ -409,6 +409,16 @@ void replayRenderCommands(
         table.destroy(static_cast<ResourceKind>(c.kind), c.id, c.generation);
         break;
       }
+      case RenderCmd::retainVersions:
+      case RenderCmd::releaseVersions:
+      {
+        auto c = reader.read<ResourceRefPOD>();
+        table.retainVersions(
+            static_cast<ResourceKind>(c.kind),
+            c.id,
+            cmd == RenderCmd::retainVersions);
+        break;
+      }
       case RenderCmd::resourceNewVersion:
       {
         // A drawn resource was mutated again: alias the outgoing

@@ -78,11 +78,32 @@ struct DecodedRoot
 /// there is no such artboard.
 DecodedRoot decodedRoot(const File& file, const char* name, size_t length);
 
+/// The same for the artboard at index, in file order.
+DecodedRoot decodedRoot(const File& file, size_t index);
+
 /// The same for a NUL-terminated name, as C++ callers have.
 inline DecodedRoot decodedRoot(const File& file, const char* name)
 {
   return decodedRoot(file, name, name != nullptr ? std::strlen(name) : 0);
 }
+
+/// A root's frame, which no host frame gives it: its machine's, or without
+/// one the artboard's, awake while async work is pending.
+bool advanceDecodedRoot(
+    Artboard& artboard,
+    StateMachineInstance* machine,
+    float seconds);
+
+/// Whether a script module of file can no longer be counted on: it was
+/// stopped for good, or a call of its was ended at its budget.
+bool scriptsStopped(const File& file);
+
+/// Whether a call of any of file's script modules can be ended from outside
+/// it: each carries fuel, or file has no scripts.
+bool scriptsStoppable(const File& file);
+
+/// Tells file's scripts whether their host is playing.
+void scriptsPlaying(File& file, bool playing);
 
 /// Another root of like's artboard, bound to main when main is an instance
 /// of one of file's view models, else as decodedRoot; empty when like is not

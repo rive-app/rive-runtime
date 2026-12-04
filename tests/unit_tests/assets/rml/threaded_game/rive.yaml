@@ -1,0 +1,5 @@
+name: threaded_game
+scripting: wasm
+main: Game
+# So a host can stop one of its calls on a thread.
+wasmFuel: true

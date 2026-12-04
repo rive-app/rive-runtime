@@ -594,6 +594,8 @@ protected:
   gpu::CoverageBufferRange m_coverageBufferRange;
 
   GrInnerFanTriangulator* m_triangulator = nullptr;
+  // Whether it is one the path keeps, which the path must not free under us.
+  RIVE_DEBUG_CODE(bool m_holdsPathTriangulation = false;)
   bool m_triangulatorReverseTriangles = false;
   bool m_triangulatorNegateWinding = false;
 

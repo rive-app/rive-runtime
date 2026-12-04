@@ -16,6 +16,7 @@
 #include <cassert>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <unordered_map>
 #include <vector>
 
@@ -104,6 +105,8 @@ template <typename T> struct Resident
   // slot live in per frame aliases keyed (id << 32) | version.
   std::vector<uint32_t> versions;
   std::unordered_map<uint64_t, rcp<T>> versionAliases;
+  // Ids whose old versions outlive a frame's replay, see retainVersions.
+  std::vector<RenderHandle> retained;
 
   void set(RenderHandle id, rcp<T> obj, uint32_t generation)
   {
@@ -127,8 +130,33 @@ template <typename T> struct Resident
     generations[id] = generation;
     versions[id] = 0;
   }
+  void retain(RenderHandle id)
+  {
+    if (std::find(retained.begin(), retained.end(), id) == retained.end())
+    {
+      retained.push_back(id);
+    }
+  }
+  void clearVersionAliases()
+  {
+    if (retained.empty())
+    {
+      versionAliases.clear();
+      return;
+    }
+    for (auto it = versionAliases.begin(); it != versionAliases.end();)
+    {
+      auto id = static_cast<RenderHandle>(it->first >> 32);
+      bool kept = std::find(retained.begin(), retained.end(), id) !=
+                  retained.end();
+      it = kept ? std::next(it) : versionAliases.erase(it);
+    }
+  }
   void dropVersionAliases(RenderHandle id)
   {
+    retained.erase(
+        std::remove(retained.begin(), retained.end(), id),
+        retained.end());
     if (versionAliases.empty())
     {
       return;
@@ -298,14 +326,48 @@ struct ResourceTable
     }
   }
 
-  // Old versions only live within one frame's replay.
+  // Old versions only live within one frame's replay, but for retained ids.
   void clearVersionAliases()
   {
-    paths.versionAliases.clear();
-    paints.versionAliases.clear();
-    shaders.versionAliases.clear();
-    images.versionAliases.clear();
-    buffers.versionAliases.clear();
+    paths.clearVersionAliases();
+    paints.clearVersionAliases();
+    shaders.clearVersionAliases();
+    images.clearVersionAliases();
+    buffers.clearVersionAliases();
+  }
+  void retainVersions(ResourceKind kind, RenderHandle id, bool retain)
+  {
+    auto apply = [&](auto& resident) {
+      if (retain)
+      {
+        resident.retain(id);
+      }
+      else
+      {
+        resident.dropVersionAliases(id);
+      }
+    };
+    switch (kind)
+    {
+      case ResourceKind::path:
+        apply(paths);
+        break;
+      case ResourceKind::paint:
+        apply(paints);
+        break;
+      case ResourceKind::shader:
+        apply(shaders);
+        break;
+      case ResourceKind::image:
+        apply(images);
+        break;
+      case ResourceKind::buffer:
+        apply(buffers);
+        break;
+      case ResourceKind::imageMeshInstances:
+        apply(imageMeshInstances);
+        break;
+    }
   }
 };
 

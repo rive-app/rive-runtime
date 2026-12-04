@@ -1246,6 +1246,8 @@ void PathDraw::releaseRefs()
   RIVE_PROF_SCOPE_L(2)
   Draw::releaseRefs();
   RIVE_DEBUG_CODE(m_pathRef->unlockRawPathMutations();)
+  RIVE_DEBUG_CODE(if (m_holdsPathTriangulation)
+                      m_pathRef->releaseTriangulation();)
   m_pathRef->unref();
   safe_unref(m_gradientRef);
 }
@@ -2018,6 +2020,8 @@ void PathDraw::initForInteriorTriangulation(
   assert(triangulator != nullptr);
 
   m_triangulator = triangulator;
+  RIVE_DEBUG_CODE(m_pathRef->holdTriangulation();)
+  RIVE_DEBUG_CODE(m_holdsPathTriangulation = true;)
 
   // The triangulator's mesh is transform- and fill-rule-independent (so it
   // can be cached); the fill rule and winding are fed per draw.

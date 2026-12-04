@@ -565,6 +565,11 @@ uint32_t rive_web_artboard_text_event(uint32_t vmHandle, uint32_t artboard, cons
     WasmStringArg textUtf8(vm, text, length);
     return artboardTextEventImpl(vm, artboard, textUtf8.data(), textUtf8.size());
 }
+uint32_t rive_web_artboard_lane(uint32_t vmHandle, uint32_t artboard)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return artboardLaneImpl(vm, artboard);
+}
 uint32_t rive_web_artboard_animation(uint32_t vmHandle, uint32_t artboard, const char* name, uint32_t length)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -1870,6 +1875,66 @@ uint32_t rive_web_file_artboard(uint32_t vmHandle, uint32_t file, const char* na
     WasmStringArg nameUtf8(vm, name, nameLength);
     return fileArtboardImpl(vm, file, nameUtf8.data(), nameUtf8.size(), useDefault);
 }
+uint32_t rive_web_file_decode_apart(uint32_t vmHandle, const uint8_t* bytes, uint32_t byteCount, uint32_t mode, double stopAfterMs, uint32_t* statusOut, uint32_t statusCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileDecodeApartImpl(vm, bytes, byteCount, mode, stopAfterMs, statusOut, statusCount);
+}
+uint32_t rive_web_file_decode_blob_apart(uint32_t vmHandle, uint32_t blob, uint32_t mode, double stopAfterMs, uint32_t* statusOut, uint32_t statusCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileDecodeBlobApartImpl(vm, blob, mode, stopAfterMs, statusOut, statusCount);
+}
+uint32_t rive_web_file_loaded(uint32_t vmHandle, uint32_t file)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileLoadedImpl(vm, file);
+}
+uint32_t rive_web_file_isolation(uint32_t vmHandle, uint32_t file)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileIsolationImpl(vm, file);
+}
+uint32_t rive_web_file_lane(uint32_t vmHandle, uint32_t file)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileLaneImpl(vm, file);
+}
+uint32_t rive_web_file_lane_isolation(uint32_t vmHandle, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileLaneIsolationImpl(vm, lane);
+}
+uint32_t rive_web_file_lane_stoppable(uint32_t vmHandle, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileLaneStoppableImpl(vm, lane);
+}
+double rive_web_file_lane_busy_ms(uint32_t vmHandle, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileLaneBusyMsImpl(vm, lane);
+}
+double rive_web_file_lane_stop_after_ms(uint32_t vmHandle, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileLaneStopAfterMsImpl(vm, lane);
+}
+void rive_web_file_lane_set_stop_after_ms(uint32_t vmHandle, uint32_t lane, double ms)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    fileLaneSetStopAfterMsImpl(vm, lane, ms);
+}
+double rive_web_file_lane_patience_ms(uint32_t vmHandle, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileLanePatienceMsImpl(vm, lane);
+}
+void rive_web_file_lane_set_patience_ms(uint32_t vmHandle, uint32_t lane, double ms)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    fileLaneSetPatienceMsImpl(vm, lane, ms);
+}
 uint32_t rive_web_lanes_start(uint32_t vmHandle, uint32_t kind, uint32_t entry, const uint8_t* input, uint32_t inputByteCount, const uint32_t* holds, uint32_t holdCount)
 {
     WasmScriptingVM* vm = bootVmFromHandle(vmHandle);
@@ -2204,6 +2269,7 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_artboard_gamepad_event,
     (void*)rive_web_artboard_keyboard_event,
     (void*)rive_web_artboard_text_event,
+    (void*)rive_web_artboard_lane,
     (void*)rive_web_artboard_animation,
     (void*)rive_web_artboard_animation_release,
     (void*)rive_web_artboard_animation_duration,
@@ -2536,6 +2602,18 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_file_bindable_equal,
     (void*)rive_web_file_bindable_identity,
     (void*)rive_web_file_artboard,
+    (void*)rive_web_file_decode_apart,
+    (void*)rive_web_file_decode_blob_apart,
+    (void*)rive_web_file_loaded,
+    (void*)rive_web_file_isolation,
+    (void*)rive_web_file_lane,
+    (void*)rive_web_file_lane_isolation,
+    (void*)rive_web_file_lane_stoppable,
+    (void*)rive_web_file_lane_busy_ms,
+    (void*)rive_web_file_lane_stop_after_ms,
+    (void*)rive_web_file_lane_set_stop_after_ms,
+    (void*)rive_web_file_lane_patience_ms,
+    (void*)rive_web_file_lane_set_patience_ms,
     (void*)rive_web_lanes_start,
     (void*)rive_web_lanes_state,
     (void*)rive_web_lanes_failed,

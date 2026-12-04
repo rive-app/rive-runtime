@@ -116,6 +116,12 @@ filter({ 'options:with_rive_scriptnet' })
 do
     defines({ 'WITH_RIVE_SCRIPTNET' })
 end
+-- A decoded file in a child process of the host's own binary. Off unless
+-- asked for: a host has to start as that child too (see process_scene.hpp).
+filter({ 'options:with_rive_process_isolation' })
+do
+    defines({ 'WITH_RIVE_PROCESS_ISOLATION' })
+end
 filter({ 'options:with_rive_editor' })
 do
     defines({ 'WITH_RIVE_EDITOR' })
@@ -503,6 +509,13 @@ newoption({
 newoption({
     trigger = 'with_rive_scriptnet',
     description = 'Compiles in script networking (fetch). Requires scripting.',
+})
+
+newoption({
+    trigger = 'with_rive_process_isolation',
+    description = 'Compiles in running a file a script decodes in a child '
+        .. 'process (macOS and desktop Linux). The host must call '
+        .. 'runSceneChild when it is started as one.',
 })
 
 newoption({

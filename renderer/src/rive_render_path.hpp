@@ -97,6 +97,14 @@ public:
     assert(m_rawPathMutationLockCount > 0);
     --m_rawPathMutationLockCount;
   }
+  // A queued draw that holds a triangulation of the path, which a stale one
+  // must not be freed under.
+  void holdTriangulation() const { ++m_triangulationHoldCount; }
+  void releaseTriangulation() const
+  {
+    assert(m_triangulationHoldCount > 0);
+    --m_triangulationHoldCount;
+  }
 #endif
 
   static float calculateBoundsOutset(
@@ -146,5 +154,6 @@ private:
   // After m_dirt, in the tail padding, which leaves room for m_softenedCopy.
   FillRule m_fillRule = FillRule::nonZero;
   RIVE_DEBUG_CODE(mutable int m_rawPathMutationLockCount = 0;)
+  RIVE_DEBUG_CODE(mutable int m_triangulationHoldCount = 0;)
 };
 } // namespace rive
