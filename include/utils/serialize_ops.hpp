@@ -92,6 +92,11 @@ enum class SerializeOp : uint32_t
   shaderTransform = 44,
 
   makeAngularGradient = 45,
+
+  // RenderPaint::inkbleed. Its own op for the same reason as additiveness:
+  // only written once a paint leaves 0, so a stream without inkbleed is byte
+  // for byte what it was before.
+  inkbleed = 46, // paint id, value
 };
 
 inline void serializeRawPath(BinaryWriter* writer, const RawPath& path)

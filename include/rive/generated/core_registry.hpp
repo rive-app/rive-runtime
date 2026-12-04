@@ -1714,6 +1714,9 @@ public:
       case ShapePaintBase::additiveAmountPropertyKey:
         object->as<ShapePaintBase>()->additiveAmount(value);
         break;
+      case ShapePaintBase::inkbleedPropertyKey:
+        object->as<ShapePaintBase>()->inkbleed(value);
+        break;
       case ColorChannelsBase::colorRedPropertyKey:
       {
         if (auto* _c = ColorChannelsBase::from(object))
@@ -3880,6 +3883,8 @@ public:
         return object->as<ShapePaintBase>()->blendModeValue();
       case ShapePaintBase::additiveAmountPropertyKey:
         return object->as<ShapePaintBase>()->additiveAmount();
+      case ShapePaintBase::inkbleedPropertyKey:
+        return object->as<ShapePaintBase>()->inkbleed();
       case ColorChannelsBase::colorRedPropertyKey:
         if (auto* _c = ColorChannelsBase::from(object))
         {
@@ -5236,6 +5241,7 @@ public:
       case ListenerInputTypePointerButtonBase::pointerButtonValuePropertyKey:
       case ShapePaintBase::blendModeValuePropertyKey:
       case ShapePaintBase::additiveAmountPropertyKey:
+      case ShapePaintBase::inkbleedPropertyKey:
       case ColorChannelsBase::colorRedPropertyKey:
       case ColorChannelsBase::colorGreenPropertyKey:
       case ColorChannelsBase::colorBluePropertyKey:
@@ -5705,6 +5711,7 @@ public:
     {
       case DrawableBase::additiveAmountPropertyKey:
       case ShapePaintBase::additiveAmountPropertyKey:
+      case ShapePaintBase::inkbleedPropertyKey:
       case ColorChannelsBase::colorRedPropertyKey:
       case ColorChannelsBase::colorGreenPropertyKey:
       case ColorChannelsBase::colorBluePropertyKey:
@@ -6215,6 +6222,8 @@ public:
       case ShapePaintBase::blendModeValuePropertyKey:
         return ShapePaintBase::typeKey;
       case ShapePaintBase::additiveAmountPropertyKey:
+        return ShapePaintBase::typeKey;
+      case ShapePaintBase::inkbleedPropertyKey:
         return ShapePaintBase::typeKey;
       case StrokeBase::capPropertyKey:
         return StrokeBase::typeKey;

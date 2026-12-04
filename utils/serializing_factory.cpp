@@ -106,6 +106,8 @@ static const char* opToName(SerializeOp op)
       return "additiveness";
     case SerializeOp::strokePosition:
       return "strokePosition";
+    case SerializeOp::inkbleed:
+      return "inkbleed";
     case SerializeOp::shader:
       return "shader";
     case SerializeOp::paintModulatedImage:
@@ -251,6 +253,18 @@ public:
     m_writer->writeVarUint((uint32_t)m_strokePosition);
   }
 
+  void inkbleed(uint8_t value) override
+  {
+    if (m_inkbleed == value)
+    {
+      return;
+    }
+    m_inkbleed = value;
+    m_writer->writeVarUint((uint32_t)SerializeOp::inkbleed);
+    m_writer->writeVarUint(m_id);
+    m_writer->writeVarUint((uint32_t)m_inkbleed);
+  }
+
   void blendMode(BlendMode value) override
   {
     if (m_blendMode == value)
@@ -354,6 +368,7 @@ private:
   StrokeJoin m_join = StrokeJoin::miter;
   StrokeCap m_cap = StrokeCap::butt;
   StrokePosition m_strokePosition = StrokePosition::center;
+  uint8_t m_inkbleed = 0;
   float m_feather = 0;
   float m_additiveness = 0;
   BlendMode m_blendMode = BlendMode::srcOver;
@@ -1699,6 +1714,16 @@ bool advancedMatch(std::vector<uint8_t>& fileA, std::vector<uint8_t>& fileB)
           return false;
         }
         if (!varUintMatches(opA, "strokeposition_value", readerA, readerB))
+        {
+          return false;
+        }
+        break;
+      case SerializeOp::inkbleed:
+        if (!varUintMatches(opA, "inkbleed_paint_id", readerA, readerB))
+        {
+          return false;
+        }
+        if (!varUintMatches(opA, "inkbleed_value", readerA, readerB))
         {
           return false;
         }

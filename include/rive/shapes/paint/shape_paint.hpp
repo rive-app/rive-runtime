@@ -50,6 +50,7 @@ public:
   BlendMode blendMode() const { return (BlendMode)blendModeValue(); }
 
   void additiveAmountChanged() override;
+  void inkbleedChanged() override;
 
   void addStrokeEffect(StrokeEffect* effect) override;
 

@@ -1803,6 +1803,52 @@ TEST_CASE("recolouring a mask source rebuilds the raster", "[layer-mask]")
   CHECK(frame() == 0);
 }
 
+TEST_CASE("an inkbleed change rebuilds the mask raster", "[layer-mask]")
+{
+  // Inkbleed goes straight onto the render paint and raises no dirt, like a
+  // colour, so the paint has to tell the masks itself. Both directions: the
+  // masked content and the mask source.
+  auto renderContext = RenderContextNULL::MakeContext();
+  rive::cmd::DeferredSession session{knownCaps()};
+  session.bindRenderContext(renderContext.get());
+
+  rive::Artboard artboard(&session);
+  MaskFixture f = buildMaskFixture(artboard);
+
+  REQUIRE(artboard.initialize() == rive::StatusCode::Ok);
+  artboard.width(200.0f);
+  artboard.height(200.0f);
+
+  auto frame = [&]() {
+    artboard.advance(0.0f);
+    artboard.drawInternal(session.screenRenderer());
+    size_t opens = countCanvasOpens(session.commandBuffer());
+    session.resetFrame();
+    return opens;
+  };
+
+  REQUIRE(frame() == 2);
+  REQUIRE(frame() == 0);
+
+  REQUIRE_FALSE(f.content->shapePaints().empty());
+  rive::ShapePaint* content = f.content->shapePaints()[0];
+  content->inkbleed(0x80);
+  CHECK(frame() == 2);
+  // Twice, so a path that reports only its first change can't pass.
+  content->inkbleed(0xff);
+  CHECK(frame() == 2);
+  CHECK(frame() == 0);
+
+  REQUIRE(f.source != nullptr);
+  REQUIRE_FALSE(f.source->shapePaints().empty());
+  rive::ShapePaint* source = f.source->shapePaints()[0];
+  source->inkbleed(0x40);
+  CHECK(frame() == 2);
+  source->inkbleed(0);
+  CHECK(frame() == 2);
+  CHECK(frame() == 0);
+}
+
 TEST_CASE(
     "a mask re-rasterizes when its content or source moves",
     "[layer-mask]")

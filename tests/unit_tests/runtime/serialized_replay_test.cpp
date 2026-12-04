@@ -41,6 +41,7 @@ TEST_CASE(
   paint->feather(2.0f);
   paint->additiveness(0.375f);
   paint->strokePosition(StrokePosition::outside);
+  paint->inkbleed(0x80);
 
   RawPath rp;
   rp.move({0, 0});
@@ -376,6 +377,50 @@ TEST_CASE("an unknown stroke position fails replay", "[serialize][replay]")
       Span<const uint8_t>(stream.data(), stream.size()),
       &b,
       r.get()));
+}
+
+TEST_CASE(
+    "a paint without inkbleed records no inkbleed op",
+    "[serialize][replay]")
+{
+  // No existing file has inkbleed, so recording a paint left at 0 has to
+  // leave the stream byte for byte what it was before the op existed.
+  SerializingFactory plain;
+  auto plainPaint = plain.makeRenderPaint();
+  plainPaint->style(RenderPaintStyle::fill);
+
+  SerializingFactory zero;
+  auto zeroPaint = zero.makeRenderPaint();
+  zeroPaint->style(RenderPaintStyle::fill);
+  zeroPaint->inkbleed(0);
+
+  auto sa = plain.bytes();
+  auto sb = zero.bytes();
+  REQUIRE(sa.size() == sb.size());
+  CHECK(std::memcmp(sa.data(), sb.data(), sa.size()) == 0);
+}
+
+TEST_CASE("a replayed paint keeps its inkbleed", "[serialize][replay]")
+{
+  SerializingFactory a;
+  auto paint = a.makeRenderPaint();
+  paint->inkbleed(0x40);
+  auto recorded = a.bytes().size();
+  // Setting the same value again is deduped like every other paint op.
+  paint->inkbleed(0x40);
+  CHECK(a.bytes().size() == recorded);
+  paint->inkbleed(0xff);
+  CHECK(a.bytes().size() > recorded);
+  // And back to 0 records too, so a replay doesn't keep the old bleed.
+  paint->inkbleed(0);
+
+  SerializingFactory b;
+  auto r = b.makeRenderer();
+  REQUIRE(replaySerializedCommands(a.bytes(), &b, r.get()));
+  auto sa = a.bytes();
+  auto sb = b.bytes();
+  REQUIRE(sa.size() == sb.size());
+  CHECK(std::memcmp(sa.data(), sb.data(), sa.size()) == 0);
 }
 
 TEST_CASE("serialized replay rejects a bad header", "[serialize][replay]")

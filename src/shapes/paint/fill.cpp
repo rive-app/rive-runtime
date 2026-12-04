@@ -19,6 +19,7 @@ RenderPaint* Fill::initRenderPaint(ShapePaintMutator* mutator)
 void Fill::applyTo(RenderPaint* renderPaint, float opacityModifier)
 {
   renderPaint->style(RenderPaintStyle::fill);
+  renderPaint->inkbleed(inkbleed());
   renderPaint->shader(nullptr);
   m_PaintMutator->applyTo(renderPaint, opacityModifier);
 }

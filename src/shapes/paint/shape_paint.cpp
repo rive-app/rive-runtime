@@ -6,6 +6,8 @@
 #include "rive/transform_component.hpp"
 #include "rive/factory.hpp"
 #include "rive/shapes/paint/fill.hpp"
+#include "rive/drawable.hpp"
+#include "rive/layer_mask.hpp"
 #include "rive/profiler/profiler_macros.h"
 
 using namespace rive;
@@ -103,6 +105,7 @@ RenderPaint* ShapePaint::initRenderPaint(ShapePaintMutator* mutator)
 
   auto factory = mutator->component()->artboard()->factory();
   m_RenderPaint = factory->makeRenderPaint();
+  m_RenderPaint->inkbleed(inkbleed());
   return m_RenderPaint.get();
 }
 
@@ -131,6 +134,42 @@ void ShapePaint::additiveAmountChanged()
   }
   m_RenderPaint->blendMode(renderBlendModeFor(blendMode(), additiveAmount()));
   m_RenderPaint->additiveness(additivenessFor(blendMode(), additiveAmount()));
+}
+
+void ShapePaint::inkbleedChanged()
+{
+  // Pushed straight onto the paint rather than through Paint dirt: a Fill
+  // only joins the dependency graph when it has effects, so its update()
+  // wouldn't run to pick it up.
+  if (m_RenderPaint != nullptr)
+  {
+    m_RenderPaint->inkbleed(inkbleed());
+  }
+  // Like a colour edit (see SolidColor::colorValueChanged), this changes
+  // pixels without raising dirt, so the cached rasters holding them --
+  // bitmap caches through the artboard, layer masks directly -- have to be
+  // told.
+  if (Artboard* owner = artboard())
+  {
+    owner->changed();
+  }
+  for (ContainerComponent* c = parent(); c != nullptr; c = c->parent())
+  {
+    if (!c->is<Drawable>())
+    {
+      continue;
+    }
+    Drawable* drawable = c->as<Drawable>();
+    for (LayerMask* mask : drawable->layerMasks())
+    {
+      mask->markRasterDirty();
+    }
+    for (LayerMask* mask : drawable->sourceOfLayerMasks())
+    {
+      mask->markRasterDirty();
+    }
+    break;
+  }
 }
 
 void ShapePaint::feather(Feather* feather) { m_feather = feather; }

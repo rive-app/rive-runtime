@@ -28,6 +28,7 @@ void Stroke::applyTo(RenderPaint* renderPaint, float opacityModifier)
   renderPaint->cap((StrokeCap)cap());
   renderPaint->join((StrokeJoin)join());
   renderPaint->strokePosition(strokePosition());
+  renderPaint->inkbleed(inkbleed());
   renderPaint->shader(nullptr);
   m_PaintMutator->applyTo(renderPaint, opacityModifier);
 }

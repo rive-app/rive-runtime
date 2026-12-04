@@ -21,11 +21,13 @@ public:
   static const uint16_t isVisiblePropertyKey = 41;
   static const uint16_t blendModeValuePropertyKey = 747;
   static const uint16_t additiveAmountPropertyKey = 452;
+  static const uint16_t inkbleedPropertyKey = 1152;
 
 protected:
   bool m_IsVisible = true;
   uint8_t m_BlendModeValue = 127;
   uint8_t m_AdditiveAmount = 255;
+  uint8_t m_Inkbleed = 0;
 
 public:
   virtual bool isVisible() const { return m_IsVisible; }
@@ -66,11 +68,25 @@ public:
     notifyPropertyChanged(additiveAmountPropertyKey);
   }
 
+  inline uint8_t inkbleed() const { return m_Inkbleed; }
+  void inkbleed(uint8_t value)
+  {
+    if (m_Inkbleed == value)
+    {
+      return;
+    }
+    RIVE_EDITOR_CHANGING(inkbleedPropertyKey, &m_Inkbleed, &value);
+    m_Inkbleed = value;
+    RIVE_EDITOR_CHANGED(inkbleedChanged());
+    notifyPropertyChanged(inkbleedPropertyKey);
+  }
+
   void copy(const ShapePaintBase& object)
   {
     m_IsVisible = object.m_IsVisible;
     m_BlendModeValue = object.m_BlendModeValue;
     m_AdditiveAmount = object.m_AdditiveAmount;
+    m_Inkbleed = object.m_Inkbleed;
     RIVE_EDITOR_COPY(object);
     ContainerComponent::copy(object);
   }
@@ -88,6 +104,9 @@ public:
       case additiveAmountPropertyKey:
         m_AdditiveAmount = CoreUintType::deserialize(reader);
         return true;
+      case inkbleedPropertyKey:
+        m_Inkbleed = CoreUintType::deserialize(reader);
+        return true;
     }
     RIVE_EDITOR_DESERIALIZE(propertyKey, reader);
     return ContainerComponent::deserialize(propertyKey, reader);
@@ -96,6 +115,7 @@ public:
 protected:
   virtual void isVisibleChanged() {}
   virtual void additiveAmountChanged() {}
+  virtual void inkbleedChanged() {}
 #ifdef WITH_RIVE_EDITOR
 #include "editor_native/generated/shapes/paint/shape_paint_ext.inl"
 #endif

@@ -209,6 +209,16 @@ bool rive::replaySerializedCommands(
         paint->strokePosition(static_cast<StrokePosition>(position));
         break;
       }
+      case SerializeOp::inkbleed:
+      {
+        uint64_t id = reader.readVarUint64();
+        uint64_t inkbleed = reader.readVarUint64();
+        RenderPaint* paint = find(paints, id);
+        if (paint == nullptr || inkbleed > 0xff)
+          return false;
+        paint->inkbleed(static_cast<uint8_t>(inkbleed));
+        break;
+      }
       case SerializeOp::shader:
       {
         uint64_t id = reader.readVarUint64();
