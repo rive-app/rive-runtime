@@ -173,6 +173,7 @@ public:
   bool advance(Instance instance, float seconds) override;
   void flush() override;
   void settle() override;
+  void awaitAnswers(std::chrono::microseconds patience) override;
   void draw(
       Instance instance,
       Renderer& renderer,
@@ -200,6 +201,8 @@ protected:
   virtual void pump(bool frames) = 0;
   // Waits up to patience for the frame last asked for.
   virtual void await(std::chrono::microseconds patience) = 0;
+  // Waits up to patience for the lane to answer the last turn sent.
+  virtual void awaitTurn(std::chrono::microseconds patience) = 0;
   // How long the lane has owed an answer, zero when it owes none.
   virtual std::chrono::microseconds owedFor() const = 0;
   // Stops a lane that has owed one for longer than it may. Each pump ends
@@ -342,6 +345,7 @@ protected:
   void send(std::vector<uint8_t>&& messages) override;
   void pump(bool frames) override;
   void await(std::chrono::microseconds patience) override;
+  void awaitTurn(std::chrono::microseconds patience) override;
   std::chrono::microseconds owedFor() const override;
 
 private:
@@ -371,7 +375,8 @@ private:
     bool ended = false;
     // Every answer in order: each frame is a delta on the one before.
     std::vector<SceneFrame> finished;
-    // The turn of the newest of them that is a frame.
+    // The turn of the newest of them, and of the newest that is a frame.
+    uint64_t finishedTurn = 0;
     uint64_t finishedFrame = 0;
   };
 

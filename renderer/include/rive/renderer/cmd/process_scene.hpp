@@ -58,6 +58,7 @@ protected:
   void send(std::vector<uint8_t>&& messages) override;
   void pump(bool frames) override;
   void await(std::chrono::microseconds patience) override;
+  void awaitTurn(std::chrono::microseconds patience) override;
   std::chrono::microseconds owedFor() const override;
 
 private:
@@ -66,6 +67,8 @@ private:
       const Options& options,
       std::unique_ptr<SceneChild> child);
   void flushOutgoing();
+  // Waits for the child to say more. False with no time or no child left.
+  bool awaitChild(std::chrono::steady_clock::time_point deadline);
   void receive(const uint8_t* at);
   // The child answered turn.
   void answered(uint64_t turn);

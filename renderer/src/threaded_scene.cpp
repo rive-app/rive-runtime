@@ -739,6 +739,26 @@ void SplicedScene::settle()
   }
 }
 
+void SplicedScene::awaitAnswers(std::chrono::microseconds patience)
+{
+  // After an advance or an open, the input stays in that turn.
+  if (state() != State::ready || m_frameDue || m_stepDue ||
+      m_skip == Skip::begun)
+  {
+    return;
+  }
+  post();
+  // One that has owed an answer this long is behind.
+  auto left = patience - owedFor();
+  if (left.count() > 0)
+  {
+    awaitTurn(left);
+  }
+  // Frames too, to reach an answer behind one. What they changed shows
+  // with the next settle, so no listener runs inside the input's call.
+  pump(true);
+}
+
 void SplicedScene::take(
     const SceneFrame& answer,
     Span<const SceneFrame::Instance> instances,
@@ -1104,6 +1124,15 @@ void ThreadedScene::await(std::chrono::microseconds patience)
   });
 }
 
+void ThreadedScene::awaitTurn(std::chrono::microseconds patience)
+{
+  Shared& shared = *m_shared;
+  std::unique_lock<std::mutex> lock(shared.mutex);
+  shared.done.wait_for(lock, patience, [&] {
+    return shared.finishedTurn >= m_turn || shared.ended;
+  });
+}
+
 // On the scene's thread, where everything it makes also goes.
 void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
 {
@@ -1156,6 +1185,7 @@ void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
     bool stopped = finished.stopped;
     {
       std::lock_guard<std::mutex> lock(shared.mutex);
+      shared.finishedTurn = finished.turn;
       if (finished.drew)
       {
         shared.finishedFrame = finished.turn;

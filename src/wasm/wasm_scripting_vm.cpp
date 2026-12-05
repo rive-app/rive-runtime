@@ -7893,7 +7893,8 @@ struct HostArtboardLane
 
   WasmScriptingVM* vm;
   std::unique_ptr<ArtboardLane> lane;
-  // How long a draw waits at most for the frame it asked for.
+  // How long a draw waits at most for its frame, a key or text for its
+  // answer.
   float patienceMs = 4;
   // What the lane's scripts were last told of the host's.
   bool playing = false;
@@ -8049,6 +8050,11 @@ uint32_t artboardAdvanceImpl(
   return host != nullptr && host->advance(seconds) ? 1 : 0;
 }
 
+static std::chrono::microseconds patienceOf(const HostArtboardLane& lane)
+{
+  return std::chrono::microseconds((int64_t)(lane.patienceMs * 1000));
+}
+
 // Draws an artboard on a lane of its own from the lane's newest frame.
 static bool drawApartArtboard(
     WasmScriptingVM* vm,
@@ -8062,10 +8068,7 @@ static bool drawApartArtboard(
   }
   if (renderer != nullptr)
   {
-    apart->lane().draw(
-        apart->instance,
-        *renderer,
-        std::chrono::microseconds((int64_t)(apart->apart->patienceMs * 1000)));
+    apart->lane().draw(apart->instance, *renderer, patienceOf(*apart->apart));
     // What the frame just taken changed shows now, not a host frame later.
     apart->lane().settle();
   }
@@ -8893,6 +8896,9 @@ uint32_t artboardKeyboardEventImpl(
         (KeyModifiers)(uint8_t)modifiers,
         isPressed != 0,
         isRepeat != 0);
+    // A key's down and up are answered apart, so the answer to the one
+    // before would say a taken press was let by.
+    lane.awaitAnswers(patienceOf(*apart->apart));
     return lane.answers(apart->instance).key ? 1 : 0;
   }
   auto host = resolveArtboard(vm, handle);
@@ -8919,6 +8925,7 @@ uint32_t artboardTextEventImpl(
   {
     ArtboardLane& lane = apart->lane();
     lane.text(apart->instance, std::string(text, length));
+    lane.awaitAnswers(patienceOf(*apart->apart));
     return lane.answers(apart->instance).text ? 1 : 0;
   }
   auto host = resolveArtboard(vm, handle);

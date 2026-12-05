@@ -170,6 +170,58 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a scene on a lane answers for the key or text its host waits on",
+    "[deferred][splice][process][thread][wasm]")
+{
+  childIsThisBinary();
+  for (bool process : {false, true})
+  {
+    INFO("in a process: " << process);
+    cmd::DeferredFactory host;
+    auto renderer = host.makeRenderer();
+    auto scene = open(host, read(kGame), process);
+    auto game = scene->open(0);
+    frame(*scene, game, *renderer);
+    // A host hears keys between its frames.
+    host.resetFrame();
+    // Before it hears one it answers as if it took it.
+    CHECK(scene->answers(game).key);
+    CHECK(scene->answers(game).text);
+
+    // Nothing in the game takes a key or text, which only the answer to
+    // this one says: the one before it is that default.
+    scene->key(game, Key::tab, KeyModifiers::none, true, false);
+    scene->awaitAnswers(kPlenty);
+    CHECK_FALSE(scene->answers(game).key);
+    // After an advance it stays in that turn, unsent, and is answered with
+    // its frame.
+    scene->advance(game, kFrame);
+    scene->text(game, "a");
+    scene->awaitAnswers(kPlenty);
+    CHECK(scene->answers(game).text);
+    frame(*scene, game, *renderer);
+    CHECK_FALSE(scene->answers(game).text);
+
+    // One stuck inside a frame does not hold its host.
+    number(*scene, game, "stall")->propertyValue(600000);
+    auto began = Clock::now();
+    while (scene->busyFor() < std::chrono::milliseconds(50))
+    {
+      REQUIRE(Clock::now() - began < kPlenty);
+      host.resetFrame();
+      frame(*scene, game, *renderer, std::chrono::milliseconds(1));
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    began = Clock::now();
+    scene->key(game, Key::tab, KeyModifiers::none, true, false);
+    scene->awaitAnswers(std::chrono::milliseconds(4));
+    CHECK(Clock::now() - began < std::chrono::seconds(1));
+    scene.reset();
+    host.resetFrame();
+  }
+}
+
+TEST_CASE(
     "a scene in a process given bytes that are no file fails, and stays so",
     "[deferred][splice][process]")
 {

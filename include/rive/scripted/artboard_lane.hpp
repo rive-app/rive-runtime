@@ -294,6 +294,9 @@ public:
   /// which runs their listeners. The first advance() after a flush does it,
   /// and a host does it again wherever it wants the news sooner.
   virtual void settle() = 0;
+  /// Sends the input said and waits up to patience for the lane's answer, not
+  /// after an advance or an open. What the lane changed shows at a settle.
+  virtual void awaitAnswers(std::chrono::microseconds patience) = 0;
   /// Draws the instance from the lane's newest finished frame at the
   /// renderer's place, after waiting up to patience for the frame the last
   /// flush asked for. It does not wait for a lane still loading, for one

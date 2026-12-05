@@ -342,20 +342,35 @@ void ProcessScene::answered(uint64_t turn)
   }
 }
 
+bool ProcessScene::awaitChild(Clock::time_point deadline)
+{
+  auto left = std::chrono::duration_cast<std::chrono::microseconds>(
+      deadline - Clock::now());
+  if (left.count() <= 0 || m_child == nullptr)
+  {
+    return false;
+  }
+  m_child->awaitReadable(left);
+  return true;
+}
+
 void ProcessScene::await(std::chrono::microseconds patience)
 {
   auto deadline = Clock::now() + patience;
   // Only while a frame may be taken: one held back is not on its way.
-  while (mayTake() && m_takenFrame < m_frameTurn && m_child != nullptr)
+  while (mayTake() && m_takenFrame < m_frameTurn && awaitChild(deadline))
   {
-    auto left = std::chrono::duration_cast<std::chrono::microseconds>(
-        deadline - Clock::now());
-    if (left.count() <= 0)
-    {
-      break;
-    }
-    m_child->awaitReadable(left);
     pump(true);
+  }
+}
+
+void ProcessScene::awaitTurn(std::chrono::microseconds patience)
+{
+  auto deadline = Clock::now() + patience;
+  pump(false);
+  while (m_answered < m_turn && awaitChild(deadline))
+  {
+    pump(false);
   }
 }
 
