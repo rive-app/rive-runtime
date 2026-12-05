@@ -153,19 +153,29 @@ public:
       uint32_t generation,
       OreCommandBuffer* stream,
       rive::IdAllocator<ResourceHandle>* allocator,
+      Context* context,
       const TextureDesc& desc)
       : LITE_RTTI_OVERRIDE(Texture, DeferredTexture)(desc)
       , DeferredResource(handle, generation, stream, allocator)
+      , m_context(context)
   {}
 
-  // Recorded, replayed on the real texture before the passes.
+  // Recorded, replayed on the real texture before the pass it is in, or
+  // after a copy of the frame that names the texture.
   void uploadImpl(const TextureDataDesc& data) override
   {
-    if (stream() != nullptr)
+    if (stream() == nullptr)
     {
-      recordTextureUpload(*stream(), clientHandle(), data, m_format);
+      return;
     }
+    const size_t begin = stream()->commandBytes().size();
+    recordTextureUpload(*stream(), clientHandle(), data, m_format);
+    m_context->orderUploadAfterCopies(*stream(), begin, clientHandle());
   }
+
+private:
+  // The recorder, valid for as long as the stream is.
+  Context* m_context;
 };
 
 class DeferredTextureView
@@ -309,6 +319,11 @@ public:
     }
     for (uint32_t i = 0; i < desc.textureCount; ++i)
     {
+      // And its textures from a copy.
+      if (desc.textures[i].view != nullptr)
+      {
+        m_retainedViews.push_back(ref_rcp(desc.textures[i].view));
+      }
       auto* view = lite_rtti_cast<DeferredTextureView*>(desc.textures[i].view);
       if (view != nullptr && view->canvasImage != nullptr)
       {

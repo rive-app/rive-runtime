@@ -109,6 +109,14 @@ public:
     if (m_context != nullptr)
     {
       m_context->beginOpenPass(this, *m_cmd);
+      for (uint32_t i = 0; i < desc.colorCount && i < 4; ++i)
+      {
+        m_context->noteUsedTexture(this, desc.colorAttachments[i].view);
+        m_context->noteUsedTexture(
+            this,
+            desc.colorAttachments[i].resolveTarget);
+      }
+      m_context->noteUsedTexture(this, ds.view);
     }
     m_cmd->append(CommandType::beginRenderPass, begin);
   }

@@ -717,7 +717,36 @@ inline bool replayOreLifecycle(
       d.depth = pod.depth;
       if (auto* tex = static_cast<Texture*>(table.get(pod.handle)))
       {
-        tex->upload(d);
+        // Too late for the script: the reason is left where a host looks.
+        std::string error;
+        if (!tex->upload(d, &error))
+        {
+          ctx.setLastError("%s", error.c_str());
+        }
+      }
+      return true;
+    }
+    case CommandType::copyTexture:
+    {
+      auto cmd = reader.read<CopyTextureCmd>();
+      auto* source = static_cast<Texture*>(
+          resolve(cmd.source, OreKind::texture));
+      auto* destination = static_cast<Texture*>(
+          resolve(cmd.destination, OreKind::texture));
+      if (source != nullptr && destination != nullptr)
+      {
+        ctx.copyTextureToTexture(
+            {source,
+             cmd.sourceMip,
+             cmd.sourceOrigin[0],
+             cmd.sourceOrigin[1],
+             cmd.sourceOrigin[2]},
+            {destination,
+             cmd.destinationMip,
+             cmd.destinationOrigin[0],
+             cmd.destinationOrigin[1],
+             cmd.destinationOrigin[2]},
+            {cmd.size[0], cmd.size[1], cmd.size[2]});
       }
       return true;
     }

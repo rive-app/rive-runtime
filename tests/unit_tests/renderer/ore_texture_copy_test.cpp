@@ -1,0 +1,572 @@
+/*
+ * Copyright 2026 Rive
+ */
+
+// A texture copy is checked once, to WebGPU's rules, so every backend, the
+// recorder and the script lane agree on what a bad copy is. GPU free.
+
+#include "rive/renderer/ore/cmd/ore_command_silver.hpp"
+#include "rive/renderer/ore/cmd/ore_deferred_context.hpp"
+#include "rive/renderer/ore/ore_bind_group_layout.hpp"
+
+#include <catch.hpp>
+
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
+using namespace rive;
+using namespace rive::ore;
+using namespace rive::ore::cmd;
+
+namespace
+{
+rcp<Texture> textureOf(
+    Context& ctx,
+    TextureType type,
+    TextureFormat format,
+    uint32_t size,
+    uint32_t depthOrLayers = 1,
+    uint32_t mips = 1,
+    uint32_t samples = 1)
+{
+  TextureDesc td{};
+  td.width = size;
+  td.height = size;
+  td.depthOrArrayLayers = depthOrLayers;
+  td.type = type;
+  td.format = format;
+  td.numMipmaps = mips;
+  td.sampleCount = samples;
+  td.renderTarget = samples > 1;
+  return ctx.makeTexture(td);
+}
+
+// Why the copy is refused, empty when it is not.
+std::string refusal(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size)
+{
+  std::string error;
+  const bool valid = validateTextureCopy(source, destination, size, &error);
+  CHECK(valid == error.empty());
+  return error;
+}
+
+bool refusedFor(const std::string& error, const char* reason)
+{
+  INFO("refusal: " << error);
+  return error.find(reason) != std::string::npos;
+}
+} // namespace
+
+TEST_CASE("a texture copy stays inside both mip levels", "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  auto from = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      16,
+      1,
+      3);
+  auto to = textureOf(
+      ctx,
+      TextureType::array2D,
+      TextureFormat::rgba8unorm,
+      8,
+      4);
+
+  // Mip 1 of the first is the size of the second.
+  CHECK(refusal({from.get(), 1}, {to.get(), 0, 0, 0, 3}, {8, 8}).empty());
+  CHECK(refusal({from.get(), 0, 8, 8}, {to.get()}, {8, 8}).empty());
+  CHECK(refusal({from.get()}, {to.get()}, {0, 0}).empty());
+
+  CHECK(refusedFor(
+      refusal({nullptr}, {to.get()}, {1, 1}),
+      "the source texture is null"));
+  CHECK(refusedFor(
+      refusal({from.get(), 3}, {to.get()}, {1, 1}),
+      "source mip level 3 exceeds 3 levels"));
+  CHECK(refusedFor(
+      refusal({from.get(), 2}, {to.get()}, {8, 8}),
+      "the source box of 8x8x1 at (0, 0, 0) reaches outside mip level 2"));
+  CHECK(refusedFor(
+      refusal({from.get()}, {to.get(), 0, 1}, {8, 8}),
+      "the destination box"));
+  // Four layers hold a box of two from the third on, not from the fourth.
+  CHECK(refusal({to.get(), 0, 0, 0, 0}, {to.get(), 0, 0, 0, 2}, {8, 8, 2})
+            .empty());
+  CHECK(refusedFor(
+      refusal({to.get(), 0, 0, 0, 0}, {to.get(), 0, 0, 0, 3}, {8, 8, 2}),
+      "the destination box of 8x8x2 at (0, 0, 3) reaches outside"));
+  // No sum of an origin and a size wraps around.
+  CHECK(refusedFor(
+      refusal({from.get(), 0, 1}, {to.get()}, {0xFFFFFFFFu, 1}),
+      "reaches outside"));
+}
+
+TEST_CASE("a texture copy is between like textures", "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  auto color = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  auto other = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::bgra8unorm,
+      8);
+  auto multisampled = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8,
+      1,
+      1,
+      4);
+  auto resolved = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+
+  CHECK(refusedFor(
+      refusal({color.get()}, {other.get()}, {8, 8}),
+      "differ in format"));
+  CHECK(refusedFor(
+      refusal({multisampled.get()}, {resolved.get()}, {8, 8}),
+      "differ in sample count"));
+}
+
+TEST_CASE(
+    "depth and multisampled textures are copied a whole level at a time",
+    "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  auto depth = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::depth32float,
+      8,
+      1,
+      2);
+  auto depthTo = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::depth32float,
+      8,
+      1,
+      2);
+  auto multisampled = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8,
+      1,
+      1,
+      4);
+  auto multisampledTo = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8,
+      1,
+      1,
+      4);
+
+  CHECK(refusal({depth.get()}, {depthTo.get()}, {8, 8}).empty());
+  CHECK(refusal({depth.get(), 1}, {depthTo.get(), 1}, {4, 4}).empty());
+  CHECK(refusedFor(
+      refusal({depth.get()}, {depthTo.get()}, {4, 4}),
+      "a whole mip level at a time"));
+  CHECK(refusedFor(
+      refusal({depth.get(), 0, 4, 4}, {depthTo.get(), 1}, {4, 4}),
+      "a whole mip level at a time"));
+  CHECK(refusal({multisampled.get()}, {multisampledTo.get()}, {8, 8}).empty());
+  CHECK(refusedFor(
+      refusal({multisampled.get()}, {multisampledTo.get()}, {4, 8}),
+      "a whole mip level at a time"));
+}
+
+TEST_CASE("a compressed texture is copied in whole blocks", "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  // A level of 6 texels still holds two blocks of four.
+  auto from = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::bc1unorm,
+      12,
+      1,
+      2);
+  auto to = textureOf(ctx, TextureType::texture2D, TextureFormat::bc1unorm, 16);
+  auto wide = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::astc6x6,
+      12);
+  auto wideTo = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::astc6x6,
+      12);
+
+  CHECK(refusal({from.get(), 1}, {to.get(), 0, 4, 8}, {8, 8}).empty());
+  CHECK(refusedFor(
+      refusal({from.get(), 1}, {to.get()}, {5, 5}),
+      "whole 4x4 blocks"));
+  CHECK(refusedFor(
+      refusal({from.get()}, {to.get(), 0, 2}, {4, 4}),
+      "whole 4x4 blocks"));
+  CHECK(refusal({wide.get()}, {wideTo.get(), 0, 6}, {6, 12}).empty());
+  CHECK(refusedFor(
+      refusal({wide.get(), 0, 4}, {wideTo.get()}, {6, 6}),
+      "whole 6x6 blocks"));
+}
+
+TEST_CASE("a copy within one texture keeps its two boxes apart", "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  auto array = textureOf(
+      ctx,
+      TextureType::array2D,
+      TextureFormat::rgba8unorm,
+      8,
+      4,
+      2);
+  auto cube = textureOf(ctx, TextureType::cube, TextureFormat::rgba8unorm, 8);
+  auto volume = textureOf(
+      ctx,
+      TextureType::texture3D,
+      TextureFormat::rgba8unorm,
+      8,
+      8,
+      2);
+
+  // Another level, or layers that do not meet.
+  CHECK(refusal({array.get(), 0}, {array.get(), 1}, {4, 4, 4}).empty());
+  CHECK(refusal({array.get(), 0, 0, 0, 0}, {array.get(), 0, 0, 0, 2}, {8, 8, 2})
+            .empty());
+  CHECK(refusal({cube.get(), 0, 0, 0, 5}, {cube.get(), 0, 0, 0, 0}, {8, 8})
+            .empty());
+  CHECK(refusedFor(
+      refusal({array.get(), 0, 0, 0, 0}, {array.get(), 0, 0, 0, 1}, {4, 4, 2}),
+      "overlap in mip level 0 of one texture"));
+  // Apart in x and y is not apart: WebGPU looks at layers alone.
+  CHECK(refusedFor(
+      refusal({array.get()}, {array.get(), 0, 4, 4}, {4, 4}),
+      "overlap in mip level 0"));
+
+  // A 3D texture's slices are one subresource, so only another level is.
+  CHECK(refusal({volume.get(), 0}, {volume.get(), 1}, {4, 4, 4}).empty());
+  CHECK(refusedFor(
+      refusal(
+          {volume.get(), 0, 0, 0, 0},
+          {volume.get(), 0, 0, 0, 4},
+          {8, 8, 4}),
+      "overlap in mip level 0"));
+  // Its depth halves with the level, where an array's layers do not.
+  CHECK(refusedFor(
+      refusal({volume.get(), 1}, {volume.get(), 0}, {4, 4, 8}),
+      "the source box"));
+}
+
+TEST_CASE("a zero in a copy's size is the rest of the source level", "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  auto array = textureOf(
+      ctx,
+      TextureType::array2D,
+      TextureFormat::rgba8unorm,
+      8,
+      4,
+      2);
+  auto volume = textureOf(
+      ctx,
+      TextureType::texture3D,
+      TextureFormat::rgba8unorm,
+      8,
+      8,
+      2);
+  auto blocks = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::bc1unorm,
+      12,
+      1,
+      2);
+
+  // From (1, 2) in layer 1 of a 4 by 4 level of four layers.
+  TextureCopySize size{};
+  size.depthOrArrayLayers = 0;
+  fillTextureCopySize({array.get(), 1, 1, 2, 1}, &size);
+  CHECK(size.width == 3);
+  CHECK(size.height == 2);
+  CHECK(size.depthOrArrayLayers == 3);
+  // A volume's depth halves with the level.
+  size = {0, 0, 0};
+  fillTextureCopySize({volume.get(), 1, 0, 0, 1}, &size);
+  CHECK(size.depthOrArrayLayers == 3);
+  // A compressed level's last block counts whole.
+  size = {0, 0, 0};
+  fillTextureCopySize({blocks.get(), 1}, &size);
+  CHECK(size.width == 8);
+  // What is given stays, and an origin past the level leaves the zero.
+  size = {2, 0, 1};
+  fillTextureCopySize({array.get(), 0, 9}, &size);
+  CHECK(size.width == 2);
+  CHECK(size.height == 8);
+  CHECK(size.depthOrArrayLayers == 1);
+  size = {0, 0, 0};
+  fillTextureCopySize({array.get(), 0, 9}, &size);
+  CHECK(size.width == 0);
+}
+
+// The opcodes a recorder holds, in stream order.
+static std::vector<CommandType> commandsOf(const OreCommandBuffer& stream)
+{
+  std::vector<CommandType> commands;
+  const auto& bytes = stream.commandBytes();
+  for (size_t at = 0; at < bytes.size();)
+  {
+    CommandType type;
+    memcpy(&type, bytes.data() + at, sizeof(type));
+    commands.push_back(type);
+    at += sizeof(type) + orePayloadSizeOf(type);
+  }
+  return commands;
+}
+
+TEST_CASE(
+    "a copy is recorded ahead of an open pass that uses neither texture",
+    "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  TextureDesc targetDesc{};
+  targetDesc.width = 8;
+  targetDesc.height = 8;
+  targetDesc.renderTarget = true;
+  rcp<Texture> target = ctx.makeTexture(targetDesc);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = target.get();
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  auto from = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  auto to = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+
+  auto other = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  BufferDesc uniformDesc{};
+  uniformDesc.usage = BufferUsage::uniform;
+  uniformDesc.size = 16;
+  rcp<Buffer> uniform = ctx.makeBuffer(uniformDesc);
+  REQUIRE(uniform != nullptr);
+
+  // Another script's pass, as far as the copy below goes.
+  RenderPassDesc passDesc{};
+  passDesc.colorAttachments[0].view = view.get();
+  passDesc.colorCount = 1;
+  auto pass = ctx.beginRenderPass(passDesc);
+  REQUIRE(pass != nullptr);
+
+  const uint8_t texels[4 * 4] = {};
+  TextureDataDesc data{};
+  data.data = texels;
+  data.dataSize = sizeof(texels);
+  data.width = 2;
+  data.height = 2;
+  // What the pass's own draws depend on stays where it was written.
+  uniform->update(texels, sizeof(texels), 0);
+  REQUIRE(from->upload(data));
+  std::string error;
+  CHECK(ctx.copyTextureToTexture({from.get()}, {to.get()}, {8, 8}, &error));
+  CHECK(error.empty());
+  // An upload after the copy follows it out of the pass. One to a texture
+  // no copy names stays.
+  REQUIRE(from->upload(data));
+  REQUIRE(other->upload(data));
+  // One of what the pass draws to would run ahead of the pass.
+  CHECK_FALSE(
+      ctx.copyTextureToTexture({target.get()}, {to.get()}, {8, 8}, &error));
+  CHECK(error.find("while a pass that uses it is open") != std::string::npos);
+  CHECK_FALSE(
+      ctx.copyTextureToTexture({from.get()}, {target.get()}, {8, 8}, &error));
+  pass->finish();
+
+  const std::vector<CommandType> commands = commandsOf(ctx.stream());
+  std::vector<size_t> uploads;
+  size_t copy = 0, begin = 0, update = 0;
+  for (size_t at = 0; at < commands.size(); ++at)
+  {
+    if (commands[at] == CommandType::textureUpload)
+      uploads.push_back(at);
+    else if (commands[at] == CommandType::copyTexture)
+      copy = at;
+    else if (commands[at] == CommandType::beginRenderPass)
+      begin = at;
+    else if (commands[at] == CommandType::bufferUpdate)
+      update = at;
+  }
+  REQUIRE(uploads.size() == 3);
+  CHECK(uploads[0] < copy);
+  CHECK(copy < uploads[1]);
+  CHECK(uploads[1] < begin);
+  CHECK(begin < update);
+  CHECK(begin < uploads[2]);
+  CHECK(
+      std::count(commands.begin(), commands.end(), CommandType::copyTexture) ==
+      1);
+}
+
+// What a recorder made, in stream order: replay takes a fresh id only next
+// after the last.
+static std::vector<ResourceHandle> mintedBy(const OreCommandBuffer& stream)
+{
+  std::vector<ResourceHandle> ids;
+  const auto& bytes = stream.commandBytes();
+  for (size_t at = 0; at < bytes.size();)
+  {
+    CommandType type;
+    memcpy(&type, bytes.data() + at, sizeof(type));
+    if (mintsResource(type))
+    {
+      ResourceHandle id;
+      memcpy(&id, bytes.data() + at + sizeof(type), sizeof(id));
+      ids.push_back(id);
+    }
+    at += sizeof(type) + orePayloadSizeOf(type);
+  }
+  return ids;
+}
+
+TEST_CASE(
+    "a copy of textures made inside an open pass keeps makes in mint order",
+    "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  TextureDesc targetDesc{};
+  targetDesc.width = 8;
+  targetDesc.height = 8;
+  targetDesc.renderTarget = true;
+  rcp<Texture> target = ctx.makeTexture(targetDesc);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = target.get();
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  RenderPassDesc passDesc{};
+  passDesc.colorAttachments[0].view = view.get();
+  passDesc.colorCount = 1;
+  auto pass = ctx.beginRenderPass(passDesc);
+  REQUIRE(pass != nullptr);
+
+  // A script's first draw inside its host's pass: a buffer, a texture, a
+  // sampler, then the texture it copies into.
+  BufferDesc uniformDesc{};
+  uniformDesc.usage = BufferUsage::uniform;
+  uniformDesc.size = 16;
+  rcp<Buffer> uniform = ctx.makeBuffer(uniformDesc);
+  auto from = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  rcp<Sampler> sampler = ctx.makeSampler(SamplerDesc{});
+  auto to = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  // Made after both: it has no need to leave the pass.
+  rcp<Sampler> later = ctx.makeSampler(SamplerDesc{});
+  const uint8_t bytes[16] = {};
+  uniform->update(bytes, sizeof(bytes), 0);
+  std::string error;
+  CHECK(ctx.copyTextureToTexture({from.get()}, {to.get()}, {8, 8}, &error));
+  CHECK(error.empty());
+  pass->finish();
+
+  const std::vector<ResourceHandle> ids = mintedBy(ctx.stream());
+  REQUIRE(ids.size() == 7);
+  CHECK(std::is_sorted(ids.begin(), ids.end()));
+
+  const std::vector<CommandType> commands = commandsOf(ctx.stream());
+  auto indexOf = [&](CommandType type) {
+    return std::find(commands.begin(), commands.end(), type) - commands.begin();
+  };
+  const auto begin = indexOf(CommandType::beginRenderPass);
+  // The copy and the makes it needed went ahead; the update and the make
+  // after them stayed.
+  CHECK(indexOf(CommandType::copyTexture) < begin);
+  CHECK(indexOf(CommandType::makeBuffer) < begin);
+  CHECK(indexOf(CommandType::bufferUpdate) > begin);
+  CHECK(
+      std::find(
+          commands.begin() + begin,
+          commands.end(),
+          CommandType::makeSampler) != commands.end());
+}
+
+TEST_CASE("the makes and the wrap are the commands that claim an id", "[ore]")
+{
+  for (CommandType type :
+       {CommandType::makeBuffer,
+        CommandType::makeTexture,
+        CommandType::makeSampler,
+        CommandType::makeShaderModule,
+        CommandType::makeBindGroupLayout,
+        CommandType::makeTextureView,
+        CommandType::makePipeline,
+        CommandType::makeBindGroup,
+        CommandType::makeComputePipeline,
+        CommandType::wrapCanvasView})
+  {
+    CHECK(mintsResource(type));
+  }
+  for (CommandType type :
+       {CommandType::bufferUpdate,
+        CommandType::textureUpload,
+        CommandType::destroyResource,
+        CommandType::copyTexture,
+        CommandType::beginRenderPass,
+        CommandType::beginComputePass,
+        CommandType::draw,
+        CommandType::finish})
+  {
+    CHECK_FALSE(mintsResource(type));
+  }
+}
+
+TEST_CASE("a recorded copy compares in its portable form", "[ore][cmd]")
+{
+  auto silverOf = [](uint32_t destinationLayer) {
+    OreCommandBuffer stream;
+    CopyTextureCmd copy{};
+    copy.source = 1;
+    copy.destination = 2;
+    copy.sourceMip = 1;
+    copy.destinationOrigin[2] = destinationLayer;
+    copy.size[0] = 4;
+    copy.size[1] = 4;
+    copy.size[2] = 1;
+    stream.append(CommandType::copyTexture, copy);
+    std::vector<uint8_t> silver;
+    serializeSilver(stream, silver);
+    return silver;
+  };
+  CHECK(silverMatch(silverOf(3), silverOf(3)));
+  CHECK(!silverMatch(silverOf(3), silverOf(4)));
+}

@@ -481,6 +481,25 @@ struct TextureViewDesc
   uint32_t layerCount = 1; // Zero spans the remaining layers.
 };
 
+// One side of a texture copy: a mip level and where in it the copied box
+// starts. z is the first layer of an array or cube, or the first slice of a
+// 3D texture.
+struct TextureCopySide
+{
+  Texture* texture = nullptr;
+  uint32_t mipLevel = 0;
+  uint32_t x = 0;
+  uint32_t y = 0;
+  uint32_t z = 0;
+};
+
+struct TextureCopySize
+{
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t depthOrArrayLayers = 1;
+};
+
 // Zero bytesPerRow, rowsPerImage, width, height and depth mean tight rows,
 // the region height and the rest of the mip level from the origin.
 struct TextureDataDesc
@@ -948,6 +967,8 @@ struct Features
   bool integerTextures = false;
   // Write only storage textures in the compute and fragment stages.
   bool storageTextures = false;
+  // copyTextureToTexture.
+  bool textureCopy = false;
   bool perTargetBlend = false;
   bool perTargetWriteMask = false;
   bool textureViewSampling = false;

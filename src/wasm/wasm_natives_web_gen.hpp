@@ -1398,6 +1398,11 @@ void rive_web_gpu_compute_pass_dispatch_indirect(uint32_t vmHandle, uint32_t pas
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     gpuComputePassDispatchIndirectImpl(vm, pass, buffer, offset);
 }
+void rive_web_gpu_texture_copy(uint32_t vmHandle, uint32_t source, uint32_t destination, const rive_gpu_texture_copy_v1* region, uint32_t regionByteCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    gpuTextureCopyImpl(vm, source, destination, region, regionByteCount);
+}
 void rive_web_mat4_multiply(uint32_t vmHandle, uint8_t* out, uint32_t outBytes, const uint8_t* a, uint32_t aBytes, const uint8_t* b, uint32_t bBytes)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -2445,6 +2450,7 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_gpu_compute_pass_dispatch,
     (void*)rive_web_gpu_pass_draw_indirect,
     (void*)rive_web_gpu_compute_pass_dispatch_indirect,
+    (void*)rive_web_gpu_texture_copy,
     (void*)rive_web_mat4_multiply,
     (void*)rive_web_mat4_invert,
     (void*)rive_web_buffer_new,

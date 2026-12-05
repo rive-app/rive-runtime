@@ -328,6 +328,17 @@ enum class StorageBinding : uint8_t
 // count with one layer, a cube's six, or the rest of an array.
 bool validateTextureViewDesc(TextureViewDesc* desc, std::string* outError);
 
+// A zero in `size` becomes the rest of the source's level from its origin.
+void fillTextureCopySize(const TextureCopySide& source, TextureCopySize* size);
+
+// WebGPU's rules for copying a box of texels between two texture levels,
+// for every backend, the recorder and the script lane.
+bool validateTextureCopy(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError);
+
 // Every backend's `makeBindGroup` runs this before touching native objects,
 // so a group Dawn refuses, or a UBO shorter than its block, fails everywhere.
 bool validateBindGroupDesc(

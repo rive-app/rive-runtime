@@ -358,6 +358,31 @@ inline void recordTextureUpload(
   cb.append(CommandType::textureUpload, pod);
 }
 
+inline void recordCopyTexture(
+    OreCommandBuffer& cb,
+    ResourceHandle source,
+    ResourceHandle destination,
+    const TextureCopySide& from,
+    const TextureCopySide& to,
+    const TextureCopySize& size)
+{
+  CopyTextureCmd cmd{};
+  cmd.source = source;
+  cmd.destination = destination;
+  cmd.sourceMip = from.mipLevel;
+  cmd.destinationMip = to.mipLevel;
+  cmd.sourceOrigin[0] = from.x;
+  cmd.sourceOrigin[1] = from.y;
+  cmd.sourceOrigin[2] = from.z;
+  cmd.destinationOrigin[0] = to.x;
+  cmd.destinationOrigin[1] = to.y;
+  cmd.destinationOrigin[2] = to.z;
+  cmd.size[0] = size.width;
+  cmd.size[1] = size.height;
+  cmd.size[2] = size.depthOrArrayLayers;
+  cb.append(CommandType::copyTexture, cmd);
+}
+
 inline void recordWrapCanvasView(
     OreCommandBuffer& cb,
     ResourceHandle id,

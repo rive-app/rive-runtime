@@ -14,6 +14,7 @@
 namespace rive::ore
 {
 class BufferWGPU;
+class TextureWGPU;
 
 class ContextWGPU : public Context
 {
@@ -47,6 +48,11 @@ public:
       std::string* outError = nullptr) override;
   rcp<ComputePipeline> makeComputePipelineImpl(
       const ComputePipelineDesc& desc,
+      std::string* outError) override;
+  bool copyTextureImpl(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size,
       std::string* outError) override;
   std::unique_ptr<ComputePass> beginComputePass(
       const ComputePassDesc& desc,
@@ -122,6 +128,11 @@ private:
       BindGroupLayout* const* layouts,
       uint32_t count,
       const char* label);
+  // True where the open frame's encoder holds a copy of `texture`.
+  bool copiedInOpenFrame(const TextureWGPU* texture) const;
+  // Writes an upload's bytes after the commands recorded so far.
+  void uploadInOrder(TextureWGPU* texture, const TextureDataDesc& data);
+
   // Writes `data` into a storage buffer after the commands recorded so far.
   // Refused while a pass is open, and off a 4 byte boundary.
   void writeStorageBuffer(

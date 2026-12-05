@@ -3099,7 +3099,13 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
     return 33;
   }
   out[33] = f.storageTextures ? 1 : 0;
-  return 34;
+  // Guests built before texture copies ask for 34.
+  if (outCount < 35)
+  {
+    return 34;
+  }
+  out[34] = f.textureCopy ? 1 : 0;
+  return 35;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -4258,6 +4264,54 @@ void gpuTextureUploadImpl(
   upload.depth = region->depth;
   std::string error;
   if (!host->texture->upload(upload, &error))
+  {
+    vm->raiseModuleError(error.c_str());
+  }
+}
+
+void gpuTextureCopyImpl(
+    WasmScriptingVM* vm,
+    uint32_t sourceHandle,
+    uint32_t destinationHandle,
+    const rive_gpu_texture_copy_v1* region,
+    uint32_t regionByteCount)
+{
+  ore::Context* oreContext = gpuOreContext(vm);
+  if (oreContext == nullptr || regionByteCount < sizeof(*region))
+  {
+    return;
+  }
+  HostGpuTexture* hosts[2] = {};
+  const uint32_t handles[2] = {sourceHandle, destinationHandle};
+  for (int side = 0; side < 2; ++side)
+  {
+    hosts[side] = static_cast<HostGpuTexture*>(vm->handles().resolve(
+        handles[side],
+        WasmScriptingVM::HandleTable::Tag::gpuTexture));
+    if (hosts[side] == nullptr)
+    {
+      return;
+    }
+  }
+  const ore::TextureCopySide source{
+      hosts[0]->texture.get(),
+      region->sourceMipLevel,
+      region->sourceX,
+      region->sourceY,
+      region->sourceZ};
+  const ore::TextureCopySide destination{
+      hosts[1]->texture.get(),
+      region->destinationMipLevel,
+      region->destinationX,
+      region->destinationY,
+      region->destinationZ};
+  ore::TextureCopySize size{
+      region->width,
+      region->height,
+      region->depthOrArrayLayers};
+  ore::fillTextureCopySize(source, &size);
+  std::string error;
+  if (!oreContext->copyTextureToTexture(source, destination, size, &error))
   {
     vm->raiseModuleError(error.c_str());
   }
@@ -5692,6 +5746,14 @@ void gpuTextureUploadImpl(
     const rive_gpu_texture_upload_v1*,
     uint32_t,
     const uint8_t*,
+    uint32_t)
+{}
+
+void gpuTextureCopyImpl(
+    WasmScriptingVM*,
+    uint32_t,
+    uint32_t,
+    const rive_gpu_texture_copy_v1*,
     uint32_t)
 {}
 void gpuTextureReleaseImpl(WasmScriptingVM*, uint32_t) {}

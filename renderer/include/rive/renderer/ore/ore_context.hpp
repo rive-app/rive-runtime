@@ -144,6 +144,37 @@ public:
     return nullptr;
   }
 
+  // Copies a box of texels between two texture levels as they are, where
+  // features().textureCopy. Checked here, so a backend only copies. False
+  // with the reason reported when it is refused.
+  bool copyTextureToTexture(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size,
+      std::string* outError = nullptr)
+  {
+    std::string error;
+    if (featuresKnown() && !features().textureCopy)
+    {
+      error = kNoTextureCopy;
+    }
+    else if (
+        !validateTextureCopy(source, destination, size, &error) ||
+        refusesTextureCopy(source.texture, destination.texture, &error))
+    {
+    }
+    else if (
+        size.width == 0 || size.height == 0 || size.depthOrArrayLayers == 0 ||
+        copyTextureImpl(source, destination, size, &error))
+    {
+      return true;
+    }
+    setLastError("%s", error.c_str());
+    if (outError != nullptr)
+      *outError = error;
+    return false;
+  }
+
   // Where open `pass` reads arguments a shader may have written once they
   // are checked against `limits`. Only a recorder can run the check ahead of
   // the pass; any other context refuses, with the last error set.
@@ -159,6 +190,18 @@ public:
 
   // Receives a desc whose ranges are already checked and non-zero.
   virtual rcp<TextureView> makeTextureViewImpl(const TextureViewDesc& desc) = 0;
+
+  // Receives a copy validateTextureCopy accepted, of at least one texel and
+  // with no pass open.
+  virtual bool copyTextureImpl(
+      const TextureCopySide& /*source*/,
+      const TextureCopySide& /*destination*/,
+      const TextureCopySize& /*size*/,
+      std::string* outError)
+  {
+    *outError = kNoTextureCopy;
+    return false;
+  }
 
   // Receives a desc validateComputePipelineDesc accepted.
   virtual rcp<ComputePipeline> makeComputePipelineImpl(
@@ -375,12 +418,26 @@ public:
     size_t beginOffset;
     // The GPU owned buffers it uses, held from an update until it finishes.
     std::vector<rcp<Buffer>> storage;
+    // The textures it draws to or binds, which no copy can touch meanwhile.
+    std::vector<rcp<Texture>> textures;
 
     bool binds(const Buffer* buffer) const
     {
       for (const rcp<Buffer>& bound : storage)
       {
         if (bound.get() == buffer)
+        {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    bool uses(const Texture* texture) const
+    {
+      for (const rcp<Texture>& used : textures)
+      {
+        if (used.get() == texture)
         {
           return true;
         }
@@ -396,7 +453,33 @@ public:
   void beginOpenPass(Pass* pass, cmd::OreCommandBuffer& stream)
   {
     m_openPasses.push_back(
-        {m_nextPassToken++, pass, &stream, stream.commandBytes().size(), {}});
+        {m_nextPassToken++,
+         pass,
+         &stream,
+         stream.commandBytes().size(),
+         {},
+         {}});
+  }
+
+  // Call when open `pass` draws to or binds `texture`.
+  void noteUsedTexture(const Pass* pass, const Texture* texture)
+  {
+    for (size_t i = m_openPasses.size(); i-- > 0 && texture != nullptr;)
+    {
+      OpenPass& open = m_openPasses[i];
+      if (open.pass != pass)
+      {
+        continue;
+      }
+      if (!open.uses(texture))
+        open.textures.push_back(ref_rcp(const_cast<Texture*>(texture)));
+      return;
+    }
+  }
+  void noteUsedTexture(const Pass* pass, TextureView* view)
+  {
+    if (view != nullptr)
+      noteUsedTexture(pass, view->texture());
   }
 
   static void noteUsedBuffer(OpenPass& open, Buffer* buffer)
@@ -418,6 +501,10 @@ public:
       for (const rcp<Buffer>& buffer : group->m_retainedBuffers)
       {
         noteUsedBuffer(open, buffer.get());
+      }
+      for (const rcp<TextureView>& view : group->m_retainedViews)
+      {
+        noteUsedTexture(pass, view.get());
       }
       return;
     }
@@ -459,6 +546,54 @@ public:
                                                       open.beginOffset,
                                                       offset);
       return;
+    }
+  }
+
+  // A pass takes no copy inside either, nor an upload that has to follow
+  // one: moves what `stream` recorded at `offset` ahead of the innermost
+  // pass open there, with the makes of the two textures and the uploads to
+  // them recorded since that pass began.
+  void hoistAheadOfOpenPass(
+      cmd::OreCommandBuffer& stream,
+      size_t offset,
+      cmd::ResourceHandle first,
+      cmd::ResourceHandle second)
+  {
+    for (size_t i = m_openPasses.size(); i-- > 0;)
+    {
+      OpenPass& open = m_openPasses[i];
+      if (open.stream == &stream)
+      {
+        open.beginOffset = stream.hoistWithTextures(
+            open.beginOffset,
+            offset,
+            first,
+            second);
+        return;
+      }
+    }
+  }
+
+  // Call when `stream` records a copy between the two textures.
+  void noteCopiedTextures(cmd::ResourceHandle first, cmd::ResourceHandle second)
+  {
+    m_copiedTextures.push_back(first);
+    m_copiedTextures.push_back(second);
+  }
+  // Call as the recorded frame ends.
+  void forgetCopiedTextures() { m_copiedTextures.clear(); }
+  // Call after `stream` recorded an upload to texture `handle` at `offset`.
+  // One that follows a copy of this frame runs in command order at replay,
+  // which no device takes inside a pass.
+  void orderUploadAfterCopies(
+      cmd::OreCommandBuffer& stream,
+      size_t offset,
+      cmd::ResourceHandle handle)
+  {
+    if (std::find(m_copiedTextures.begin(), m_copiedTextures.end(), handle) !=
+        m_copiedTextures.end())
+    {
+      hoistAheadOfOpenPass(stream, offset, handle, cmd::kInvalidHandle);
     }
   }
 
@@ -533,6 +668,26 @@ public:
       {
         setLastError("Buffer.update: a storage buffer cannot be updated "
                      "while a pass that binds it is open");
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // True, with the reason in `outError`, while an open pass uses either
+  // texture: the copy runs ahead of the open passes, out of order for one
+  // that draws to or reads what it copies.
+  bool refusesTextureCopy(
+      const Texture* source,
+      const Texture* destination,
+      std::string* outError)
+  {
+    for (const OpenPass& open : m_openPasses)
+    {
+      if (open.uses(source) || open.uses(destination))
+      {
+        *outError = "GPUTexture.copyTo: a texture cannot be copied while a "
+                    "pass that uses it is open";
         return true;
       }
     }
@@ -620,6 +775,9 @@ protected:
 
   static constexpr const char*
       kNoCompute = "this backend does not run compute shaders";
+  static constexpr const char*
+      kNoTextureCopy = "GPUTexture.copyTo: this backend does not copy "
+                       "textures";
 
   // True, with the last error set, for a buffer this device cannot make.
   bool refusesBuffer(const BufferDesc& desc)
@@ -699,6 +857,8 @@ protected:
   }
 
   std::vector<OpenPass> m_openPasses;
+  // The textures this frame's recorded copies name.
+  std::vector<cmd::ResourceHandle> m_copiedTextures;
   uint64_t m_nextPassToken = 1;
 
   // Last validation error from setPipeline() / setBindGroup().

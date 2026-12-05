@@ -423,6 +423,7 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.colorBufferPackedFloat = true;
   f.integerTextures = true;
   f.storageTextures = true;
+  f.textureCopy = true;
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;
@@ -1330,6 +1331,81 @@ rcp<Buffer> ContextMetal::makeBuffer(const BufferDesc& desc)
   return mtlMakeBuffer(desc);
 }
 
+bool ContextMetal::copyTextureImpl(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  auto* fromTexture = static_cast<TextureMetal*>(source.texture);
+  auto* toTexture = static_cast<TextureMetal*>(destination.texture);
+  // A wrapped canvas or target may be one Metal only presents.
+  if (fromTexture->m_mtlOreContext != this ||
+      toTexture->m_mtlOreContext != this)
+  {
+    *outError = "GPUTexture.copyTo: only a texture made here can be copied";
+    return false;
+  }
+  // An encoder takes no blit beside it, and a pass still recording into the
+  // frame's own stream cannot be replayed ahead of one.
+  if (m_openEncoders != 0 || (hasOpenPasses() && !m_pendingFrame.empty()))
+  {
+    *outError = "GPUTexture.copyTo: a texture cannot be copied while a pass "
+                "is open";
+    return false;
+  }
+  // The passes recorded for the frame's end run ahead of a later copy.
+  if (m_mtlCommandBuffer != nil)
+    replayPendingFrame();
+  id<MTLTexture> from = fromTexture->mtlTexture();
+  id<MTLTexture> to = toTexture->mtlTexture();
+  // A compressed level's last block reaches past its texels. Metal counts the
+  // box in texels where it ends at the source's edge, and in whole blocks
+  // anywhere else, the destination's overhanging block included.
+  const NSUInteger width = std::min<NSUInteger>(
+      size.width,
+      std::max<NSUInteger>(1, from.width >> source.mipLevel) - source.x);
+  const NSUInteger height = std::min<NSUInteger>(
+      size.height,
+      std::max<NSUInteger>(1, from.height >> source.mipLevel) - source.y);
+  const bool fromVolume = source.texture->type() == TextureType::texture3D;
+  const bool toVolume = destination.texture->type() == TextureType::texture3D;
+  // Between frames the copy still queues behind the passes already committed.
+  id<MTLCommandBuffer> commands = m_mtlCommandBuffer != nil
+                                      ? m_mtlCommandBuffer
+                                      : [m_mtlQueue commandBuffer];
+  id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+  // One at a time: z is a slice on one side and may be a depth on the other.
+  for (uint32_t i = 0; i < size.depthOrArrayLayers; ++i)
+  {
+    [blit copyFromTexture:from
+              sourceSlice:fromVolume ? 0 : source.z + i
+              sourceLevel:source.mipLevel
+             sourceOrigin:MTLOriginMake(
+                              source.x, source.y, fromVolume ? source.z + i : 0)
+               sourceSize:MTLSizeMake(width, height, 1)
+                toTexture:to
+         destinationSlice:toVolume ? 0 : destination.z + i
+         destinationLevel:destination.mipLevel
+        destinationOrigin:MTLOriginMake(
+                              destination.x,
+                              destination.y,
+                              toVolume ? destination.z + i : 0)];
+  }
+  [blit endEncoding];
+  const bool inFrame = commands == m_mtlCommandBuffer;
+  if (!inFrame)
+    [commands commit];
+  // Their later uploads queue behind this: on the frame's buffer while it
+  // holds the copy, on the queue once it is committed.
+  for (TextureMetal* copied : {fromTexture, toTexture})
+  {
+    copied->m_mtlCopied = true;
+    copied->m_mtlCopyFrame = inFrame ? m_currentSerial : 0;
+  }
+  return true;
+}
+
 void ContextMetal::writeStorageBuffer(
     BufferMetal* buffer, const void* data, uint32_t size, uint32_t offset)
 {
@@ -1370,35 +1446,44 @@ void ContextMetal::writeStorageBuffer(
     [commands commit];
 }
 
-void ContextMetal::uploadPrivateTexture(
+void ContextMetal::uploadThroughBlit(
     TextureMetal* texture, const TextureDataDesc& data)
 {
-  // Texture::upload has filled the region and its strides. Only uncompressed
-  // formats get here (mtlMakeTexture).
+  // Texture::upload has filled the region and its strides.
   const NSUInteger bytesPerImage = static_cast<NSUInteger>(data.bytesPerRow) *
                                    data.rowsPerImage;
   // Metal's validation counts whole padded images, while the caller's bytes
   // may end at the region's last texel.
   const NSUInteger size = bytesPerImage * data.depth;
-  const NSUInteger given = size - bytesPerImage +
-                           static_cast<NSUInteger>(data.bytesPerRow) *
-                               (data.height - 1) +
-                           static_cast<NSUInteger>(data.width) *
-                               textureFormatBytesPerTexel(texture->format());
+  const NSUInteger given = static_cast<NSUInteger>(
+      textureDataBytesNeeded(data, texture->format()));
   id<MTLBuffer> staging = [m_mtlDevice
       newBufferWithLength:size
                   options:MTLResourceStorageModeShared];
   if (staging == nil)
   {
-    setLastError(
-        "Texture.upload: Metal could not allocate %lu bytes",
-        static_cast<unsigned long>(size));
+    texture->failUpload("upload: Metal could not allocate the staging "
+                        "buffer");
     return;
   }
   memcpy(staging.contents, data.data, given);
-  // Committed now, so the copy lands ahead of the frame's passes as a CPU
+  // Committed now, so the bytes land ahead of the frame's passes as a CPU
   // write or WebGPU's writeTexture would, and behind frames still sampling.
-  id<MTLCommandBuffer> commands = [m_mtlQueue commandBuffer];
+  // Where the open frame holds a copy of the texture they go behind it, on
+  // the frame's own buffer.
+  const bool inFrame = m_mtlCommandBuffer != nil && texture->m_mtlCopied &&
+                       texture->m_mtlCopyFrame == m_currentSerial;
+  if (inFrame && m_openEncoders != 0)
+  {
+    texture->failUpload("upload: an upload after a copy of the same frame "
+                        "cannot go inside a pass");
+    return;
+  }
+  // The passes finished and recorded for the frame's end run ahead of it.
+  if (inFrame && !hasOpenPasses())
+    replayPendingFrame();
+  id<MTLCommandBuffer> commands = inFrame ? m_mtlCommandBuffer
+                                          : [m_mtlQueue commandBuffer];
   id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
   [blit copyFromBuffer:staging
              sourceOffset:0
@@ -1410,7 +1495,8 @@ void ContextMetal::uploadPrivateTexture(
          destinationLevel:data.mipLevel
         destinationOrigin:MTLOriginMake(data.x, data.y, data.z)];
   [blit endEncoding];
-  [commands commit];
+  if (commands != m_mtlCommandBuffer)
+    [commands commit];
 }
 
 // ============================================================================

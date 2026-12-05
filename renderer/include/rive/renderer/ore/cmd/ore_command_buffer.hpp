@@ -262,6 +262,73 @@ public:
     return outerBegin + kept.size() + nested.size();
   }
 
+  // Moves the commands from `tail` on ahead of the pass begun at
+  // `outerBegin`, and with them, in order, the uploads to the two textures
+  // recorded since. Where one of them was made since, its make goes too, and
+  // every make before it, as replay takes fresh ids in the order they were
+  // minted. Returns the pass's begin.
+  size_t hoistWithTextures(
+      size_t outerBegin,
+      size_t tail,
+      ResourceHandle first,
+      ResourceHandle second)
+  {
+    m_recordingThread.check();
+    assert(outerBegin < tail && tail <= m_commands.size());
+    // The texture a command makes or uploads to, when it is one of the two.
+    auto textureAt = [&](size_t pos, CommandType type) {
+      const uint8_t* payload = m_commands.data() + pos + sizeof(type);
+      ResourceHandle texture = kInvalidHandle;
+      if (type == CommandType::makeTexture)
+      {
+        MakeResourcePOD make;
+        memcpy(&make, payload, sizeof(make));
+        texture = make.id;
+      }
+      else if (type == CommandType::textureUpload)
+      {
+        TextureUploadPOD upload;
+        memcpy(&upload, payload, sizeof(upload));
+        texture = upload.handle;
+      }
+      return texture != kInvalidHandle &&
+             (texture == first || texture == second);
+    };
+    auto typeAt = [&](size_t pos) {
+      CommandType type;
+      memcpy(&type, m_commands.data() + pos, sizeof(type));
+      return type;
+    };
+    // The end of the last make of either texture.
+    size_t madeBy = outerBegin;
+    for (size_t pos = outerBegin; pos < tail;)
+    {
+      const CommandType type = typeAt(pos);
+      const size_t size = sizeof(type) + orePayloadSizeOf(type);
+      if (type == CommandType::makeTexture && textureAt(pos, type))
+        madeBy = pos + size;
+      pos += size;
+    }
+    std::vector<uint8_t> moved, kept;
+    for (size_t pos = outerBegin; pos < tail;)
+    {
+      const CommandType type = typeAt(pos);
+      const size_t size = sizeof(type) + orePayloadSizeOf(type);
+      const bool goes = mintsResource(type) ? pos < madeBy
+                                            : textureAt(pos, type);
+      appendBytes(goes ? moved : kept, m_commands.data() + pos, size);
+      pos += size;
+    }
+    const std::vector<uint8_t> ahead(
+        m_commands.begin() + tail,
+        m_commands.end());
+    m_commands.resize(outerBegin);
+    appendBytes(m_commands, moved.data(), moved.size());
+    appendBytes(m_commands, ahead.data(), ahead.size());
+    appendBytes(m_commands, kept.data(), kept.size());
+    return outerBegin + moved.size() + ahead.size();
+  }
+
   // Keeps capacity for reuse across frames.
   void reset()
   {

@@ -94,6 +94,7 @@ public:
         a.generation,
         &m_render,
         &m_ids,
+        this,
         desc);
   }
 
@@ -375,6 +376,32 @@ public:
     return std::make_unique<TrackedComputePass>(this, desc);
   }
 
+  bool copyTextureImpl(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size,
+      std::string* outError) override
+  {
+    // A view's stand in for a canvas or a target names no texture of ours.
+    for (Texture* texture : {source.texture, destination.texture})
+    {
+      auto* recorded = rive::lite_rtti_cast<DeferredTexture*>(texture);
+      if (recorded != nullptr && !recorded->recordsInto(&m_render))
+      {
+        *outError = "GPUTexture.copyTo: only a texture made here can be "
+                    "copied";
+        return false;
+      }
+    }
+    const ResourceHandle from = handleFor(source.texture);
+    const ResourceHandle to = handleFor(destination.texture);
+    const size_t begin = m_render.commandBytes().size();
+    recordCopyTexture(m_render, from, to, source, destination, size);
+    hoistAheadOfOpenPass(m_render, begin, from, to);
+    noteCopiedTextures(from, to);
+    return true;
+  }
+
   // The canvases one Ore run reads and writes. A run ends when no pass is left
   // open, so a nested pass counts toward its outer one.
   struct SegmentDeps
@@ -521,8 +548,13 @@ public:
     texDesc.renderTarget = true;
     texDesc.numMipmaps = 1;
     texDesc.sampleCount = sampleCount;
-    auto
-        proxyTex = make_rcp<DeferredTexture>(0u, 0u, nullptr, nullptr, texDesc);
+    auto proxyTex = make_rcp<DeferredTexture>(
+        0u,
+        0u,
+        nullptr,
+        nullptr,
+        nullptr,
+        texDesc);
     TextureViewDesc viewDesc{};
     viewDesc.texture = proxyTex.get();
     viewDesc.dimension = TextureViewDimension::texture2D;
@@ -752,6 +784,7 @@ public:
   {
     // A pass still open would append its finish into the next frame.
     finishOpenPassesFrom(0);
+    forgetCopiedTextures();
     m_drawBounds.resetFrame();
     m_segmentDeps = {};
     m_render.reset();
@@ -779,6 +812,7 @@ public:
       std::vector<uint8_t>& blobs)
   {
     finishOpenPassesFrom(0);
+    forgetCopiedTextures();
     m_render.takeBytes(commands, blobs);
   }
 

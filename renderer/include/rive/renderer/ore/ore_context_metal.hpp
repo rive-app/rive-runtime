@@ -48,6 +48,11 @@ public:
   rcp<ComputePipeline> makeComputePipelineImpl(
       const ComputePipelineDesc& desc,
       std::string* outError) override;
+  bool copyTextureImpl(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size,
+      std::string* outError) override;
   std::unique_ptr<ComputePass> beginComputePass(
       const ComputePassDesc& desc,
       std::string* outError = nullptr) override;
@@ -119,9 +124,11 @@ private:
       uint32_t size,
       uint32_t offset);
 
-  // A Private volume takes no CPU write: its bytes go through a staging
-  // buffer and a blit that lands ahead of the frame's passes.
-  void uploadPrivateTexture(TextureMetal* texture, const TextureDataDesc& data);
+  // A Private volume takes no CPU write, and one to a texture a copy has
+  // touched could overtake the copy: the bytes go through a staging buffer
+  // and a blit, ahead of the frame's passes, or behind the frame's copy of
+  // the texture.
+  void uploadThroughBlit(TextureMetal* texture, const TextureDataDesc& data);
 
   void replayPendingFrame();
 

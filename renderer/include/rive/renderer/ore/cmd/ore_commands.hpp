@@ -10,6 +10,7 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
 
 // Recorded form of the ore RenderPass interface, written as [opcode][POD]
 // into a flat byte stream. Structs hold no pointers, so a recorded buffer is
@@ -58,6 +59,9 @@ enum class CommandType : uint32_t
 
   drawIndirect,
   dispatchWorkgroupsIndirect,
+
+  // Between passes: stream order places it after the draws it copies from.
+  copyTexture,
 };
 
 // Precedes each make descriptor; the consumer stores the real resource at
@@ -284,6 +288,21 @@ struct DispatchIndirectCmd
   uint32_t offset;
 };
 
+// A box of texels copied between two texture levels.
+struct CopyTextureCmd
+{
+  ResourceHandle source;
+  ResourceHandle destination;
+  uint32_t sourceMip;
+  uint32_t destinationMip;
+  uint32_t sourceOrigin[3];
+  uint32_t destinationOrigin[3];
+  uint32_t size[3];
+};
+static_assert(
+    sizeof(CopyTextureCmd) == 13 * sizeof(uint32_t),
+    "wire POD must be pointer-free and padding-free");
+
 // Intentionally no union node type; readers switch on CommandType and memcpy
 // the POD, avoiding the union's worst case padding.
 
@@ -321,7 +340,8 @@ struct DispatchIndirectCmd
   X(dispatchWorkgroups, DispatchWorkgroupsCmd, void)                           \
   X(makeComputePipeline, MakeResourcePOD, ComputePipelineDescPOD)              \
   X(drawIndirect, DrawIndirectCmd, void)                                       \
-  X(dispatchWorkgroupsIndirect, DispatchIndirectCmd, void)
+  X(dispatchWorkgroupsIndirect, DispatchIndirectCmd, void)                     \
+  X(copyTexture, CopyTextureCmd, void)
 
 namespace detail
 {
@@ -344,6 +364,23 @@ constexpr size_t orePayloadSizeOf(CommandType c)
 #undef RIVE_ORE_CMD_SIZE_CASE
   }
   return 0;
+}
+
+// True for a command that claims a resource id: every make, read off the
+// table so a new one cannot be missed, and a wrap. Replay takes a fresh id
+// only in the order ids were minted.
+constexpr bool mintsResource(CommandType c)
+{
+  switch (c)
+  {
+#define RIVE_ORE_CMD_MINTS_CASE(cmd, POD, DESC)                                \
+  case CommandType::cmd:                                                       \
+    return std::is_same<POD, MakeResourcePOD>::value ||                        \
+           std::is_same<POD, WrapCanvasViewPOD>::value;
+    RIVE_ORE_CMD_TABLE(RIVE_ORE_CMD_MINTS_CASE)
+#undef RIVE_ORE_CMD_MINTS_CASE
+  }
+  return false;
 }
 
 // Pass level, as opposed to the resource lifecycle interleaved with them.

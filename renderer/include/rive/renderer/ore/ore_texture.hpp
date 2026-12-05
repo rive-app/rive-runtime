@@ -53,6 +53,8 @@ public:
 protected:
   // Receives a desc whose fields are all filled and checked.
   virtual void uploadImpl(const TextureDataDesc& data) = 0;
+  // For an uploadImpl that could not upload: `upload` returns false with it.
+  void failUpload(const char* why) { m_uploadFailure = why; }
 
   friend class Context;
   friend class TextureView;
@@ -93,6 +95,10 @@ protected:
   bool m_storageBinding;
   uint32_t m_numMipmaps;
   uint32_t m_sampleCount;
+
+private:
+  // Why the last uploadImpl could not upload, empty when it did.
+  std::string m_uploadFailure;
 };
 
 class TextureView : public rive::gpu::GPUResource,
@@ -304,8 +310,10 @@ inline bool Texture::upload(TextureDataDesc data, std::string* outError)
         data.dataSize,
         static_cast<unsigned long long>(required));
   }
+  m_uploadFailure.clear();
   uploadImpl(data);
-  return true;
+  return m_uploadFailure.empty() ||
+         uploadFail(outError, "%s", m_uploadFailure.c_str());
 }
 
 // The clear value of an attachment whose format is an unsigned integer one,

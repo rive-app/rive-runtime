@@ -198,6 +198,21 @@ inline void serializeSilver(
         writer.writeVarUint(cmd.bytes.size);
         break;
       }
+      case CommandType::copyTexture:
+      {
+        auto cmd = reader.read<CopyTextureCmd>();
+        writer.writeVarUint(cmd.source);
+        writer.writeVarUint(cmd.destination);
+        writer.writeVarUint(cmd.sourceMip);
+        writer.writeVarUint(cmd.destinationMip);
+        for (int axis = 0; axis < 3; ++axis)
+        {
+          writer.writeVarUint(cmd.sourceOrigin[axis]);
+          writer.writeVarUint(cmd.destinationOrigin[axis]);
+          writer.writeVarUint(cmd.size[axis]);
+        }
+        break;
+      }
       case CommandType::destroyResource:
       {
         auto cmd = reader.read<DestroyResourcePOD>();
@@ -472,6 +487,17 @@ inline bool silverMatch(
             !varMatch("dispatchIndirect.offset", a, b))
         {
           return false;
+        }
+        break;
+      case CommandType::copyTexture:
+        // Two textures, two mips, then an origin on each side and a size
+        // for each of three axes.
+        for (int field = 0; field < 13; ++field)
+        {
+          if (!varMatch("copyTexture", a, b))
+          {
+            return false;
+          }
         }
         break;
       default:

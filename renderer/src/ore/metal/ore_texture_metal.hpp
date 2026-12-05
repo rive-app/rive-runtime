@@ -19,6 +19,11 @@ private:
   id<MTLTexture> m_mtlTexture = nil;
   // Uploads into Private storage go through the context's command buffers.
   ContextMetal* m_mtlOreContext = nullptr;
+  // Once a copy has read or written it, a CPU write could overtake the copy,
+  // so its uploads go through command buffers too.
+  bool m_mtlCopied = false;
+  // The frame whose command buffer holds its last copy.
+  uint64_t m_mtlCopyFrame = 0;
 };
 
 class TextureViewMetal

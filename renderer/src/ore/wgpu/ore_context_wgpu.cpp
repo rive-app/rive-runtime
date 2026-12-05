@@ -426,6 +426,9 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   f.anisotropicFiltering = true;
   f.texture3D = true;
   f.textureArrays = true;
+  // Compatibility mode copies neither multisampled nor compressed textures.
+  f.textureCopy = !compatibilityMode &&
+                  backendType != wgpu::BackendType::OpenGLES;
   f.multisampledTextureRead = true;
 #if defined(__EMSCRIPTEN__) && !defined(RIVE_WAGYU)
   // A browser's WebGPU validates each draw's ranges and bounds what it
@@ -626,6 +629,119 @@ void ContextWGPU::writeStorageBuffer(
       .CopyBufferToBuffer(staging, 0, buffer->current(), offset, size);
 }
 
+bool ContextWGPU::copyTextureImpl(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  auto* fromTexture = static_cast<TextureWGPU*>(source.texture);
+  auto* toTexture = static_cast<TextureWGPU*>(destination.texture);
+  // A wrapped canvas or target may lack the usage a copy needs.
+  if (fromTexture->m_wgpuOreContext != this ||
+      toTexture->m_wgpuOreContext != this)
+  {
+    *outError = "GPUTexture.copyTo: only a texture made here can be copied";
+    return false;
+  }
+  if (m_wgpuPassOpen)
+  {
+    *outError = "GPUTexture.copyTo: a texture cannot be copied while a pass "
+                "is open";
+    return false;
+  }
+  wgpu::TexelCopyTextureInfo from{};
+  from.texture = fromTexture->m_wgpuTexture;
+  from.mipLevel = source.mipLevel;
+  from.origin = {source.x, source.y, source.z};
+  wgpu::TexelCopyTextureInfo to{};
+  to.texture = toTexture->m_wgpuTexture;
+  to.mipLevel = destination.mipLevel;
+  to.origin = {destination.x, destination.y, destination.z};
+  const wgpu::Extent3D extent{size.width, size.height, size.depthOrArrayLayers};
+  // With no frame open the host has submitted the last one, so an encoder of
+  // our own lands after it.
+  if (m_wgpuCommandEncoder == nullptr)
+  {
+    wgpu::CommandEncoder encoder = m_wgpuDevice.CreateCommandEncoder();
+    encoder.CopyTextureToTexture(&from, &to, &extent);
+    wgpu::CommandBuffer commands = encoder.Finish();
+    m_wgpuQueue.Submit(1, &commands);
+    return true;
+  }
+  m_wgpuCommandEncoder.CopyTextureToTexture(&from, &to, &extent);
+  // Their later uploads of the frame have to queue behind this.
+  fromTexture->m_wgpuCopyFrame = m_frameSerial;
+  toTexture->m_wgpuCopyFrame = m_frameSerial;
+  return true;
+}
+
+bool ContextWGPU::copiedInOpenFrame(const TextureWGPU* texture) const
+{
+  return m_wgpuCommandEncoder != nullptr &&
+         texture->m_wgpuCopyFrame == m_frameSerial;
+}
+
+void ContextWGPU::uploadInOrder(
+    TextureWGPU* texture,
+    const TextureDataDesc& data)
+{
+  if (m_wgpuPassOpen)
+  {
+    texture->failUpload("upload: an upload after a copy of the same frame "
+                        "cannot go inside a pass");
+    return;
+  }
+  // The encoder wants rows a multiple of 256 bytes apart, where a queue
+  // write takes them as they come. A compressed format's are rows of blocks.
+  const uint32_t bpt = textureFormatBytesPerTexel(texture->format());
+  const uint32_t rowBytes = bpt != 0 ? data.width * bpt : data.bytesPerRow;
+  const uint32_t stride = (rowBytes + 255u) & ~255u;
+  const uint32_t rows = bpt != 0 ? data.height : data.rowsPerImage;
+  const size_t size = size_t(stride) * rows * data.depth;
+  wgpu::BufferDescriptor stagingDesc{};
+  stagingDesc.size = size;
+  stagingDesc.usage = wgpu::BufferUsage::CopySrc;
+  stagingDesc.mappedAtCreation = true;
+  wgpu::Buffer staging = m_wgpuDevice.CreateBuffer(&stagingDesc);
+  auto* mapped = staging != nullptr
+                     ? static_cast<uint8_t*>(staging.GetMappedRange(0, size))
+                     : nullptr;
+  if (mapped == nullptr)
+  {
+    texture->failUpload("upload: WebGPU could not allocate the staging "
+                        "buffer");
+    return;
+  }
+  const auto* bytes = static_cast<const uint8_t*>(data.data);
+  const size_t imageBytes = size_t(data.bytesPerRow) * data.rowsPerImage;
+  for (uint32_t z = 0; z < data.depth; ++z)
+  {
+    for (uint32_t y = 0; y < rows; ++y)
+    {
+      memcpy(
+          mapped + (size_t(z) * rows + y) * stride,
+          bytes + z * imageBytes + size_t(y) * data.bytesPerRow,
+          rowBytes);
+    }
+  }
+  staging.Unmap();
+  wgpu::TexelCopyBufferInfo from{};
+  from.buffer = staging;
+  from.layout.bytesPerRow = stride;
+  from.layout.rowsPerImage = rows;
+  wgpu::TexelCopyTextureInfo to{};
+  to.texture = texture->m_wgpuTexture;
+  to.mipLevel = data.mipLevel;
+  // A 3D texture's third coordinate is its depth, and it has one layer.
+  to.origin = {
+      data.x,
+      data.y,
+      texture->type() == TextureType::texture3D ? data.z : data.layer};
+  const wgpu::Extent3D extent{data.width, data.height, data.depth};
+  m_wgpuCommandEncoder.CopyBufferToTexture(&from, &to, &extent);
+}
+
 // ============================================================================
 // makeTexture
 // ============================================================================
@@ -640,9 +756,11 @@ rcp<Texture> ContextWGPU::makeTexture(const TextureDesc& desc)
   }
   auto texture = rcp<TextureWGPU>(new TextureWGPU(desc));
   texture->m_wgpuQueue = m_wgpuQueue;
+  texture->m_wgpuOreContext = this;
 
   wgpu::TextureUsage usage = wgpu::TextureUsage::TextureBinding |
-                             wgpu::TextureUsage::CopyDst;
+                             wgpu::TextureUsage::CopyDst |
+                             wgpu::TextureUsage::CopySrc;
   if (desc.renderTarget)
     usage |= wgpu::TextureUsage::RenderAttachment;
   // Storage usage keeps Dawn's Metal backend from compressing a sampled

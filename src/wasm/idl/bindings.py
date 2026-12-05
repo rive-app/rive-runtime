@@ -106,6 +106,19 @@ PODS = [
         u32('height'),
         u32('depth'),
     ]),
+    pod('gpu_texture_copy', [
+        u32('sourceMipLevel'),
+        u32('sourceX'),
+        u32('sourceY'),
+        u32('sourceZ'),
+        u32('destinationMipLevel'),
+        u32('destinationX'),
+        u32('destinationY'),
+        u32('destinationZ'),
+        u32('width'),
+        u32('height'),
+        u32('depthOrArrayLayers'),
+    ]),
     pod('gpu_sampler_desc', [
         u32('minFilter'),
         u32('magFilter'),
@@ -1106,6 +1119,13 @@ NAMESPACES = [
             handle('pass'),
             handle('buffer'),
             u32('offset'),
+        ]),
+        # A box of texels copied as they are between two texture levels,
+        # between passes.
+        op('texture_copy', [
+            handle('source'),
+            handle('destination'),
+            podref('gpu_texture_copy', 'region'),
         ]),
     ]),
     # Column major 4x4 products the interpreter lanes would otherwise run

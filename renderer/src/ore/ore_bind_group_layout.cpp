@@ -2434,15 +2434,26 @@ static bool formatHasAspect(TextureFormat format, TextureAspect aspect)
   }
 }
 
+// `call` and a colon, then the formatted reason.
+static bool refusedV(
+    const char* call,
+    std::string* outError,
+    const char* format,
+    va_list args)
+{
+  char message[224];
+  const int prefix = snprintf(message, sizeof(message), "%s: ", call);
+  vsnprintf(message + prefix, sizeof(message) - prefix, format, args);
+  return scriptGuardFailed(message, outError);
+}
+
 static bool viewRefused(std::string* outError, const char* format, ...)
 {
-  char message[192] = "makeTextureView: ";
-  const size_t prefix = strlen(message);
   va_list args;
   va_start(args, format);
-  vsnprintf(message + prefix, sizeof(message) - prefix, format, args);
+  const bool refused = refusedV("makeTextureView", outError, format, args);
   va_end(args);
-  return scriptGuardFailed(message, outError);
+  return refused;
 }
 
 bool validateTextureViewDesc(TextureViewDesc* desc, std::string* outError)
@@ -2535,6 +2546,171 @@ bool validateTextureViewDesc(TextureViewDesc* desc, std::string* outError)
         desc->layerCount);
   }
   return true;
+}
+
+static bool copyRefused(std::string* outError, const char* format, ...)
+{
+  va_list args;
+  va_start(args, format);
+  const bool refused = refusedV("GPUTexture.copyTo", outError, format, args);
+  va_end(args);
+  return refused;
+}
+
+// The side of a compressed format's block of texels, one for any other.
+static uint32_t formatBlockSide(TextureFormat format)
+{
+  switch (format)
+  {
+    case TextureFormat::bc1unorm:
+    case TextureFormat::bc3unorm:
+    case TextureFormat::bc7unorm:
+    case TextureFormat::etc2rgb8:
+    case TextureFormat::etc2rgba8:
+    case TextureFormat::astc4x4:
+      return 4;
+    case TextureFormat::astc6x6:
+      return 6;
+    case TextureFormat::astc8x8:
+      return 8;
+    default:
+      return 1;
+  }
+}
+
+// What a mip level holds: its sides in texels, a compressed one's last block
+// counted whole, then its slices or the texture's layers.
+static void copyLevelExtent(
+    const Texture* texture,
+    uint32_t mipLevel,
+    uint64_t extent[3])
+{
+  const uint32_t block = formatBlockSide(texture->format());
+  const uint32_t sides[2] = {texture->width(), texture->height()};
+  for (int axis = 0; axis < 2; ++axis)
+  {
+    extent[axis] = (std::max(1u, sides[axis] >> mipLevel) + block - 1) / block *
+                   uint64_t(block);
+  }
+  extent[2] = texture->type() == TextureType::texture3D
+                  ? std::max(1u, texture->depthOrArrayLayers() >> mipLevel)
+                  : texture->arrayLayers();
+}
+
+void fillTextureCopySize(const TextureCopySide& source, TextureCopySize* size)
+{
+  if (source.texture == nullptr ||
+      source.mipLevel >= source.texture->numMipmaps())
+  {
+    return;
+  }
+  uint64_t extent[3];
+  copyLevelExtent(source.texture, source.mipLevel, extent);
+  const uint32_t origin[3] = {source.x, source.y, source.z};
+  uint32_t* box[3] = {&size->width, &size->height, &size->depthOrArrayLayers};
+  for (int axis = 0; axis < 3; ++axis)
+  {
+    if (*box[axis] == 0 && origin[axis] < extent[axis])
+      *box[axis] = static_cast<uint32_t>(extent[axis] - origin[axis]);
+  }
+}
+
+// One side's level and box, `which` naming it in the message.
+static bool copySideFits(
+    const char* which,
+    const TextureCopySide& side,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  const Texture* texture = side.texture;
+  if (texture == nullptr)
+    return copyRefused(outError, "the %s texture is null", which);
+  if (side.mipLevel >= texture->numMipmaps())
+  {
+    return copyRefused(
+        outError,
+        "%s mip level %u exceeds %u levels",
+        which,
+        side.mipLevel,
+        texture->numMipmaps());
+  }
+  const uint32_t block = formatBlockSide(texture->format());
+  uint64_t extent[3];
+  copyLevelExtent(texture, side.mipLevel, extent);
+  const uint64_t origin[3] = {side.x, side.y, side.z};
+  const uint64_t box[3] = {size.width, size.height, size.depthOrArrayLayers};
+  for (int axis = 0; axis < 3; ++axis)
+  {
+    if (origin[axis] + box[axis] > extent[axis])
+    {
+      return copyRefused(
+          outError,
+          "the %s box of %ux%ux%u at (%u, %u, %u) reaches outside mip level "
+          "%u",
+          which,
+          size.width,
+          size.height,
+          size.depthOrArrayLayers,
+          side.x,
+          side.y,
+          side.z,
+          side.mipLevel);
+    }
+  }
+  if (side.x % block != 0 || side.y % block != 0 || size.width % block != 0 ||
+      size.height % block != 0)
+  {
+    return copyRefused(
+        outError,
+        "the %s box is not made of whole %ux%u blocks of its compressed "
+        "format",
+        which,
+        block,
+        block);
+  }
+  if ((texture->sampleCount() > 1 ||
+       formatHasAspect(texture->format(), TextureAspect::depthOnly)) &&
+      (side.x != 0 || side.y != 0 || box[0] != extent[0] ||
+       box[1] != extent[1]))
+  {
+    return copyRefused(
+        outError,
+        "a depth, stencil or multisampled %s is copied a whole mip level at a "
+        "time",
+        which);
+  }
+  return true;
+}
+
+bool validateTextureCopy(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  if (!copySideFits("source", source, size, outError) ||
+      !copySideFits("destination", destination, size, outError))
+  {
+    return false;
+  }
+  const Texture* texture = source.texture;
+  if (texture->format() != destination.texture->format())
+    return copyRefused(outError, "the two textures differ in format");
+  if (texture->sampleCount() != destination.texture->sampleCount())
+    return copyRefused(outError, "the two textures differ in sample count");
+  if (texture != destination.texture || source.mipLevel != destination.mipLevel)
+    return true;
+  // Within one level only an array's or a cube's separate layers are apart.
+  const uint64_t count = size.depthOrArrayLayers;
+  const bool apart = texture->type() != TextureType::texture3D &&
+                     (source.z + count <= destination.z ||
+                      destination.z + count <= source.z);
+  return apart ||
+         copyRefused(
+             outError,
+             "the source and the destination overlap in mip level %u of one "
+             "texture",
+             source.mipLevel);
 }
 
 bool validateSamplerDesc(

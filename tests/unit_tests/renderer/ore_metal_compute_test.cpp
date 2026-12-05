@@ -1639,6 +1639,277 @@ void sampleLayersThrough2DViews(TestingWindow* window)
   }
 }
 
+// The textures a draw reads get their texels only through copies: out of a
+// corner of one texture, between two mips of another, and from what a pass
+// drew through a slice of a volume and the layers of an array to a cube face.
+// Uploads made after a copy land after it.
+void copyTextures(TestingWindow* window, bool recorded)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (!ctx.features().textureCopy || !ctx.features().textureViewSampling)
+  {
+    WARN("no texture copies on this backend yet; skipping");
+    return;
+  }
+  INFO((recorded ? "recorded" : "at once"));
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  ore::cmd::DeferredOreContext recorder(&ctx);
+  ore::cmd::OreResident replayed;
+  Context& make = recorded ? static_cast<Context&>(recorder) : ctx;
+  const Shader shader = bakedShaderAt(make, 16);
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      make,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_layers"),
+      shader.physical("fs_layers"),
+      layout);
+
+  auto textureOf = [&](TextureType type,
+                       uint32_t size,
+                       uint32_t depthOrLayers = 1,
+                       uint32_t mips = 1,
+                       bool drawn = false) {
+    TextureDesc desc{};
+    desc.width = size;
+    desc.height = size;
+    desc.depthOrArrayLayers = depthOrLayers;
+    desc.format = TextureFormat::rgba8unorm;
+    desc.type = type;
+    desc.numMipmaps = mips;
+    desc.renderTarget = drawn;
+    rcp<ore::Texture> texture = make.makeTexture(desc);
+    INFO("makeTexture: " << make.lastError());
+    REQUIRE(texture != nullptr);
+    return texture;
+  };
+  auto viewOf = [&](ore::Texture* texture, uint32_t mip, uint32_t layer) {
+    TextureViewDesc desc{};
+    desc.texture = texture;
+    desc.baseMipLevel = mip;
+    desc.baseLayer = layer;
+    rcp<TextureView> view = make.makeTextureView(desc);
+    INFO("makeTextureView: " << make.lastError());
+    REQUIRE(view != nullptr);
+    return view;
+  };
+  rcp<ore::Texture> corners = textureOf(TextureType::texture2D, 4);
+  rcp<ore::Texture> painted = textureOf(TextureType::texture2D, 4, 1, 1, true);
+  rcp<TextureView> paintedView = viewOf(painted.get(), 0, 0);
+  rcp<ore::Texture> volume = textureOf(TextureType::texture3D, 4, 4);
+  rcp<ore::Texture> stack = textureOf(TextureType::array2D, 2, 3);
+  rcp<ore::Texture> plain = textureOf(TextureType::texture2D, 2);
+  rcp<ore::Texture> leveled = textureOf(TextureType::texture2D, 8, 1, 2);
+  rcp<ore::Texture> cube = textureOf(TextureType::cube, 2, 6);
+  rcp<TextureView> lower = viewOf(plain.get(), 0, 0);
+  rcp<TextureView> upper = viewOf(leveled.get(), 1, 0);
+  rcp<TextureView> face = viewOf(cube.get(), 0, 3);
+  rcp<Sampler> pointed = make.makeSampler(SamplerDesc{});
+  REQUIRE(pointed != nullptr);
+  const BindGroupDesc::TexEntry textures[] = {
+      {0, lower.get()},
+      {1, upper.get()},
+      {2, face.get()}};
+  const BindGroupDesc::SampEntry sampler = {3, pointed.get()};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = layout.get();
+  groupDesc.textures = textures;
+  groupDesc.textureCount = 3;
+  groupDesc.samplers = &sampler;
+  groupDesc.samplerCount = 1;
+  make.clearLastError();
+  rcp<BindGroup> group = make.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << make.lastError());
+  REQUIRE(group != nullptr);
+
+  beginOreFrame(window, oreGM, renderContext);
+  // A square of one texel value in a layer, or a slice of a volume.
+  auto fill = [&](ore::Texture* texture,
+                  uint32_t mip,
+                  uint32_t zOrLayer,
+                  uint32_t origin,
+                  uint32_t size,
+                  uint8_t from) {
+    std::vector<uint8_t> texels;
+    for (uint32_t i = 0; i < size * size; ++i)
+    {
+      texels.insert(
+          texels.end(),
+          {from,
+           static_cast<uint8_t>(from + 10),
+           static_cast<uint8_t>(from + 20),
+           255});
+    }
+    TextureDataDesc data{};
+    data.data = texels.data();
+    data.dataSize = static_cast<uint32_t>(texels.size());
+    data.bytesPerRow = size * 4;
+    data.rowsPerImage = size;
+    data.mipLevel = mip;
+    data.x = origin;
+    data.y = origin;
+    data.width = size;
+    data.height = size;
+    data.depth = 1;
+    if (texture->type() == TextureType::texture3D)
+      data.z = zOrLayer;
+    else
+      data.layer = zOrLayer;
+    std::string error;
+    INFO("upload: " << error);
+    REQUIRE(texture->upload(data, &error));
+  };
+  // What the draw looks for sits where only a copy can take it from, and
+  // what it reads starts as something else.
+  constexpr uint8_t kWrong = 200;
+  fill(corners.get(), 0, 0, 0, 4, kWrong);
+  fill(corners.get(), 0, 0, 2, 2, 10);
+  for (uint32_t slice = 0; slice < 4; ++slice)
+    fill(volume.get(), 0, slice, 0, 4, kWrong);
+  for (uint32_t layer = 0; layer < 3; ++layer)
+    fill(stack.get(), 0, layer, 0, 2, kWrong);
+  fill(plain.get(), 0, 0, 0, 2, kWrong);
+  // A quarter of the first mip for the second, its middle still to patch.
+  fill(leveled.get(), 0, 0, 0, 8, kWrong);
+  fill(leveled.get(), 0, 0, 0, 4, 40);
+  fill(leveled.get(), 0, 0, 1, 2, kWrong);
+  fill(leveled.get(), 1, 0, 0, 4, kWrong);
+  for (uint32_t f = 0; f < 6; ++f)
+    fill(cube.get(), 0, f, 0, 2, kWrong);
+
+  // A pass leaves the third texel value in a target, for a copy after it.
+  RenderPassDesc paint = clearInto(paintedView.get());
+  paint.colorAttachments[0]
+      .clearColor = {70.f / 255.f, 80.f / 255.f, 90.f / 255.f, 1.f};
+  auto painting = make.beginRenderPass(paint);
+  REQUIRE(painting != nullptr);
+  painting->finish();
+
+  auto copy = [&](const TextureCopySide& from,
+                  const TextureCopySide& to,
+                  const TextureCopySize& size) {
+    std::string error;
+    const bool copied = make.copyTextureToTexture(from, to, size, &error);
+    INFO("copyTextureToTexture: " << error);
+    CHECK(copied);
+  };
+  copy({corners.get(), 0, 2, 2}, {plain.get()}, {2, 2});
+  // The copy took what its source held then.
+  fill(corners.get(), 0, 0, 2, 2, kWrong);
+  copy({leveled.get(), 0}, {leveled.get(), 1}, {4, 4});
+  // And what is written over a copy stays.
+  fill(leveled.get(), 1, 0, 1, 2, 40);
+  copy({painted.get(), 0, 1, 1}, {volume.get(), 0, 2, 2, 3}, {2, 2});
+  copy({volume.get(), 0, 2, 2, 3}, {stack.get()}, {2, 2});
+  copy({stack.get(), 0, 0, 0, 0}, {stack.get(), 0, 0, 0, 2}, {2, 2});
+  copy({stack.get(), 0, 0, 0, 1}, {cube.get(), 0, 0, 0, 2}, {2, 2, 2});
+  if (ctx.features().bc)
+  {
+    // Two blocks from a level of whole blocks land in one of six texels,
+    // whose last block overhangs it.
+    TextureDesc blocks{};
+    blocks.width = 16;
+    blocks.height = 16;
+    blocks.format = TextureFormat::bc1unorm;
+    rcp<ore::Texture> wide = make.makeTexture(blocks);
+    blocks.width = 12;
+    blocks.height = 12;
+    blocks.numMipmaps = 2;
+    rcp<ore::Texture> narrow = make.makeTexture(blocks);
+    REQUIRE(wide != nullptr);
+    REQUIRE(narrow != nullptr);
+    copy({wide.get()}, {narrow.get(), 1}, {8, 8});
+  }
+
+  auto pass = make.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(draw.get());
+  pass->setBindGroup(0, group.get());
+  // No copy touches a texture an open pass uses. One of textures it does
+  // not use is recorded ahead of the pass, where a device's own open pass
+  // takes none at all.
+  std::string refusal;
+  CHECK_FALSE(make.copyTextureToTexture(
+      {corners.get()},
+      {leveled.get()},
+      {4, 4},
+      &refusal));
+  CHECK(refusal.find("while a pass") != std::string::npos);
+  CHECK(
+      make.copyTextureToTexture({corners.get()}, {painted.get()}, {4, 4}) ==
+      recorded);
+  // An upload after a copy of its texture goes ahead of the pass with it.
+  // A device's own open pass takes none, and says so.
+  if (recorded)
+  {
+    fill(corners.get(), 0, 0, 0, 4, kWrong);
+  }
+  else
+  {
+    const uint8_t texel[4] = {};
+    TextureDataDesc data{};
+    data.data = texel;
+    data.dataSize = sizeof(texel);
+    data.width = 1;
+    data.height = 1;
+    std::string error;
+    CHECK_FALSE(corners->upload(data, &error));
+    CHECK(error.find("cannot go inside a pass") != std::string::npos);
+  }
+  make.clearLastError();
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << make.lastError());
+  CHECK(make.lastError().empty());
+  if (recorded)
+  {
+    ore::cmd::replayOreStream(
+        ctx,
+        recorder.stream(),
+        replayed,
+        [&](ore::cmd::ResourceHandle h) {
+          return recorder.realResources()[h & ore::cmd::kRealResourceMask]
+              .get();
+        });
+    recorder.resetFrame();
+    INFO("replay: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+  }
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  static const char* const kChecks[] = {
+      "a corner of one texture copied over another, its source then written "
+      "over",
+      "one mip of a texture copied to its next",
+      "the same, where an upload after the copy patched it",
+      "what a pass drew, copied through a volume and an array into a cube"};
+  const uint8_t kRight[3] = {0, 255, 0};
+  const uint8_t kUnused[3] = {0, 0, 255};
+  for (int strip = 0; strip < 16; ++strip)
+  {
+    const bool isCheck = strip < static_cast<int>(std::size(kChecks));
+    INFO(
+        "strip " << strip << ": "
+                 << (isCheck ? kChecks[strip] : "not a check"));
+    expectPixel(px, strip * 2, kSize / 2, isCheck ? kRight : kUnused);
+  }
+}
+
+void copyTexturesAtOnce(TestingWindow* window) { copyTextures(window, false); }
+void copyTexturesRecorded(TestingWindow* window) { copyTextures(window, true); }
+
 // A square texture a pass can render to and a later one read, with its view.
 rcp<TextureView> makeTargetView(
     Context& ctx,
@@ -3098,6 +3369,13 @@ TEST_CASE("ore metal reads a layer and a cube face through 2d views", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal copies texels between textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, copyTexturesAtOnce) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, copyTexturesRecorded);
+}
+
 TEST_CASE("ore metal compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, computeReadsTextures) == 0)
@@ -3223,6 +3501,13 @@ TEST_CASE("ore vulkan reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, sampleLayersThrough2DViews) == 0)
     WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan copies texels between textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, copyTexturesAtOnce) == 0)
+    WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, copyTexturesRecorded);
 }
 
 TEST_CASE("ore vulkan compute reads textures a pass drew", "[ore]")
@@ -3352,6 +3637,13 @@ TEST_CASE("ore d3d11 reads a layer and a cube face through 2d views", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 copies texels between textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, copyTexturesAtOnce) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, copyTexturesRecorded);
+}
+
 TEST_CASE("ore d3d11 compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, computeReadsTextures) == 0)
@@ -3477,6 +3769,13 @@ TEST_CASE("ore d3d12 reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, sampleLayersThrough2DViews) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 copies texels between textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, copyTexturesAtOnce) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, copyTexturesRecorded);
 }
 
 TEST_CASE("ore d3d12 compute reads textures a pass drew", "[ore]")

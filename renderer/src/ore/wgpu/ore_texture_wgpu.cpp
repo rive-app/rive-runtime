@@ -3,18 +3,9 @@
  */
 
 #include "ore_texture_wgpu.hpp"
+#include "rive/renderer/ore/ore_context_wgpu.hpp"
 #include "rive/renderer/ore/ore_types.hpp"
 #include "rive/rive_types.hpp"
-
-#if RIVE_WEBGPU == 1
-namespace wgpu
-{
-using TexelCopyBufferInfo = ImageCopyBuffer;
-using TexelCopyTextureInfo = ImageCopyTexture;
-using TexelCopyBufferLayout = TextureDataLayout;
-using ShaderSourceWGSL = ShaderModuleWGSLDescriptor;
-}; // namespace wgpu
-#endif
 
 namespace rive::ore
 {
@@ -23,6 +14,13 @@ void TextureWGPU::uploadImpl(const TextureDataDesc& data)
 {
   assert(m_wgpuTexture != nullptr);
   assert(data.data != nullptr);
+  // A queue write would land ahead of a copy the frame has already encoded.
+  // Only a texture a copy has touched asks its context, which it may outlive.
+  if (m_wgpuCopyFrame != 0 && m_wgpuOreContext->copiedInOpenFrame(this))
+  {
+    m_wgpuOreContext->uploadInOrder(this, data);
+    return;
+  }
   wgpu::TexelCopyTextureInfo dst{};
 
   dst.texture = m_wgpuTexture;
