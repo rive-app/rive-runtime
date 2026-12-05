@@ -3804,7 +3804,11 @@ std::unique_ptr<RenderContext> RenderContextGLImpl::MakeContext(
 
 #else  // !RIVE_WEBGL -> RIVE_WEBGL
 
-  if (webgl_enable_WEBGL_shader_pixel_local_storage_coherent())
+  // Some Mali drivers lose PLS writes and stall the GPU (rive-wasm#455).
+  // WebGL hides the driver version, so skip PLS on all Mali. The JS glue
+  // makes the same check.
+  if (!capabilities.isMali &&
+      webgl_enable_WEBGL_shader_pixel_local_storage_coherent())
   {
     capabilities.ANGLE_shader_pixel_local_storage = true;
     capabilities.ANGLE_shader_pixel_local_storage_coherent = true;
