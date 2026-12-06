@@ -35,6 +35,19 @@ struct ScriptCallControl
   std::atomic<bool> cut{false};
 };
 
+/// Takes a line a lane logged, an error or not.
+using LaneLog = std::function<void(bool error, const std::string& text)>;
+
+/// What a host's own import of a lane's file is given with the bytes. Copy
+/// log to keep it, for as long as the file lives.
+struct LaneImport
+{
+  /// The host's note, as it gave it.
+  const std::string& note;
+  /// Reaches the host's log, from any thread.
+  const LaneLog& log;
+};
+
 struct ArtboardLaneOptions
 {
   /// A process of its own, where the build and the platform have one; a
@@ -49,6 +62,19 @@ struct ArtboardLaneOptions
   float displayScale = 1;
   /// Runs on the lane before each of its frames, for tests.
   std::function<void(File&)> beforeFrame;
+  /// Imports the file on the lane, for a host that shows content of its own.
+  /// A child process uses the one its executable gives runSceneChild.
+  std::function<rcp<
+      File>(Span<const uint8_t>, Factory*, ImportResult*, const LaneImport&)>
+      import;
+  /// Handed to import as it is, in a child process too.
+  std::string note;
+  /// Takes what import's log is given, on the host's thread. It may ask how
+  /// the lane is but not drive or end it.
+  LaneLog log;
+  /// What a child process is started with after the executable's path, the
+  /// default when empty. It must make the child call runSceneChild.
+  std::vector<std::string> childArguments;
 };
 
 /// The view models of a lane's file as far as they cross to its host:

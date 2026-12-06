@@ -53,6 +53,8 @@ ArtboardLane* DeferredFactory::makeArtboardLane(
 // The thread becomes the scene's own before anything of the file is made.
 static rcp<File> importScene(
     const std::vector<uint8_t>& bytes,
+    const ArtboardLaneOptions& options,
+    const LaneLog& log,
     std::shared_ptr<ScriptCallControl> control,
     DeferredSession& recorder,
     const SceneBody::Target& target,
@@ -61,6 +63,10 @@ static rcp<File> importScene(
   ArtboardLane::ownThread(std::move(control));
   recorder.oreContext().setTarget(target);
   recorder.commandBuffer().bindRecordingThread();
+  if (options.import)
+  {
+    return options.import(bytes, &recorder, &result, {options.note, log});
+  }
   return importDecodedFile(bytes, &recorder, &result);
 }
 
@@ -69,11 +75,15 @@ SceneBody::SceneBody(
     const ArtboardLaneOptions& options,
     std::shared_ptr<ScriptCallControl> control,
     const ore::ReplayCaps& caps,
-    const Target& target)
+    const Target& target,
+    LaneLog log)
     : m_options(options)
+    , m_log(std::move(log))
     , m_recorder(caps)
     , m_file(importScene(
           bytes,
+          options,
+          m_log,
           std::move(control),
           m_recorder,
           target,
@@ -1113,6 +1123,18 @@ void ThreadedScene::pump(bool frames)
         answer.frame.view());
   }
   heedLimit();
+  // After the state above, so a host that sees it loaded has all its import
+  // logged.
+  if (!m_telling)
+  {
+    std::lock_guard<std::mutex> lock(shared.mutex);
+    m_logged.insert(
+        m_logged.end(),
+        std::make_move_iterator(shared.logged.begin()),
+        std::make_move_iterator(shared.logged.end()));
+    shared.logged.clear();
+  }
+  tellLogged();
 }
 
 void ThreadedScene::await(std::chrono::microseconds patience)
@@ -1141,8 +1163,20 @@ void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
   // leave behind an interactive app's own.
   pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 #endif
-  SceneBody
-      body(bytes, shared.options, shared.control, shared.caps, shared.target);
+  SceneBody body(
+      bytes,
+      shared.options,
+      shared.control,
+      shared.caps,
+      shared.target,
+      [&shared](bool error, const std::string& text) {
+        std::lock_guard<std::mutex> lock(shared.mutex);
+        // Stopped, or its host is gone: nothing more is told.
+        if (!shared.stop)
+        {
+          shared.logged.push_back({error, text});
+        }
+      });
   bytes = std::vector<uint8_t>();
   {
     std::lock_guard<std::mutex> lock(shared.mutex);

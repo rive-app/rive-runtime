@@ -46,6 +46,8 @@ enum class Kind : uint8_t
   // to make, and one to give up.
   fetch,
   unfetch,
+  // From it at any time: a line of its log.
+  log,
 };
 
 // What a turn's tick asks of the lane, each more than the one before.

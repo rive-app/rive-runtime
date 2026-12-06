@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace rive::cmd
@@ -43,10 +44,12 @@ class SceneChild : public SceneLink
 {
 public:
   // Starts a child and gives it head then file, megabytes it takes in its
-  // own time. Null when none could be made, with file left as it was.
+  // own time. Null when none could be made, with file left as it was. A
+  // process starts with arguments after its path, the default when empty.
   static std::unique_ptr<SceneChild> start(
       std::vector<uint8_t> head,
-      std::vector<uint8_t>& file);
+      std::vector<uint8_t>& file,
+      const std::vector<std::string>& arguments = {});
 
   // Whether the child has all of head and file, before which nothing else
   // may be written to it.

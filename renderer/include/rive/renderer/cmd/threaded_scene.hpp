@@ -68,13 +68,15 @@ public:
 
   // Imports bytes. options outlives the body. caps are those of the device
   // its host replays on, and target what the host draws to, zero wide while
-  // hidden: its scripts decide how to draw their GPU work by it.
+  // hidden: its scripts decide how to draw their GPU work by it. log is
+  // what options.import logs through.
   SceneBody(
       const std::vector<uint8_t>& bytes,
       const ArtboardLaneOptions& options,
       std::shared_ptr<ScriptCallControl> control,
       const ore::ReplayCaps& caps,
-      const Target& target);
+      const Target& target,
+      LaneLog log);
 
   State state() const { return m_state; }
   ImportResult importResult() const { return m_importResult; }
@@ -110,6 +112,8 @@ private:
   void open(uint32_t instance, size_t artboard);
 
   const ArtboardLaneOptions& m_options;
+  // Before the file, whose scripts log through it.
+  LaneLog m_log;
   DeferredSession m_recorder;
   ImportResult m_importResult = ImportResult::malformed;
   rcp<File> m_file;
@@ -186,7 +190,28 @@ protected:
       : m_host(host)
       , m_stream(host)
       , m_limit(options.stopAfter)
+      , m_log(options.log)
   {}
+  // Last in a pump. The host's log may pump again, which reads and tells
+  // nothing more while m_telling.
+  void tellLogged()
+  {
+    if (m_telling)
+    {
+      return;
+    }
+    m_telling = true;
+    auto lines = std::move(m_logged);
+    m_logged.clear();
+    for (const auto& [error, text] : lines)
+    {
+      if (m_log)
+      {
+        m_log(error, text);
+      }
+    }
+    m_telling = false;
+  }
   // What the host's replay device can do, for the scene to record against.
   static ore::ReplayCaps capsOf(DeferredFactory& host);
   // What the host draws to now.
@@ -234,6 +259,9 @@ protected:
   State m_state = State::loading;
   ImportResult m_importResult = ImportResult::success;
   std::chrono::milliseconds m_limit;
+  LaneLog m_log;
+  std::vector<std::pair<bool, std::string>> m_logged;
+  bool m_telling = false;
   // When the limit was last set, which is when it began to count again.
   std::chrono::steady_clock::time_point m_limitFrom;
   // When the host last looked, and how much of what the lane owes passed
@@ -375,6 +403,7 @@ private:
     bool ended = false;
     // Every answer in order: each frame is a delta on the one before.
     std::vector<SceneFrame> finished;
+    std::vector<std::pair<bool, std::string>> logged;
     // The turn of the newest of them, and of the newest that is a frame.
     uint64_t finishedTurn = 0;
     uint64_t finishedFrame = 0;

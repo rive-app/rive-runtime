@@ -83,7 +83,8 @@ public:
 
 std::unique_ptr<SceneChild> SceneChild::start(
     std::vector<uint8_t> head,
-    std::vector<uint8_t>& file)
+    std::vector<uint8_t>& file,
+    const std::vector<std::string>&)
 {
   int child = riveSceneStart(
       head.data(),

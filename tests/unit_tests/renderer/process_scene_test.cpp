@@ -13,6 +13,7 @@
     defined(WITH_RIVE_TOOLS) && !defined(__SANITIZE_ADDRESS__) &&              \
     !__has_feature(address_sanitizer)
 #include "rive/renderer/cmd/deferred_replayer.hpp"
+#include "rive/scripted/decoded_file.hpp"
 #include "rive/viewmodel/viewmodel_instance.hpp"
 #include "rive/viewmodel/viewmodel_instance_number.hpp"
 #include "rive/viewmodel/viewmodel_instance_string.hpp"
@@ -28,7 +29,9 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <thread>
 #include <unistd.h>
+#include <utility>
 
 using namespace rive;
 using namespace splice_test;
@@ -174,6 +177,74 @@ std::string fetched(
 TEST_CASE("a scene's child process", "[.scene-child]")
 {
   _exit(cmd::runSceneChild(cmd::kSceneChildSocket));
+}
+
+// A child with an import of its own, which logs its host's note as an error.
+// A note of "flood" has it log without end from its first frame as fast as
+// it can, and one of "flood later" from its third, a line each millisecond.
+TEST_CASE(
+    "a scene's child process with its own import",
+    "[.scene-child-import]")
+{
+  static LaneLog log;
+  static int floodFrom = 0;
+  static int frames = 0;
+  ArtboardLane::Options options;
+  options.import = [](Span<const uint8_t> bytes,
+                      Factory* factory,
+                      ImportResult* result,
+                      const LaneImport& lane) {
+    log = lane.log;
+    floodFrom = lane.note == "flood" ? 1 : lane.note == "flood later" ? 3 : 0;
+    lane.log(true, lane.note);
+    return importDecodedFile(bytes, factory, result);
+  };
+  options.beforeFrame = [](File&) {
+    frames++;
+    while (floodFrom != 0 && frames >= floodFrom)
+    {
+      log(false, "still here");
+      if (floodFrom != 1)
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+  };
+  _exit(cmd::runSceneChild(cmd::kSceneChildSocket, options));
+}
+
+TEST_CASE(
+    "a lane imports as its host says and logs to it",
+    "[deferred][splice][process][thread][wasm]")
+{
+  const bool process = GENERATE(false, true);
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  std::vector<std::pair<bool, std::string>> lines;
+  ArtboardLane::Options options;
+  options.note = "from the host";
+  options.log = [&](bool error, const std::string& text) {
+    lines.push_back({error, text});
+  };
+  // A thread's import. A process has its child's, which logs an error.
+  options.import = [](Span<const uint8_t> bytes,
+                      Factory* factory,
+                      ImportResult* result,
+                      const LaneImport& lane) {
+    lane.log(false, lane.note);
+    return importDecodedFile(bytes, factory, result);
+  };
+  options.childArguments = {"[scene-child-import]"};
+  auto scene = open(host, read(kGame), process, options);
+  REQUIRE(lines.size() == 1);
+  CHECK(lines[0].first == process);
+  CHECK(lines[0].second == "from the host");
+
+  auto game = scene->open(0);
+  frame(*scene, game, *renderer);
+  CHECK(scene->current());
+  scene.reset();
+  host.resetFrame();
 }
 
 TEST_CASE(
@@ -398,6 +469,80 @@ TEST_CASE(
   replay(host, replayer, sink);
   CHECK(sink.renderer.colors.size() == 1);
   CHECK(replayer.droppedDraws() == 0);
+}
+
+TEST_CASE(
+    "a scene in a process that only logs past its limit is killed",
+    "[deferred][splice][process][wasm]")
+{
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  std::unique_ptr<ArtboardLane> scene;
+  size_t lines = 0;
+  ArtboardLane::Options options;
+  options.stopAfter = std::chrono::milliseconds(200);
+  options.note = "flood";
+  // A host's log may ask the lane how it is.
+  options.log = [&](bool, const std::string&) {
+    lines++;
+    if (scene != nullptr)
+    {
+      scene->state();
+    }
+  };
+  options.childArguments = {"[scene-child-import]"};
+  scene = open(host, read(kGame), true, options);
+  auto game = scene->open(0);
+  int child = static_cast<cmd::ProcessScene&>(*scene).childProcess();
+
+  auto began = Clock::now();
+  while (scene->state() != ArtboardLane::State::stopped)
+  {
+    REQUIRE(Clock::now() - began < kPlenty);
+    host.resetFrame();
+    frame(*scene, game, *renderer, std::chrono::milliseconds(1));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(lines > 2);
+  CHECK_FALSE(alive(child));
+  host.resetFrame();
+}
+
+TEST_CASE(
+    "a scene in a process that only logs behind a frame its host has yet to "
+    "take is killed",
+    "[deferred][splice][process][wasm]")
+{
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  size_t lines = 0;
+  ArtboardLane::Options options;
+  options.stopAfter = std::chrono::milliseconds(200);
+  options.note = "flood later";
+  options.log = [&](bool, const std::string&) { lines++; };
+  options.childArguments = {"[scene-child-import]"};
+  auto scene = open(host, read(kGame), true, options);
+  auto game = scene->open(0);
+  int child = static_cast<cmd::ProcessScene&>(*scene).childProcess();
+  frame(*scene, game, *renderer);
+
+  // Its second frame waits for the host's next, which never comes, and its
+  // third never ends.
+  tick(*scene, game);
+  scene->awaitAnswers(kPlenty);
+  tick(*scene, game);
+  auto began = Clock::now();
+  size_t told = 0;
+  while (scene->state() != ArtboardLane::State::stopped)
+  {
+    told = lines;
+    REQUIRE(Clock::now() - began < kPlenty);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK_FALSE(alive(child));
+  // That frame held none of what it logged behind it.
+  CHECK(told > 2);
+  host.resetFrame();
 }
 
 TEST_CASE(

@@ -289,7 +289,8 @@ void ProcessScene::setChildArguments(std::vector<std::string> arguments)
 
 std::unique_ptr<SceneChild> SceneChild::start(
     std::vector<uint8_t> head,
-    std::vector<uint8_t>& file)
+    std::vector<uint8_t>& file,
+    const std::vector<std::string>& ownArguments)
 {
   int sockets[2];
   std::string path = executablePath();
@@ -305,8 +306,10 @@ std::unique_ptr<SceneChild> SceneChild::start(
   setsockopt(sockets[0], SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
 #endif
 
+  std::vector<std::string> after = ownArguments.empty() ? childArguments()
+                                                        : ownArguments;
   std::vector<char*> arguments{path.data()};
-  for (std::string& argument : childArguments())
+  for (std::string& argument : after)
   {
     arguments.push_back(argument.data());
   }
@@ -350,7 +353,7 @@ std::unique_ptr<SceneChild> SceneChild::start(
       std::move(file));
 }
 
-int runSceneChild(int socket)
+int runSceneChild(int socket, const ArtboardLaneOptions& options)
 {
   endWithHost(socket);
   if (const char* priority = getenv("RIVE_SCENE_PRIORITY");
@@ -359,7 +362,12 @@ int runSceneChild(int socket)
     takeInteractivePriority();
   }
   OverSocket<SceneLink> host(socket);
-  return runSceneChild(host);
+  return runSceneChild(host, options);
+}
+
+int runSceneChild(int socket)
+{
+  return runSceneChild(socket, ArtboardLaneOptions());
 }
 } // namespace rive::cmd
 #endif

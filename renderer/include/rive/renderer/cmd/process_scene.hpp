@@ -11,6 +11,7 @@
 #endif
 #include <deque>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -108,8 +109,8 @@ private:
 class SceneChildRun
 {
 public:
-  // host outlives it.
-  explicit SceneChildRun(SceneLink& host);
+  // host outlives it. options are the child's own, as runSceneChild's.
+  explicit SceneChildRun(SceneLink& host, ArtboardLaneOptions options = {});
   ~SceneChildRun();
   // Takes what the host has sent and answers the turns it finds whole,
   // without waiting for more. False once the child is over.
@@ -122,12 +123,15 @@ private:
   void load();
   bool answered();
   bool write(SceneFrame& frame);
+  void log(bool error, const std::string& text);
+  bool send(const SceneLink::Bytes* parts, size_t count);
 #ifdef WITH_RIVE_SCRIPTNET
   class HostNet;
   void fetched(const uint8_t* at);
 #endif
 
   SceneLink& m_host;
+  std::mutex m_sending;
 #ifdef WITH_RIVE_SCRIPTNET
   rcp<HostNet> m_net;
 #endif
@@ -142,7 +146,7 @@ private:
 
 // The same for a child that may wait: its whole life, returning its exit
 // code.
-int runSceneChild(SceneLink& host);
+int runSceneChild(SceneLink& host, ArtboardLaneOptions options = {});
 
 } // namespace rive::cmd
 #endif

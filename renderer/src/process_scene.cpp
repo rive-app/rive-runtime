@@ -22,6 +22,9 @@ using scene_wire::Reader;
 using scene_wire::Writer;
 
 constexpr size_t kReadBytes = 64 << 10;
+// One pump reads no more: a child that logs without end must not hold its
+// host.
+constexpr size_t kPumpBytes = 8 << 20;
 
 using Inbox = ProcessScene::Inbox;
 
@@ -209,13 +212,17 @@ std::unique_ptr<ProcessScene> ProcessScene::start(
   load.pod(capsOf(host));
   load.pod(targetOf(host));
   load.pod(options.displayScale);
+  load.text(options.note);
 #ifdef WITH_RIVE_SCRIPTNET
   // What its own policy starts from. This process checks each request again.
   putLimits(load, scriptnet::limits());
 #endif
   load.pod(static_cast<uint32_t>(bytes.size()));
   load.finish(bytes.size());
-  std::unique_ptr<SceneChild> child = SceneChild::start(std::move(head), bytes);
+  std::unique_ptr<SceneChild> child = SceneChild::start(
+      std::move(head),
+      bytes,
+      options.childArguments);
   if (child == nullptr)
   {
     return nullptr;
@@ -384,17 +391,24 @@ std::chrono::microseconds ProcessScene::owedFor() const
 // some calls take frames: any other takes the acks before the first of them.
 void ProcessScene::pump(bool frames)
 {
+  // Asked from the host's log: the pump telling it has taken all there is.
+  if (m_telling)
+  {
+    return;
+  }
   ptrdiff_t got = -1;
   if (m_child != nullptr)
   {
     flushOutgoing();
     bool read = false;
-    while ((got = receiveInto(*m_child, m_incoming)) > 0)
+    size_t before = m_incoming.size;
+    while (m_incoming.size - before < kPumpBytes &&
+           (got = receiveInto(*m_child, m_incoming)) > 0)
     {
       read = true;
     }
     // A child part way through an answer is not stuck, however long its
-    // host took to read. One that only asks for the network may be.
+    // host took to read. One that only logs or asks for the network may be.
     if (read && endsInAnswer(m_incoming))
     {
       m_owedSince = Clock::now();
@@ -410,7 +424,8 @@ void ProcessScene::pump(bool frames)
     return true;
   });
   // Behind a frame that waits to be taken: an answer is one the child no
-  // longer owes, and a request is taken now, since no frame orders it.
+  // longer owes, and a request or a line is taken now, since no frame orders
+  // it and lines kept would only grow.
   dropMessages(m_incoming, [this](const uint8_t* at) {
     Reader reader(at);
     auto kind = reader.pod<Kind>();
@@ -419,7 +434,7 @@ void ProcessScene::pump(bool frames)
       answered(reader.pod<uint64_t>());
       return false;
     }
-    if (kind != Kind::fetch && kind != Kind::unfetch)
+    if (kind != Kind::fetch && kind != Kind::unfetch && kind != Kind::log)
     {
       return false;
     }
@@ -447,6 +462,7 @@ void ProcessScene::pump(bool frames)
   {
     stop();
   }
+  tellLogged();
 }
 
 void ProcessScene::receive(const uint8_t* at)
@@ -549,6 +565,12 @@ void ProcessScene::receive(const uint8_t* at)
           changes,
           frame);
       answered(answer.turn);
+      break;
+    }
+    case Kind::log:
+    {
+      bool error = reader.pod<uint8_t>() != 0;
+      m_logged.push_back({error, reader.text()});
       break;
     }
 #ifdef WITH_RIVE_SCRIPTNET
@@ -655,7 +677,7 @@ void ProcessScene::awaitTurn(std::chrono::microseconds patience)
 class SceneChildRun::HostNet : public scriptnet::Provider
 {
 public:
-  explicit HostNet(SceneLink& host) : m_host(host) {}
+  explicit HostNet(SceneChildRun& run) : m_run(run) {}
   void start(scriptnet::RequestId id, const scriptnet::HttpRequest& request)
       override
   {
@@ -708,25 +730,26 @@ public:
   }
 
 private:
-  // On the child's main thread, as every write to the host is: it alone
-  // fetches, polls and ends the file's scripts.
   void tell(const std::vector<uint8_t>& out)
   {
     SceneLink::Bytes whole{out.data(), out.size()};
-    m_host.writeAll(&whole, 1);
+    m_run.send(&whole, 1);
   }
-  SceneLink& m_host;
-  // The requests its host has and has not answered.
+  SceneChildRun& m_run;
+  // Unlocked: only the child's main thread fetches, polls and ends its
+  // scripts. The requests its host has and has not answered.
   std::unordered_set<scriptnet::RequestId> m_sent;
   uint32_t m_requests = 0;
   uint64_t m_bytes = 0;
 };
 #endif
 
-SceneChildRun::SceneChildRun(SceneLink& host) : m_host(host)
+SceneChildRun::SceneChildRun(SceneLink& host, ArtboardLaneOptions options)
+    : m_host(host)
+    , m_options(std::move(options))
 {
 #ifdef WITH_RIVE_SCRIPTNET
-  m_net = make_rcp<HostNet>(m_host);
+  m_net = make_rcp<HostNet>(*this);
   scriptnet::setProvider(m_net);
 #endif
 }
@@ -787,6 +810,7 @@ void SceneChildRun::load()
     caps = reader.pod<ore::ReplayCaps>();
     target = reader.pod<SceneBody::Target>();
     m_options.displayScale = reader.pod<float>();
+    m_options.note = reader.text();
 #ifdef WITH_RIVE_SCRIPTNET
     scriptnet::setLimits(takeLimits(reader));
 #endif
@@ -805,7 +829,8 @@ void SceneChildRun::load()
       m_options,
       std::make_shared<ScriptCallControl>(),
       caps,
-      target);
+      target,
+      [this](bool error, const std::string& text) { log(error, text); });
   file = std::vector<uint8_t>();
   fit(m_incoming);
   std::vector<uint8_t> answer;
@@ -847,8 +872,7 @@ void SceneChildRun::load()
     message.finish();
   }
   SceneLink::Bytes whole{answer.data(), answer.size()};
-  if (!m_host.writeAll(&whole, 1) ||
-      m_body->state() != ArtboardLane::State::ready)
+  if (!send(&whole, 1) || m_body->state() != ArtboardLane::State::ready)
   {
     end(1);
   }
@@ -914,6 +938,24 @@ bool SceneChildRun::answered()
   return true;
 }
 
+// Whole and alone: a script logs from any of its threads.
+bool SceneChildRun::send(const SceneLink::Bytes* parts, size_t count)
+{
+  std::lock_guard<std::mutex> lock(m_sending);
+  return m_host.writeAll(parts, count);
+}
+
+// At once, so what a script logged before a call it never left is seen.
+void SceneChildRun::log(bool error, const std::string& text)
+{
+  std::vector<uint8_t> line;
+  Writer message(line, Kind::log);
+  message.pod(static_cast<uint8_t>(error));
+  message.text(text);
+  message.finish();
+  SceneLink::Bytes whole{line.data(), line.size()};
+  send(&whole, 1);
+}
 #ifdef WITH_RIVE_SCRIPTNET
 // The host's outcome for a request, which the file's script hears with its
 // next frame.
@@ -961,7 +1003,7 @@ bool SceneChildRun::write(SceneFrame& frame)
   {
     message.finish();
     SceneLink::Bytes ack{m_head.data(), m_head.size()};
-    return m_host.writeAll(&ack, 1);
+    return send(&ack, 1);
   }
   SplicedFrame& spliced = frame.frame;
   message.list(spliced.images);
@@ -989,12 +1031,12 @@ bool SceneChildRun::write(SceneFrame& frame)
       {spliced.oreCommands.data(), spliced.oreCommands.size()},
       {spliced.oreBlobs.data(), spliced.oreBlobs.size()},
   };
-  return m_host.writeAll(parts, 5);
+  return send(parts, 5);
 }
 
-int runSceneChild(SceneLink& host)
+int runSceneChild(SceneLink& host, ArtboardLaneOptions options)
 {
-  SceneChildRun run(host);
+  SceneChildRun run(host, std::move(options));
   while (run.step())
   {
     // Until its host says more or is gone.
