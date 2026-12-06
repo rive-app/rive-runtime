@@ -1895,7 +1895,8 @@ void copyTextures(TestingWindow* window, bool recorded)
     REQUIRE(view != nullptr);
     return view;
   };
-  rcp<ore::Texture> corners = textureOf(TextureType::texture2D, 4);
+  // A render target, which Metal keeps where the CPU cannot write it.
+  rcp<ore::Texture> corners = textureOf(TextureType::texture2D, 64, 1, 1, true);
   rcp<ore::Texture> painted = textureOf(TextureType::array2D, 4, 2, 1, true);
   rcp<TextureView> paintedView = viewOf(painted.get(), 0, 0);
   rcp<ore::Texture> volume = textureOf(TextureType::texture3D, 4, 4);
@@ -1970,7 +1971,7 @@ void copyTextures(TestingWindow* window, bool recorded)
   // What the draw looks for sits where only a copy can take it from, and
   // what it reads starts as something else.
   constexpr uint8_t kWrong = 200;
-  fill(corners.get(), 0, 0, 0, 4, kWrong);
+  fill(corners.get(), 0, 0, 0, 64, kWrong);
   fill(corners.get(), 0, 0, 2, 2, 10);
   for (uint32_t slice = 0; slice < 4; ++slice)
     fill(volume.get(), 0, slice, 0, 4, kWrong);

@@ -188,6 +188,18 @@ inline bool Texture::upload(TextureDataDesc data, std::string* outError)
   {
     return uploadFail(outError, "upload: data is null");
   }
+  if (m_sampleCount > 1)
+  {
+    return uploadFail(
+        outError,
+        "upload: a multisampled texture takes no upload");
+  }
+  if (textureFormatIsDepthStencil(m_format))
+  {
+    return uploadFail(
+        outError,
+        "upload: a depth or stencil texture takes no upload");
+  }
   if (data.mipLevel >= m_numMipmaps)
   {
     return uploadFail(

@@ -580,6 +580,47 @@ TEST_CASE(
           CommandType::makeSampler) != commands.end());
 }
 
+TEST_CASE("an upload is refused where WebGPU writes no texels", "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  const std::vector<uint8_t> texels(8 * 8 * 8);
+  TextureDataDesc data{};
+  data.data = texels.data();
+  data.dataSize = uint32_t(texels.size());
+
+  std::string error;
+  auto multisampled = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8,
+      1,
+      1,
+      4);
+  REQUIRE(multisampled != nullptr);
+  CHECK_FALSE(multisampled->upload(data, &error));
+  CHECK(error == "upload: a multisampled texture takes no upload");
+
+  for (TextureFormat format :
+       {TextureFormat::depth16unorm,
+        TextureFormat::depth24plusStencil8,
+        TextureFormat::depth32float,
+        TextureFormat::depth32floatStencil8})
+  {
+    auto depth = textureOf(ctx, TextureType::texture2D, format, 8);
+    REQUIRE(depth != nullptr);
+    CHECK_FALSE(depth->upload(data, &error));
+    CHECK(error == "upload: a depth or stencil texture takes no upload");
+  }
+
+  auto color = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  CHECK(color->upload(data, &error));
+}
+
 TEST_CASE("a frame held for a build holds its copies with its passes", "[ore]")
 {
   DeferredOreContext rec(nullptr);

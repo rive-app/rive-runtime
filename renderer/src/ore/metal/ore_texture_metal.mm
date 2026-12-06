@@ -16,12 +16,10 @@ void TextureMetal::uploadImpl(const TextureDataDesc& data)
   assert(m_mtlTexture != nil);
   assert(data.data != nullptr);
 
-  // Sampled 3D textures are Private on Apple GPUs (ContextMetal::
-  // mtlMakeTexture), where `replaceRegion:` is undefined, and a write here
-  // could land ahead of a copy the GPU has yet to run.
+  // Private textures (ContextMetal::mtlMakeTexture) take no `replaceRegion:`,
+  // and a write here could land ahead of a copy the GPU has yet to run.
   if (m_mtlOreContext != nullptr &&
-      (m_mtlCopied || (m_type == TextureType::texture3D &&
-                       m_mtlTexture.storageMode == MTLStorageModePrivate)))
+      (m_mtlCopied || m_mtlTexture.storageMode == MTLStorageModePrivate))
   {
     m_mtlOreContext->uploadThroughBlit(this, data);
     return;
