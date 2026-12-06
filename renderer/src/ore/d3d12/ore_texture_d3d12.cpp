@@ -30,7 +30,6 @@ void TextureD3D12::d3dTransition(
     return;
   D3D12_RESOURCE_BARRIER barriers[16] = {};
   uint32_t count = 0;
-  const uint32_t planeStride = numMipmaps() * m_d3dArraySize;
   for (uint32_t plane = 0; plane < m_d3dPlaneCount; ++plane)
   {
     for (uint32_t i = 0; i < range.layerCount; ++i)
@@ -41,9 +40,9 @@ void TextureD3D12::d3dTransition(
       barrier.Transition.StateBefore = before;
       barrier.Transition.StateAfter = after;
       barrier.Transition.Subresource = d3dSubresource(
-                                           range.mip,
-                                           range.baseLayer + i) +
-                                       plane * planeStride;
+          range.mip,
+          range.baseLayer + i,
+          plane);
       if (count == std::size(barriers))
       {
         cmdList->ResourceBarrier(count, barriers);

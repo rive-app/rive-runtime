@@ -38,9 +38,10 @@ private:
   friend class ContextD3D12;
   friend class RenderPassD3D12;
 
-  uint32_t d3dSubresource(uint32_t mip, uint32_t layer) const
+  uint32_t d3dSubresource(uint32_t mip, uint32_t layer, uint32_t plane = 0)
+      const
   {
-    return mip + layer * numMipmaps();
+    return mip + (layer + plane * m_d3dArraySize) * numMipmaps();
   }
   D3D12AttachedRange d3dAttachedRange(const TextureView* view) const
   {

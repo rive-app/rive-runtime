@@ -199,6 +199,15 @@ static bool hasStencilLocal(TextureFormat fmt)
          fmt == TextureFormat::depth32floatStencil8;
 }
 
+static VkImageAspectFlags aspectsOf(TextureFormat format)
+{
+  if (!isDepthStencilFormatLocal(format))
+    return VK_IMAGE_ASPECT_COLOR_BIT;
+  return hasStencilLocal(format)
+             ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
+             : VK_IMAGE_ASPECT_DEPTH_BIT;
+}
+
 static VkAttachmentLoadOp oreLoadOpToVk(LoadOp op)
 {
   switch (op)
@@ -381,6 +390,8 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   f.texture3D = true;
   f.textureArrays = true;
   f.multisampledTextureRead = true;
+  f.textureCopy = true;
+  f.textureCopyPastLevelEdge = true;
   // Both or neither: where they are on, a fragment shader may write a storage
   // buffer and a stage may bind WebGPU's eight.
   bool storage = enabled.fragmentStoresAndAtomics &&
@@ -633,6 +644,36 @@ void ContextVulkan::vkFlushPendingInitialTransitions()
   m_vkPendingInitialTransitions.clear();
 }
 
+static bool spansMeet(int32_t a, uint32_t aSize, int32_t b, uint32_t bSize)
+{
+  return a < b + static_cast<int32_t>(bSize) &&
+         b < a + static_cast<int32_t>(aSize);
+}
+
+static bool regionsOverlap(
+    const VkBufferImageCopy& a,
+    const VkBufferImageCopy& b)
+{
+  return a.imageSubresource.mipLevel == b.imageSubresource.mipLevel &&
+         a.imageSubresource.baseArrayLayer ==
+             b.imageSubresource.baseArrayLayer &&
+         spansMeet(
+             a.imageOffset.x,
+             a.imageExtent.width,
+             b.imageOffset.x,
+             b.imageExtent.width) &&
+         spansMeet(
+             a.imageOffset.y,
+             a.imageExtent.height,
+             b.imageOffset.y,
+             b.imageExtent.height) &&
+         spansMeet(
+             a.imageOffset.z,
+             a.imageExtent.depth,
+             b.imageOffset.z,
+             b.imageExtent.depth);
+}
+
 void ContextVulkan::vkQueuePendingTextureUpload(VkPendingTextureUpload pending)
 {
   // No dedupe: uploads target sub-regions (offset, mipLevel, layer),
@@ -642,12 +683,26 @@ void ContextVulkan::vkQueuePendingTextureUpload(VkPendingTextureUpload pending)
 
 void ContextVulkan::vkFlushPendingTextureUploads()
 {
-  if (m_vkPendingTextureUploads.empty())
+  if (m_vkPendingTextureUploads.empty() && m_vkPendingTextureCopies.empty())
     return;
-  // Caller contract: only invoked from beginFrame / beginRenderPass,
-  // both of which run with a host-owned recording CB.
+  // Caller contract: only invoked with a host-owned recording CB.
   assert(m_vkCmdBufRecording && m_vkCommandBuffer != VK_NULL_HANDLE);
+  size_t first = 0;
+  for (const VkPendingTextureCopy& copy : m_vkPendingTextureCopies)
+  {
+    vkEncodeTextureUploads(first, copy.uploadsBefore);
+    first = copy.uploadsBefore;
+    vkEncodeTextureCopy(copy);
+  }
+  vkEncodeTextureUploads(first, m_vkPendingTextureUploads.size());
+  // Dropping the rcps releases the staging buffers; GPUResource
+  // purgatory keeps them alive until safeFrameNumber.
+  m_vkPendingTextureUploads.clear();
+  m_vkPendingTextureCopies.clear();
+}
 
+void ContextVulkan::vkEncodeTextureUploads(size_t first, size_t end)
+{
   // Resolve the valid uploads and collect the distinct destination images.
   // Barriers batch per image (one to-transfer + one to-shader for the whole
   // flush) instead of two per upload, so an N-layer array texture costs 2
@@ -666,9 +721,10 @@ void ContextVulkan::vkFlushPendingTextureUploads()
     const VkBufferImageCopy* region;
   };
   std::vector<ValidUpload> uploads;
-  uploads.reserve(m_vkPendingTextureUploads.size());
-  for (auto& pu : m_vkPendingTextureUploads)
+  uploads.reserve(end - first);
+  for (size_t i = first; i < end; ++i)
   {
+    auto& pu = m_vkPendingTextureUploads[i];
     auto* vkTex = lite_rtti_cast<TextureVulkan*>(pu.texture.get());
     auto* vkBuf = lite_rtti_cast<BufferVulkan*>(pu.stagingBuffer.get());
     // Texture or staging buffer torn down before flush. Skip silently.
@@ -690,10 +746,7 @@ void ContextVulkan::vkFlushPendingTextureUploads()
       distinct.push_back({vkTex, vkTex->m_vkLayout, pu.aspectMask});
   }
   if (uploads.empty())
-  {
-    m_vkPendingTextureUploads.clear();
     return;
-  }
 
   // 1) Transition every distinct image to TRANSFER_DST in one barrier. The
   // src scope comes from each image's tracked layout so the upload waits on
@@ -735,10 +788,23 @@ void ContextVulkan::vkFlushPendingTextureUploads()
       static_cast<uint32_t>(toTransfer.size()),
       toTransfer.data());
 
-  // 2) Copy each staged region. Disjoint sub-regions (distinct offset / mip
-  // / layer) need no inter-copy barrier.
-  for (auto& u : uploads)
+  // 2) Copy each staged region. Only a barrier orders two that overlap.
+  size_t unordered = 0;
+  for (size_t i = 0; i < uploads.size(); ++i)
   {
+    const ValidUpload& u = uploads[i];
+    for (size_t j = unordered; j < i; ++j)
+    {
+      if (uploads[j].dstImage == u.dstImage &&
+          regionsOverlap(*uploads[j].region, *u.region))
+      {
+        vkBarrierAfter(
+            VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT);
+        unordered = i;
+        break;
+      }
+    }
     m_vk->CmdCopyBufferToImage(
         m_vkCommandBuffer,
         u.srcBuffer,
@@ -777,10 +843,179 @@ void ContextVulkan::vkFlushPendingTextureUploads()
       toShader.data());
   for (auto& d : distinct)
     d.tex->m_vkLayout = d.tex->vkRest();
+}
 
-  // Dropping the rcps releases the staging buffers; GPUResource
-  // purgatory keeps them alive until safeFrameNumber.
-  m_vkPendingTextureUploads.clear();
+void ContextVulkan::vkEncodeTextureCopy(const VkPendingTextureCopy& copy)
+{
+  TextureVulkan* textures[] = {
+      static_cast<TextureVulkan*>(copy.source.get()),
+      static_cast<TextureVulkan*>(copy.destination.get())};
+  const VkImageSubresourceLayers* sides[] = {
+      &copy.region.srcSubresource,
+      &copy.region.dstSubresource};
+  const VkImageLayout copyLayouts[] = {
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL};
+  // One never used has no layout to come back to.
+  for (TextureVulkan* texture : textures)
+  {
+    vkQueueTransitionToLayout(
+        texture,
+        {sides[0]->aspectMask,
+         0,
+         VK_REMAINING_MIP_LEVELS,
+         0,
+         VK_REMAINING_ARRAY_LAYERS},
+        texture->vkRest());
+  }
+  vkFlushPendingInitialTransitions();
+
+  // Only the copied ranges move, since one texture may be both sides.
+  VkImageMemoryBarrier barriers[2] = {};
+  VkPipelineStageFlags restStages = 0;
+  for (int i = 0; i < 2; ++i)
+  {
+    VkPipelineStageFlags stages;
+    VkImageMemoryBarrier& b = barriers[i];
+    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    pipelineStageAndAccessForLayout(
+        textures[i]->m_vkLayout,
+        &stages,
+        &b.srcAccessMask);
+    restStages |= stages;
+    pipelineStageAndAccessForLayout(copyLayouts[i], &stages, &b.dstAccessMask);
+    b.oldLayout = textures[i]->m_vkLayout;
+    b.newLayout = copyLayouts[i];
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = textures[i]->m_vkImage;
+    b.subresourceRange = {
+        sides[i]->aspectMask,
+        sides[i]->mipLevel,
+        1,
+        sides[i]->baseArrayLayer,
+        sides[i]->layerCount};
+  }
+  m_vk->CmdPipelineBarrier(
+      m_vkCommandBuffer,
+      restStages,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      0,
+      0,
+      nullptr,
+      0,
+      nullptr,
+      2,
+      barriers);
+  m_vk->CmdCopyImage(
+      m_vkCommandBuffer,
+      textures[0]->m_vkImage,
+      copyLayouts[0],
+      textures[1]->m_vkImage,
+      copyLayouts[1],
+      1,
+      &copy.region);
+  for (VkImageMemoryBarrier& b : barriers)
+  {
+    std::swap(b.srcAccessMask, b.dstAccessMask);
+    std::swap(b.oldLayout, b.newLayout);
+  }
+  m_vk->CmdPipelineBarrier(
+      m_vkCommandBuffer,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      restStages,
+      0,
+      0,
+      nullptr,
+      0,
+      nullptr,
+      2,
+      barriers);
+}
+
+// z is a layer of an array or cube and an offset into a volume.
+static void placeCopySide(
+    const TextureCopySide& side,
+    VkImageAspectFlags aspect,
+    bool volume,
+    uint32_t layers,
+    VkImageSubresourceLayers* subresource,
+    VkOffset3D* offset)
+{
+  *subresource =
+      {aspect, side.mipLevel, volume ? 0 : side.z, volume ? 1 : layers};
+  *offset = {
+      static_cast<int32_t>(side.x),
+      static_cast<int32_t>(side.y),
+      static_cast<int32_t>(volume ? side.z : 0)};
+}
+
+bool ContextVulkan::copyTextureImpl(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  auto* from = static_cast<TextureVulkan*>(source.texture);
+  auto* to = static_cast<TextureVulkan*>(destination.texture);
+  // A borrowed image may lack the transfer usages, and its owner tracks its
+  // layout.
+  if (from->m_vkOreContext != this || to->m_vkOreContext != this ||
+      from->m_vmaAllocation == VK_NULL_HANDLE ||
+      to->m_vmaAllocation == VK_NULL_HANDLE)
+  {
+    *outError = "GPUTexture.copyTo: only a texture made here can be copied";
+    return false;
+  }
+  if (m_vkPassOpen)
+  {
+    *outError = "GPUTexture.copyTo: a texture cannot be copied while a pass "
+                "is open";
+    return false;
+  }
+  const bool fromVolume = from->type() == TextureType::texture3D;
+  const bool toVolume = to->type() == TextureType::texture3D;
+  const uint32_t layers = size.depthOrArrayLayers;
+  const VkImageAspectFlags aspect = aspectsOf(from->format());
+  VkImageCopy region{};
+  placeCopySide(
+      source,
+      aspect,
+      fromVolume,
+      layers,
+      &region.srcSubresource,
+      &region.srcOffset);
+  placeCopySide(
+      destination,
+      aspect,
+      toVolume,
+      layers,
+      &region.dstSubresource,
+      &region.dstOffset);
+  // A compressed level's last block reaches past its texels, and the extent
+  // is counted in the source's.
+  region.extent = {
+      std::min(
+          size.width,
+          std::max(1u, from->width() >> source.mipLevel) - source.x),
+      std::min(
+          size.height,
+          std::max(1u, from->height() >> source.mipLevel) - source.y),
+      fromVolume || toVolume ? layers : 1};
+  for (uint32_t i = 0; i < region.dstSubresource.layerCount; ++i)
+  {
+    to->vkMarkWritten(
+        destination.mipLevel,
+        region.dstSubresource.baseArrayLayer + i);
+  }
+  m_vkPendingTextureCopies.push_back(
+      {ref_rcp(source.texture),
+       ref_rcp(destination.texture),
+       region,
+       m_vkPendingTextureUploads.size()});
+  if (m_vkCmdBufRecording)
+    vkFlushPendingTextureUploads();
+  return true;
 }
 
 void ContextVulkan::beginFrame(const FrameDescriptor& desc)
@@ -1327,6 +1562,7 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
   texture->m_vkOreContext = this;
 
   VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT |
+                            VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
                             VK_IMAGE_USAGE_TRANSFER_DST_BIT;
   if (desc.renderTarget)
   {
@@ -1393,17 +1629,14 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
   texture->m_vkLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   // Whole, and before any pass sees it: the one tracked layout cannot say
   // which mips and layers a later use has reached.
-  if (desc.storageBinding)
-  {
-    vkQueueTransitionToLayout(
-        texture.get(),
-        {VK_IMAGE_ASPECT_COLOR_BIT,
-         0,
-         VK_REMAINING_MIP_LEVELS,
-         0,
-         VK_REMAINING_ARRAY_LAYERS},
-        texture->vkRest());
-  }
+  vkQueueTransitionToLayout(
+      texture.get(),
+      {aspectsOf(desc.format),
+       0,
+       VK_REMAINING_MIP_LEVELS,
+       0,
+       VK_REMAINING_ARRAY_LAYERS},
+      texture->vkRest());
 
   return texture;
 }

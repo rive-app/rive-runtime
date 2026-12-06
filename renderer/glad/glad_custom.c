@@ -140,10 +140,7 @@ int gladLoadCustomLoader(GLADloadfunc load) {
     load_GL_ANGLE_polygon_mode(load);
     load_GL_ANGLE_provoking_vertex(load);
     load_Desktop_GL(load);
-    if (copyImage != NULL)
-    {
-        glad_glCopyImageSubDataRIVE = (PFNGLCOPYIMAGESUBDATARIVEPROC)load(copyImage);
-        GLAD_RIVE_copy_image = glad_glCopyImageSubDataRIVE != NULL;
-    }
+    glad_glCopyImageSubDataRIVE = copyImage != NULL ? (PFNGLCOPYIMAGESUBDATARIVEPROC)load(copyImage) : NULL;
+    GLAD_RIVE_copy_image = glad_glCopyImageSubDataRIVE != NULL;
     return ret;
 }

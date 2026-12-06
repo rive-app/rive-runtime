@@ -1398,6 +1398,178 @@ void ContextD3D11::d3d11WriteStorageBuffer(
   m_d3d11Context->UpdateSubresource(buffer, 0, &box, data, 0, 0);
 }
 
+bool ContextD3D11::copyTextureImpl(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  auto* from = static_cast<TextureD3D11*>(source.texture);
+  auto* to = static_cast<TextureD3D11*>(destination.texture);
+  if (from->m_d3d11IsExternal || to->m_d3d11IsExternal ||
+      from->m_d3d11Context != m_d3d11Context.Get() ||
+      to->m_d3d11Context != m_d3d11Context.Get())
+  {
+    *outError = "GPUTexture.copyTo: only a texture made here can be copied";
+    return false;
+  }
+  if (m_d3d11PassOpen)
+  {
+    *outError = "GPUTexture.copyTo: a texture cannot be copied while a pass "
+                "is open";
+    return false;
+  }
+  const bool fromVolume = from->type() == TextureType::texture3D;
+  const bool toVolume = to->type() == TextureType::texture3D;
+  // Direct3D 11 documents a copy only between resources of one type.
+  if (fromVolume != toVolume)
+    return d3d11CopyAcrossKinds(source, destination, size, outError);
+  // Direct3D takes a depth or multisampled subresource only whole.
+  const bool whole = from->sampleCount() > 1 ||
+                     oreFormatInfo(from->format()).isDepth;
+  // One at a time: z is a slice on one side and may be a layer on the other.
+  for (uint32_t i = 0; i < size.depthOrArrayLayers; ++i)
+  {
+    const UINT front = fromVolume ? source.z + i : 0;
+    const D3D11_BOX box = {
+        source.x,
+        source.y,
+        front,
+        source.x + size.width,
+        source.y + size.height,
+        front + 1};
+    m_d3d11Context->CopySubresourceRegion(
+        to->m_d3d11Texture.Get(),
+        D3D11CalcSubresource(
+            destination.mipLevel,
+            toVolume ? 0 : destination.z + i,
+            to->numMipmaps()),
+        destination.x,
+        destination.y,
+        toVolume ? destination.z + i : 0,
+        from->m_d3d11Texture.Get(),
+        D3D11CalcSubresource(
+            source.mipLevel,
+            fromVolume ? 0 : source.z + i,
+            from->numMipmaps()),
+        whole ? nullptr : &box);
+  }
+  // AMD's driver lets a later copy out of this one's destination read what
+  // was there before, unless a copy within one texture is flushed.
+  if (from == to)
+    m_d3d11Context->Flush();
+  return true;
+}
+
+bool ContextD3D11::d3d11CopyAcrossKinds(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  auto* from = static_cast<TextureD3D11*>(source.texture);
+  auto* to = static_cast<TextureD3D11*>(destination.texture);
+  const bool fromVolume = from->type() == TextureType::texture3D;
+  const UINT count = size.depthOrArrayLayers;
+  // The immediate context copies no texture to a buffer, so the texels pass
+  // through a staging texture of the source's kind, which waits for the GPU.
+  ComPtr<ID3D11Resource> staging;
+  HRESULT hr;
+  if (fromVolume)
+  {
+    D3D11_TEXTURE3D_DESC desc{};
+    desc.Width = size.width;
+    desc.Height = size.height;
+    desc.Depth = count;
+    desc.MipLevels = 1;
+    desc.Format = oreFormatInfo(from->format()).resource;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture3D> texture;
+    hr = m_d3d11Device->CreateTexture3D(&desc, nullptr, texture.GetAddressOf());
+    staging = texture;
+  }
+  else
+  {
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = size.width;
+    desc.Height = size.height;
+    desc.MipLevels = 1;
+    desc.ArraySize = count;
+    desc.Format = oreFormatInfo(from->format()).resource;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> texture;
+    hr = m_d3d11Device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
+    staging = texture;
+  }
+  if (FAILED(hr))
+  {
+    *outError = "GPUTexture.copyTo: Direct3D made no texture to copy through";
+    return false;
+  }
+  // A volume's slices are one subresource, an array's layers one each.
+  const UINT held = fromVolume ? 1 : count;
+  for (UINT i = 0; i < held; ++i)
+  {
+    const D3D11_BOX box = {
+        source.x,
+        source.y,
+        fromVolume ? source.z : 0,
+        source.x + size.width,
+        source.y + size.height,
+        fromVolume ? source.z + count : 1};
+    m_d3d11Context->CopySubresourceRegion(
+        staging.Get(),
+        i,
+        0,
+        0,
+        0,
+        from->m_d3d11Texture.Get(),
+        D3D11CalcSubresource(
+            source.mipLevel,
+            fromVolume ? 0 : source.z + i,
+            from->numMipmaps()),
+        &box);
+  }
+  for (UINT i = 0; i < held; ++i)
+  {
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(
+            m_d3d11Context->Map(staging.Get(), i, D3D11_MAP_READ, 0, &mapped)))
+    {
+      *outError = "GPUTexture.copyTo: Direct3D could not read the texels to "
+                  "copy";
+      return false;
+    }
+    for (UINT slice = 0; slice < (fromVolume ? count : 1); ++slice)
+    {
+      const UINT z = i + slice;
+      const D3D11_BOX box = {
+          destination.x,
+          destination.y,
+          fromVolume ? 0 : destination.z + z,
+          destination.x + size.width,
+          destination.y + size.height,
+          fromVolume ? 1 : destination.z + z + 1};
+      m_d3d11Context->UpdateSubresource(
+          to->m_d3d11Texture.Get(),
+          D3D11CalcSubresource(
+              destination.mipLevel,
+              fromVolume ? destination.z + z : 0,
+              to->numMipmaps()),
+          &box,
+          static_cast<const uint8_t*>(mapped.pData) +
+              size_t(slice) * mapped.DepthPitch,
+          mapped.RowPitch,
+          mapped.DepthPitch);
+    }
+    m_d3d11Context->Unmap(staging.Get(), i);
+  }
+  return true;
+}
+
 ID3D11Buffer* ContextD3D11::d3d11DrawBaseBuffer()
 {
   if (m_d3d11DrawBase == nullptr)
@@ -1698,6 +1870,7 @@ rcp<TextureView> ContextD3D11::d3d11WrapTarget(
 
   auto texture = rcp<TextureD3D11>(new TextureD3D11(texDesc));
   texture->m_d3d11Texture = d3dTex; // Borrow — RenderCanvas owns it.
+  texture->m_d3d11IsExternal = true;
   texture->m_d3d11Context = m_d3d11Context.Get();
 
   TextureViewDesc viewDesc{};
@@ -1780,6 +1953,7 @@ rcp<TextureView> ContextD3D11::d3d11WrapRiveTexture(
 
   auto texture = rcp<TextureD3D11>(new TextureD3D11(texDesc));
   texture->m_d3d11Texture = d3dTex; // Borrow — caller owns via RenderImage.
+  texture->m_d3d11IsExternal = true;
   texture->m_d3d11Context = m_d3d11Context.Get();
 
   TextureViewDesc viewDesc{};
@@ -1882,6 +2056,8 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
       }
     }
   }
+  f.textureCopy = true;
+  f.textureCopyPastLevelEdge = true;
   f.bc = true;
   f.etc2 = false;
   f.astc = false;

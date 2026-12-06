@@ -19,6 +19,7 @@ private:
   // ID3D11Resource accommodates both ID3D11Texture2D and ID3D11Texture3D.
   Microsoft::WRL::ComPtr<ID3D11Resource> m_d3d11Texture;
   ID3D11DeviceContext* m_d3d11Context = nullptr; // Weak ref.
+  bool m_d3d11IsExternal = false; // Wraps a texture its owner made.
 };
 
 class TextureViewD3D11

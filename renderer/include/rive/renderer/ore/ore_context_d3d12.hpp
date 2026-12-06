@@ -175,6 +175,11 @@ public:
   rcp<Buffer> makeBuffer(const BufferDesc& desc) override;
   rcp<Texture> makeTexture(const TextureDesc& desc) override;
   rcp<TextureView> makeTextureViewImpl(const TextureViewDesc& desc) override;
+  bool copyTextureImpl(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size,
+      std::string* outError) override;
   rcp<Sampler> makeSampler(const SamplerDesc& desc) override;
   rcp<ShaderModule> makeShaderModule(const ShaderModuleDesc& desc) override;
   rcp<BindGroupLayout> makeBindGroupLayout(
@@ -268,9 +273,26 @@ private:
     UINT dstX;
     UINT dstY;
     UINT dstZ;
+    // Set for a copy written with no frame open, which waits in its place
+    // among the uploads. `texture` then holds its destination.
+    rcp<Texture> copyFrom;
+    TextureCopySide copySource;
+    TextureCopySide copyDestination;
+    TextureCopySize copySize;
   };
   void d3d12QueuePendingTextureUpload(D3D12PendingTextureUpload pending);
   void d3d12FlushPendingTextureUploads();
+  void d3d12CopyTexture(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size);
+  // A buffer of at least `bytes` each slice of a copy between a 3D texture
+  // and a 2D one goes through, in the copy destination state. Null if none
+  // can be made.
+  ID3D12Resource* d3d12CopyScratch(uint32_t bytes);
+  // Dropped at the end of a frame that made no such copy.
+  rcp<Buffer> m_d3dCopyScratch;
+  bool m_d3dCopyScratchUsed = false;
 
   // A storage buffer takes its bytes by a copy on the command list, staged
   // the same way and recorded in the order the updates were made.

@@ -28,6 +28,17 @@ public:
   rcp<Buffer> makeBuffer(const BufferDesc& desc) override;
   rcp<Texture> makeTexture(const TextureDesc& desc) override;
   rcp<TextureView> makeTextureViewImpl(const TextureViewDesc& desc) override;
+  bool copyTextureImpl(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size,
+      std::string* outError) override;
+  // Between a 3D texture and a 2D one, by way of the CPU.
+  bool d3d11CopyAcrossKinds(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size,
+      std::string* outError);
   rcp<Sampler> makeSampler(const SamplerDesc& desc) override;
   rcp<ShaderModule> makeShaderModule(const ShaderModuleDesc& desc) override;
   rcp<BindGroupLayout> makeBindGroupLayout(

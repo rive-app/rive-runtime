@@ -2346,6 +2346,8 @@ static bool formatIsRenderable(TextureFormat format)
   }
 }
 
+static bool formatHasAspect(TextureFormat format, TextureAspect aspect);
+
 bool validateTextureDesc(const TextureDesc& desc, std::string* outError)
 {
   if (desc.renderTarget && !formatIsRenderable(desc.format))
@@ -2360,6 +2362,15 @@ bool validateTextureDesc(const TextureDesc& desc, std::string* outError)
   {
     return scriptGuardFailed(
         "GPUTexture.new: a cube texture has square faces",
+        outError);
+  }
+  if (desc.type == TextureType::texture3D &&
+      (textureFormatBytesPerTexel(desc.format) == 0 ||
+       formatHasAspect(desc.format, TextureAspect::depthOnly)))
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: a 3D texture takes neither a compressed nor a depth "
+        "format",
         outError);
   }
   if (desc.numMipmaps == 0)

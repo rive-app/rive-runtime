@@ -259,6 +259,18 @@ TEST_CASE("a texture's shape follows WebGPU's rules", "[ore]")
   CHECK_FALSE(validateTextureDesc(td, &error));
   td.type = TextureType::texture3D;
   CHECK(validateTextureDesc(td, &error));
+  for (TextureFormat flat :
+       {TextureFormat::bc1unorm,
+        TextureFormat::etc2rgb8,
+        TextureFormat::astc4x4,
+        TextureFormat::depth32float,
+        TextureFormat::depth24plusStencil8})
+  {
+    td.format = flat;
+    CHECK_FALSE(validateTextureDesc(td, &error));
+    CHECK(error.find("neither a compressed nor a depth") != std::string::npos);
+  }
+  td.format = TextureFormat::rgba8unorm;
   td.type = TextureType::cube;
   td.depthOrArrayLayers = 1;
   td.numMipmaps = 1;

@@ -109,6 +109,7 @@ public:
   F(CmdClearColorImage)                                                        \
   F(CmdCopyBuffer)                                                             \
   F(CmdCopyBufferToImage)                                                      \
+  F(CmdCopyImage)                                                              \
   F(CmdDispatch)                                                               \
   F(CmdDispatchIndirect)                                                       \
   F(CmdDraw)                                                                   \

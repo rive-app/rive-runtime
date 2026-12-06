@@ -622,6 +622,8 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
       }
     }
   }
+  f.textureCopy = true;
+  f.textureCopyPastLevelEdge = true;
   f.bc = true;
   f.etc2 = false;
   f.astc = false;
@@ -722,6 +724,9 @@ void ContextD3D12::endFrame()
   // state.
   if (m_d3dCmdList != nullptr)
     d3d12RestStorage();
+  if (!m_d3dCopyScratchUsed)
+    m_d3dCopyScratch = nullptr;
+  m_d3dCopyScratchUsed = false;
   // The list belongs to the host's frame; a pass begun after this frame
   // must fail the beginRenderPass guard, not record onto a retired list.
   m_d3dCmdList = nullptr;
@@ -744,6 +749,11 @@ void ContextD3D12::d3d12FlushPendingTextureUploads()
 
   for (auto& pu : m_d3dPendingUploads)
   {
+    if (pu.copyFrom != nullptr)
+    {
+      d3d12CopyTexture(pu.copySource, pu.copyDestination, pu.copySize);
+      continue;
+    }
     auto* tex = lite_rtti_cast<TextureD3D12*>(pu.texture.get());
     auto* staging = lite_rtti_cast<BufferD3D12*>(pu.staging.get());
     if (tex == nullptr || staging == nullptr || tex->m_d3dTexture == nullptr)
@@ -1037,6 +1047,236 @@ void ContextD3D12::d3d12StoreTo(TextureD3D12* texture, uint32_t subresource)
       kD3D12ShaderResourceStates,
       D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
   m_d3dStoredTo.push_back({ref_rcp<Texture>(texture), subresource});
+}
+
+// One slice of a copy between a 3D texture and a 2D one as it lies in the
+// buffer between them. A 3D texture's largest slice is 64 MiB.
+struct D3D12CopySlice
+{
+  UINT rowPitch;
+  uint32_t bytes;
+};
+
+static D3D12CopySlice d3d12CopySlice(
+    TextureFormat format,
+    const TextureCopySize& size)
+{
+  const uint64_t rowPitch = (uint64_t(size.width) *
+                                 textureFormatBytesPerTexel(format) +
+                             D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) &
+                            ~uint64_t(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+  const uint64_t bytes = (rowPitch * size.height +
+                          D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) &
+                         ~uint64_t(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
+  return {static_cast<UINT>(rowPitch), static_cast<uint32_t>(bytes)};
+}
+
+ID3D12Resource* ContextD3D12::d3d12CopyScratch(uint32_t bytes)
+{
+  m_d3dCopyScratchUsed = true;
+  if (m_d3dCopyScratch == nullptr || m_d3dCopyScratch->size() < bytes)
+  {
+    // The one it replaces lives until the frames that used it are done.
+    auto scratch = rcp<BufferD3D12>(
+        new BufferD3D12(m_manager, bytes, BufferUsage::upload));
+    D3D12_HEAP_PROPERTIES heapProps = {};
+    heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC resDesc = {};
+    resDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+    resDesc.Width = bytes;
+    resDesc.Height = 1;
+    resDesc.DepthOrArraySize = 1;
+    resDesc.MipLevels = 1;
+    resDesc.SampleDesc.Count = 1;
+    resDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+    if (FAILED(m_d3dDevice->CreateCommittedResource(
+            &heapProps,
+            D3D12_HEAP_FLAG_NONE,
+            &resDesc,
+            D3D12_RESOURCE_STATE_COMMON,
+            nullptr,
+            IID_PPV_ARGS(scratch->m_d3dBuffer.GetAddressOf()))))
+    {
+      return nullptr;
+    }
+    m_d3dCopyScratch = std::move(scratch);
+  }
+  return lite_rtti_cast<BufferD3D12*>(m_d3dCopyScratch.get())
+      ->m_d3dBuffer.Get();
+}
+
+bool ContextD3D12::copyTextureImpl(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  auto* from = static_cast<TextureD3D12*>(source.texture);
+  auto* to = static_cast<TextureD3D12*>(destination.texture);
+  if (from->m_d3dIsExternal || to->m_d3dIsExternal ||
+      from->m_d3dOreContext != this || to->m_d3dOreContext != this)
+  {
+    *outError = "GPUTexture.copyTo: only a texture made here can be copied";
+    return false;
+  }
+  if (m_d3dPassOpen)
+  {
+    *outError = "GPUTexture.copyTo: a texture cannot be copied while a pass "
+                "is open";
+    return false;
+  }
+  // Made here so that failing to is heard when the copy is written.
+  if ((from->type() == TextureType::texture3D) !=
+          (to->type() == TextureType::texture3D) &&
+      d3d12CopyScratch(d3d12CopySlice(from->format(), size).bytes) == nullptr)
+  {
+    *outError = "GPUTexture.copyTo: Direct3D made no buffer to copy through";
+    return false;
+  }
+  if (m_d3dCmdList == nullptr)
+  {
+    D3D12PendingTextureUpload pending = {};
+    pending.texture = ref_rcp(destination.texture);
+    pending.copyFrom = ref_rcp(source.texture);
+    pending.copySource = source;
+    pending.copyDestination = destination;
+    pending.copySize = size;
+    m_d3dPendingUploads.push_back(std::move(pending));
+    return true;
+  }
+  // The uploads written before the copy land before it.
+  d3d12FlushPendingTextureUploads();
+  d3d12CopyTexture(source, destination, size);
+  return true;
+}
+
+void ContextD3D12::d3d12CopyTexture(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size)
+{
+  auto* from = static_cast<TextureD3D12*>(source.texture);
+  auto* to = static_cast<TextureD3D12*>(destination.texture);
+  const bool fromVolume = from->type() == TextureType::texture3D;
+  const bool toVolume = to->type() == TextureType::texture3D;
+  // Direct3D 12 copies between a 3D texture and a 2D one only where the
+  // device says it can, so every such copy goes through a buffer.
+  const bool throughBuffer = fromVolume != toVolume;
+  const D3D12CopySlice slice = d3d12CopySlice(from->format(), size);
+  D3D12_TEXTURE_COPY_LOCATION held = {};
+  if (throughBuffer)
+  {
+    held.pResource = d3d12CopyScratch(slice.bytes);
+    if (held.pResource == nullptr)
+    {
+      setLastError("GPUTexture.copyTo: Direct3D made no buffer to copy "
+                   "through");
+      return;
+    }
+    held.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+    held.PlacedFootprint.Footprint.Format = oreFormatInfoD3D12(from->format())
+                                                .resource;
+    held.PlacedFootprint.Footprint.Width = size.width;
+    held.PlacedFootprint.Footprint.Height = size.height;
+    held.PlacedFootprint.Footprint.Depth = 1;
+    held.PlacedFootprint.Footprint.RowPitch = slice.rowPitch;
+  }
+  // A volume's slices share one subresource.
+  const D3D12AttachedRange fromRange = {
+      source.mipLevel,
+      fromVolume ? 0 : source.z,
+      fromVolume ? 1 : size.depthOrArrayLayers};
+  const D3D12AttachedRange toRange = {
+      destination.mipLevel,
+      toVolume ? 0 : destination.z,
+      toVolume ? 1 : size.depthOrArrayLayers};
+  // Only what is copied moves: within one texture both sides are in it.
+  from->d3dTransition(
+      m_d3dCmdList,
+      fromRange,
+      from->m_d3dCurrentState,
+      D3D12_RESOURCE_STATE_COPY_SOURCE);
+  to->d3dTransition(
+      m_d3dCmdList,
+      toRange,
+      to->m_d3dCurrentState,
+      D3D12_RESOURCE_STATE_COPY_DEST);
+  D3D12_TEXTURE_COPY_LOCATION fromLocation = {};
+  fromLocation.pResource = from->m_d3dTexture.Get();
+  fromLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  D3D12_TEXTURE_COPY_LOCATION toLocation = {};
+  toLocation.pResource = to->m_d3dTexture.Get();
+  toLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  // Direct3D takes a depth or multisampled subresource only whole.
+  const bool whole = from->sampleCount() > 1 ||
+                     oreFormatInfoD3D12(from->format()).isDepth;
+  // Stencil is a plane of its own, and both sides have the one format.
+  for (uint32_t plane = 0; plane < from->m_d3dPlaneCount; ++plane)
+  {
+    // One at a time: z is a slice on one side and may be a layer on the
+    // other.
+    for (uint32_t i = 0; i < size.depthOrArrayLayers; ++i)
+    {
+      fromLocation.SubresourceIndex = from->d3dSubresource(
+          source.mipLevel,
+          fromRange.baseLayer + (fromVolume ? 0 : i),
+          plane);
+      toLocation.SubresourceIndex = to->d3dSubresource(
+          destination.mipLevel,
+          toRange.baseLayer + (toVolume ? 0 : i),
+          plane);
+      const UINT front = fromVolume ? source.z + i : 0;
+      const D3D12_BOX box = {
+          source.x,
+          source.y,
+          front,
+          source.x + size.width,
+          source.y + size.height,
+          front + 1};
+      if (throughBuffer)
+      {
+        // One slice at a time, so the buffer is no larger than one.
+        m_d3dCmdList->CopyTextureRegion(&held, 0, 0, 0, &fromLocation, &box);
+        d3d12MoveMip(
+            m_d3dCmdList,
+            held.pResource,
+            0,
+            D3D12_RESOURCE_STATE_COPY_DEST,
+            D3D12_RESOURCE_STATE_COPY_SOURCE);
+        m_d3dCmdList->CopyTextureRegion(
+            &toLocation,
+            destination.x,
+            destination.y,
+            toVolume ? destination.z + i : 0,
+            &held,
+            nullptr);
+        d3d12MoveMip(
+            m_d3dCmdList,
+            held.pResource,
+            0,
+            D3D12_RESOURCE_STATE_COPY_SOURCE,
+            D3D12_RESOURCE_STATE_COPY_DEST);
+        continue;
+      }
+      m_d3dCmdList->CopyTextureRegion(
+          &toLocation,
+          destination.x,
+          destination.y,
+          toVolume ? destination.z + i : 0,
+          &fromLocation,
+          whole ? nullptr : &box);
+    }
+  }
+  from->d3dTransition(
+      m_d3dCmdList,
+      fromRange,
+      D3D12_RESOURCE_STATE_COPY_SOURCE,
+      from->m_d3dCurrentState);
+  to->d3dTransition(
+      m_d3dCmdList,
+      toRange,
+      D3D12_RESOURCE_STATE_COPY_DEST,
+      to->m_d3dCurrentState);
 }
 
 void ContextD3D12::d3d12RestStorage()

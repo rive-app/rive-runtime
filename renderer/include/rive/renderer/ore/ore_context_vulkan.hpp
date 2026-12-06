@@ -130,6 +130,11 @@ public:
   rcp<ComputePipeline> makeComputePipelineImpl(
       const ComputePipelineDesc& desc,
       std::string* outError) override;
+  bool copyTextureImpl(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size,
+      std::string* outError) override;
   std::unique_ptr<ComputePass> beginComputePass(
       const ComputePassDesc& desc,
       std::string* outError = nullptr) override;
@@ -304,7 +309,20 @@ private:
   };
   std::vector<VkPendingTextureUpload> m_vkPendingTextureUploads;
   void vkQueuePendingTextureUpload(VkPendingTextureUpload pending);
+  // Drains the copies too, each after the uploads written before it.
   void vkFlushPendingTextureUploads();
+  void vkEncodeTextureUploads(size_t first, size_t end);
+
+  struct VkPendingTextureCopy
+  {
+    rcp<Texture> source;
+    rcp<Texture> destination;
+    VkImageCopy region;
+    // How many queued uploads were written ahead of it.
+    size_t uploadsBefore;
+  };
+  std::vector<VkPendingTextureCopy> m_vkPendingTextureCopies;
+  void vkEncodeTextureCopy(const VkPendingTextureCopy& copy);
 
   // Per pass timestamps behind gpuProfiling(). Each frame writes one slot,
   // read back once the frame is at or below safeFrameNumber; a frame that
