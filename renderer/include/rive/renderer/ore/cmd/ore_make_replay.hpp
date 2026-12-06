@@ -94,12 +94,7 @@ struct OreResident
     {
       objects[id] = nullptr;
       failureNotes.erase(id);
-      pendingPipelines.erase(
-          std::remove_if(
-              pendingPipelines.begin(),
-              pendingPipelines.end(),
-              [id](const PendingPipeline& p) { return p.id == id; }),
-          pendingPipelines.end());
+      stopBuilding(id);
     }
   }
   rive::gpu::GPUResource* get(ResourceHandle id) const
@@ -138,6 +133,32 @@ struct OreResident
     std::string what;
   };
   std::vector<PendingPipeline> pendingPipelines;
+  // Per slot: whether pendingPipelines holds it.
+  std::vector<uint8_t> building;
+
+  bool isBuilding(ResourceHandle id) const
+  {
+    return id < building.size() && building[id] != 0;
+  }
+  void startBuilding(PendingPipeline p)
+  {
+    if (p.id >= building.size())
+      building.resize(p.id + 1);
+    building[p.id] = 1;
+    pendingPipelines.push_back(std::move(p));
+  }
+  void stopBuilding(ResourceHandle id)
+  {
+    if (!isBuilding(id))
+      return;
+    building[id] = 0;
+    pendingPipelines.erase(
+        std::remove_if(
+            pendingPipelines.begin(),
+            pendingPipelines.end(),
+            [id](const PendingPipeline& p) { return p.id == id; }),
+        pendingPipelines.end());
+  }
 };
 
 inline void failMake(
@@ -189,6 +210,7 @@ inline bool settlePendingPipeline(
 // order, so the first one still running ends the scan.
 inline void pollPendingPipelines(Context& ctx, OreResident& table)
 {
+  ctx.reapParkedBuilds();
   constexpr size_t kMaxSettles = 8;
   auto& pending = table.pendingPipelines;
   const size_t limit = std::min(pending.size(), kMaxSettles);
@@ -196,29 +218,47 @@ inline void pollPendingPipelines(Context& ctx, OreResident& table)
   while (settled < limit &&
          settlePendingPipeline(ctx, table, pending[settled], false))
   {
+    table.building[pending[settled].id] = 0;
     ++settled;
   }
   pending.erase(pending.begin(), pending.begin() + settled);
 }
 
-// The first bind waits for the link. False when it failed.
+// Settles a bound pipeline's build, waiting for it if wait. False while it's
+// still building.
+inline bool settleBuilding(
+    Context& ctx,
+    OreResident& table,
+    ResourceHandle id,
+    bool wait)
+{
+  if (!table.isBuilding(id))
+    return true;
+  for (const OreResident::PendingPipeline& p : table.pendingPipelines)
+  {
+    if (p.id == id)
+    {
+      if (!settlePendingPipeline(ctx, table, p, wait))
+        return false;
+      break;
+    }
+  }
+  table.stopBuilding(id);
+  return true;
+}
+
+// The first bind waits for the link, unless the context never waits. False
+// when it failed.
 inline bool settlePipelineAtBind(
     Context& ctx,
     OreResident& table,
     ResourceHandle id)
 {
-  auto& pending = table.pendingPipelines;
-  bool found = false;
-  for (size_t i = pending.size(); i-- > 0;)
-  {
-    if (pending[i].id == id)
-    {
-      settlePendingPipeline(ctx, table, pending[i], true);
-      pending.erase(pending.begin() + i);
-      found = true;
-    }
-  }
-  return !found || table.getAs(id, OreKind::pipeline) != nullptr;
+  // Ids not building include real flagged ones, which the table never holds.
+  if (!table.isBuilding(id))
+    return true;
+  settleBuilding(ctx, table, id, true);
+  return table.getAs(id, OreKind::pipeline) != nullptr;
 }
 
 // A flagged id is an already real resource; any other id indexes the resident
@@ -577,7 +617,7 @@ inline bool replayOreLifecycle(
           pipelineError);
       if (linking)
       {
-        table.pendingPipelines.push_back(
+        table.startBuilding(
             {m.id, m.generation, describeMake("pipeline", name)});
       }
       return true;

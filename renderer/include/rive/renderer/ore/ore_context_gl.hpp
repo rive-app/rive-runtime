@@ -6,8 +6,10 @@
 
 #include "rive/renderer/ore/ore_context.hpp"
 
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 namespace rive::gpu
 {
@@ -25,6 +27,16 @@ class RenderPassGL;
 class BindGroupGL;
 class TextureGL;
 class PipelineGL;
+
+// GL names whose build was still running when their object died. ANGLE waits
+// for a running build before it deletes one, so these wait for a poll.
+struct ParkedGLNames
+{
+  std::vector<unsigned int> programs;
+  std::vector<unsigned int> shaders;
+  // Once the context is gone nothing polls, so names are deleted at once.
+  bool contextAlive = true;
+};
 
 class ContextGL : public Context
 {
@@ -84,10 +96,23 @@ public:
   ShaderTarget shaderTarget() const override { return ShaderTarget::glsl; }
 
   bool defersBuildChecks() const override { return m_parallelShaderCompile; }
+  bool neverWaitsOnBuilds() const override
+  {
+    return m_parallelShaderCompile && m_neverWaitsOnBuilds;
+  }
   BuildStatus pipelineStatus(
       Pipeline* pipeline,
       bool wait,
       std::string* outError) override;
+
+  void reapParkedBuilds() override;
+  bool hasParkedBuilds() const override
+  {
+    return !m_parked->programs.empty() || !m_parked->shaders.empty();
+  }
+
+  // On in a browser (RIVE_WEBGL); tests turn it on natively.
+  void setNeverWaitsOnBuilds(bool never) { m_neverWaitsOnBuilds = never; }
 
   ContextGL(const ContextGL&) = delete;
   ContextGL& operator=(const ContextGL&) = delete;
@@ -110,6 +135,9 @@ private:
 
   // KHR_parallel_shader_compile: builds run off-thread and can be polled.
   bool m_parallelShaderCompile = false;
+  bool m_neverWaitsOnBuilds = false;
+  // Shared with the objects that park into it, which can outlive the context.
+  std::shared_ptr<ParkedGLNames> m_parked = std::make_shared<ParkedGLNames>();
 
   // An incomplete framebuffer repeats every frame; print each message once.
   std::string m_lastReportedError;

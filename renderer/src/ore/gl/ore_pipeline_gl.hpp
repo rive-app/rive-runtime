@@ -1,6 +1,7 @@
 #pragma once
 #include "rive/renderer/ore/ore_pipeline.hpp"
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -8,6 +9,7 @@ namespace rive::ore
 {
 class ContextGL;
 class RenderPassGL;
+struct ParkedGLNames;
 
 class PipelineGL : public LITE_RTTI_OVERRIDE(Pipeline, PipelineGL)
 {
@@ -57,6 +59,7 @@ private:
 
   // A deferred link holds its modules: settling reads their fixup tables.
   BuildStatus m_status = BuildStatus::ready;
+  std::shared_ptr<ParkedGLNames> m_parked;
   rcp<ShaderModule> m_linkingVS;
   rcp<ShaderModule> m_linkingFS;
   std::string m_linkError;

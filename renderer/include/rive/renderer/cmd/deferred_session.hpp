@@ -63,11 +63,17 @@ public:
   void drainPendingDestroys() {}
   void finishOpenPassesFrom(uint64_t) {}
   void resetFrame() {}
+  const std::shared_ptr<ore::PendingBuilds>& pendingBuilds() const
+  {
+    return m_pendingBuilds;
+  }
 
 private:
   ore::ReplayCaps m_caps;
   ore::cmd::OreCommandBuffer m_stream;
   std::vector<rcp<gpu::GPUResource>> m_realResources;
+  std::shared_ptr<ore::PendingBuilds>
+      m_pendingBuilds = std::make_shared<ore::PendingBuilds>();
 };
 #endif
 
@@ -637,6 +643,20 @@ public:
   const std::shared_ptr<std::atomic<bool>>& layerMaskFailed() const
   {
     return m_layerMaskFailed;
+  }
+
+  // Pipelines the content made whose builds haven't finished; 0 where replay
+  // doesn't hold frames for builds. Read on the recording thread.
+  uint32_t pendingShaderBuilds() const
+  {
+    return m_ore.caps().neverWaitsOnBuilds ? m_ore.pendingBuilds()->count() : 0;
+  }
+  // Whether the host must keep drawing for replay: builds, a held frame's
+  // redraw, or parked GL names. Not part of the count content reads.
+  bool needsFrames() const
+  {
+    return m_ore.caps().neverWaitsOnBuilds &&
+           m_ore.pendingBuilds()->needsFrames();
   }
 
   // Closed Ore runs in record order. Bytes past the last one replay in the

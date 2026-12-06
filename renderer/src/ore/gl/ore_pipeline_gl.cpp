@@ -3,6 +3,7 @@
  */
 
 #include "rive/renderer/gl/load_gles_extensions.hpp"
+#include "rive/renderer/ore/ore_context_gl.hpp"
 #include "ore_pipeline_gl.hpp"
 #include "rive/renderer/ore/ore_bind_group_layout.hpp"
 #include <string>
@@ -15,10 +16,16 @@ namespace rive::ore
 
 PipelineGL::~PipelineGL()
 {
-  if (m_glProgram != 0)
-  {
+  if (m_glProgram == 0)
+    return;
+  GLint done = GL_TRUE;
+  if (m_parked != nullptr && m_parked->contextAlive &&
+      m_status == BuildStatus::pending)
+    glGetProgramiv(m_glProgram, GL_COMPLETION_STATUS_KHR, &done);
+  if (done)
     glDeleteProgram(m_glProgram);
-  }
+  else
+    m_parked->programs.push_back(m_glProgram);
 }
 
 static bool isShadowSampler(GLenum type)

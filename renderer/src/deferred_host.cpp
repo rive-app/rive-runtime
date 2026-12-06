@@ -30,6 +30,12 @@ rive::ore::Context* HostFrameSink::oreContext()
   return m_replayOre ? renderContext()->ore() : nullptr;
 }
 
+rive::ore::Context* HostFrameSink::existingOreContext()
+{
+  gpu::RenderContext* rc = renderContext();
+  return rc != nullptr ? rc->existingOre() : nullptr;
+}
+
 rive::Renderer* HostFrameSink::beginScreenFrame(uint64_t target)
 {
   if (target != m_target && !m_acceptAnyScreenTarget)

@@ -144,6 +144,37 @@ private:
   void* m_frameCommandBuffer;
   std::unique_ptr<gpu::RenderContext> m_rc;
 };
+
+// Counts the ore contexts its render context makes.
+class OreMakeSpyImpl : public RenderContextNULL
+{
+public:
+  std::unique_ptr<ore::Context> makeOreContext() override
+  {
+    made++;
+    return nullptr;
+  }
+  int made = 0;
+};
+
+class OreMakeSpySink : public cmd::HostFrameSink
+{
+public:
+  OreMakeSpySink() : cmd::HostFrameSink(true, 0)
+  {
+    auto impl = std::make_unique<OreMakeSpyImpl>();
+    spy = impl.get();
+    m_rc = std::make_unique<gpu::RenderContext>(std::move(impl));
+  }
+
+  gpu::RenderContext* renderContext() override { return m_rc.get(); }
+  Renderer* beginScreen(uint64_t, bool, uint32_t) override { return nullptr; }
+
+  OreMakeSpyImpl* spy;
+
+private:
+  std::unique_ptr<gpu::RenderContext> m_rc;
+};
 } // namespace
 
 TEST_CASE(
@@ -292,6 +323,13 @@ TEST_CASE(
   CHECK(sink.spy->made == 1);
   CHECK(sink.spy->committed == 1);
   CHECK(sink.spy->lastFlush.externalCommandBuffer != nullptr);
+}
+
+TEST_CASE("a host sink's existing ore context makes none", "[cmd][inline_host]")
+{
+  OreMakeSpySink sink;
+  CHECK(sink.existingOreContext() == nullptr);
+  CHECK(sink.spy->made == 0);
 }
 
 #endif // RIVE_CANVAS && RIVE_ORE

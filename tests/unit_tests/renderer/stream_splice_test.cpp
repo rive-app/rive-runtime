@@ -362,6 +362,56 @@ TEST_CASE(
 
 #ifdef RIVE_CANVAS
 TEST_CASE(
+    "a lane's pipelines count on the host when the host takes its frame",
+    "[deferred][splice][canvas]")
+{
+  ore::ReplayCaps caps;
+  caps.neverWaitsOnBuilds = true;
+  cmd::DeferredSession host{caps};
+  cmd::DeferredSession lane{ore::ReplayCaps::from(*host.ore())};
+  rcp<gpu::RenderCanvas> canvas = lane.makeUnboundContentCanvas(8, 8);
+  REQUIRE(canvas != nullptr);
+  ore::Context& gpu = lane.oreContext();
+  rcp<ore::TextureView> view = gpu.wrapCanvasTexture(canvas.get());
+  REQUIRE(view != nullptr);
+  rcp<ore::ShaderModule> module = gpu.makeShaderModule({});
+  ore::PipelineDesc desc{};
+  desc.vertexModule = module.get();
+  desc.fragmentModule = module.get();
+  desc.colorCount = 1;
+  rcp<ore::Pipeline> pipeline = gpu.makePipeline(desc);
+  REQUIRE(pipeline != nullptr);
+  ore::RenderPassDesc passDesc{};
+  passDesc.colorAttachments[0].view = view.get();
+  passDesc.colorCount = 1;
+  auto pass = gpu.beginRenderPass(passDesc);
+  REQUIRE(pass != nullptr);
+  pass->setPipeline(pipeline.get());
+  pass->draw(3);
+  pass->finish();
+
+  cmd::SplicedStream stream(host);
+  stream.submit(cmd::takeSplicedFrame(lane));
+  CHECK_FALSE(stream.lostContent());
+  // Counted once, by the host, before anything replays.
+  CHECK(host.pendingShaderBuilds() == 1);
+  CHECK(lane.pendingShaderBuilds() == 0);
+
+  stream.release();
+  host.oreContext().drainPendingDestroys();
+  const auto& bytes = host.oreContext().stream().commandBytes();
+  int destroys = 0;
+  for (size_t at = 0; at < bytes.size();)
+  {
+    ore::cmd::CommandType type;
+    memcpy(&type, bytes.data() + at, sizeof(type));
+    destroys += type == ore::cmd::CommandType::destroyResource;
+    at += sizeof(type) + ore::cmd::orePayloadSizeOf(type);
+  }
+  CHECK(destroys > 0);
+}
+
+TEST_CASE(
     "what a spliced frame draws into a canvas reaches a canvas of the host's",
     "[deferred][splice][canvas]")
 {

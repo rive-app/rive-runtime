@@ -23,6 +23,9 @@ TestingWindow* TestingWindow::MakeFiddleContext(
 #ifdef RIVE_ORE
 #include "rive/renderer/ore/ore_context.hpp"
 #include "rive/renderer/render_context_impl.hpp"
+#ifdef __EMSCRIPTEN__
+#include "rive/renderer/ore/ore_context_gl.hpp"
+#endif
 #endif
 
 #ifdef RIVE_VULKAN
@@ -417,6 +420,19 @@ public:
         m_width,
         m_height,
         m_backendParams.enableInkbleed ? 1u : m_backendParams.msaaSampleCount);
+#if defined(__EMSCRIPTEN__) && defined(RIVE_ORE)
+    // Goldens replay each frame once, so they wait for builds like native GL.
+    if (rive::ore::Context* ore = renderContext()->getOreContext();
+        ore != nullptr && ore->defersBuildChecks())
+    {
+      if (!ore->neverWaitsOnBuilds())
+      {
+        fprintf(stderr, "RIVE_WEBGL left ore GL waiting on builds\n");
+        abort();
+      }
+      static_cast<rive::ore::ContextGL*>(ore)->setNeverWaitsOnBuilds(false);
+    }
+#endif
   }
 
   ~TestingWindowFiddleContext() override

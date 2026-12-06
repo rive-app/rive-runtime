@@ -216,6 +216,12 @@ ContextGL::~ContextGL()
   {
     glDeleteVertexArrays(1, &m_scratchVAO);
   }
+  // In Emscripten's GL tables these keep the context alive; deleting can block.
+  for (unsigned int program : m_parked->programs)
+    glDeleteProgram(program);
+  for (unsigned int shader : m_parked->shaders)
+    glDeleteShader(shader);
+  m_parked->contextAlive = false;
 }
 
 // ============================================================================
@@ -438,6 +444,10 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   // not, and a Wagyu host is not known to.
   f.boundsDraws = true;
 #endif
+#ifdef RIVE_WEBGL
+  // A wait blocks the browser's GPU thread, and with it every tab.
+  ctx->m_neverWaitsOnBuilds = true;
+#endif
 #ifdef RIVE_DESKTOP_GL
   // Desktop GL renders to r11g11b10float with no extension. A desktop build
   // can be handed a GLES context, which needs the one scanned for below.
@@ -566,6 +576,32 @@ std::unique_ptr<ContextGL> ContextGL::Make()
 #endif
 
   return ctx;
+}
+
+template <typename Status, typename Destroy>
+static void deleteBuilt(
+    std::vector<unsigned int>& names,
+    Status status,
+    Destroy destroy)
+{
+  names.erase(
+      std::remove_if(
+          names.begin(),
+          names.end(),
+          [&](unsigned int name) {
+            GLint done = 0;
+            status(name, GL_COMPLETION_STATUS_KHR, &done);
+            if (done)
+              destroy(name);
+            return done != 0;
+          }),
+      names.end());
+}
+
+void ContextGL::reapParkedBuilds()
+{
+  deleteBuilt(m_parked->programs, glGetProgramiv, glDeleteProgram);
+  deleteBuilt(m_parked->shaders, glGetShaderiv, glDeleteShader);
 }
 
 void ContextGL::beginFrame(const FrameDescriptor&)
@@ -954,6 +990,10 @@ rcp<ShaderModule> ContextGL::makeShaderModule(const ShaderModuleDesc& desc)
   {
     glGetShaderiv(module->m_glShader, GL_COMPILE_STATUS, &status);
   }
+  else if (neverWaitsOnBuilds())
+  {
+    module->m_parked = m_parked;
+  }
   if (!status)
   {
     setLastError("%s", shaderCompileError(module->m_glShader).c_str());
@@ -1097,6 +1137,8 @@ rcp<Pipeline> ContextGL::makePipeline(
     pipeline->m_status = BuildStatus::pending;
     pipeline->m_linkingVS = ref_rcp(desc.vertexModule);
     pipeline->m_linkingFS = ref_rcp(desc.fragmentModule);
+    if (neverWaitsOnBuilds())
+      pipeline->m_parked = m_parked;
     return pipeline;
   }
 
@@ -1175,7 +1217,15 @@ BuildStatus ContextGL::pipelineStatus(
     return BuildStatus::ready;
   if (glPipeline->m_status == BuildStatus::pending)
   {
-    if (!wait)
+    // Another context's build reads as running here forever; that context
+    // frees its names.
+    if (glPipeline->m_parked != nullptr && glPipeline->m_parked != m_parked)
+    {
+      if (outError != nullptr)
+        *outError = "built under another GL context";
+      return BuildStatus::failed;
+    }
+    if (!wait || m_neverWaitsOnBuilds)
     {
       GLint done = 0;
       glGetProgramiv(glPipeline->m_glProgram, GL_COMPLETION_STATUS_KHR, &done);

@@ -11,6 +11,7 @@
 #include <cassert>
 #include <functional>
 #include <memory>
+#include <vector>
 
 // Replays a recorded ore command stream against a live Context. Replay drives
 // the same virtuals as immediate mode, so one implementation covers every
@@ -376,8 +377,61 @@ inline void replayCommandBufferResolved(
   }
 }
 
+// Polls builds first, then says whether a pass binds a pipeline still
+// building. A bound one the poll didn't reach is asked without waiting.
+inline bool bindsBuildingPipeline(
+    Context& ctx,
+    OreResident& table,
+    Span<const uint8_t> commands,
+    Span<const uint8_t> blobs,
+    bool madePipelines = true)
+{
+  if (!ctx.neverWaitsOnBuilds())
+  {
+    return false;
+  }
+  pollPendingPipelines(ctx, table);
+  if (table.pendingPipelines.empty() && !madePipelines)
+  {
+    return false;
+  }
+  std::vector<uint8_t> madeHere;
+  OreCommandReader reader(commands, blobs);
+  CommandType type;
+  while (reader.next(type))
+  {
+    if (type == CommandType::makePipeline)
+    {
+      auto m = reader.read<MakeResourcePOD>();
+      reader.skip(orePayloadSizeOf(type) - sizeof(m));
+      // Make replay skips a live slot, which keeps its status.
+      if (!table.alive(m.id, m.generation))
+      {
+        if (m.id >= madeHere.size())
+          madeHere.resize(m.id + 1);
+        madeHere[m.id] = 1;
+      }
+    }
+    else if (type == CommandType::setPipeline)
+    {
+      auto c = reader.read<SetPipelineCmd>();
+      if ((c.pipeline < madeHere.size() && madeHere[c.pipeline] != 0) ||
+          !settleBuilding(ctx, table, c.pipeline, false))
+      {
+        return true;
+      }
+    }
+    else
+    {
+      skipOreCommand(type, reader);
+    }
+  }
+  return false;
+}
+
 // Replays the single ordered stream. Flagged ids resolve via real; id reuse
-// is safe because destroys are consumed in stream order.
+// is safe because destroys are consumed in stream order. holdPasses skips
+// every pass, and every copy, which can read what a pass drew.
 inline void replayOreStream(
     Context& ctx,
     Span<const uint8_t> commands,
@@ -385,7 +439,8 @@ inline void replayOreStream(
     OreResident& table,
     const OreHandleResolve& real = nullptr,
     const OreCanvasResolve& canvasAt = {},
-    const OreImageResolve& imageAt = {})
+    const OreImageResolve& imageAt = {},
+    bool holdPasses = false)
 {
   auto resolve = [&](ResourceHandle h,
                      OreKind kind) -> rive::gpu::GPUResource* {
@@ -402,15 +457,23 @@ inline void replayOreStream(
   CommandType type;
   while (reader.next(type))
   {
-    if (!replayOreLifecycle(
+    if (holdPasses && (isPassCommand(type) || type == CommandType::copyTexture))
+    {
+      skipOreCommand(type, reader);
+      continue;
+    }
+    if (replayOreLifecycle(
             ctx,
             table,
             type,
             reader,
             resolve,
             canvasAt,
-            imageAt) &&
-        !replayPassCommand(
+            imageAt))
+    {
+      continue;
+    }
+    if (!replayPassCommand(
             ctx,
             pass,
             computePass,
@@ -434,7 +497,8 @@ inline void replayOreStream(
     OreResident& table,
     const OreHandleResolve& real = nullptr,
     const OreCanvasResolve& canvasAt = {},
-    const OreImageResolve& imageAt = {})
+    const OreImageResolve& imageAt = {},
+    bool holdPasses = false)
 {
   replayOreStream(
       ctx,
@@ -443,7 +507,8 @@ inline void replayOreStream(
       table,
       real,
       canvasAt,
-      imageAt);
+      imageAt,
+      holdPasses);
 }
 
 // Standalone buffer: handles index the buffer's own keep alive table, then

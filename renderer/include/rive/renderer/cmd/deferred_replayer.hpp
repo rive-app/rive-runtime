@@ -42,6 +42,9 @@ public:
   // Defaults to the factory's ore context; hosts whose factory does not own
   // one override it.
   virtual ore::Context* oreContext() { return factory()->ore(); }
+  // The ore context the host already has, never made here, which polls
+  // builds in frames with no ore.
+  virtual ore::Context* existingOreContext() { return nullptr; }
 
   // Backs canvases at replay. Pure because null drops all canvas content,
   // so only a sink with no device should choose it.
@@ -115,6 +118,8 @@ struct DeferredFrame
   uint32_t oreTargetSize = 0;
   bool replaysOre = false;
   std::shared_ptr<std::atomic<bool>> layerMaskFailed;
+  std::shared_ptr<ore::PendingBuilds> pendingBuilds;
+  uint32_t pipelinesMade = 0;
 };
 
 // What a frame carries besides its byte streams.
@@ -130,6 +135,8 @@ inline void snapshotFrameState(DeferredSession& session, DeferredFrame& f)
   f.oreTargetSize = session.oreContext().drawnTargetSize();
   f.replaysOre = session.replaysOre();
   f.layerMaskFailed = session.layerMaskFailed();
+  f.pendingBuilds = session.oreContext().pendingBuilds();
+  f.pipelinesMade = f.pendingBuilds->made;
 }
 
 inline DeferredFrame snapshotFrame(DeferredSession& session)
@@ -187,7 +194,9 @@ public:
         session.oreSegments(),
         session.oreContext().caps(),
         session.oreContext().drawnTargetSize(),
-        session.layerMaskFailed().get());
+        session.layerMaskFailed().get(),
+        session.oreContext().pendingBuilds().get(),
+        session.oreContext().pendingBuilds()->made);
   }
 
   // Snapshot form: replay an owned frame, independent of the session.
@@ -212,7 +221,9 @@ public:
         frame.oreSegments,
         frame.oreCaps,
         frame.oreTargetSize,
-        frame.layerMaskFailed.get());
+        frame.layerMaskFailed.get(),
+        frame.pendingBuilds.get(),
+        frame.pipelinesMade);
   }
 
   // Drop the resident tables so the next replay recreates everything.
@@ -220,6 +231,7 @@ public:
   {
     m_2d = ResourceTable{};
     m_ore = ore::cmd::OreResident{};
+    m_pipelinesSeen = 0;
 #ifdef RIVE_SESSION_LAYER_MASK
     m_layerMaskCompositor = nullptr;
 #endif
@@ -252,13 +264,44 @@ private:
       const std::vector<DeferredOreSegment>& oreSegments,
       const ore::ReplayCaps& oreCaps,
       uint32_t oreTargetSize,
-      std::atomic<bool>* layerMaskFailed)
+      std::atomic<bool>* layerMaskFailed,
+      ore::PendingBuilds* pendingBuilds,
+      uint32_t pipelinesMade)
   {
     m_stats = ReplayStats{};
-    // With no Ore context or a target resized since recording the passes
-    // drop, and a load would show whatever the target held.
+    // Every run holds together: one can sample or draw over what another wrote.
+    bool holdPasses = false;
+    ore::Context* builds = nullptr;
+#ifdef RIVE_DEFERRED_ORE
+    ore::Context* realOre = oreCommands.empty() ? nullptr : sink.oreContext();
+    builds = realOre != nullptr ? realOre : sink.existingOreContext();
+    const bool madePipelines = pipelinesMade != m_pipelinesSeen;
+    m_pipelinesSeen = pipelinesMade;
+    if (builds != nullptr && builds->neverWaitsOnBuilds())
+    {
+      const size_t pending = m_ore.pendingPipelines.size();
+      if (realOre != nullptr)
+      {
+        holdPasses = ore::cmd::bindsBuildingPipeline(
+            *realOre,
+            m_ore,
+            oreCommands,
+            oreBlobs,
+            madePipelines);
+      }
+      else if (pending != 0 || builds->hasParkedBuilds())
+      {
+        ore::cmd::pollPendingPipelines(*builds, m_ore);
+      }
+      // A finished link rebinds programs outside any ore frame.
+      if (m_ore.pendingPipelines.size() < pending)
+        sink.afterOreFrame();
+    }
+#endif
+    // Load only a target this frame's ore drew, or the screen shows it stale.
     gpu::RenderTarget* target = oreTargetSize != 0 &&
-                                        sink.oreContext() != nullptr
+                                        sink.oreContext() != nullptr &&
+                                        !holdPasses
                                     ? sink.targetRenderTarget()
                                     : nullptr;
     sink.setTargetPreserved(
@@ -401,7 +444,8 @@ private:
             // Resident 2D image, created by the hoisted create pass
             // or an earlier frame.
             return m_2d.images.get(imageId);
-          });
+          },
+          holdPasses);
       realOre->setRenderTarget(nullptr);
       sink.endOreFrame();
       if (!early)
@@ -551,6 +595,16 @@ private:
     // free a resource a reordered canvas segment still draws.
     hooks.filter = ReplayFilter::destroys;
     replayRenderCommands(sink.factory(), nullptr, commands, blobs, m_2d, hooks);
+    if (pendingBuilds != nullptr)
+    {
+      pendingBuilds->owed.store(holdPasses, std::memory_order_relaxed);
+      pendingBuilds->parked.store(
+          builds != nullptr && builds->hasParkedBuilds(),
+          std::memory_order_relaxed);
+      pendingBuilds->resolved.store(
+          pipelinesMade - static_cast<uint32_t>(m_ore.pendingPipelines.size()),
+          std::memory_order_release);
+    }
   }
 
 public:
@@ -637,6 +691,8 @@ private:
   ResourceTable m_2d;          // resident 2D resources
   ore::cmd::OreResident m_ore; // resident Ore resources
   ReplayStats m_stats;
+  // The session's make count at the last replay.
+  uint32_t m_pipelinesSeen = 0;
 
 public:
   // Draws dropped in the last replayFrame. Nonzero means mixed factory

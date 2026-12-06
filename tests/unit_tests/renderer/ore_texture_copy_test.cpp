@@ -7,6 +7,7 @@
 
 #include "rive/renderer/ore/cmd/ore_command_silver.hpp"
 #include "rive/renderer/ore/cmd/ore_deferred_context.hpp"
+#include "rive/renderer/ore/cmd/ore_replay.hpp"
 #include "rive/renderer/ore/ore_bind_group_layout.hpp"
 
 #include <catch.hpp>
@@ -577,6 +578,52 @@ TEST_CASE(
           commands.begin() + begin,
           commands.end(),
           CommandType::makeSampler) != commands.end());
+}
+
+TEST_CASE("a frame held for a build holds its copies with its passes", "[ore]")
+{
+  DeferredOreContext rec(nullptr);
+  TextureDesc targetDesc{};
+  targetDesc.width = 8;
+  targetDesc.height = 8;
+  targetDesc.renderTarget = true;
+  rcp<Texture> from = rec.makeTexture(targetDesc);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = from.get();
+  rcp<TextureView> view = rec.makeTextureView(viewDesc);
+  auto to = textureOf(
+      rec,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  RenderPassDesc passDesc{};
+  passDesc.colorAttachments[0].view = view.get();
+  passDesc.colorCount = 1;
+  rec.beginRenderPass(passDesc)->finish();
+  REQUIRE(rec.copyTextureToTexture({from.get()}, {to.get()}, {8, 8}));
+
+  auto replayed = [&](bool holdPasses) {
+    DeferredOreContext into(nullptr);
+    OreResident table;
+    replayOreStream(into, rec.stream(), table, nullptr, {}, {}, holdPasses);
+    return commandsOf(into.stream());
+  };
+  const std::vector<CommandType> held = replayed(true);
+  auto count = [](const std::vector<CommandType>& commands, CommandType type) {
+    return std::count(commands.begin(), commands.end(), type);
+  };
+  CHECK(count(held, CommandType::beginRenderPass) == 0);
+  CHECK(count(held, CommandType::copyTexture) == 0);
+  CHECK(count(held, CommandType::makeTexture) == 2);
+
+  const std::vector<CommandType> drawn = replayed(false);
+  auto indexOf = [&](CommandType type) {
+    return std::find(drawn.begin(), drawn.end(), type) - drawn.begin();
+  };
+  REQUIRE(count(drawn, CommandType::copyTexture) == 1);
+  CHECK(
+      indexOf(CommandType::beginRenderPass) <
+      indexOf(CommandType::copyTexture));
 }
 
 TEST_CASE("the makes and the wrap are the commands that claim an id", "[ore]")

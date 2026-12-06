@@ -50,6 +50,7 @@ public:
   // frame with no Ore content leaves GL state the screen flush renders
   // black through.
   rive::ore::Context* oreContext() override;
+  rive::ore::Context* existingOreContext() override;
   rive::Renderer* beginScreenFrame(uint64_t target) override;
   uint64_t defaultScreenTarget() override { return m_target; }
   void beginOreFrame() override;

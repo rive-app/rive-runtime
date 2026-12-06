@@ -374,7 +374,16 @@ public:
   // Whether makes with deferBuildCheck can return before the driver is done.
   virtual bool defersBuildChecks() const { return false; }
 
-  // Settles a deferBuildCheck pipeline, blocking on the driver if wait.
+  // No status read waits for the driver, so replay holds a frame whose passes
+  // bind a pipeline still building instead.
+  virtual bool neverWaitsOnBuilds() const { return false; }
+
+  // Deletes what died mid-build once its build has finished.
+  virtual void reapParkedBuilds() {}
+  virtual bool hasParkedBuilds() const { return false; }
+
+  // Settles a deferBuildCheck pipeline, blocking on the driver if wait and
+  // the context may wait.
   virtual BuildStatus pipelineStatus(
       Pipeline* /*pipeline*/,
       bool /*wait*/,
@@ -902,6 +911,8 @@ struct ReplayCaps
   ShaderTarget shaderTarget = ShaderTarget::glsl;
   TextureFormat canvasTargetFormat = TextureFormat::rgba8unorm;
   bool embeddedShaders = true;
+  // Replay holds frames for builds, so the session reports pending ones.
+  bool neverWaitsOnBuilds = false;
 
   static ReplayCaps from(const Context& real)
   {
@@ -911,6 +922,7 @@ struct ReplayCaps
     caps.shaderTarget = real.shaderTarget();
     caps.canvasTargetFormat = real.canvasTargetFormat();
     caps.embeddedShaders = real.runsEmbeddedShaders();
+    caps.neverWaitsOnBuilds = real.neverWaitsOnBuilds();
     return caps;
   }
 
@@ -921,6 +933,28 @@ struct ReplayCaps
   {
     return shaderTarget == real.shaderTarget() &&
            canvasTargetFormat == real.canvasTargetFormat();
+  }
+};
+
+// Pipelines the content made whose builds haven't finished. The recording
+// thread counts made; replay stores the rest after each frame, resolved last.
+struct PendingBuilds
+{
+  uint32_t made = 0;
+  std::atomic<uint32_t> resolved{0};
+  // The last replayed frame skipped its GPU passes.
+  std::atomic<bool> owed{false};
+  // GL names deleted mid-build wait for a poll.
+  std::atomic<bool> parked{false};
+
+  uint32_t count() const
+  {
+    const uint32_t building = made - resolved.load(std::memory_order_acquire);
+    return std::max(building, owed.load(std::memory_order_relaxed) ? 1u : 0u);
+  }
+  bool needsFrames() const
+  {
+    return count() > 0 || parked.load(std::memory_order_relaxed);
   }
 };
 

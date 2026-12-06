@@ -220,17 +220,23 @@ void RenderPassGL::setPipeline(Pipeline* pipeline)
   validate();
   if (!checkPipelineCompat(pipeline))
     return;
-  // A deferred link finishes the first time a pass binds it.
+  // Finishes a deferred link, or drops draws while it builds if nothing waits.
   std::string linkError;
-  if (m_context->pipelineStatus(pipeline, true, &linkError) ==
-      BuildStatus::failed)
+  switch (m_context->pipelineStatus(pipeline, true, &linkError))
   {
-    m_context->setLastError("Ore GL program link error: %s", linkError.c_str());
-    m_currentPipeline = nullptr;
-    m_pipelineFailed = true;
-    return;
+    case BuildStatus::ready:
+      break;
+    case BuildStatus::failed:
+      m_context->setLastError(
+          "Ore GL program link error: %s",
+          linkError.c_str());
+      [[fallthrough]];
+    case BuildStatus::pending:
+      m_currentPipeline = nullptr;
+      m_dropDraws = true;
+      return;
   }
-  m_pipelineFailed = false;
+  m_dropDraws = false;
   auto* glPipeline = lite_rtti_cast<PipelineGL*>(pipeline);
   assert(glPipeline);
   auto* previous = lite_rtti_cast<PipelineGL*>(m_currentPipeline.get());
@@ -700,7 +706,7 @@ void RenderPassGL::draw(
     uint32_t firstInstance)
 {
   validate();
-  if (m_pipelineFailed)
+  if (m_dropDraws)
     return;
   assert(m_currentPipeline != nullptr);
   flushBindGroups([this](uint32_t g) { applyBindGroup(g); });
@@ -727,7 +733,7 @@ void RenderPassGL::drawIndexed(
     uint32_t firstInstance)
 {
   validate();
-  if (m_pipelineFailed)
+  if (m_dropDraws)
     return;
   assert(m_currentPipeline != nullptr);
   flushBindGroups([this](uint32_t g) { applyBindGroup(g); });

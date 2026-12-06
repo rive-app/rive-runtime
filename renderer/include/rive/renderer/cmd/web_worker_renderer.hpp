@@ -21,7 +21,7 @@ namespace rive::cmd
 // advance and recording overlap the previous frame's replay. Draws go to the
 // session's recorder while a frame is open and are dropped otherwise.
 //
-// Surface is the backend's canvas on the worker. The page reads its state(),
+// Surface is the backend's worker canvas. The page reads its lost(), state(),
 // caps(), renderContext(), canInkbleed(), framesInFlight() and generation(),
 // and counts frames with noteFrameQueued(); the worker runs its claim(),
 // replay(), release() and setInkbleed(). Surface::pageCaps() is the
@@ -77,6 +77,12 @@ public:
   {
     return m_surface->generation() != m_generation;
   }
+
+  uint32_t pendingShaderBuilds() const
+  {
+    return canReplay() ? m_session->pendingShaderBuilds() : 0;
+  }
+  bool needsFrames() const { return canReplay() && m_session->needsFrames(); }
 
   void resize(int width, int height)
   {
@@ -371,6 +377,13 @@ public:
   }
 
 private:
+  bool canReplay() const
+  {
+    return m_session != nullptr &&
+           m_surface->state() != Surface::State::failed && !m_surface->lost() &&
+           !contextRestored();
+  }
+
   // The handshake: the worker's context answers the replay caps, so the
   // page never touches the device it records for.
   bool bindReplayDevice()

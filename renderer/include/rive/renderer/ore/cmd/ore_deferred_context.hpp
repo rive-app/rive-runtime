@@ -192,6 +192,7 @@ public:
         handleFor(desc.vertexModule),
         handleFor(desc.fragmentModule),
         Span<const ResourceHandle>(bgls.data(), bgls.size()));
+    ++m_pendingBuilds->made;
     auto pipeline = make_rcp<DeferredPipeline>(
         a.id,
         a.generation,
@@ -500,6 +501,10 @@ public:
   bool featuresKnown() const override { return m_caps.featuresKnown; }
 
   const ReplayCaps& caps() const { return m_caps; }
+  const std::shared_ptr<PendingBuilds>& pendingBuilds() const
+  {
+    return m_pendingBuilds;
+  }
 
   bool isRecording() const override { return true; }
 
@@ -714,12 +719,19 @@ public:
     // A host that declared caps recorded against them; a replay device
     // that disagrees executes a stream recorded for other hardware.
     assert(!m_caps.featuresKnown || m_caps.matchesReplayDevice(realCtx));
+    const bool holdPasses = bindsBuildingPipeline(
+        realCtx,
+        table,
+        m_render.commandBytes(),
+        m_render.blobBytes());
     replayOreStream(
         realCtx,
         m_render,
         table,
         [this](ResourceHandle h) { return resolveReal(h); },
-        canvasAt);
+        canvasAt,
+        {},
+        holdPasses);
   }
 
   // Single shot replay against a throwaway table, used by goldens.
@@ -1044,6 +1056,8 @@ private:
   // What the recording answers about the replay device; the only capability
   // source. m_real exists solely for the sessionless GM wrap fallback.
   ReplayCaps m_caps;
+  std::shared_ptr<PendingBuilds>
+      m_pendingBuilds = std::make_shared<PendingBuilds>();
   Context* m_real;
   OreCommandBuffer m_render; // the one ordered stream
   // Emptied by the destructor while the stream still lives.

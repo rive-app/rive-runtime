@@ -393,6 +393,8 @@ public:
 
   rive::ore::Context* ore() override;
   rive::ore::Context* getOreContext() { return ore(); }
+  // Null until ore() makes it.
+  rive::ore::Context* existingOre() const { return m_oreContext.get(); }
 #endif
 
   // Importing straight through a render context routes scripts to it.
