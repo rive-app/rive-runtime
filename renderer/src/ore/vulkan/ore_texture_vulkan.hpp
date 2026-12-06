@@ -22,6 +22,15 @@ public:
   ~TextureVulkan() override;
   void uploadImpl(const TextureDataDesc& data) override;
 
+  // The layout it has when no pass attaches it. A store needs GENERAL, and a
+  // render pass cannot move a layout once it has begun, so a texture made to
+  // be stored to is read there too.
+  VkImageLayout vkRest() const
+  {
+    return isStorageBinding() ? VK_IMAGE_LAYOUT_GENERAL
+                              : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  }
+
 private:
   friend class ContextVulkan;
   friend class RenderPassVulkan;

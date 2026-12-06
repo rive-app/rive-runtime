@@ -299,8 +299,8 @@ rcp<ComputePipeline> computePipelineFor(
 
 #endif // ORE_TEST_COMPUTE
 
-// A draw of one triangle list into rgba8, and the layouts of what its entry
-// points bind in the first `layoutCount` groups.
+// A draw of one triangle list into `target`, and the layouts of what its
+// entry points bind in the first `layoutCount` groups.
 rcp<Pipeline> drawPipelineFor(
     Context& make,
     ShaderModule* vertexModule,
@@ -308,7 +308,8 @@ rcp<Pipeline> drawPipelineFor(
     ShaderModule* fragmentModule,
     const std::string& fragment,
     rcp<BindGroupLayout>* outLayouts,
-    uint32_t layoutCount)
+    uint32_t layoutCount,
+    TextureFormat target = TextureFormat::rgba8unorm)
 {
   BindGroupLayout* layouts[kMaxBindGroups] = {};
   REQUIRE(layoutCount <= kMaxBindGroups);
@@ -331,7 +332,7 @@ rcp<Pipeline> drawPipelineFor(
   desc.vertexEntryPoint = vertex.c_str();
   desc.fragmentEntryPoint = fragment.c_str();
   desc.topology = PrimitiveTopology::triangleList;
-  desc.colorTargets[0].format = TextureFormat::rgba8unorm;
+  desc.colorTargets[0].format = target;
   desc.colorCount = 1;
   desc.bindGroupLayouts = layouts;
   desc.bindGroupLayoutCount = layoutCount;
@@ -348,7 +349,8 @@ rcp<Pipeline> drawPipelineFor(
     const std::string& vertex,
     ShaderModule* fragmentModule,
     const std::string& fragment,
-    rcp<BindGroupLayout>& layout)
+    rcp<BindGroupLayout>& layout,
+    TextureFormat target = TextureFormat::rgba8unorm)
 {
   return drawPipelineFor(
       make,
@@ -357,7 +359,8 @@ rcp<Pipeline> drawPipelineFor(
       fragmentModule,
       fragment,
       &layout,
-      1);
+      1,
+      target);
 }
 
 RenderPassDesc clearInto(TextureView* target)
@@ -2478,7 +2481,7 @@ void renderIntegers(TestingWindow* window)
 // A dispatch writes two storage textures, a second one layer of an array, a
 // third reads the first's back into another, and a draw's fragment stage
 // writes one more. A last draw reads them all back as ordinary textures.
-void writeStorageTextures(TestingWindow* window)
+void writeStorageTextures(TestingWindow* window, bool refusesLateStorageTexture)
 {
   window->resize(kSize, kSize);
   RenderContext* renderContext = window->renderContext();
@@ -2518,11 +2521,29 @@ void writeStorageTextures(TestingWindow* window)
     REQUIRE(view != nullptr);
     return view;
   };
-  rcp<TextureView> marks = textureOf(TextureFormat::rgba8unorm, true, false);
+  rcp<TextureView> marks = textureOf(TextureFormat::rgba8unorm, true, true);
   rcp<TextureView> ids = textureOf(TextureFormat::r32uint, true, false);
-  rcp<TextureView> seen = textureOf(TextureFormat::rgba16float, true, false);
-  rcp<TextureView> carried = textureOf(TextureFormat::r32uint, true, false);
-  rcp<TextureView> scratch = textureOf(TextureFormat::rgba8unorm, false, true);
+  // The fragment stage stores to mip 1 of the texture whose mip 0 its pass
+  // draws to, so the store lands beside a mip the pass has attached.
+  TextureDesc besideDesc{};
+  besideDesc.width = kStored * 2;
+  besideDesc.height = kStored * 2;
+  besideDesc.format = TextureFormat::rgba16float;
+  besideDesc.type = TextureType::texture2D;
+  besideDesc.storageBinding = true;
+  besideDesc.renderTarget = true;
+  besideDesc.numMipmaps = 2;
+  besideDesc.sampleCount = 1;
+  rcp<ore::Texture> beside = ctx.makeTexture(besideDesc);
+  INFO("makeTexture: " << ctx.lastError());
+  REQUIRE(beside != nullptr);
+  TextureViewDesc besideView{};
+  besideView.texture = beside.get();
+  rcp<TextureView> seeTarget = ctx.makeTextureView(besideView);
+  REQUIRE(seeTarget != nullptr);
+  besideView.baseMipLevel = 1;
+  rcp<TextureView> seen = ctx.makeTextureView(besideView);
+  REQUIRE(seen != nullptr);
 
   // An array, then a cube whose first two faces stand in for its layers.
   for (const TextureType layeredType :
@@ -2595,7 +2616,8 @@ void writeStorageTextures(TestingWindow* window)
         shader.physical("vs_cover"),
         shader.moduleFor("fs_mark"),
         shader.physical("fs_mark"),
-        seeLayout);
+        seeLayout,
+        TextureFormat::rgba16float);
     rcp<BindGroupLayout> checkLayout;
     rcp<Pipeline> check = drawPipelineFor(
         ctx,
@@ -2623,17 +2645,7 @@ void writeStorageTextures(TestingWindow* window)
     rcp<BindGroup> layerGroup = groupOf(
         markLayout.get(),
         {{0, layerOne.get()}, {1, ids.get()}});
-    rcp<BindGroup> carryGroup = groupOf(
-        carryLayout.get(),
-        {{3, marks.get()}, {7, carried.get()}});
     rcp<BindGroup> seeGroup = groupOf(seeLayout.get(), {{2, seen.get()}});
-    rcp<BindGroup> checkGroup = groupOf(
-        checkLayout.get(),
-        {{3, marks.get()},
-         {4, ids.get()},
-         {5, seen.get()},
-         {6, layers.get()},
-         {8, carried.get()}});
 
     beginOreFrame(window, oreGM, renderContext);
     std::string error;
@@ -2645,15 +2657,45 @@ void writeStorageTextures(TestingWindow* window)
     compute->dispatchWorkgroups(1, 1, 1);
     compute->setBindGroup(0, layerGroup.get());
     compute->dispatchWorkgroups(1, 1, 1);
-    // The same pass reads what its first dispatch stored.
+    // The same pass reads what its first dispatch stored, into a texture
+    // made after the pass began.
+    rcp<TextureView> carried = textureOf(TextureFormat::r32uint, true, false);
+    rcp<BindGroup> carryGroup = groupOf(
+        carryLayout.get(),
+        {{3, marks.get()}, {7, carried.get()}});
     compute->setPipeline(carry.get());
     compute->setBindGroup(0, carryGroup.get());
     compute->dispatchWorkgroups(1, 1, 1);
     compute->finish();
-    auto pass = ctx.beginRenderPass(clearInto(scratch.get()));
+    // Attached with nothing drawn, it keeps what the dispatch stored.
+    RenderPassDesc kept = clearInto(marks.get());
+    kept.colorAttachments[0].loadOp = LoadOp::load;
+    auto pass = ctx.beginRenderPass(kept);
+    REQUIRE(pass != nullptr);
+    pass->finish();
+    rcp<BindGroup> checkGroup = groupOf(
+        checkLayout.get(),
+        {{3, marks.get()},
+         {4, ids.get()},
+         {5, seen.get()},
+         {6, layers.get()},
+         {8, carried.get()}});
+    pass = ctx.beginRenderPass(clearInto(seeTarget.get()));
     REQUIRE(pass != nullptr);
     pass->setViewport(0, 0, kStored, kStored);
     pass->setPipeline(see.get());
+    // Vulkan cannot move a layout inside a render pass, so there a draw
+    // that binds a storage texture made after its pass began is refused.
+    rcp<TextureView> late = textureOf(TextureFormat::rgba16float, true, false);
+    rcp<BindGroup> lateGroup = groupOf(seeLayout.get(), {{2, late.get()}});
+    pass->setBindGroup(0, lateGroup.get());
+    pass->draw(3);
+    INFO("late store: " << ctx.lastError());
+    const bool refused = ctx.lastError().find("made after it began") !=
+                         std::string::npos;
+    CHECK(refused == refusesLateStorageTexture);
+    CHECK((refused || ctx.lastError().empty()));
+    ctx.clearLastError();
     pass->setBindGroup(0, seeGroup.get());
     pass->draw(3);
     pass->finish();
@@ -2661,6 +2703,25 @@ void writeStorageTextures(TestingWindow* window)
     REQUIRE(pass != nullptr);
     pass->setViewport(0, 0, kSize, kSize);
     pass->setPipeline(check.get());
+    // Sampled, such a texture is refused there too.
+    rcp<TextureView> lateRead = textureOf(
+        TextureFormat::rgba8unorm,
+        true,
+        false);
+    rcp<BindGroup> lateCheck = groupOf(
+        checkLayout.get(),
+        {{3, lateRead.get()},
+         {4, ids.get()},
+         {5, seen.get()},
+         {6, layers.get()},
+         {8, carried.get()}});
+    pass->setBindGroup(0, lateCheck.get());
+    pass->draw(3);
+    INFO("late read: " << ctx.lastError());
+    CHECK(
+        (ctx.lastError().find("made after it began") != std::string::npos) ==
+        refusesLateStorageTexture);
+    ctx.clearLastError();
     pass->setBindGroup(0, checkGroup.get());
     pass->draw(3);
     pass->finish();
@@ -2695,6 +2756,21 @@ void writeStorageTextures(TestingWindow* window)
     }
   }
 }
+
+#if defined(ORE_BACKEND_METAL) || defined(ORE_BACKEND_D3D11) ||                \
+    defined(ORE_BACKEND_D3D12)
+void writeStorageTexturesFreely(TestingWindow* window)
+{
+  writeStorageTextures(window, false);
+}
+#endif
+
+#if defined(ORE_BACKEND_VK)
+void writeStorageTexturesOnVulkan(TestingWindow* window)
+{
+  writeStorageTextures(window, true);
+}
+#endif
 
 uint32_t bitsOf(float value)
 {
@@ -3396,7 +3472,7 @@ TEST_CASE("ore metal renders and reads integer textures exactly", "[ore]")
 
 TEST_CASE("ore metal stores to textures from a dispatch and a draw", "[ore]")
 {
-  if (ore_test::runOnBackends(kMetal, writeStorageTextures) == 0)
+  if (ore_test::runOnBackends(kMetal, writeStorageTexturesFreely) == 0)
     WARN("Metal is not available headless; skipping");
 }
 
@@ -3530,7 +3606,7 @@ TEST_CASE("ore vulkan renders and reads integer textures exactly", "[ore]")
 
 TEST_CASE("ore vulkan stores to textures from a dispatch and a draw", "[ore]")
 {
-  if (ore_test::runOnBackends(kVulkan, writeStorageTextures) == 0)
+  if (ore_test::runOnBackends(kVulkan, writeStorageTexturesOnVulkan) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -3664,7 +3740,7 @@ TEST_CASE("ore d3d11 renders and reads integer textures exactly", "[ore]")
 
 TEST_CASE("ore d3d11 stores to textures from a dispatch and a draw", "[ore]")
 {
-  if (ore_test::runOnBackends(kD3D11, writeStorageTextures) == 0)
+  if (ore_test::runOnBackends(kD3D11, writeStorageTexturesFreely) == 0)
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
@@ -3798,7 +3874,7 @@ TEST_CASE("ore d3d12 renders and reads integer textures exactly", "[ore]")
 
 TEST_CASE("ore d3d12 stores to textures from a dispatch and a draw", "[ore]")
 {
-  if (ore_test::runOnBackends(kD3D12, writeStorageTextures) == 0)
+  if (ore_test::runOnBackends(kD3D12, writeStorageTexturesFreely) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 

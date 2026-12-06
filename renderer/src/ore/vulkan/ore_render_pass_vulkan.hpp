@@ -69,6 +69,8 @@ private:
 
   bool applyBindGroup(uint32_t groupIndex);
   bool applyBindGroups();
+  // Groups bound since the last draw that ran.
+  uint8_t m_vkUnmarkedGroups = 0;
 
   ContextVulkan* m_vkContext = nullptr; // weak ref
   rcp<PipelineVulkan> m_currentPipeline;

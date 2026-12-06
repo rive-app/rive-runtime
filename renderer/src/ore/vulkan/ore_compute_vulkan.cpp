@@ -41,6 +41,7 @@ void ComputePassVulkan::applyPipeline(ComputePipeline* pipeline)
 bool ComputePassVulkan::bindGroups()
 {
   auto* pipeline = static_cast<ComputePipelineVulkan*>(m_pipeline.get());
+  uint32_t bound = 0;
   for (uint32_t g = 0; g < kMaxBindGroups; ++g)
   {
     // A group left at an index this pipeline binds nothing at stays out.
@@ -56,6 +57,7 @@ bool ComputePassVulkan::bindGroups()
       return false;
     }
     group->markUBOsBound();
+    bound |= 1u << g;
     m_vkContext->m_vk->CmdBindDescriptorSets(
         m_vkCmdBuf,
         VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -66,12 +68,26 @@ bool ComputePassVulkan::bindGroups()
         m_groupOffsetCounts[g],
         m_groupOffsets[g]);
   }
+  // Only a dispatch that runs stores.
+  for (uint32_t g = 0; g < kMaxBindGroups; ++g)
+  {
+    if (bound & (1u << g))
+      ContextVulkan::vkMarkStored(*m_groups[g]);
+  }
   return true;
+}
+
+// A texture made or uploaded to since the pass began is still to land.
+bool ComputePassVulkan::prepareDispatch()
+{
+  m_vkContext->vkFlushPendingTextureUploads();
+  m_vkContext->vkFlushPendingInitialTransitions();
+  return bindGroups();
 }
 
 void ComputePassVulkan::dispatch(uint32_t x, uint32_t y, uint32_t z)
 {
-  if (!bindGroups())
+  if (!prepareDispatch())
     return;
   m_vkContext->m_vk->CmdDispatch(m_vkCmdBuf, x, y, z);
   // The next dispatch, draw or copy may touch what this one read and wrote.
@@ -102,7 +118,7 @@ void ComputePassVulkan::dispatchIndirect(Buffer* counts, uint32_t offset)
       VK_ACCESS_TRANSFER_WRITE_BIT);
 
   boundCounts(bounds);
-  if (!bindGroups())
+  if (!prepareDispatch())
     return;
   m_vkContext->m_vk->CmdDispatchIndirect(
       m_vkCmdBuf,

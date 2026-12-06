@@ -138,6 +138,9 @@ VulkanDevice::VulkanDevice(
 
       // Always enable this
       .fragmentStoresAndAtomics = supportedFeatures.fragmentStoresAndAtomics,
+      // Two of the formats WebGPU stores to need it.
+      .shaderStorageImageExtendedFormats =
+          supportedFeatures.shaderStorageImageExtendedFormats,
 
       .shaderClipDistance = !opts.coreFeaturesOnly &&
                             supportedFeatures.shaderClipDistance,
@@ -157,6 +160,8 @@ VulkanDevice::VulkanDevice(
       .fillModeNonSolid = bool(requestedFeatures.fillModeNonSolid),
       .fragmentStoresAndAtomics = bool(
           requestedFeatures.fragmentStoresAndAtomics),
+      .shaderStorageImageExtendedFormats = bool(
+          requestedFeatures.shaderStorageImageExtendedFormats),
       .shaderClipDistance = bool(requestedFeatures.shaderClipDistance),
       .samplerAnisotropy = bool(requestedFeatures.samplerAnisotropy),
       .depthBiasClamp = bool(requestedFeatures.depthBiasClamp),
@@ -429,6 +434,8 @@ VulkanDevice::VulkanDevice(
       printf("%sfillModeNonSolid", *commaSeparator);
     if (m_riveVulkanFeatures.fragmentStoresAndAtomics)
       printf("%sfragmentStoresAndAtomics", *commaSeparator);
+    if (m_riveVulkanFeatures.shaderStorageImageExtendedFormats)
+      printf("%sshaderStorageImageExtendedFormats", *commaSeparator);
     if (m_riveVulkanFeatures.shaderClipDistance)
       printf("%sshaderClipDistance", *commaSeparator);
     if (m_riveVulkanFeatures.rasterizationOrderColorAttachmentAccess)

@@ -102,6 +102,20 @@ bool RenderPassVulkan::applyBindGroup(uint32_t groupIndex)
   }
   auto* bg = lite_rtti_cast<BindGroupVulkan*>(m_boundGroups[groupIndex].get());
   assert(bg != nullptr);
+  // A texture made since this pass began has not left the layout it was made
+  // in, and nothing moves a layout inside a render pass.
+  for (const BindGroup::TextureUse& use : bg->textureUses())
+  {
+    auto* texture = static_cast<const TextureVulkan*>(use.texture);
+    if (texture->m_vkLayout == VK_IMAGE_LAYOUT_UNDEFINED)
+    {
+      m_vkContext->setLastError(
+          "ore: on Vulkan a render pass cannot bind a storage texture made "
+          "after it began (group %u)",
+          groupIndex);
+      return false;
+    }
+  }
   // Stamped bound only once resolved, so a failed resolve orphans nothing.
   VkDescriptorSet set = bg->resolveDescriptorSet();
   if (set == VK_NULL_HANDLE)
@@ -112,6 +126,7 @@ bool RenderPassVulkan::applyBindGroup(uint32_t groupIndex)
     return false;
   }
   bg->markUBOsBound();
+  m_vkUnmarkedGroups |= static_cast<uint8_t>(1u << groupIndex);
   m_vkContext->m_vk->CmdBindDescriptorSets(
       m_vkCmdBuf,
       VK_PIPELINE_BIND_POINT_GRAPHICS,
@@ -126,7 +141,16 @@ bool RenderPassVulkan::applyBindGroup(uint32_t groupIndex)
 
 bool RenderPassVulkan::applyBindGroups()
 {
-  return tryFlushBindGroups([this](uint32_t g) { return applyBindGroup(g); });
+  if (!tryFlushBindGroups([this](uint32_t g) { return applyBindGroup(g); }))
+    return false;
+  // Only a draw that runs stores.
+  for (uint32_t g = 0; g < kMaxBindGroups; ++g)
+  {
+    if (m_vkUnmarkedGroups & (1u << g))
+      ContextVulkan::vkMarkStored(*m_boundGroups[g]);
+  }
+  m_vkUnmarkedGroups = 0;
+  return true;
 }
 
 void RenderPassVulkan::setViewport(
@@ -302,6 +326,8 @@ void RenderPassVulkan::finish()
   // visibility.  Without this, Rive would skip its barrier (thinking the
   // image is already in READ state) and the fragment shader could read stale
   // cache data.
+  constexpr VkAccessFlags kVkAnyAccess = VK_ACCESS_MEMORY_READ_BIT |
+                                         VK_ACCESS_MEMORY_WRITE_BIT;
   constexpr gpu::vkutil::ImageAccess kColorAttachmentWriteAccess = {
       VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -313,20 +339,29 @@ void RenderPassVulkan::finish()
       continue;
     if (keepAsAttachment(m_vkColorTextures[i].get(), m_vkColorRenderTargets[i]))
       continue;
+    auto* colorTex = lite_rtti_cast<TextureVulkan*>(m_vkColorTextures[i].get());
+    const VkImageLayout
+        colorRest = colorTex != nullptr
+                        ? colorTex->vkRest()
+                        : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.newLayout = colorRest;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = m_vkColorImages[i];
     barrier.subresourceRange = m_vkColorRanges[i];
     barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    barrier.dstAccessMask = 0; // visibility established in Rive's CB
+    // Rive's barrier makes a wrapped target visible. A texture made here has
+    // only this one, and its next reader may be in this command buffer.
+    const bool wrapped = m_vkColorRenderTargets[i] != nullptr;
+    barrier.dstAccessMask = wrapped ? 0 : kVkAnyAccess;
     m_vkContext->m_vk->CmdPipelineBarrier(
         m_vkCmdBuf,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, // just the layout transition
+        wrapped ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         0,
         0,
         nullptr,
@@ -340,11 +375,9 @@ void RenderPassVulkan::finish()
     if (m_vkColorRenderTargets[i] != nullptr)
       m_vkColorRenderTargets[i]->updateLastAccess(kColorAttachmentWriteAccess);
     // Mirror the layout transition in our per-Texture tracker so future
-    // makeBindGroup calls treat this texture as already in SRO.
-    if (auto* tex = lite_rtti_cast<TextureVulkan*>(m_vkColorTextures[i].get()))
-    {
-      tex->m_vkLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    }
+    // makeBindGroup calls treat this texture as already at rest.
+    if (colorTex != nullptr)
+      colorTex->m_vkLayout = colorRest;
   }
 
   // MSAA resolve targets get the same treatment as the color attachments.
@@ -358,20 +391,27 @@ void RenderPassVulkan::finish()
     {
       continue;
     }
+    auto* resolveTex = lite_rtti_cast<TextureVulkan*>(resolve.texture.get());
+    const VkImageLayout
+        resolveRest = resolveTex != nullptr
+                          ? resolveTex->vkRest()
+                          : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkImageMemoryBarrier barrier{};
     barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
     barrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    barrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    barrier.newLayout = resolveRest;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = resolve.image;
     barrier.subresourceRange = resolve.range;
     barrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    barrier.dstAccessMask = 0; // visibility established in Rive's CB
+    const bool wrapped = resolve.renderTarget != nullptr;
+    barrier.dstAccessMask = wrapped ? 0 : kVkAnyAccess;
     m_vkContext->m_vk->CmdPipelineBarrier(
         m_vkCmdBuf,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, // just the layout transition
+        wrapped ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         0,
         0,
         nullptr,
@@ -387,10 +427,8 @@ void RenderPassVulkan::finish()
     {
       resolve.renderTarget->updateLastAccess(kColorAttachmentWriteAccess);
     }
-    if (auto* tex = lite_rtti_cast<TextureVulkan*>(resolve.texture.get()))
-    {
-      tex->m_vkLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    }
+    if (resolveTex != nullptr)
+      resolveTex->m_vkLayout = resolveRest;
   }
 
   // Transition depth attachment DEPTH_STENCIL_ATTACHMENT_OPTIMAL →
@@ -408,12 +446,13 @@ void RenderPassVulkan::finish()
     depthBarrier.image = m_vkDepthImage;
     depthBarrier.subresourceRange = m_vkDepthRange;
     depthBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-    depthBarrier.dstAccessMask = 0;
+    // Always made here, so its next reader has only this barrier.
+    depthBarrier.dstAccessMask = kVkAnyAccess;
     m_vkContext->m_vk->CmdPipelineBarrier(
         m_vkCmdBuf,
         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
             VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         0,
         0,
         nullptr,

@@ -275,6 +275,9 @@ private:
   // some ICDs then reject every fragment of the pass, so clear instead.
   // Marks the view's range written either way.
   static LoadOp firstUseLoadOp(TextureView* view, LoadOp loadOp);
+  // A store gives its mip and layer contents, which a later pass that loads
+  // them has to keep.
+  static void vkMarkStored(const BindGroup& group);
 
   // Queue a transition for `texture` from its current m_vkLayout to
   // `newLayout` (typically SHADER_READ_ONLY_OPTIMAL for sampled use).

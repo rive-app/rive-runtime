@@ -51,6 +51,7 @@ protected:
 private:
   // False, with the last error set, when a group's descriptor set fails.
   bool bindGroups();
+  bool prepareDispatch();
 
   ContextVulkan* m_vkContext;
   VkCommandBuffer m_vkCmdBuf;

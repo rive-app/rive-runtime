@@ -394,6 +394,22 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   {
     f.computeShaders = true;
     f.storageBuffers = true;
+    // Every storage format has to take a store, two of them only with the
+    // extended formats.
+    f.storageTextures = enabled.shaderStorageImageExtendedFormats;
+    for (TextureFormat format : kStorageTextureFormats)
+    {
+      VkFormatProperties stored{};
+      ctx->m_vk->GetPhysicalDeviceFormatProperties(
+          ctx->m_vk->physicalDevice,
+          ctx->vkFormatFor(format),
+          &stored);
+      if ((stored.optimalTilingFeatures &
+           VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) == 0)
+      {
+        f.storageTextures = false;
+      }
+    }
     // Without the feature a first instance other than 0 is undefined, and
     // nothing can check one the GPU wrote.
     f.indirectDraw = enabled.drawIndirectFirstInstance;
@@ -469,6 +485,18 @@ static bool sameRange(
 {
   return a.baseMipLevel == b.baseMipLevel && a.levelCount == b.levelCount &&
          a.baseArrayLayer == b.baseArrayLayer && a.layerCount == b.layerCount;
+}
+
+void ContextVulkan::vkMarkStored(const BindGroup& group)
+{
+  for (const BindGroup::TextureUse& use : group.textureUses())
+  {
+    if (!use.stored)
+      continue;
+    auto* texture = static_cast<TextureVulkan*>(
+        const_cast<Texture*>(use.texture));
+    texture->vkMarkWritten(use.baseMip, use.baseLayer);
+  }
 }
 
 void ContextVulkan::vkQueueTransitionToLayout(
@@ -720,21 +748,21 @@ void ContextVulkan::vkFlushPendingTextureUploads()
         u.region);
   }
 
-  // 3) Transition every distinct image back to SHADER_READ_ONLY in one
+  // 3) Transition every distinct image back to where it rests in one
   // barrier.
-  VkPipelineStageFlags dstStage;
-  VkAccessFlags dstAccess;
-  pipelineStageAndAccessForLayout(
-      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-      &dstStage,
-      &dstAccess);
+  VkPipelineStageFlags dstStage = 0;
   std::vector<VkImageMemoryBarrier> toShader = toTransfer;
-  for (auto& b : toShader)
+  for (size_t i = 0; i < toShader.size(); ++i)
   {
+    VkPipelineStageFlags stage;
+    VkAccessFlags access;
+    pipelineStageAndAccessForLayout(distinct[i].tex->vkRest(), &stage, &access);
+    dstStage |= stage;
+    VkImageMemoryBarrier& b = toShader[i];
     b.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    b.dstAccessMask = dstAccess;
+    b.dstAccessMask = access;
     b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-    b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    b.newLayout = distinct[i].tex->vkRest();
   }
   m_vk->CmdPipelineBarrier(
       m_vkCommandBuffer,
@@ -748,7 +776,7 @@ void ContextVulkan::vkFlushPendingTextureUploads()
       static_cast<uint32_t>(toShader.size()),
       toShader.data());
   for (auto& d : distinct)
-    d.tex->m_vkLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    d.tex->m_vkLayout = d.tex->vkRest();
 
   // Dropping the rcps releases the staging buffers; GPUResource
   // purgatory keeps them alive until safeFrameNumber.
@@ -1306,6 +1334,8 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
     usage |= isDS ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT
                   : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
   }
+  if (desc.storageBinding)
+    usage |= VK_IMAGE_USAGE_STORAGE_BIT;
 
   VkImageType imageType = VK_IMAGE_TYPE_2D;
   VkImageCreateFlags createFlags = 0;
@@ -1361,6 +1391,19 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
     return nullptr;
   }
   texture->m_vkLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  // Whole, and before any pass sees it: the one tracked layout cannot say
+  // which mips and layers a later use has reached.
+  if (desc.storageBinding)
+  {
+    vkQueueTransitionToLayout(
+        texture.get(),
+        {VK_IMAGE_ASPECT_COLOR_BIT,
+         0,
+         VK_REMAINING_MIP_LEVELS,
+         0,
+         VK_REMAINING_ARRAY_LAYERS},
+        texture->vkRest());
+  }
 
   return texture;
 }
@@ -1642,7 +1685,9 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
           desc,
           &err,
           m_features.storageBuffers ? StorageBinding::bound
-                                    : StorageBinding::refused))
+                                    : StorageBinding::refused,
+          m_features.storageTextures ? StorageBinding::bound
+                                     : StorageBinding::refused))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;
@@ -1762,14 +1807,20 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
   for (uint32_t i = 0; i < desc.textureCount; ++i)
   {
     const auto& tex = desc.textures[i];
+    const BindGroupLayoutEntry* declared = layout->findEntry(tex.slot);
+    const bool stored = declared != nullptr &&
+                        declared->kind == BindingKind::storageTexture;
     uint32_t dstBinding = 0;
-    if (!resolveLayout(tex.slot, BindingKind::sampledTexture, &dstBinding))
+    if (!resolveLayout(
+            tex.slot,
+            stored ? BindingKind::storageTexture : BindingKind::sampledTexture,
+            &dstBinding))
       continue;
 
-    // Queue any-layout to SHADER_READ_ONLY_OPTIMAL transition;
-    // flushed before the next draw. Mirrors Dawn's
-    // PrepareResourcesForSyncScope.
+    // Queue the move from any layout to where the texture rests; flushed
+    // before the next draw. Mirrors Dawn's PrepareResourcesForSyncScope.
     Texture* baseTex = tex.view->texture();
+    const VkImageLayout rest = static_cast<TextureVulkan*>(baseTex)->vkRest();
     VkImageAspectFlags aspect = isDepthStencilFormatLocal(baseTex->format())
                                     ? (VK_IMAGE_ASPECT_DEPTH_BIT |
                                        (hasStencilLocal(baseTex->format())
@@ -1779,15 +1830,17 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
     vkQueueTransitionToLayout(
         baseTex,
         {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS},
-        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        rest);
 
     auto view = lite_rtti_cast<TextureViewVulkan*>(tex.view);
     assert(view != nullptr);
     BindGroupVulkan::ImageWrite w;
     w.dstBinding = dstBinding;
-    w.type = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    w.type = stored ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                    : VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    bg->m_hasStorage = bg->m_hasStorage || stored;
     w.imageView = view->m_vkImageView;
-    w.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    w.imageLayout = rest;
     w.sampler = VK_NULL_HANDLE; // Sampler bound separately.
     bg->m_imageWrites.push_back(w);
 

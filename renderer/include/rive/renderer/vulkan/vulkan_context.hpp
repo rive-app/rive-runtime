@@ -22,6 +22,7 @@ struct VulkanFeatures
   bool independentBlend = false;
   bool fillModeNonSolid = false;
   bool fragmentStoresAndAtomics = false;
+  bool shaderStorageImageExtendedFormats = false;
   bool shaderClipDistance = false;
   bool samplerAnisotropy = false;
   bool depthBiasClamp = false;
