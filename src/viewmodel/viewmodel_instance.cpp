@@ -6,6 +6,7 @@
 #include "rive/viewmodel/viewmodel.hpp"
 #include "rive/viewmodel/viewmodel_instance_value.hpp"
 #include "rive/viewmodel/viewmodel_instance_list.hpp"
+#include "rive/viewmodel/viewmodel_instance_list_item.hpp"
 #include "rive/viewmodel/viewmodel_instance_number.hpp"
 #include "rive/viewmodel/viewmodel_instance_viewmodel.hpp"
 #include "rive/viewmodel/viewmodel_instance_symbol_list_index.hpp"
@@ -21,6 +22,7 @@
 #include "rive/data_bind_flags.hpp"
 
 #include <cassert>
+#include <unordered_set>
 
 using namespace rive;
 
@@ -171,31 +173,105 @@ ViewModelInstanceValue* ViewModelInstance::propertyValue(const uint32_t id)
   return nullptr;
 }
 
+// True when `target` is `root` or nested anywhere under it, through view model
+// properties or list items: the links that parent bookkeeping and the rebind
+// walks follow. Iterative with a visited set, so a deep chain cannot overflow
+// the stack, a shared instance is walked once, an existing cycle ends, and a
+// list of thousands of items stays linear. The containers allocate only once
+// `root` turns out to hold nested instances.
+static bool reachesInstance(
+    ViewModelInstance* root,
+    const ViewModelInstance* target)
+{
+  if (root == target)
+  {
+    return true;
+  }
+  std::unordered_set<const ViewModelInstance*> visited;
+  std::vector<ViewModelInstance*> pending;
+  auto* current = root;
+  auto visit = [&](ViewModelInstance* nested) {
+    if (nested == nullptr || nested == root)
+    {
+      return false;
+    }
+    if (nested == target)
+    {
+      return true;
+    }
+    if (visited.insert(nested).second)
+    {
+      pending.push_back(nested);
+    }
+    return false;
+  };
+  while (true)
+  {
+    for (auto& value : current->propertyValues())
+    {
+      if (value->is<ViewModelInstanceViewModel>())
+      {
+        if (visit(value->as<ViewModelInstanceViewModel>()
+                      ->referenceViewModelInstance()
+                      .get()))
+        {
+          return true;
+        }
+      }
+      else if (value->is<ViewModelInstanceList>())
+      {
+        for (auto& item : value->as<ViewModelInstanceList>()->listItems())
+        {
+          if (item != nullptr && visit(item->viewModelInstance().get()))
+          {
+            return true;
+          }
+        }
+      }
+    }
+    if (pending.empty())
+    {
+      return false;
+    }
+    current = pending.back();
+    pending.pop_back();
+  }
+}
+
 bool ViewModelInstance::replaceViewModelByName(
     const std::string& name,
     rcp<ViewModelInstance> value)
 {
-  auto viewModelProperty = viewModel()->property(name);
-  if (viewModelProperty != nullptr)
+  if (value == nullptr)
   {
-    for (auto propertyValue : m_PropertyValues)
+    return false;
+  }
+  // Any view model's instance is accepted, not only one of the property's
+  // declared view model: binds resolve through the new instance by name or
+  // by property index, and a path that does not resolve leaves its bind
+  // unbound. The property itself must still hold a view model, since
+  // replaceViewModelByProperty treats the value as one.
+  auto viewModelProperty = viewModel()->property(name);
+  if (viewModelProperty == nullptr ||
+      !viewModelProperty->is<ViewModelPropertyViewModel>())
+  {
+    return false;
+  }
+  for (auto propertyValue : m_PropertyValues)
+  {
+    if (propertyValue->viewModelProperty() == viewModelProperty)
     {
-      if (propertyValue->viewModelProperty() == viewModelProperty)
+      if (!propertyValue->is<ViewModelInstanceViewModel>())
       {
-        if (value->viewModelId() ==
-            viewModelProperty->as<ViewModelPropertyViewModel>()
-                ->viewModelReferenceId())
-        {
-          // Share the by-property implementation so both entry points
-          // behave identically — same invalidation sequence, same
-          // same-value guard. Callers must not see different churn
-          // depending on which API they reached for.
-          return replaceViewModelByProperty(
-              propertyValue->as<ViewModelInstanceViewModel>(),
-              value);
-        }
-        break;
+        return false;
       }
+      // Share the by-property implementation so both entry points
+      // behave identically — same invalidation sequence, same
+      // same-value guard. Callers must not see different churn
+      // depending on which API they reached for.
+      return replaceViewModelByProperty(
+          propertyValue->as<ViewModelInstanceViewModel>(),
+          value);
     }
   }
   return false;
@@ -225,6 +301,13 @@ bool ViewModelInstance::replaceViewModelByProperty(
       if (previousViewModelInstance == value)
       {
         return true;
+      }
+      // Holding this instance, or one that holds it, would make it nested
+      // under itself, and every walk over parents or nested instances (the
+      // rebind below among them) would recurse until the stack overflows.
+      if (value != nullptr && reachesInstance(value.get(), this))
+      {
+        return false;
       }
       propertyValue->as<ViewModelInstanceViewModel>()
           ->referenceViewModelInstance(value);

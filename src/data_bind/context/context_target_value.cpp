@@ -59,6 +59,19 @@ void DataBindContextTargetValue::initialize(DataBind* dataBind)
         }
       }
       else if (
+          dataBind->target() != nullptr &&
+          dataBind->target()->coreType() ==
+              ViewModelInstanceViewModelBase::typeKey)
+      {
+        // syncTargetValue reads a view model property into a view model
+        // value whatever the source is. Replacing a nested instance with
+        // one of another view model can land the path on another type,
+        // such as a number at the same position, so pick the value from
+        // the target: the source then takes nothing from it, since
+        // calculateDataValue drops a value of the wrong type.
+        m_targetValue = new DataValueViewModel();
+      }
+      else if (
           dataBind->source() != nullptr &&
           dataBind->source()->coreType() ==
               ViewModelInstanceAssetImageBase::typeKey)
