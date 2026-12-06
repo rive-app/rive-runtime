@@ -3,7 +3,8 @@
 // checks the page's console for lines.
 //   node browser_audio.mjs <harness out dir> <file.riv> [--browser <name>]
 //                          [--no-isolation] [--runner-context]
-//                          [--carried-worklet]
+//                          [--carried-worklet] [--record] [--playing]
+//                          [--refusal] [--gaps] [--press <line>]
 //                          [--offline <blocks>] [--hash <blocks>]
 //                          [--hard-blocks <n>] [--job-threads <n>]
 //                          [--parallel-parts <n>] [--expect <line>]...
@@ -19,6 +20,11 @@
 // the first that many blocks the worklet renders, as harness_audio does.
 // --hard-blocks sets the audio hard limit, --job-threads the job pool's
 // threads and --parallel-parts a parallel call's parts, as run.mjs's do.
+// --record has the host record its drawing, as a file in a Worker needs, and
+// --playing says the host plays, which a tools build's audio engine waits for.
+// --refusal logs why the page refuses real time audio, once it does. --gaps
+// leaves silent blocks out of the hash, and --press presses the artboard's
+// corner once a line with that text shows.
 import { spawn } from 'child_process';
 import { createServer } from 'http';
 import { mkdtempSync, readFileSync, rmSync } from 'fs';
@@ -33,6 +39,11 @@ const browserName = valueOf('--browser') ?? 'chrome';
 const isolated = !rest.includes('--no-isolation');
 const runnerContext = rest.includes('--runner-context');
 const carriedWorklet = rest.includes('--carried-worklet');
+const record = rest.includes('--record');
+const playing = rest.includes('--playing');
+const refusal = rest.includes('--refusal');
+const gaps = rest.includes('--gaps');
+const press = valueOf('--press');
 const offline = Number(valueOf('--offline') ?? 0);
 const hash = Number(valueOf('--hash') ?? 0);
 const hardBlocks = valueOf('--hard-blocks');
@@ -68,7 +79,12 @@ console.warn = (text) => print('warning: ' + text);
 // At harness_audio's rate, and started by a click as a page's audio is.
 const context = ${runnerContext} ? undefined : new AudioContext({ sampleRate: 48000 });
 document.querySelector('button').onclick = () => context?.resume();
-const Module = await createHarness({ print, printErr: print }).catch((error) => {
+const Module = await createHarness({
+    print,
+    printErr: print,
+    // The harness is an ES module, so a file's Worker is a module Worker.
+    riveSceneModuleWorker: true,
+}).catch((error) => {
     // A build with threads refuses a page that cannot share memory.
     print('harness refused: ' + error.message);
     console.log('PAGE DONE');
@@ -94,7 +110,7 @@ if (hash > 0) {
         outputChannelCount: [2],
         channelCount: 2,
         channelCountMode: 'explicit',
-        processorOptions: { blocks: hash },
+        processorOptions: { blocks: hash, gaps: ${gaps} },
     });
     tap.connect(context.destination);
     tap.port.onmessage = ({ data }) => {
@@ -111,11 +127,29 @@ if (hash > 0) {
         }
     };
 }
+// The nodes the runner made, and those it took out of the mix again.
+const nodes = { made: 0, ended: 0 };
+globalThis.AudioWorkletNode = class extends AudioWorkletNode {
+    constructor(...args) {
+        super(...args);
+        nodes.made++;
+    }
+    disconnect(...args) {
+        nodes.ended++;
+        return super.disconnect(...args);
+    }
+};
 const riv = new Uint8Array(await (await fetch('file.riv')).arrayBuffer());
 const ptr = Module._malloc(riv.length);
 Module.HEAPU8.set(riv, ptr);
+if (${record}) {
+    Module._harness_record();
+}
 Module._harness_import(ptr, riv.length);
 Module._free(ptr);
+if (${playing}) {
+    Module._harness_playing();
+}
 const offline = ${offline};
 if (offline > 0) {
     Module._harness_render_audio_offline();
@@ -135,13 +169,26 @@ if (offline > 0) {
 }
 // Lines starting "page " print after this loop, so waiting on them runs all 1000 turns.
 const expected = ${JSON.stringify(expected.filter((want) => !want.startsWith('page ')))};
+let refused = null;
+let press = ${JSON.stringify(press ?? null)};
 for (let turn = 0; turn < 1000; turn++) {
     if (expected.every((want) => lines.some((line) => line.includes(want)))) {
         break;
     }
     await frame();
+    if (press !== null && lines.some((line) => line.includes(press))) {
+        press = null;
+        Module._harness_press();
+    }
+    if (${refusal} && refused === null) {
+        refused = Module.riveScripting.audioRefusal();
+        if (refused !== null) {
+            print('audio refusal ' + refused);
+        }
+    }
 }
 print('page audio ' + JSON.stringify(Module.riveScripting.audioState()));
+print('page nodes made ' + nodes.made + ' ended ' + nodes.ended);
 print('page parallel ' + JSON.stringify(Module.riveScripting.parallelState()));
 Module._harness_release();
 console.log('PAGE DONE');

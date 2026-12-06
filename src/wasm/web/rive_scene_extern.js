@@ -53,8 +53,16 @@
     started = message;
     riveSceneFactory()({
       "riveSceneStarted": started,
-      // The file's own threads start as it asks for them, between steps.
-      "rivePoolThreads": 2,
+      // The file's own threads start as it asks for them, between steps. One
+      // is its audio engine's, which must run from when it is made.
+      "rivePoolThreads": 3,
+      // How its instance asks its page for what a Worker lacks.
+      "riveScenePage": {
+        "post": (message, transfer) =>
+          node
+            ? node.parentPort.postMessage(message, transfer)
+            : self.postMessage(message, transfer),
+      },
       // What the page starts its threads from, where its script has no URL.
       ...(started["script"] ? { "mainScriptUrlOrBlob": started["script"] } : {}),
       // The page compiled it already.

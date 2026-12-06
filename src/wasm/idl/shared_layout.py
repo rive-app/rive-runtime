@@ -151,7 +151,19 @@ SHARED_LAYOUT = [
         ('token', 2),
         # The lock word the lane is taking or holds.
         ('lock', 3),
-        ('words', 4),
+        # 1 once the thread took its end.
+        ('ended', 4),
+        # 1 once the page ends the output: no block starts or waits on a lock.
+        ('ending', 5),
+        ('words', 6),
+    ]),
+    ('PageRing', 'The words before the stereo frames an audio engine with no'
+     ' device renders, which the page\'s audio thread plays.', [
+        ('read', 0),
+        ('written', 1),
+        # The frames its engine keeps rendered past read.
+        ('ahead', 2),
+        ('samples', 3),
     ]),
 ]
 

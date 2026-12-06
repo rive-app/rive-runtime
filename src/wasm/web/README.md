@@ -303,11 +303,31 @@ links with `-sPTHREAD_POOL_SIZE` as an expression that reads
 `Module['rivePoolThreads']` first, or each file would start the host's whole
 pool again.
 
-A file in a Worker makes no sound yet: its instance has no audio device to
-open. Its `fetch` goes to its page over the rings, as a child process's goes
-to its host: the Worker holds it to the limits its page had when the file was
-decoded, then the page's own network and policy answer it. `rive-cloud:` is
-refused.
+A Worker has no `AudioContext`, so a file in one plays through its page. Its
+instance asks the page, over the Worker's own message channel, for an output,
+and waits for the answer, which says the context's rate or why there is none.
+The page's runner (`audioForChild`) adds a worklet node over the Worker's heap
+on the host's `riveScripting.audioContext`, or on a context it makes for that
+file alone, and relays the node's port. The file's audio processors run on
+that node as a page's do on its own. Its audio engine, with scripts or
+without, opens no device: a thread of the Worker renders it a few blocks ahead
+into a ring in the Worker's heap, and the same node plays the ring, a whole
+block or none. Should a later context run at another rate than the engine
+took from the first, the node interpolates between the ring's frames, and the
+runner has the engine render further ahead for a slower output: up to half the
+ring, so an engine more than 16 times faster than its output is not heard.
+
+The page ends the node when it ends the Worker, since a worklet would mix on
+over a heap nothing runs. It first sets a word the two share, so the audio
+thread starts no further block of the file and leaves a lock a thread of the
+ended Worker still held. A thread that takes the end marks it in another. One
+that ran and has not marked it a moment later is stuck in the file's block: on
+a context made for the file, that file gets no other, and on the host's, every
+output on it ends and the host hands `riveScripting` a new one.
+
+Its `fetch` goes to its page over the rings, as a child process's goes to its
+host: the Worker holds it to the limits its page had when the file was decoded,
+then the page's own network and policy answer it. `rive-cloud:` is refused.
 
 `tests/web_scripting/lane_test.mjs` runs it under node and `browser_lane.mjs`
 in a browser's page. The JS runtime's `test/browser/specs/lane.spec.mjs` runs

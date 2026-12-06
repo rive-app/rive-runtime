@@ -158,6 +158,29 @@ extern "C"
   // Gives the files imported after it an error sink, as rive-cli does.
   EMSCRIPTEN_KEEPALIVE void harness_error_sink() { s_errorSink = true; }
 
+  // Tells the file's scripts their host is playing, which a build with tools
+  // waits for before its audio engine plays a script's sound.
+  EMSCRIPTEN_KEEPALIVE void harness_playing()
+  {
+#ifdef WITH_RIVE_TOOLS
+    for (const auto& vm : s_file->wasmVMs())
+    {
+      vm->isPlaying(true);
+    }
+#endif
+  }
+
+  // Presses the artboard's corner: the page's word to a fixture that it
+  // heard what the fixture waits on.
+  EMSCRIPTEN_KEEPALIVE void harness_press()
+  {
+    if (s_machine != nullptr)
+    {
+      s_machine->pointerDown(Vec2D(1.0f, 1.0f));
+      s_machine->pointerUp(Vec2D(1.0f, 1.0f));
+    }
+  }
+
   // Writes a string at appAddr through the module memory seam and reads it
   // back as a host op would.
   EMSCRIPTEN_KEEPALIVE void harness_seam(uint32_t appAddr)

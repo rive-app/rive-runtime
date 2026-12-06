@@ -69,6 +69,7 @@ LANE_TEXTS = [
      ' or snapshots, as the audio thread may not hold or give them back; pass'
      ' them in Audio.start\'s argument'),
     ('processorOverran', 'processor overran its block budget'),
+    ('processorEnded', 'processor output ended'),
     ('processorInitOverran', 'processor init overran its budget'),
     # The audio worklet node every processor of a page runs in.
     ('processorNode', 'rive-processors'),

@@ -95,4 +95,13 @@ export const kHoldBlocks = 0;
 export const kHoldStarting = 1;
 export const kHoldToken = 2;
 export const kHoldLock = 3;
-export const kHoldWords = 4;
+export const kHoldEnded = 4;
+export const kHoldEnding = 5;
+export const kHoldWords = 6;
+
+// The words before the stereo frames an audio engine with no device renders,
+// which the page's audio thread plays.
+export const kPageRingRead = 0;
+export const kPageRingWritten = 1;
+export const kPageRingAhead = 2;
+export const kPageRingSamples = 3;

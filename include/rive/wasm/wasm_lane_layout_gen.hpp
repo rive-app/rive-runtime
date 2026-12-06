@@ -129,6 +129,7 @@ constexpr double kWaitRefused = -4;
 // What lanes report the same way on every host.
 constexpr const char* kProcessorHolds = "a processor cannot pass shared objects through rings or snapshots, as the audio thread may not hold or give them back; pass them in Audio.start's argument";
 constexpr const char* kProcessorOverran = "processor overran its block budget";
+constexpr const char* kProcessorEnded = "processor output ended";
 constexpr const char* kProcessorInitOverran = "processor init overran its budget";
 constexpr const char* kProcessorNode = "rive-processors";
 

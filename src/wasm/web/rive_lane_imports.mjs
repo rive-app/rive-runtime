@@ -107,6 +107,7 @@ export const kProcessorHolds =
     'a processor cannot pass shared objects through rings or snapshots, as the audio thread may ' +
     'not hold or give them back; pass them in Audio.start\'s argument';
 export const kProcessorOverran = 'processor overran its block budget';
+export const kProcessorEnded = 'processor output ended';
 export const kProcessorInitOverran = 'processor init overran its budget';
 export const kProcessorNode = 'rive-processors';
 

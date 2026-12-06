@@ -8,6 +8,7 @@ import {
     kHeaderCapacity,
     kHeaderKind,
     kHeaderLock,
+    kHoldEnding,
     kHoldLock,
     kHoldToken,
     kIdBit,
@@ -56,7 +57,7 @@ import {
     kTableTokens,
     kWakeWordWord,
 } from './rive_shared_layout.mjs';
-import { kProcessorHolds } from './rive_lane_imports.mjs';
+import { kProcessorEnded, kProcessorHolds } from './rive_lane_imports.mjs';
 
 // Traps as WAMR does when byteLength bytes at ptr leave a module's memory.
 function checkBounds(buffer, ptr, byteLength) {
@@ -101,13 +102,18 @@ export function utf16Text(buffer, ptr, byteLength) {
     return text;
 }
 
-// Each thread's lane word and lock token, per table. Past the table's lane
-// words a lane pins through the slot's count, which no page can free.
+// Each thread's lane word and lock token, per table of each heap it mixes over,
+// 0 the page's own. Past the lane words a lane pins through the slot's count.
 const laneClaims = new Map();
 const kOverflowToken = kLaneFirstToken + kLaneCount;
 
-function claimLane(i32, table) {
-    let claim = laneClaims.get(table);
+function claimLane(i32, table, heapKey) {
+    let claims = laneClaims.get(heapKey);
+    if (claims === undefined) {
+        claims = new Map();
+        laneClaims.set(heapKey, claims);
+    }
+    let claim = claims.get(table);
     if (claim === undefined) {
         for (let i = 0; i < kLaneCount && claim === undefined; i++) {
             const word = (table + kTableLanes + i * 4) >>> 2;
@@ -121,7 +127,7 @@ function claimLane(i32, table) {
             word: -1,
             token: kOverflowToken + Atomics.add(i32, (table + kTableTokens) >>> 2, 1),
         };
-        laneClaims.set(table, claim);
+        claims.set(table, claim);
     }
     return claim;
 }
@@ -133,7 +139,15 @@ const slotNames = (state, id) =>
 // heap() answers librive's heap buffer, table is SharedRegistry::table() and
 // owner the VM whose objects the lane reaches; the lane records its token and
 // lock in holds, for a page to free them.
-export function createSharedLaneImports(heap, table, owner, moduleMemory, holds = null, fail = () => {}) {
+export function createSharedLaneImports(
+    heap,
+    table,
+    owner,
+    moduleMemory,
+    holds = null,
+    fail = () => {},
+    heapKey = 0
+) {
     table >>>= 0;
     const ownerLow = owner % 0x100000000;
     const ownerHigh = Math.floor(owner / 0x100000000);
@@ -155,7 +169,7 @@ export function createSharedLaneImports(heap, table, owner, moduleMemory, holds 
         }
     };
     views();
-    const claim = claimLane(i32, table);
+    const claim = claimLane(i32, table, heapKey);
     if (holds !== null) {
         Atomics.store(holds, kHoldToken, claim.token);
     }
@@ -180,7 +194,14 @@ export function createSharedLaneImports(heap, table, owner, moduleMemory, holds 
         if (holds !== null) {
             Atomics.store(holds, kHoldLock, address);
         }
-        while (Atomics.compareExchange(i32, address >>> 2, 0, claim.token) !== 0) {}
+        while (Atomics.compareExchange(i32, address >>> 2, 0, claim.token) !== 0) {
+            // A Worker ended inside this lock never frees it.
+            if (holds !== null && Atomics.load(holds, kHoldEnding) !== 0) {
+                Atomics.store(holds, kHoldLock, 0);
+                unpin();
+                throw new Error(kProcessorEnded);
+            }
+        }
     };
     const unlock = (address) => {
         Atomics.store(i32, address >>> 2, 0);
@@ -237,12 +258,17 @@ export function createSharedLaneImports(heap, table, owner, moduleMemory, holds 
         }
         return block;
     };
+    // Once for each pin: a lock that gives up unpins before its caller does.
     const unpin = () => {
+        if (pinned === 0) {
+            return;
+        }
         if (claim.word >= 0) {
             Atomics.store(u32, claim.word, kLaneIdle);
         } else {
             Atomics.sub(u32, (pinned + kSlotState) >>> 2, kSlotPin);
         }
+        pinned = 0;
     };
     const capacityOf = (block) => u32[(block + kHeaderCapacity) >>> 2];
     // A sequence is a low and a high word, as a 64 bit atomic allocates here.

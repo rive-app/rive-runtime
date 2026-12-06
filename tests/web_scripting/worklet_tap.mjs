@@ -1,12 +1,14 @@
 // An audio worklet that hashes the first blocks of stereo on its input as
 // harness_audio in harness.cpp hashes a processor's: FNV-1a over the bytes of
 // the interleaved samples, beside each channel's sum. It starts at the first
-// block that is not silent, so the processor's own first block must not be.
+// block that is not silent, so a processor's own first block must not be, and
+// with gaps skips every silent one.
 
 class Tap extends AudioWorkletProcessor {
     constructor(options) {
         super();
         this.blocks = options.processorOptions.blocks;
+        this.gaps = options.processorOptions.gaps;
         this.started = false;
         this.hash = 2166136261;
         this.sums = [0, 0];
@@ -20,7 +22,7 @@ class Tap extends AudioWorkletProcessor {
             return true;
         }
         const silent = (plane) => plane.every((value) => value === 0);
-        if (!this.started && silent(left) && silent(right)) {
+        if ((this.gaps || !this.started) && silent(left) && silent(right)) {
             return true;
         }
         this.started = true;

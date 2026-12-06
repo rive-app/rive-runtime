@@ -5771,6 +5771,7 @@ const kProcessorHolds =
     'a processor cannot pass shared objects through rings or snapshots, as the audio thread may ' +
     'not hold or give them back; pass them in Audio.start\'s argument';
 const kProcessorOverran = 'processor overran its block budget';
+const kProcessorEnded = 'processor output ended';
 const kProcessorInitOverran = 'processor init overran its budget';
 const kProcessorNode = 'rive-processors';
 
@@ -5880,7 +5881,16 @@ const kHoldBlocks = 0;
 const kHoldStarting = 1;
 const kHoldToken = 2;
 const kHoldLock = 3;
-const kHoldWords = 4;
+const kHoldEnded = 4;
+const kHoldEnding = 5;
+const kHoldWords = 6;
+
+// The words before the stereo frames an audio engine with no device renders,
+// which the page's audio thread plays.
+const kPageRingRead = 0;
+const kPageRingWritten = 1;
+const kPageRingAhead = 2;
+const kPageRingSamples = 3;
 // The rive_shared_v1 natives for a lane without librive, such as an audio
 // worklet, through Atomics on librive's heap; like librive's, none ever waits.
 
@@ -5928,13 +5938,18 @@ function utf16Text(buffer, ptr, byteLength) {
     return text;
 }
 
-// Each thread's lane word and lock token, per table. Past the table's lane
-// words a lane pins through the slot's count, which no page can free.
+// Each thread's lane word and lock token, per table of each heap it mixes over,
+// 0 the page's own. Past the lane words a lane pins through the slot's count.
 const laneClaims = new Map();
 const kOverflowToken = kLaneFirstToken + kLaneCount;
 
-function claimLane(i32, table) {
-    let claim = laneClaims.get(table);
+function claimLane(i32, table, heapKey) {
+    let claims = laneClaims.get(heapKey);
+    if (claims === undefined) {
+        claims = new Map();
+        laneClaims.set(heapKey, claims);
+    }
+    let claim = claims.get(table);
     if (claim === undefined) {
         for (let i = 0; i < kLaneCount && claim === undefined; i++) {
             const word = (table + kTableLanes + i * 4) >>> 2;
@@ -5948,7 +5963,7 @@ function claimLane(i32, table) {
             word: -1,
             token: kOverflowToken + Atomics.add(i32, (table + kTableTokens) >>> 2, 1),
         };
-        laneClaims.set(table, claim);
+        claims.set(table, claim);
     }
     return claim;
 }
@@ -5960,7 +5975,15 @@ const slotNames = (state, id) =>
 // heap() answers librive's heap buffer, table is SharedRegistry::table() and
 // owner the VM whose objects the lane reaches; the lane records its token and
 // lock in holds, for a page to free them.
-function createSharedLaneImports(heap, table, owner, moduleMemory, holds = null, fail = () => {}) {
+function createSharedLaneImports(
+    heap,
+    table,
+    owner,
+    moduleMemory,
+    holds = null,
+    fail = () => {},
+    heapKey = 0
+) {
     table >>>= 0;
     const ownerLow = owner % 0x100000000;
     const ownerHigh = Math.floor(owner / 0x100000000);
@@ -5982,7 +6005,7 @@ function createSharedLaneImports(heap, table, owner, moduleMemory, holds = null,
         }
     };
     views();
-    const claim = claimLane(i32, table);
+    const claim = claimLane(i32, table, heapKey);
     if (holds !== null) {
         Atomics.store(holds, kHoldToken, claim.token);
     }
@@ -6007,7 +6030,14 @@ function createSharedLaneImports(heap, table, owner, moduleMemory, holds = null,
         if (holds !== null) {
             Atomics.store(holds, kHoldLock, address);
         }
-        while (Atomics.compareExchange(i32, address >>> 2, 0, claim.token) !== 0) {}
+        while (Atomics.compareExchange(i32, address >>> 2, 0, claim.token) !== 0) {
+            // A Worker ended inside this lock never frees it.
+            if (holds !== null && Atomics.load(holds, kHoldEnding) !== 0) {
+                Atomics.store(holds, kHoldLock, 0);
+                unpin();
+                throw new Error(kProcessorEnded);
+            }
+        }
     };
     const unlock = (address) => {
         Atomics.store(i32, address >>> 2, 0);
@@ -6064,12 +6094,17 @@ function createSharedLaneImports(heap, table, owner, moduleMemory, holds = null,
         }
         return block;
     };
+    // Once for each pin: a lock that gives up unpins before its caller does.
     const unpin = () => {
+        if (pinned === 0) {
+            return;
+        }
         if (claim.word >= 0) {
             Atomics.store(u32, claim.word, kLaneIdle);
         } else {
             Atomics.sub(u32, (pinned + kSlotState) >>> 2, kSlotPin);
         }
+        pinned = 0;
     };
     const capacityOf = (block) => u32[(block + kHeaderCapacity) >>> 2];
     // A sequence is a low and a high word, as a 64 bit atomic allocates here.
@@ -6627,8 +6662,8 @@ function startProcessorLane(module, entry, input, format, shared, log) {
 }
 
 // Every processor a real time output runs, as the page's messages say, with
-// answers through post. It counts blocks and starts in holds, the Hold words.
-function createProcessorMixer(heap, table, post, holds) {
+// answers through post, over the Hold words holds. heapKey: see claimLane.
+function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
     const lanes = new Map();
     // What render walks, rebuilt only when lanes change, so a block does not
     // allocate an iterator.
@@ -6651,6 +6686,66 @@ function createProcessorMixer(heap, table, post, holds) {
         relist();
         post({ id, kind: 'failed', text });
     };
+    // What an audio engine with no device renders, in the heap. Kept views,
+    // so a render allocates nothing.
+    let ring = null;
+    let ringBuffer = null;
+    let ringWords = null;
+    let ringSamples = null;
+    let ringBlock = new Float32Array(0);
+    // How far past the frame read the next output frame falls.
+    let ringPhase = 0;
+    const mixRing = (frames, into) => {
+        const buffer = heap();
+        if (buffer !== ringBuffer) {
+            ringBuffer = buffer;
+            ringWords = new Int32Array(buffer);
+            ringSamples = new Float32Array(buffer);
+        }
+        const words = ring.at >>> 2;
+        const read = Atomics.load(ringWords, words + kPageRingRead);
+        const held = (Atomics.load(ringWords, words + kPageRingWritten) - read) >>> 0;
+        // Ring frames to each output frame: not 1 once the output's rate is
+        // no longer the engine's, which then interpolates between two.
+        const step = ring.step;
+        const taken = Math.floor(ringPhase + frames * step);
+        const needed = step === 1 ? frames : Math.floor(ringPhase + (frames - 1) * step) + 2;
+        // A whole block or none: a late engine costs silence, not a torn block.
+        if (held < Math.max(needed, taken)) {
+            return;
+        }
+        if (ringBlock.length !== frames * 2) {
+            ringBlock = new Float32Array(frames * 2);
+        }
+        const samples = words + kPageRingSamples;
+        const mask = ring.frames * 2 - 1;
+        const from = read * 2;
+        for (let i = 0; i < frames; i++) {
+            const at = ringPhase + i * step;
+            const whole = Math.floor(at);
+            const part = at - whole;
+            for (let c = 0; c < 2; c++) {
+                const a = ringSamples[samples + ((from + whole * 2 + c) & mask)];
+                ringBlock[i * 2 + c] =
+                    part === 0
+                        ? a
+                        : a + (ringSamples[samples + ((from + whole * 2 + 2 + c) & mask)] - a) * part;
+            }
+        }
+        ringPhase += frames * step - taken;
+        into(ringBlock, 2, 0);
+        Atomics.store(ringWords, words + kPageRingRead, (read + taken) | 0);
+        // Its engine renders on once there is room.
+        Atomics.notify(ringWords, words + kPageRingRead);
+    };
+    // The page gave up on this output and failed what it ran.
+    const end = () => {
+        lanes.clear();
+        relist();
+        waiting.length = 0;
+        ring = null;
+        Atomics.store(holds, kHoldEnded, 1);
+    };
     const start = (message) => {
         const id = message.id;
         const module = modules.get(message.moduleId);
@@ -6665,7 +6760,15 @@ function createProcessorMixer(heap, table, post, holds) {
             message.input,
             format,
             (moduleMemory, fail) =>
-                createSharedLaneImports(heap, table, message.sharedOwner, moduleMemory, holds, fail),
+                createSharedLaneImports(
+                    heap,
+                    table,
+                    message.sharedOwner,
+                    moduleMemory,
+                    holds,
+                    fail,
+                    heapKey
+                ),
             (text) => post({ id, kind: 'log', text })
         );
         if (started.error !== undefined) {
@@ -6717,10 +6820,15 @@ function createProcessorMixer(heap, table, post, holds) {
                 return;
             }
             if (message.kind === 'end') {
-                // The page gave up on this output and failed what it ran.
-                lanes.clear();
-                relist();
-                waiting.length = 0;
+                end();
+                return;
+            }
+            if (message.kind === 'ring') {
+                ring =
+                    message.at === 0
+                        ? null
+                        : { at: message.at, frames: message.frames, step: message.step };
+                ringPhase = 0;
                 return;
             }
             const moduleId = message.moduleId;
@@ -6749,6 +6857,11 @@ function createProcessorMixer(heap, table, post, holds) {
         // Hands into(block, channels, offset) each processor's interleaved
         // samples, in chunks of at most its block, offset frames in.
         render(frames, firstFrame, into) {
+            // Its page ended it, which a message says only later.
+            if (Atomics.load(holds, kHoldEnding) !== 0) {
+                end();
+                return;
+            }
             if (frame < 0) {
                 frame = firstFrame;
             }
@@ -6776,6 +6889,9 @@ function createProcessorMixer(heap, table, post, holds) {
                         break;
                     }
                 }
+            }
+            if (ring !== null) {
+                mixRing(frames, into);
             }
             frame += frames;
             Atomics.add(holds, kHoldBlocks, 1);
@@ -8473,7 +8589,11 @@ function installRiveScripting(Module) {
     // heap through Atomics; README.md says what the host provides for it.
 
     // owners: the librive processor and module behind each worklet id.
-    const audio = { output: null, owners: new Map(), next: 1 };
+    // ring and memory: see audioEngineRing and audioEngineRate.
+    const audio = { output: null, owners: new Map(), next: 1, ring: null, memory: null };
+    // A file without scripts has no host, and its audio engine's heap alone.
+    const heapMemory = () => host?.memory() ?? audio.memory;
+    const sharedTable = () => host?.exports['_rive_shared_table']() ?? 0;
     // Checks of the worklet's block counter that may see no block before the
     // output ends. A start outlasts init's budget, which ends a metered one.
     const kStallCheckMs = 50;
@@ -8486,6 +8606,7 @@ function installRiveScripting(Module) {
     // An ended NRDP thread ran on for up to 39 ms on the devices we measured.
     const kEndedThreadMs = 200;
     const kContextClosed = 'script audio context closed';
+    const kThreadStalled = 'processor stalled the audio thread';
     // A context the browser lets start does so well within this.
     const kGestureWaitMs = 1000;
 
@@ -8519,10 +8640,15 @@ function installRiveScripting(Module) {
         // The worklet reaches librive's heap through Atomics.
         if (
             typeof SharedArrayBuffer === 'undefined' ||
-            !(host.memory().buffer instanceof SharedArrayBuffer)
+            !(heapMemory()?.buffer instanceof SharedArrayBuffer)
         ) {
             return 'real time audio needs librive built with threads';
         }
+        return scenePage() !== undefined ? remoteRefusal() : outputRefusal();
+    }
+
+    // Null when this page can run a real time output, else why not.
+    function outputRefusal() {
         if (workletUrl() === null) {
             return 'real time audio needs riveScripting.audioWorkletUrl';
         }
@@ -8569,29 +8695,30 @@ function installRiveScripting(Module) {
         };
     }
 
-    // The worklets run uncompiled, so keys that cross to them are quoted.
-    function workletOptions(holds) {
-        return {
-            'numberOfInputs': 0,
-            'numberOfOutputs': 1,
-            'outputChannelCount': [2],
-            'processorOptions': {
-                'memory': host.memory(),
-                'table': host.exports['_rive_shared_table'](),
-                'counter': holds.buffer,
-            },
-        };
-    }
+    // The worklets run uncompiled, so keys that cross to them are quoted. A
+    // node runs this instance's processors, or those of a file in a Worker.
+    const ownHeap = (holds) => ({
+        'memory': heapMemory(),
+        'table': sharedTable(),
+        'counter': holds.buffer,
+    });
+    const workletOptions = (heap) => ({
+        'numberOfInputs': 0,
+        'numberOfOutputs': 1,
+        'outputChannelCount': [2],
+        'processorOptions': {
+            'memory': heap['memory'],
+            'table': heap['table'],
+            'counter': heap['counter'],
+            'heap': heap['heap'] ?? 0,
+        },
+    });
 
     const newHolds = () => new Int32Array(new SharedArrayBuffer(kHoldWords * 4));
 
     // Frees the lock and lane word a worklet that is surely gone left held.
     const releaseLane = (holds) =>
-        releaseSharedLane(
-            () => host.memory().buffer,
-            host.exports['_rive_shared_table'](),
-            holds
-        );
+        releaseSharedLane(() => heapMemory().buffer, sharedTable(), holds);
 
     function failOwners(text) {
         for (const id of [...audio.owners.keys()]) {
@@ -8615,7 +8742,8 @@ function installRiveScripting(Module) {
             // A suspended context renders nothing without being stuck. A
             // stall outlives the stop of the processor that caused it.
             const waiting =
-                (audio.owners.size > 0 || stalled > 0) && context.state === 'running';
+                (audio.owners.size > 0 || audio.ring !== null || stalled > 0) &&
+                context.state === 'running';
             stalled = now === seen && waiting ? stalled + 1 : 0;
             seen = now;
             const limit = !ready
@@ -8625,7 +8753,7 @@ function installRiveScripting(Module) {
                   : stallChecks;
             if (stalled >= limit) {
                 clearInterval(timer);
-                end(ready ? 'processor stalled the audio thread' : 'script audio worklet never answered');
+                end(ready ? kThreadStalled : 'script audio worklet never answered');
             }
         }, kStallCheckMs);
         return {
@@ -8640,7 +8768,7 @@ function installRiveScripting(Module) {
     // An output the host's worklet runs. sent: the modules it has the bytes
     // of, so each crosses once; a worklet that lost them asks again.
     function audioOutputOf(context, queue) {
-        return { context, post: queue.post, sent: new Set(), queue, begin: null };
+        return { context, post: queue.post, sent: new Set(), queue, begin: null, stalled: null };
     }
 
     // An output that failed or was ended: what it still queued fails, and the
@@ -8776,11 +8904,13 @@ function installRiveScripting(Module) {
         };
         // Nothing ends a worklet stuck in a block, so its processors fail and the node
         // leaves the mix in case it returns. Chrome's close would wait on that thread.
-        const stalled = (text) => {
-            holds.stalled = true;
-            node.port.onmessage = null;
-            node.port.postMessage({ 'kind': 'end' });
-            node.disconnect();
+        output.stalled = (text) => {
+            watch?.stop();
+            if (node !== null) {
+                node.port.onmessage = null;
+                node.port.postMessage({ 'kind': 'end' });
+                node.disconnect();
+            }
             failOwners(text);
             dropOutput(output, text, false);
         };
@@ -8790,7 +8920,7 @@ function installRiveScripting(Module) {
                 holds.words,
                 Infinity,
                 kBrowserStallChecks,
-                stalled,
+                (text) => stallContext(context, text),
                 closed
             );
             if (node !== null) {
@@ -8808,7 +8938,7 @@ function installRiveScripting(Module) {
                 node = new AudioWorkletNode(
                     context,
                     kProcessorNode,
-                    workletOptions(holds.words)
+                    workletOptions(ownHeap(holds.words))
                 );
                 node.port.onmessage = (event) => audioEvent(event.data);
                 node.connect(context.destination);
@@ -8825,6 +8955,299 @@ function installRiveScripting(Module) {
             startWatch();
         }
         return output;
+    }
+
+    // A file in a Worker of its own has no AudioContext: its page plays it on
+    // a node of the page's over the Worker's heap. What the two share of it:
+    const kRemoteAnswered = 0;
+    const kRemoteRate = 1;
+    const kRemoteState = 2;
+    const kRemoteRefusal = 3;
+    const kRemoteWords = 4;
+    const kRemoteTextBytes = 240;
+    const kRemoteStates = ['suspended', 'running', 'closed'];
+    // How long a Worker waits for its page, which answers between its own
+    // tasks, and how long before it asks a page that refused once more.
+    const kRemoteAskMs = 2000;
+    const kRemoteRetryMs = 10000;
+    // A thread told to end marks it within a start's allowance, unless a file
+    // stuck it.
+    const kEndedMs = kStartStallChecks * kStallCheckMs;
+
+    // What rive_scene_extern.js gives a Worker's instance to reach its page.
+    const scenePage = () => Module['riveScenePage'];
+    let remote = null;
+
+    // Asks the page for an output and waits for its answer. A page that
+    // refused, or never answered, is asked again, but not at every call.
+    function remoteAudio() {
+        if (
+            remote !== null &&
+            (Atomics.load(remote.state, kRemoteAnswered) === 0 ||
+                Atomics.load(remote.state, kRemoteRefusal) !== 0) &&
+            Date.now() - remote.asked > kRemoteRetryMs
+        ) {
+            // A page that answers it late ends the node it made for it.
+            remote.port.postMessage({ 'kind': 'end' });
+            remote.port.close();
+            remote = null;
+        }
+        if (remote === null) {
+            const state = new Int32Array(
+                new SharedArrayBuffer(kRemoteWords * 4 + kRemoteTextBytes)
+            );
+            const holds = newHolds();
+            const channel = new MessageChannel();
+            remote = { state, holds, port: channel.port1, asked: 0 };
+            scenePage()['post'](
+                {
+                    'riveAudio': {
+                        ...ownHeap(holds),
+                        'state': state.buffer,
+                        'port': channel.port2,
+                    },
+                },
+                [channel.port2]
+            );
+            Atomics.wait(state, kRemoteAnswered, 0, kRemoteAskMs);
+            remote.asked = Date.now();
+        }
+        return remote;
+    }
+
+    function remoteRefusal() {
+        const { state } = remoteAudio();
+        if (Atomics.load(state, kRemoteAnswered) === 0) {
+            return 'real time audio got no answer from its page';
+        }
+        const length = Atomics.load(state, kRemoteRefusal);
+        // A decoder takes no shared bytes.
+        return length === 0
+            ? null
+            : new TextDecoder().decode(
+                  new Uint8Array(state.buffer, kRemoteWords * 4, length).slice()
+              );
+    }
+
+    function remoteOutput() {
+        const { state, holds, port } = remoteAudio();
+        // The page's context, as far as this side reads it.
+        const context = {
+            get state() {
+                return kRemoteStates[Atomics.load(state, kRemoteState)];
+            },
+            get sampleRate() {
+                return Atomics.load(state, kRemoteRate);
+            },
+        };
+        const queue = audioQueue();
+        const output = audioOutputOf(context, queue);
+        let watch = null;
+        // The next start asks the page for a new one.
+        const end = (text) => {
+            watch.stop();
+            port.postMessage({ 'kind': 'end' });
+            port.close();
+            remote = null;
+            if (context.state === 'closed') {
+                releaseLane(holds);
+            }
+            failOwners(text);
+            dropOutput(output, text, false);
+            seekRingOutput();
+        };
+        watch = watchBlocks(context, holds, Infinity, kBrowserStallChecks, end);
+        port.onmessage = (event) => {
+            const kind = event.data['kind'];
+            if (kind === 'ready') {
+                watch.ready();
+                queue.open((message) => port.postMessage(message));
+            } else if (kind === 'unavailable') {
+                end(event.data['text']);
+            } else {
+                audioEvent(event.data);
+            }
+        };
+        if (audio.ring !== null) {
+            postRing(output);
+        }
+        return output;
+    }
+
+    // Tells output of the ring, or that its engine ended. step is the ring's
+    // frames to each of the output's, whose rate may not be the engine's.
+    function postRing(output) {
+        const ring = audio.ring;
+        if (ring === null) {
+            output.post({ 'kind': 'ring', 'at': 0 });
+            return;
+        }
+        const step = ring['rate'] / output.context.sampleRate;
+        const words = new Int32Array(audio.memory.buffer, ring['at'], kPageRingAhead + 1);
+        // What an engine or output before this one left unplayed is dropped.
+        Atomics.store(words, kPageRingRead, Atomics.load(words, kPageRingWritten));
+        // A quarter of the ring, 21 ms at 48 kHz, since the engine's thread
+        // wakes when the system lets it: more for an output that takes more.
+        Atomics.store(
+            words,
+            kPageRingAhead,
+            Math.min(ring['frames'] / 2, Math.ceil((ring['frames'] / 4) * Math.max(1, step)))
+        );
+        Atomics.notify(words, kPageRingRead);
+        output.post({ ...ring, 'step': step });
+    }
+
+    // An engine has no start to ask again with, so its ring asks until a page
+    // that lost or refused its output gives it one.
+    function seekRingOutput() {
+        if (audio.ring !== null) {
+            setTimeout(startRingOutput, kRemoteRetryMs);
+        }
+    }
+
+    function startRingOutput() {
+        if (audio.output !== null || audio.ring === null) {
+            return;
+        }
+        if (audioRefusal() === null) {
+            audioOutput();
+        } else {
+            seekRingOutput();
+        }
+    }
+
+    // What tells each output for a Worker's file on a context that it is lost.
+    const childOutputs = new WeakMap();
+    // Files that stuck a context of their own, which get no other.
+    const stuckChildren = new Set();
+
+    function failChildOutputs(context, text) {
+        for (const unavailable of childOutputs.get(context) ?? []) {
+            unavailable(text);
+        }
+    }
+
+    // A file stuck context's audio thread: every output on it ends, and it is
+    // refused from then on.
+    function stallContext(context, text) {
+        browserHolds(context).stalled = true;
+        failChildOutputs(context, text);
+        if (audio.output?.context === context) {
+            audio.output.stalled?.(text);
+        }
+    }
+
+    // kEndedMs after a Worker's node was told to end: a thread that marked it
+    // or never ran is not stuck, and one that runs without marking it is.
+    function settleEnded(context, own, holds, child) {
+        const idle =
+            Atomics.load(holds, kHoldBlocks) === 0 && Atomics.load(holds, kHoldStarting) === 0;
+        if (Atomics.load(holds, kHoldEnded) !== 0 || idle) {
+            if (own) {
+                context.close();
+            }
+        } else if (context.state === 'running') {
+            if (own) {
+                stuckChildren.add(child);
+            } else {
+                stallContext(context, kThreadStalled);
+            }
+        }
+    }
+
+    // Plays the file in Worker child as its instance asked in request, on the
+    // host's context or one made for it. Returns what ends the node.
+    function audioForChild(request, child) {
+        const state = new Int32Array(request['state']);
+        const holds = new Int32Array(request['counter']);
+        const port = request['port'];
+        const answer = (refusal) => {
+            if (refusal !== null) {
+                const text = new TextEncoder().encode(refusal).subarray(0, kRemoteTextBytes);
+                new Uint8Array(state.buffer, kRemoteWords * 4).set(text);
+                Atomics.store(state, kRemoteRefusal, text.length);
+            }
+            Atomics.store(state, kRemoteAnswered, 1);
+            Atomics.notify(state, kRemoteAnswered);
+        };
+        const given = runner['audioContext'];
+        let context = null;
+        try {
+            const refusal = stuckChildren.has(child)
+                ? 'real time audio is off for a file that stalled its audio thread'
+                : outputRefusal();
+            if (refusal !== null) {
+                answer(refusal);
+                return () => {};
+            }
+            context = given ?? ownContext();
+        } catch (error) {
+            answer(noWorklet(error));
+            return () => {};
+        }
+        const tell = () =>
+            Atomics.store(state, kRemoteState, kRemoteStates.indexOf(context.state));
+        Atomics.store(state, kRemoteRate, context.sampleRate);
+        tell();
+        context.addEventListener('statechange', tell);
+        answer(null);
+        const unavailable = (text) => port.postMessage({ 'kind': 'unavailable', 'text': text });
+        let outputs = childOutputs.get(context);
+        if (outputs === undefined) {
+            outputs = new Set();
+            childOutputs.set(context, outputs);
+        }
+        outputs.add(unavailable);
+        let node = null;
+        let ended = false;
+        const end = () => {
+            if (ended) {
+                return;
+            }
+            ended = true;
+            // Before its Worker ends, which may leave a lock its thread waits on.
+            Atomics.store(holds, kHoldEnding, 1);
+            outputs.delete(unavailable);
+            tell();
+            context.removeEventListener('statechange', tell);
+            port.close();
+            if (node !== null) {
+                node.port.onmessage = null;
+                node.port.postMessage({ 'kind': 'end' });
+                node.disconnect();
+                node = null;
+            }
+            // Its arguments alone, so the Worker's heap is not kept meanwhile.
+            setTimeout(settleEnded, kEndedMs, context, given === undefined, holds, child);
+        };
+        port.onmessage = (event) => {
+            if (event.data['kind'] === 'end') {
+                end();
+            } else {
+                node?.port.postMessage(event.data);
+            }
+        };
+        context.audioWorklet
+            .addModule(workletUrl())
+            .then(() => {
+                if (ended) {
+                    return;
+                }
+                node = new AudioWorkletNode(
+                    context,
+                    kProcessorNode,
+                    workletOptions({ ...request, 'heap': child })
+                );
+                node.port.onmessage = (event) => port.postMessage(event.data);
+                node.connect(context.destination);
+                port.postMessage({ 'kind': 'ready' });
+            })
+            .catch((error) => {
+                if (!ended) {
+                    unavailable(noWorklet(error));
+                }
+            });
+        return end;
     }
 
     // NRDP's worklet has no addModule: init binds a thread of ours to the
@@ -8877,7 +9300,7 @@ function installRiveScripting(Module) {
             const node = new AudioWorkletNode(
                 context,
                 kProcessorNode,
-                workletOptions(holds)
+                workletOptions(ownHeap(holds))
             );
             node.connect(context.destination);
             ready = true;
@@ -8923,7 +9346,12 @@ function installRiveScripting(Module) {
             audio.output.context.close();
             audio.output = null;
         }
-        audio.output ??= onNrdp() ? nrdpOutput() : browserOutput();
+        audio.output ??=
+            scenePage() !== undefined
+                ? remoteOutput()
+                : onNrdp()
+                  ? nrdpOutput()
+                  : browserOutput();
         return audio.output;
     }
 
@@ -9306,6 +9734,26 @@ function installRiveScripting(Module) {
     };
     runner['audioStart'] = audioStart;
     runner['audioStop'] = audioStop;
+    runner['audioForChild'] = audioForChild;
+    // For the audio engine of a file in a Worker of its own: the rate of its
+    // page's output, -1 where there is none, 0 where this is no such Worker.
+    runner['audioEngineRate'] = (memory) => {
+        if (scenePage() === undefined) {
+            return 0;
+        }
+        audio.memory = memory;
+        return audioRefusal() === null ? audioOutput().context.sampleRate : -1;
+    };
+    // The ring in this instance's heap that engine renders into at rate, or
+    // at 0 once it ended. An output made later is told of it as it is made.
+    runner['audioEngineRing'] = (at, frames, rate) => {
+        audio.ring =
+            at === 0 ? null : { 'kind': 'ring', 'at': at >>> 0, 'frames': frames, 'rate': rate };
+        if (audio.output !== null) {
+            postRing(audio.output);
+        }
+        startRingOutput();
+    };
     // For hosts and tests: where the real time output stands.
     runner['audioState'] = () => ({
         'context': audio.output?.context.state ?? 'none',

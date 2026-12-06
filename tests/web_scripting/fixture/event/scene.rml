@@ -1,0 +1,16 @@
+<Rive version="1" kind="fragment">
+<Artboard defaultStateMachineId="0:40" width="400" height="300" styleId="0:3" name="Main" id="0:2">
+    <LayoutComponentStyle name="s" id="0:3"/>
+    <AudioEvent assetId="0:70" name="tone" id="0:60"/>
+    <LinearAnimation duration="30" name="Idle" id="0:20"/>
+    <StateMachine name="SM" id="0:40">
+        <StateMachineLayer name="L" id="0:41">
+            <EntryState><StateTransition stateToId="0:43"/></EntryState>
+            <AnimationState animationId="0:20" id="0:43">
+                <StateMachineFireEvent eventId="0:60" occursValue="0"/>
+            </AnimationState>
+        </StateMachineLayer>
+    </StateMachine>
+</Artboard>
+<AudioAsset file="tone.wav" name="tone" id="0:70"/>
+</Rive>

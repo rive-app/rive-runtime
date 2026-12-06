@@ -198,18 +198,40 @@ Module["riveScene"] = (() => {
       );
       const toChild = new SharedArrayBuffer(HEADER + RING_BYTES);
       const toHost = new SharedArrayBuffer(HEADER + RING_BYTES);
+      const id = ++lastChild;
       const child = {
         worker,
         incoming: ringOver(toHost),
         outgoing: ringOver(toChild),
         pending: [],
+        // What ends the audio output the page runs for it.
+        endAudio: null,
       };
-      const gone = () => close(child.incoming);
+      const gone = () => {
+        close(child.incoming);
+        quiet(child);
+      };
+      // Besides its rings, a child asks its page for what a Worker lacks.
+      const hear = (data) => {
+        try {
+          const audio = data?.["riveAudio"];
+          // Not for one already ended: nothing would end its node.
+          if (audio && children.get(id) === child) {
+            // It asks again only once it dropped the output it had.
+            quiet(child);
+            child.endAudio = Module["riveScripting"]["audioForChild"](audio, id);
+          }
+        } catch {
+          // Unanswered, the child goes on without it.
+        }
+      };
       if (worker["on"]) {
         worker["on"]("error", gone);
         worker["on"]("exit", gone);
+        worker["on"]("message", hear);
       } else {
         worker.onerror = gone;
+        worker.onmessage = (event) => hear(event.data);
       }
       // Copies, for the child's own instance to keep.
       const head = heap(headPtr, headSize).slice();
@@ -225,12 +247,18 @@ Module["riveScene"] = (() => {
         },
         [head.buffer, file.buffer]
       );
-      children.set(++lastChild, child);
-      return lastChild;
+      children.set(id, child);
+      return id;
     } catch {
       worker?.terminate();
       return 0;
     }
+  }
+
+  // Its sound goes with it: a worklet would mix on over a heap nothing runs.
+  function quiet(child) {
+    child.endAudio?.();
+    child.endAudio = null;
   }
 
   // Ends a child, whatever it is doing.
@@ -240,6 +268,10 @@ Module["riveScene"] = (() => {
       children.delete(id);
       close(child.incoming);
       close(child.outgoing);
+      // A throw would cross the module's frames, and keep the Worker.
+      try {
+        quiet(child);
+      } catch {}
       child.worker.terminate();
     }
   }

@@ -7,12 +7,14 @@ import { kProcessorNode } from './rive_lane_imports.mjs';
 class RiveProcessors extends AudioWorkletProcessor {
     constructor(options) {
         super();
-        const { memory, table, counter } = options.processorOptions;
+        let { memory, table, counter, heap } = options.processorOptions;
+        this.over = false;
         this.mixer = createProcessorMixer(
             () => memory.buffer,
             table,
             (message) => this.port.postMessage(message),
-            new Int32Array(counter)
+            new Int32Array(counter),
+            heap ?? 0
         );
         this.planes = null;
         // Interleaved in, planar out, at offset frames into the quantum.
@@ -27,10 +29,21 @@ class RiveProcessors extends AudioWorkletProcessor {
                 }
             }
         };
-        this.port.onmessage = (event) => this.mixer.receive(event.data);
+        this.port.onmessage = (event) => {
+            this.mixer?.receive(event.data);
+            if (event.data.kind === 'end') {
+                // The heap of a file that ended is let go.
+                this.over = true;
+                this.mixer = null;
+                memory = null;
+            }
+        };
     }
 
     process(inputs, outputs) {
+        if (this.over) {
+            return false;
+        }
         this.planes = outputs[0];
         this.mixer.render(this.planes[0].length, globalThis.currentFrame ?? 0, this.add);
         return true;

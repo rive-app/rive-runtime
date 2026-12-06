@@ -126,7 +126,16 @@ constexpr uint32_t kHoldBlocks = 0;
 constexpr uint32_t kHoldStarting = 1;
 constexpr uint32_t kHoldToken = 2;
 constexpr uint32_t kHoldLock = 3;
-constexpr uint32_t kHoldWords = 4;
+constexpr uint32_t kHoldEnded = 4;
+constexpr uint32_t kHoldEnding = 5;
+constexpr uint32_t kHoldWords = 6;
+
+// The words before the stereo frames an audio engine with no device renders,
+// which the page's audio thread plays.
+constexpr uint32_t kPageRingRead = 0;
+constexpr uint32_t kPageRingWritten = 1;
+constexpr uint32_t kPageRingAhead = 2;
+constexpr uint32_t kPageRingSamples = 3;
 } // namespace shared_layout
 } // namespace rive
 

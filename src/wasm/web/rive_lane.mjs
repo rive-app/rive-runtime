@@ -15,7 +15,15 @@ import {
     kProcessorProcessExport,
     processorBlockBudgetMs,
 } from './rive_lane_imports.mjs';
-import { kHoldBlocks, kHoldStarting } from './rive_shared_layout.mjs';
+import {
+    kHoldBlocks,
+    kHoldEnded,
+    kHoldEnding,
+    kHoldStarting,
+    kPageRingRead,
+    kPageRingSamples,
+    kPageRingWritten,
+} from './rive_shared_layout.mjs';
 import { createSharedLaneImports, managedLength, utf16Text } from './rive_shared_lane.mjs';
 
 export function errorText(error) {
@@ -194,8 +202,8 @@ export function startProcessorLane(module, entry, input, format, shared, log) {
 }
 
 // Every processor a real time output runs, as the page's messages say, with
-// answers through post. It counts blocks and starts in holds, the Hold words.
-export function createProcessorMixer(heap, table, post, holds) {
+// answers through post, over the Hold words holds. heapKey: see claimLane.
+export function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
     const lanes = new Map();
     // What render walks, rebuilt only when lanes change, so a block does not
     // allocate an iterator.
@@ -218,6 +226,66 @@ export function createProcessorMixer(heap, table, post, holds) {
         relist();
         post({ id, kind: 'failed', text });
     };
+    // What an audio engine with no device renders, in the heap. Kept views,
+    // so a render allocates nothing.
+    let ring = null;
+    let ringBuffer = null;
+    let ringWords = null;
+    let ringSamples = null;
+    let ringBlock = new Float32Array(0);
+    // How far past the frame read the next output frame falls.
+    let ringPhase = 0;
+    const mixRing = (frames, into) => {
+        const buffer = heap();
+        if (buffer !== ringBuffer) {
+            ringBuffer = buffer;
+            ringWords = new Int32Array(buffer);
+            ringSamples = new Float32Array(buffer);
+        }
+        const words = ring.at >>> 2;
+        const read = Atomics.load(ringWords, words + kPageRingRead);
+        const held = (Atomics.load(ringWords, words + kPageRingWritten) - read) >>> 0;
+        // Ring frames to each output frame: not 1 once the output's rate is
+        // no longer the engine's, which then interpolates between two.
+        const step = ring.step;
+        const taken = Math.floor(ringPhase + frames * step);
+        const needed = step === 1 ? frames : Math.floor(ringPhase + (frames - 1) * step) + 2;
+        // A whole block or none: a late engine costs silence, not a torn block.
+        if (held < Math.max(needed, taken)) {
+            return;
+        }
+        if (ringBlock.length !== frames * 2) {
+            ringBlock = new Float32Array(frames * 2);
+        }
+        const samples = words + kPageRingSamples;
+        const mask = ring.frames * 2 - 1;
+        const from = read * 2;
+        for (let i = 0; i < frames; i++) {
+            const at = ringPhase + i * step;
+            const whole = Math.floor(at);
+            const part = at - whole;
+            for (let c = 0; c < 2; c++) {
+                const a = ringSamples[samples + ((from + whole * 2 + c) & mask)];
+                ringBlock[i * 2 + c] =
+                    part === 0
+                        ? a
+                        : a + (ringSamples[samples + ((from + whole * 2 + 2 + c) & mask)] - a) * part;
+            }
+        }
+        ringPhase += frames * step - taken;
+        into(ringBlock, 2, 0);
+        Atomics.store(ringWords, words + kPageRingRead, (read + taken) | 0);
+        // Its engine renders on once there is room.
+        Atomics.notify(ringWords, words + kPageRingRead);
+    };
+    // The page gave up on this output and failed what it ran.
+    const end = () => {
+        lanes.clear();
+        relist();
+        waiting.length = 0;
+        ring = null;
+        Atomics.store(holds, kHoldEnded, 1);
+    };
     const start = (message) => {
         const id = message.id;
         const module = modules.get(message.moduleId);
@@ -232,7 +300,15 @@ export function createProcessorMixer(heap, table, post, holds) {
             message.input,
             format,
             (moduleMemory, fail) =>
-                createSharedLaneImports(heap, table, message.sharedOwner, moduleMemory, holds, fail),
+                createSharedLaneImports(
+                    heap,
+                    table,
+                    message.sharedOwner,
+                    moduleMemory,
+                    holds,
+                    fail,
+                    heapKey
+                ),
             (text) => post({ id, kind: 'log', text })
         );
         if (started.error !== undefined) {
@@ -284,10 +360,15 @@ export function createProcessorMixer(heap, table, post, holds) {
                 return;
             }
             if (message.kind === 'end') {
-                // The page gave up on this output and failed what it ran.
-                lanes.clear();
-                relist();
-                waiting.length = 0;
+                end();
+                return;
+            }
+            if (message.kind === 'ring') {
+                ring =
+                    message.at === 0
+                        ? null
+                        : { at: message.at, frames: message.frames, step: message.step };
+                ringPhase = 0;
                 return;
             }
             const moduleId = message.moduleId;
@@ -316,6 +397,11 @@ export function createProcessorMixer(heap, table, post, holds) {
         // Hands into(block, channels, offset) each processor's interleaved
         // samples, in chunks of at most its block, offset frames in.
         render(frames, firstFrame, into) {
+            // Its page ended it, which a message says only later.
+            if (Atomics.load(holds, kHoldEnding) !== 0) {
+                end();
+                return;
+            }
             if (frame < 0) {
                 frame = firstFrame;
             }
@@ -343,6 +429,9 @@ export function createProcessorMixer(heap, table, post, holds) {
                         break;
                     }
                 }
+            }
+            if (ring !== null) {
+                mixRing(frames, into);
             }
             frame += frames;
             Atomics.add(holds, kHoldBlocks, 1);

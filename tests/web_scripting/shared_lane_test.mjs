@@ -12,6 +12,7 @@ import {
     kHeaderCapacity,
     kHeaderKind,
     kHeaderLock,
+    kHoldEnding,
     kHoldLock,
     kHoldToken,
     kHoldWords,
@@ -52,7 +53,7 @@ import {
     kTableLanes,
     kTableTokens,
 } from '../../src/wasm/web/rive_shared_layout.mjs';
-import { kProcessorHolds } from '../../src/wasm/web/rive_lane_imports.mjs';
+import { kProcessorEnded, kProcessorHolds } from '../../src/wasm/web/rive_lane_imports.mjs';
 import { createSharedLaneImports, releaseSharedLane } from '../../src/wasm/web/rive_shared_lane.mjs';
 
 const kTable = 1024;
@@ -62,9 +63,17 @@ const kBlocks = kChunk + kChunkSlots * kSlotSize;
 const kOwner = 2 ** 32 + 5;
 
 // A lane over heap, with a module memory of moduleBytes for its arguments.
-function laneOver(heap, moduleBytes, holds = null, fail = undefined, table = kTable) {
+function laneOver(heap, moduleBytes, holds = null, fail = undefined, table = kTable, heapKey = 0) {
     const memory = { buffer: new ArrayBuffer(moduleBytes) };
-    const imports = createSharedLaneImports(() => heap, table, kOwner, () => memory, holds, fail);
+    const imports = createSharedLaneImports(
+        () => heap,
+        table,
+        kOwner,
+        () => memory,
+        holds,
+        fail,
+        heapKey
+    );
     return { imports, bytes: new Uint8Array(memory.buffer) };
 }
 
@@ -139,6 +148,33 @@ async function main() {
         check(imports['ring_write'](foreign.id, 16, 3, 0, 0) === kRingWriteFull, "another VM's ring takes nothing");
         check(imports['ring_used'](foreign.id) === 0, "another VM's ring finds nothing");
         check(h.u32[(kTable + kTableLanes) >>> 2] === kLaneIdle, 'a refused lookup leaves nothing pinned');
+    }
+
+    {
+        // A worklet that also mixes a Worker's file reaches another heap,
+        // whose table sits at the same address.
+        const other = makeHeap(1 << 20);
+        const holds = new Int32Array(new SharedArrayBuffer(kHoldWords * 4));
+        laneOver(other.heap, 64, holds, undefined, kTable, 1);
+        check(other.u32[(kTable + kTableLanes) >>> 2] === kLaneIdle, 'a second heap gets a lane word of its own');
+        check(holds[kHoldToken] === kLaneFirstToken, "a second heap's lane claims its first token");
+
+        // A Worker ended inside a block's lock never frees it: the page's word
+        // that the output ends lets the audio thread out.
+        const ring = add(other, kKindRing, kRingData, 64, 64);
+        other.u32[(ring.block + kHeaderLock) >>> 2] = 99;
+        Atomics.store(holds, kHoldEnding, 1);
+        let threw = null;
+        try {
+            const { imports } = laneOver(other.heap, 64, holds, undefined, kTable, 1);
+            imports['ring_write'](ring.id, 16, 3, 0, 0);
+        } catch (error) {
+            threw = error.message;
+        }
+        check(threw === kProcessorEnded, 'a lane leaves a lock its ended Worker holds');
+        check(other.u32[(ring.block + kHeaderLock) >>> 2] === 99, 'and leaves the lock as it was');
+        check(holds[kHoldLock] === 0, 'and records no lock of its own');
+        check(other.u32[(kTable + kTableLanes) >>> 2] === kLaneIdle, 'and leaves nothing pinned');
     }
 
     {

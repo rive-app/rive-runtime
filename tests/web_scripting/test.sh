@@ -252,11 +252,12 @@ node run.mjs $HARNESS fixture/gpu_blob.riv "${GPU_BLOB[@]}"
 # threads are browser workers, and only a pool thread can finish the job no
 # one joins, since nothing pumps the queue when threads exist.
 # It also runs a decoded file in a Worker of its own, which shares the rings
-# its frames cross, and decodeFile comes with script networking.
+# its frames cross, and decodeFile comes with script networking. The audio
+# engine is there for the sounds such a file plays through its page.
 RIVE_OUT=out/wasm_threads_debug build_rive.sh wasm debug --with_rive_scripting \
     --scripting_vm=wasm --with_rive_layout --with_rive_tools --web_threads \
     --with_rive_process_isolation --with_rive_scriptnet \
-    -- web_scripting_harness web_scripting_page
+    --with_rive_audio=system -- web_scripting_harness web_scripting_page
 THREADED=out/wasm_threads_debug/web_scripting_harness.mjs
 # A build with threads refuses at once to load where it cannot share memory.
 REFUSED="harness refused: this build runs threads, which need shared memory, and the page is not cross origin isolated; load the build without threads"
@@ -748,6 +749,25 @@ for BROWSER in "${BROWSERS[@]}"; do
             --expect "page parallel {\"team\":$((PARTS - 1)),\"waits\":\"$WAKES\"}"
     done
     CHROME="$CHROME" node browser_lane.mjs $PAGE "${LANE[@]}" --browser $BROWSER
+    # A file in a Worker of its own plays its processors through its page as
+    # the page's own, on a node that ends once the page heard them and pressed.
+    HEARD="worklet rendered 16 blocks"
+    WORKER=(--record $STEADY --hash 16 --press "$HEARD"
+        --expect "lane isolation process" --expect "lane stopped yes"
+        --expect "page nodes made 1 ended 1")
+    page $PAGE fixture/lane_audio.riv "${WORKER[@]}" --expect "$HEARD $SAME_SAMPLES"
+    # Its audio engine renders into a ring that node plays: tone.wav's first
+    # 16 blocks, whatever silence a late engine left between them.
+    TONE="$HEARD sums 7.66 1.24 hash c4f52007"
+    page $PAGE fixture/lane_sound.riv --playing --gaps "${WORKER[@]}" --expect "$TONE"
+    # The same tone from a file without scripts, whose state machine fires it:
+    # event.riv, baked by name from fixture/event.
+    page $PAGE fixture/lane_event.riv --playing --gaps "${WORKER[@]}" --expect "$TONE"
+    # One whose processor never returns from a block costs the host its
+    # context, and the page runs on.
+    STALLED="audio refusal real time audio stalled the host's AudioContext"
+    page $PAGE fixture/lane_stall.riv --record $STEADY --refusal --press "$STALLED" \
+        --expect "lane isolation process" --expect "$STALLED" --expect "lane stopped yes"
     page $PAGE fixture/basic.riv --no-isolation --expect "$REFUSED"
     # A page without cross origin isolation loads the build without threads,
     # which runs lanes on the page's thread and refuses real time audio.

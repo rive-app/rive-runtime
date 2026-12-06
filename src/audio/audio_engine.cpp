@@ -11,6 +11,131 @@
 #include <cmath>
 #include <cstdlib>
 
+#if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__) &&             \
+    defined(WITH_RIVE_PROCESS_ISOLATION)
+#include "rive/wasm/wasm_shared_layout_gen.hpp"
+#include <emscripten/atomic.h>
+#include <emscripten/em_js.h>
+#include <cstddef>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+// A file in a Worker of its own has no audio device: its page's audio thread
+// plays a ring its engine renders into (see audioEngineRing in the runner).
+#define RIVE_AUDIO_PAGE_OUTPUT 1
+
+// clang-format off
+// The rate of the page's output, -1 where the page plays nothing, and 0 where
+// this is no such Worker.
+EM_JS(double, rivePageAudioRate, (), {
+    return Module['riveScripting']?.['audioEngineRate']?.(wasmMemory) ?? 0;
+});
+EM_JS(void, rivePageAudioRing, (void* ring, uint32_t frames, double rate), {
+    Module['riveScripting']['audioEngineRing'](ring, frames, rate);
+});
+// clang-format on
+
+namespace
+{
+// The ring's frames, a power of two.
+constexpr uint32_t kRingFrames = 4096;
+constexpr uint32_t kBlockFrames = 128;
+
+// Never freed: the page's audio thread reads it for as long as it runs.
+struct PageRing
+{
+  std::atomic<uint32_t> read{0};
+  std::atomic<uint32_t> written{0};
+  // How far past read the engine renders, which the runner sets per output.
+  std::atomic<uint32_t> ahead{0};
+  float samples[kRingFrames * 2];
+};
+namespace layout = rive::shared_layout;
+static_assert(offsetof(PageRing, read) == layout::kPageRingRead * 4);
+static_assert(offsetof(PageRing, written) == layout::kPageRingWritten * 4);
+static_assert(offsetof(PageRing, ahead) == layout::kPageRingAhead * 4);
+static_assert(offsetof(PageRing, samples) == layout::kPageRingSamples * 4);
+
+struct PagePump
+{
+  ma_engine* engine;
+  // Held while a block renders, so a stop waits out at most one.
+  std::mutex rendering;
+  bool stopped = false;
+};
+
+PageRing* s_pageRing = nullptr;
+std::shared_ptr<PagePump> s_pagePump;
+
+void pumpPage(std::shared_ptr<PagePump> pump)
+{
+  PageRing& ring = *s_pageRing;
+  float block[kBlockFrames * 2];
+  for (;;)
+  {
+    uint32_t read = ring.read;
+    {
+      std::lock_guard<std::mutex> lock(pump->rendering);
+      if (pump->stopped)
+      {
+        return;
+      }
+      uint32_t written = ring.written;
+      if (written - read < ring.ahead)
+      {
+        ma_uint64 got = 0;
+        ma_engine_read_pcm_frames(pump->engine, block, kBlockFrames, &got);
+        std::fill(block + got * 2, block + kBlockFrames * 2, 0.0f);
+        for (uint32_t i = 0; i < kBlockFrames * 2; i++)
+        {
+          ring.samples[(written * 2 + i) & (kRingFrames * 2 - 1)] = block[i];
+        }
+        ring.written = written + kBlockFrames;
+        continue;
+      }
+    }
+    // Until the page takes a block, or long enough to see a stop.
+    emscripten_atomic_wait_u32(&ring.read, read, 50 * 1000 * 1000);
+  }
+}
+
+// One engine at a time renders for the page, which the ring is laid out for.
+void playThroughPage(ma_engine* engine)
+{
+  if (s_pagePump != nullptr || ma_engine_get_channels(engine) != 2)
+  {
+    return;
+  }
+  if (s_pageRing == nullptr)
+  {
+    s_pageRing = new PageRing();
+  }
+  rivePageAudioRing(s_pageRing, kRingFrames, ma_engine_get_sample_rate(engine));
+  s_pagePump = std::make_shared<PagePump>();
+  s_pagePump->engine = engine;
+  // Never joined: with every pool thread busy it starts only once this
+  // thread returns to its event loop, which a join would then wait on.
+  std::thread(pumpPage, s_pagePump).detach();
+}
+
+void stopPlayingThroughPage(ma_engine* engine)
+{
+  if (s_pagePump == nullptr || s_pagePump->engine != engine)
+  {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(s_pagePump->rendering);
+    s_pagePump->stopped = true;
+  }
+  emscripten_atomic_notify(&s_pageRing->read, 1);
+  s_pagePump = nullptr;
+  rivePageAudioRing(nullptr, 0, 0);
+}
+} // namespace
+#endif
+
 using namespace rive;
 
 static std::atomic<uint32_t> s_bufferFrames{0};
@@ -236,6 +361,19 @@ rcp<AudioEngine> AudioEngine::Make(uint32_t numChannels, uint32_t sampleRate)
     engineConfig.noDevice = MA_TRUE;
   }
 #endif
+#ifdef RIVE_AUDIO_PAGE_OUTPUT
+  double pageRate = rivePageAudioRate();
+  if (pageRate < 0)
+  {
+    // Nothing to play it, for now: the next sound asks the page again.
+    return nullptr;
+  }
+  if (pageRate > 0)
+  {
+    engineConfig.noDevice = MA_TRUE;
+    sampleRate = static_cast<uint32_t>(pageRate);
+  }
+#endif
   engineConfig.sampleRate = sampleRate == 0 && engineConfig.noDevice
                                 ? defaultSampleRate
                                 : sampleRate;
@@ -274,6 +412,12 @@ rcp<AudioEngine> AudioEngine::Make(uint32_t numChannels, uint32_t sampleRate)
     delete engine;
     return nullptr;
   }
+#ifdef RIVE_AUDIO_PAGE_OUTPUT
+  if (pageRate > 0)
+  {
+    playThroughPage(engine);
+  }
+#endif
 
   return rcp<AudioEngine>(new AudioEngine(engine, context));
 }
@@ -566,6 +710,9 @@ AudioEngine::~AudioEngine()
   }
   m_completedSounds.clear();
 
+#ifdef RIVE_AUDIO_PAGE_OUTPUT
+  stopPlayingThroughPage(m_engine);
+#endif
   ma_engine_uninit(m_engine);
   delete m_engine;
 
