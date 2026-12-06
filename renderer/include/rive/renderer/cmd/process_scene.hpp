@@ -129,7 +129,6 @@ private:
 
   SceneLink& m_host;
 #ifdef WITH_RIVE_SCRIPTNET
-  // Null in a Worker, whose page is not asked.
   rcp<HostNet> m_net;
 #endif
   ProcessScene::Inbox m_incoming;

@@ -623,7 +623,10 @@ bool ProcessScene::awaitChild(Clock::time_point deadline)
   {
     return false;
   }
-  m_child->awaitReadable(left);
+  // With more to send, the child may be waiting on that: look again soon.
+  constexpr std::chrono::microseconds kSendSlice(250);
+  m_child->awaitReadable(
+      m_outgoing.empty() ? left : std::min(left, kSendSlice));
   return true;
 }
 
@@ -722,7 +725,7 @@ private:
 
 SceneChildRun::SceneChildRun(SceneLink& host) : m_host(host)
 {
-#if defined(WITH_RIVE_SCRIPTNET) && !defined(__EMSCRIPTEN__)
+#ifdef WITH_RIVE_SCRIPTNET
   m_net = make_rcp<HostNet>(m_host);
   scriptnet::setProvider(m_net);
 #endif
@@ -731,10 +734,7 @@ SceneChildRun::SceneChildRun(SceneLink& host) : m_host(host)
 SceneChildRun::~SceneChildRun()
 {
 #ifdef WITH_RIVE_SCRIPTNET
-  if (m_net != nullptr)
-  {
-    scriptnet::setProvider(nullptr);
-  }
+  scriptnet::setProvider(nullptr);
 #endif
 }
 
@@ -877,10 +877,7 @@ bool SceneChildRun::answered()
   }
 #ifdef WITH_RIVE_SCRIPTNET
   // Before its inputs are taken: what they ask counts with its advance.
-  if (m_net != nullptr)
-  {
-    m_net->turned();
-  }
+  m_net->turned();
 #endif
   // Whether the turn brought a request's outcome, whose body may be large.
   bool heard = false;
@@ -925,10 +922,7 @@ void SceneChildRun::fetched(const uint8_t* at)
   Reader reader(at);
   reader.pod<Kind>();
   auto id = reader.pod<scriptnet::RequestId>();
-  if (m_net != nullptr)
-  {
-    m_net->heard(id);
-  }
+  m_net->heard(id);
   if (reader.pod<uint8_t>() != 0)
   {
     scriptnet::HttpResponse response;

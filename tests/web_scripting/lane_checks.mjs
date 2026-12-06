@@ -98,7 +98,9 @@ export async function laneChecks(Module, game, host, lines) {
     check('it failed', Module._harness_lane_state() === kFailed);
     Module._harness_lane_close();
 
-    // A script asks for the same through decodeFile.
+    // A script asks for the same through decodeFile, and its game's fetch is
+    // answered by the page's network.
+    Module._harness_net();
     Module._harness_record();
     check('the host imported', within(host, (ptr) => Module._harness_import(ptr, host.length)) === 1);
     await Module.riveScripting.prepare();
@@ -110,6 +112,7 @@ export async function laneChecks(Module, game, host, lines) {
     for (const want of [
         'lane isolation process',
         'lane score 1',
+        'lane fetched 200 https://lane.example/echo',
         'lane stoppable yes',
         'lane stopped yes',
     ]) {

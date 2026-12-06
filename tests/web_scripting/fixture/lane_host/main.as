@@ -48,11 +48,33 @@ export class Main extends Layout {
         } else if (this.step == 1 && score.value == 1) {
             // The game heard the press and its score came back.
             context.log("lane score 1");
+            let ask = data != null ? data.getString("ask") : null;
+            if (ask != null) {
+                ask.value = "https://lane.example/echo";
+            }
+            this.step = 2;
+        } else if (this.step == 2) {
+            let got = data != null ? data.getNumber("got") : null;
+            let said = data != null ? data.getString("said") : null;
+            if (got == null || said == null || got.value == 0) {
+                return true;
+            }
+            let text = said.value;
+            // As text a long body would swamp the log: its length and a hash
+            // that tells its characters' order say as much.
+            if (got.value == 200 && text.length > 256) {
+                let hash: u32 = 0;
+                for (let i = 0; i < text.length; i++) {
+                    hash = (hash * 31 + text.charCodeAt(i)) % 1000003;
+                }
+                text = text.length.toString() + " chars hash " + hash.toString();
+            }
+            context.log("lane fetched " + (<i32>got.value).toString() + " " + text);
             let lane = game.lane;
             context.log("lane stoppable " + (lane.stoppable ? "yes" : "no"));
             lane.stop();
             context.log("lane stopped " + (lane.state == LaneState.stopped ? "yes" : "no"));
-            this.step = 2;
+            this.step = 3;
         }
         return true;
     }

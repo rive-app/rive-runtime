@@ -10,8 +10,8 @@ Module["riveScene"] = (() => {
   const WRITTEN = 1;
   const CLOSED = 2;
   const HEADER = 12;
-  const TO_CHILD_BYTES = 1 << 18;
-  const TO_HOST_BYTES = 1 << 22;
+  // Megabytes, so a fetched body or a frame crosses in a few writes.
+  const RING_BYTES = 1 << 22;
   // A waiter looks again this often, in milliseconds: an end that closes
   // between its look and its sleep wakes nobody.
   const LOOK_AGAIN = 100;
@@ -196,8 +196,8 @@ Module["riveScene"] = (() => {
           "name": "rive-scene-child",
         }
       );
-      const toChild = new SharedArrayBuffer(HEADER + TO_CHILD_BYTES);
-      const toHost = new SharedArrayBuffer(HEADER + TO_HOST_BYTES);
+      const toChild = new SharedArrayBuffer(HEADER + RING_BYTES);
+      const toHost = new SharedArrayBuffer(HEADER + RING_BYTES);
       const child = {
         worker,
         incoming: ringOver(toHost),

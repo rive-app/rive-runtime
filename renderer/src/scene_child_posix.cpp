@@ -196,9 +196,9 @@ public:
   {
     if (m_socket >= FD_SETSIZE)
     {
-      // No set holds it, so to the millisecond.
+      // No set holds it, so to the millisecond, and up: 0 would not wait.
       pollfd waited{m_socket, POLLIN, 0};
-      poll(&waited, 1, static_cast<int>(patience.count() / 1000));
+      poll(&waited, 1, static_cast<int>((patience.count() + 999) / 1000));
       return;
     }
     fd_set readable;

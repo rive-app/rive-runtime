@@ -303,8 +303,11 @@ links with `-sPTHREAD_POOL_SIZE` as an expression that reads
 `Module['rivePoolThreads']` first, or each file would start the host's whole
 pool again.
 
-A file in a Worker makes no sound and cannot `fetch` yet: its instance has no
-audio device to open, and no host there turns its network on.
+A file in a Worker makes no sound yet: its instance has no audio device to
+open. Its `fetch` goes to its page over the rings, as a child process's goes
+to its host: the Worker holds it to the limits its page had when the file was
+decoded, then the page's own network and policy answer it. `rive-cloud:` is
+refused.
 
 `tests/web_scripting/lane_test.mjs` runs it under node and `browser_lane.mjs`
 in a browser's page. The JS runtime's `test/browser/specs/lane.spec.mjs` runs

@@ -79,12 +79,15 @@ ViewModelInstanceNumber* number(
 bool alive(int process) { return kill(process, 0) == 0 || errno != ESRCH; }
 
 #ifdef WITH_RIVE_SCRIPTNET
-// A network that answers each request at once, with its address as the body,
-// or holds them all.
+// A network that answers each request at once, with its address as the body
+// or one of bodyBytes, or holds them all.
 class TestNet : public scriptnet::Provider
 {
 public:
-  explicit TestNet(bool holds) : m_holds(holds) {}
+  explicit TestNet(bool holds, size_t bodyBytes = 0)
+      : m_holds(holds)
+      , m_bodyBytes(bodyBytes)
+  {}
   void start(scriptnet::RequestId id, const scriptnet::HttpRequest& request)
       override
   {
@@ -100,7 +103,14 @@ public:
     scriptnet::HttpResponse response;
     response.status = 200;
     response.url = request.url;
-    response.body.assign(request.url.begin(), request.url.end());
+    if (m_bodyBytes != 0)
+    {
+      response.body.assign(m_bodyBytes, 'a');
+    }
+    else
+    {
+      response.body.assign(request.url.begin(), request.url.end());
+    }
     scriptnet::complete(id, std::move(response));
   }
   void abort(scriptnet::RequestId) override { aborts++; }
@@ -112,6 +122,7 @@ public:
 
 private:
   bool m_holds;
+  size_t m_bodyBytes;
 };
 
 // The host's network for a scope, under the default limits, which leaves none
@@ -732,6 +743,30 @@ TEST_CASE(
     scene.reset();
     host.resetFrame();
   }
+}
+
+TEST_CASE(
+    "a scene in a process takes a response larger than its socket holds",
+    "[deferred][splice][process][wasm][scriptnet]")
+{
+  childIsThisBinary();
+  constexpr size_t kBodyBytes = 12 << 20;
+  NetScope net(make_rcp<TestNet>(false, kBodyBytes));
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  // A host that took the bytes still to send for a stuck child would stop it.
+  ArtboardLane::Options options;
+  options.stopAfter = std::chrono::seconds(10);
+  auto scene = open(host, read(kGame), true, options);
+  auto game = scene->open(0);
+  frame(*scene, game, *renderer);
+  std::string
+      came = fetched(host, *scene, game, *renderer, "https://example.com/big");
+  CHECK(came.size() == 4 + kBodyBytes);
+  CHECK(came.rfind("200 a", 0) == 0);
+  CHECK(scene->state() == ArtboardLane::State::ready);
+  scene.reset();
+  host.resetFrame();
 }
 
 TEST_CASE(

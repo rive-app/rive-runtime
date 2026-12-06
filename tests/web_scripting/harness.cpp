@@ -15,6 +15,10 @@
 #include "utils/no_op_factory.hpp"
 #include "utils/no_op_renderer.hpp"
 
+#ifdef WITH_RIVE_SCRIPTNET
+#include "rive/scriptnet/net.hpp"
+#endif
+
 #include <emscripten/emscripten.h>
 #include <emscripten/stack.h>
 
@@ -460,5 +464,26 @@ extern "C"
   }
 
   EMSCRIPTEN_KEEPALIVE void harness_lane_close() { s_lane = nullptr; }
+#endif
+
+#ifdef WITH_RIVE_SCRIPTNET
+  class EchoNet : public scriptnet::Provider
+  {
+  public:
+    void start(scriptnet::RequestId id, const scriptnet::HttpRequest& request)
+        override
+    {
+      scriptnet::HttpResponse response;
+      response.status = 200;
+      response.url = request.url;
+      response.body.assign(request.url.begin(), request.url.end());
+      scriptnet::complete(id, std::move(response));
+    }
+  };
+
+  EMSCRIPTEN_KEEPALIVE void harness_net()
+  {
+    scriptnet::setProvider(make_rcp<EchoNet>());
+  }
 #endif
 }
