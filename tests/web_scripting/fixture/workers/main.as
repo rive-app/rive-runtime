@@ -147,11 +147,6 @@ export class Main extends Layout {
         if (!this.added) {
             if (this.region.atomicLoad(4) >= 4) {
                 this.added = true;
-                let locked = new Array<u32>();
-                this.region.exclusive((view: RegionView): void => {
-                    locked.push(view.getU32(0));
-                });
-                context.log("worker adders agree " + (locked[0] == this.region.atomicLoad(4) ? "yes" : "no"));
                 for (let i = 0; i < this.adders.length; i++) {
                     this.adders[i].stop();
                 }
@@ -171,6 +166,12 @@ export class Main extends Layout {
             }
             if (stopped == this.adders.length) {
                 this.done = true;
+                // A running adder can sit between its two counts, so compare once all stop.
+                let locked = new Array<u32>();
+                this.region.exclusive((view: RegionView): void => {
+                    locked.push(view.getU32(0));
+                });
+                context.log("worker adders agree " + (locked[0] == this.region.atomicLoad(4) ? "yes" : "no"));
                 context.log("workers done");
             }
         }
