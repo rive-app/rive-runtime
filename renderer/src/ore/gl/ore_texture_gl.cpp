@@ -50,9 +50,9 @@ static GLenum oreFormatToGLInternal(TextureFormat fmt)
     case TextureFormat::depth32floatStencil8:
       return GL_DEPTH32F_STENCIL8;
       // Compressed formats — internal format constants.
-#ifdef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
+#ifdef GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
     case TextureFormat::bc1unorm:
-      return GL_COMPRESSED_RGB_S3TC_DXT1_EXT;
+      return GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
     case TextureFormat::bc3unorm:
       return GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
 #else

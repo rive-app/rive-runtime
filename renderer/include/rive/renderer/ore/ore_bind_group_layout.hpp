@@ -339,6 +339,14 @@ bool validateTextureCopy(
     const TextureCopySize& size,
     std::string* outError);
 
+// Whether a copy validateTextureCopy accepted takes in blocks that reach past
+// one level's texels and not the other's, which needs
+// features().textureCopyPastLevelEdge.
+bool textureCopyPassesLevelEdge(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size);
+
 // Every backend's `makeBindGroup` runs this before touching native objects,
 // so a group Dawn refuses, or a UBO shorter than its block, fails everywhere.
 bool validateBindGroupDesc(

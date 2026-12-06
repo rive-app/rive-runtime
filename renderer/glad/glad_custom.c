@@ -38,6 +38,7 @@ PFNGLGETFRAMEBUFFERPIXELLOCALSTORAGEPARAMETERFVANGLEPROC glad_glGetFramebufferPi
 PFNGLGETFRAMEBUFFERPIXELLOCALSTORAGEPARAMETERIVANGLEPROC glad_glGetFramebufferPixelLocalStorageParameterivANGLE = NULL;
 PFNGLPOLYGONMODEANGLEPROC glad_glPolygonModeANGLE = NULL;
 PFNGLPROVOKINGVERTEXANGLEPROC glad_glProvokingVertexANGLE = NULL;
+PFNGLCOPYIMAGESUBDATARIVEPROC glad_glCopyImageSubDataRIVE = NULL;
 /* #ifdef RIVE_DESKTOP_GL */
 /* #endif */
 int GLAD_GL_ANGLE_base_vertex_base_instance_shader_builtin = 0;
@@ -45,6 +46,7 @@ int GLAD_GL_ANGLE_shader_pixel_local_storage = 0;
 int GLAD_GL_ANGLE_shader_pixel_local_storage_coherent = 0;
 int GLAD_GL_ANGLE_polygon_mode = 0;
 int GLAD_GL_ANGLE_provoking_vertex = 0;
+int GLAD_RIVE_copy_image = 0;
 static void load_GL_ANGLE_shader_pixel_local_storage(GLADloadfunc load) {
     if(!GLAD_GL_ANGLE_shader_pixel_local_storage) return;
     glad_glFramebufferMemorylessPixelLocalStorageANGLE = (PFNGLFRAMEBUFFERMEMORYLESSPIXELLOCALSTORAGEANGLEPROC)load("glFramebufferMemorylessPixelLocalStorageANGLE");
@@ -88,6 +90,11 @@ int gladLoadCustomLoader(GLADloadfunc load) {
 #endif
     }
 
+    const char* copyImage = NULL;
+    if (GLAD_GL_version_es ? GLAD_IS_GL_VERSION_AT_LEAST(3, 2) : GLAD_IS_GL_VERSION_AT_LEAST(4, 3))
+    {
+        copyImage = "glCopyImageSubData";
+    }
     GLint extensionCount;
     glGetIntegerv(GL_NUM_EXTENSIONS, &extensionCount);
     for (int i = 0; i < extensionCount; ++i)
@@ -96,6 +103,21 @@ int gladLoadCustomLoader(GLADloadfunc load) {
         if (strcmp(ext, "GL_ANGLE_base_vertex_base_instance_shader_builtin") == 0)
         {
             GLAD_GL_ANGLE_base_vertex_base_instance_shader_builtin = 1;
+        }
+        if (copyImage == NULL)
+        {
+            if (strcmp(ext, "GL_ARB_copy_image") == 0)
+            {
+                copyImage = "glCopyImageSubData";
+            }
+            else if (strcmp(ext, "GL_EXT_copy_image") == 0)
+            {
+                copyImage = "glCopyImageSubDataEXT";
+            }
+            else if (strcmp(ext, "GL_OES_copy_image") == 0)
+            {
+                copyImage = "glCopyImageSubDataOES";
+            }
         }
         if (strcmp(ext, "GL_ANGLE_shader_pixel_local_storage") == 0)
         {
@@ -118,5 +140,10 @@ int gladLoadCustomLoader(GLADloadfunc load) {
     load_GL_ANGLE_polygon_mode(load);
     load_GL_ANGLE_provoking_vertex(load);
     load_Desktop_GL(load);
+    if (copyImage != NULL)
+    {
+        glad_glCopyImageSubDataRIVE = (PFNGLCOPYIMAGESUBDATARIVEPROC)load(copyImage);
+        GLAD_RIVE_copy_image = glad_glCopyImageSubDataRIVE != NULL;
+    }
     return ret;
 }

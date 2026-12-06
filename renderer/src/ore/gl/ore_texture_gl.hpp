@@ -27,6 +27,8 @@ private:
   // False only for textures wrapped from outside, which aren't ours to
   // delete.
   bool m_glOwnsTexture = true;
+  // The context that made it, null for one wrapped from outside. Weak.
+  const ContextGL* m_glOreContext = nullptr;
   uint32_t m_glBaseLevel = 0;
   uint32_t m_glMaxLevel = 0;
   // GL ES 3.0 cannot bind a multisampled texture, so a shader that reads

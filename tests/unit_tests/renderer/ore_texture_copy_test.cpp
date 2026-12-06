@@ -228,6 +228,65 @@ TEST_CASE("a compressed texture is copied in whole blocks", "[ore]")
       "whole 6x6 blocks"));
 }
 
+TEST_CASE(
+    "blocks past one level's edge meet whole ones only where allowed",
+    "[ore]")
+{
+  ReplayCaps caps;
+  caps.featuresKnown = true;
+  caps.features.textureCopy = true;
+  caps.features.bc = true;
+  for (bool allowed : {false, true})
+  {
+    INFO("textureCopyPastLevelEdge " << allowed);
+    caps.features.textureCopyPastLevelEdge = allowed;
+    DeferredOreContext ctx(caps);
+    // Mip 1 has 6 texels, so its second block reaches past them.
+    auto narrow = textureOf(
+        ctx,
+        TextureType::texture2D,
+        TextureFormat::bc1unorm,
+        12,
+        1,
+        2);
+    auto alike = textureOf(
+        ctx,
+        TextureType::texture2D,
+        TextureFormat::bc1unorm,
+        12,
+        1,
+        2);
+    auto whole = textureOf(
+        ctx,
+        TextureType::texture2D,
+        TextureFormat::bc1unorm,
+        16);
+    REQUIRE(narrow != nullptr);
+    REQUIRE(alike != nullptr);
+    REQUIRE(whole != nullptr);
+    auto copies = [&](const TextureCopySide& from,
+                      const TextureCopySide& to,
+                      const TextureCopySize& size) {
+      std::string error;
+      const bool copied = ctx.copyTextureToTexture(from, to, size, &error);
+      CHECK(copied == error.empty());
+      CHECK(copied != refusedFor(error, "past a mip level's edge"));
+      return copied;
+    };
+
+    // Both levels end alike, or neither block reaches an edge.
+    CHECK(copies({narrow.get(), 1}, {alike.get(), 1}, {8, 8}));
+    CHECK(copies({whole.get()}, {narrow.get(), 1}, {4, 4}));
+    // Out of the overhanging blocks, into them, and into the last alone.
+    CHECK(copies({narrow.get(), 1}, {whole.get(), 0, 4, 8}, {8, 8}) == allowed);
+    CHECK(copies({whole.get()}, {narrow.get(), 1}, {8, 8}) == allowed);
+    CHECK(copies({whole.get()}, {narrow.get(), 1, 4, 4}, {4, 4}) == allowed);
+    // No texels, whatever the other side of the box says.
+    CHECK(copies({whole.get()}, {narrow.get(), 1, 8, 8}, {0, 0}));
+    CHECK(copies({whole.get(), 0, 16, 0}, {narrow.get(), 1}, {0, 8}));
+  }
+}
+
 TEST_CASE("a copy within one texture keeps its two boxes apart", "[ore]")
 {
   DeferredOreContext ctx(nullptr);

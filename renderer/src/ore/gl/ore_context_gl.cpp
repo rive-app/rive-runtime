@@ -82,9 +82,9 @@ static GLenum oreFormatToGLInternal(TextureFormat fmt)
       return GL_COMPRESSED_RGB8_ETC2;
     case TextureFormat::etc2rgba8:
       return GL_COMPRESSED_RGBA8_ETC2_EAC;
-#ifdef GL_COMPRESSED_RGB_S3TC_DXT1_EXT
+#ifdef GL_COMPRESSED_RGBA_S3TC_DXT1_EXT
     case TextureFormat::bc1unorm:
-      return GL_COMPRESSED_RGB_S3TC_DXT1_EXT;
+      return GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
     case TextureFormat::bc3unorm:
       return GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
 #else
@@ -442,6 +442,8 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   // Desktop GL renders to r11g11b10float with no extension. A desktop build
   // can be handed a GLES context, which needs the one scanned for below.
   f.colorBufferPackedFloat = !GLAD_GL_version_es;
+  // No fallback where the context has no glCopyImageSubData.
+  f.textureCopy = GLAD_RIVE_copy_image;
 #endif
   // GLES3 / WebGL2 baseline capabilities.
   f.colorBufferFloat = false; // Requires EXT_color_buffer_float.
@@ -493,6 +495,11 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       static_cast<uint32_t>(uboOffsetAlignment));
 
   // Check extensions.
+#ifdef RIVE_DESKTOP_GL
+  bool s3tc = false;
+  // bc7. Core in desktop GL 4.2.
+  bool bptc = !GLAD_GL_version_es && GLAD_IS_GL_VERSION_AT_LEAST(4, 2);
+#endif
   GLint numExtensions = 0;
   glGetIntegerv(GL_NUM_EXTENSIONS, &numExtensions);
   for (GLint i = 0; i < numExtensions; ++i)
@@ -516,9 +523,16 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       ctx->m_parallelShaderCompile = true;
 #ifdef RIVE_DESKTOP_GL
     else if (strcmp(ext, "GL_EXT_texture_compression_s3tc") == 0)
-      f.bc = true;
+      s3tc = true;
+    else if (
+        strcmp(ext, "GL_ARB_texture_compression_bptc") == 0 ||
+        strcmp(ext, "GL_EXT_texture_compression_bptc") == 0)
+      bptc = true;
 #endif
   }
+#ifdef RIVE_DESKTOP_GL
+  f.bc = s3tc && bptc;
+#endif
 
   // drawBaseInstance stays false: the GL render pass does not yet wire
   // baseVertex/firstInstance through the base-vertex-base-instance draw
@@ -700,6 +714,7 @@ rcp<Buffer> ContextGL::makeBuffer(const BufferDesc& desc)
 rcp<Texture> ContextGL::makeTexture(const TextureDesc& desc)
 {
   auto texture = rcp<TextureGL>(new TextureGL(desc));
+  texture->m_glOreContext = this;
 
   glGenTextures(1, &texture->m_glTexture);
   texture->m_glTarget = oreTextureTypeToGLTarget(desc.type);
@@ -1306,6 +1321,82 @@ rcp<BindGroupLayout> ContextGL::makeBindGroupLayout(
   // GL has no native layout object — entries-only suffices.
   return layout;
 }
+
+// ============================================================================
+// copyTexture
+// ============================================================================
+
+#ifdef RIVE_DESKTOP_GL
+bool ContextGL::copyTextureImpl(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  auto* from = static_cast<TextureGL*>(source.texture);
+  auto* to = static_cast<TextureGL*>(destination.texture);
+  // A wrapped texture is its owner's to write, and another context's names
+  // may not be this one's.
+  if (from->m_glOreContext != this || to->m_glOreContext != this)
+  {
+    *outError = "GPUTexture.copyTo: only a texture made here can be copied";
+    return false;
+  }
+  if (m_scratchFBOLent)
+  {
+    *outError = "GPUTexture.copyTo: a texture cannot be copied while a pass "
+                "is open";
+    return false;
+  }
+  // A compressed level's last block reaches past its texels, and the box is
+  // counted in the source's.
+  const GLsizei width = std::min(
+      size.width,
+      std::max(1u, from->width() >> source.mipLevel) - source.x);
+  const GLsizei height = std::min(
+      size.height,
+      std::max(1u, from->height() >> source.mipLevel) - source.y);
+  // A multisampled texture is a renderbuffer.
+  const bool buffers = from->m_glRenderbuffer != 0;
+  glCopyImageSubDataRIVE(
+      buffers ? from->m_glRenderbuffer : from->m_glTexture,
+      buffers ? GL_RENDERBUFFER : from->m_glTarget,
+      source.mipLevel,
+      source.x,
+      source.y,
+      source.z,
+      buffers ? to->m_glRenderbuffer : to->m_glTexture,
+      buffers ? GL_RENDERBUFFER : to->m_glTarget,
+      destination.mipLevel,
+      destination.x,
+      destination.y,
+      destination.z,
+      width,
+      height,
+      size.depthOrArrayLayers);
+  // A shader reads a multisampled texture through its resolved copy.
+  if (to->m_resolved != nullptr)
+  {
+    glCopyImageSubDataRIVE(
+        resolvedCopy(from)->m_glTexture,
+        GL_TEXTURE_2D,
+        0,
+        0,
+        0,
+        0,
+        to->m_resolved->m_glTexture,
+        GL_TEXTURE_2D,
+        0,
+        0,
+        0,
+        0,
+        width,
+        height,
+        1);
+  }
+  return true;
+}
+#endif
 
 // ============================================================================
 // beginRenderPass

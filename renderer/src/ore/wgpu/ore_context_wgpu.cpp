@@ -429,6 +429,7 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   // Compatibility mode copies neither multisampled nor compressed textures.
   f.textureCopy = !compatibilityMode &&
                   backendType != wgpu::BackendType::OpenGLES;
+  f.textureCopyPastLevelEdge = f.textureCopy;
   f.multisampledTextureRead = true;
 #if defined(__EMSCRIPTEN__) && !defined(RIVE_WAGYU)
   // A browser's WebGPU validates each draw's ranges and bounds what it

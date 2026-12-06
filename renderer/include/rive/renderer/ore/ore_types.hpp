@@ -969,6 +969,9 @@ struct Features
   bool storageTextures = false;
   // copyTextureToTexture.
   bool textureCopy = false;
+  // A compressed copy may take in blocks that reach past one level's texels
+  // and not the other's. GL counts one box of texels for both.
+  bool textureCopyPastLevelEdge = false;
   bool perTargetBlend = false;
   bool perTargetWriteMask = false;
   bool textureViewSampling = false;

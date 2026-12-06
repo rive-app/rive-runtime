@@ -2713,6 +2713,29 @@ bool validateTextureCopy(
              source.mipLevel);
 }
 
+bool textureCopyPassesLevelEdge(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size)
+{
+  if (size.width == 0 || size.height == 0 || size.depthOrArrayLayers == 0)
+    return false;
+  const TextureCopySide* sides[2] = {&source, &destination};
+  uint32_t clipped[2][2];
+  for (int side = 0; side < 2; ++side)
+  {
+    const Texture* texture = sides[side]->texture;
+    const uint32_t level = sides[side]->mipLevel;
+    clipped[side][0] = std::min(
+        size.width,
+        std::max(1u, texture->width() >> level) - sides[side]->x);
+    clipped[side][1] = std::min(
+        size.height,
+        std::max(1u, texture->height() >> level) - sides[side]->y);
+  }
+  return clipped[0][0] != clipped[1][0] || clipped[0][1] != clipped[1][1];
+}
+
 bool validateSamplerDesc(
     const Context* context,
     const SamplerDesc& desc,

@@ -164,6 +164,14 @@ public:
     {
     }
     else if (
+        featuresKnown() && !features().textureCopyPastLevelEdge &&
+        textureCopyPassesLevelEdge(source, destination, size))
+    {
+      error = "GPUTexture.copyTo: this backend copies compressed blocks that "
+              "reach past a mip level's edge only between levels that end "
+              "alike";
+    }
+    else if (
         size.width == 0 || size.height == 0 || size.depthOrArrayLayers == 0 ||
         copyTextureImpl(source, destination, size, &error))
     {

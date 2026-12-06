@@ -424,6 +424,7 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.integerTextures = true;
   f.storageTextures = true;
   f.textureCopy = true;
+  f.textureCopyPastLevelEdge = true;
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;
@@ -1359,15 +1360,6 @@ bool ContextMetal::copyTextureImpl(
     replayPendingFrame();
   id<MTLTexture> from = fromTexture->mtlTexture();
   id<MTLTexture> to = toTexture->mtlTexture();
-  // A compressed level's last block reaches past its texels. Metal counts the
-  // box in texels where it ends at the source's edge, and in whole blocks
-  // anywhere else, the destination's overhanging block included.
-  const NSUInteger width = std::min<NSUInteger>(
-      size.width,
-      std::max<NSUInteger>(1, from.width >> source.mipLevel) - source.x);
-  const NSUInteger height = std::min<NSUInteger>(
-      size.height,
-      std::max<NSUInteger>(1, from.height >> source.mipLevel) - source.y);
   const bool fromVolume = source.texture->type() == TextureType::texture3D;
   const bool toVolume = destination.texture->type() == TextureType::texture3D;
   // Between frames the copy still queues behind the passes already committed.
@@ -1383,7 +1375,7 @@ bool ContextMetal::copyTextureImpl(
               sourceLevel:source.mipLevel
              sourceOrigin:MTLOriginMake(
                               source.x, source.y, fromVolume ? source.z + i : 0)
-               sourceSize:MTLSizeMake(width, height, 1)
+               sourceSize:MTLSizeMake(size.width, size.height, 1)
                 toTexture:to
          destinationSlice:toVolume ? 0 : destination.z + i
          destinationLevel:destination.mipLevel

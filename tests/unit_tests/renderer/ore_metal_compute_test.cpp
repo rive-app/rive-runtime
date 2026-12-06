@@ -1653,7 +1653,7 @@ void copyTextures(TestingWindow* window, bool recorded)
   ore_gm::OreGMContext oreGM;
   REQUIRE(oreGM.ensureContext(renderContext));
   Context& ctx = *renderContext->getOreContext();
-  if (!ctx.features().textureCopy || !ctx.features().textureViewSampling)
+  if (!ctx.features().textureCopy)
   {
     WARN("no texture copies on this backend yet; skipping");
     return;
@@ -1715,7 +1715,13 @@ void copyTextures(TestingWindow* window, bool recorded)
   rcp<ore::Texture> cube = textureOf(TextureType::cube, 2, 6);
   rcp<TextureView> lower = viewOf(plain.get(), 0, 0);
   rcp<TextureView> upper = viewOf(leveled.get(), 1, 0);
-  rcp<TextureView> face = viewOf(cube.get(), 0, 3);
+  // Where no view samples one face of a cube, a last copy takes the face to
+  // a texture of its own.
+  rcp<ore::Texture> flat = ctx.features().textureViewSampling
+                               ? nullptr
+                               : textureOf(TextureType::texture2D, 2);
+  rcp<TextureView> face = flat != nullptr ? viewOf(flat.get(), 0, 0)
+                                          : viewOf(cube.get(), 0, 3);
   rcp<Sampler> pointed = make.makeSampler(SamplerDesc{});
   REQUIRE(pointed != nullptr);
   const BindGroupDesc::TexEntry textures[] = {
@@ -1815,10 +1821,13 @@ void copyTextures(TestingWindow* window, bool recorded)
   copy({volume.get(), 0, 2, 2, 3}, {stack.get()}, {2, 2});
   copy({stack.get(), 0, 0, 0, 0}, {stack.get(), 0, 0, 0, 2}, {2, 2});
   copy({stack.get(), 0, 0, 0, 1}, {cube.get(), 0, 0, 0, 2}, {2, 2, 2});
+  if (flat != nullptr)
+    copy({cube.get(), 0, 0, 0, 3}, {flat.get()}, {2, 2});
   if (ctx.features().bc)
   {
-    // Two blocks from a level of whole blocks land in one of six texels,
-    // whose last block overhangs it.
+    // Two blocks go between a level of whole blocks and one of six texels,
+    // whose last block overhangs it, in each direction where the backend
+    // can, and between two levels of six texels everywhere.
     TextureDesc blocks{};
     blocks.width = 16;
     blocks.height = 16;
@@ -1828,9 +1837,28 @@ void copyTextures(TestingWindow* window, bool recorded)
     blocks.height = 12;
     blocks.numMipmaps = 2;
     rcp<ore::Texture> narrow = make.makeTexture(blocks);
+    rcp<ore::Texture> alike = make.makeTexture(blocks);
     REQUIRE(wide != nullptr);
     REQUIRE(narrow != nullptr);
-    copy({wide.get()}, {narrow.get(), 1}, {8, 8});
+    REQUIRE(alike != nullptr);
+    const bool uneven = ctx.features().textureCopyPastLevelEdge;
+    CHECK(uneven == (ctx.shaderTarget() != ShaderTarget::glsl));
+    const TextureCopySide sides[] = {{wide.get()}, {narrow.get(), 1}};
+    for (int from = 0; from < 2; ++from)
+    {
+      std::string error;
+      CHECK(
+          make.copyTextureToTexture(
+              sides[from],
+              sides[1 - from],
+              {8, 8},
+              &error) == uneven);
+      CHECK(
+          (error.find("past a mip level's edge") != std::string::npos) ==
+          !uneven);
+    }
+    make.clearLastError();
+    copy({narrow.get(), 1}, {alike.get(), 1}, {8, 8});
   }
 
   auto pass = make.beginRenderPass(clearInto(target.get()));
@@ -1852,7 +1880,8 @@ void copyTextures(TestingWindow* window, bool recorded)
       make.copyTextureToTexture({corners.get()}, {painted.get()}, {4, 4}) ==
       recorded);
   // An upload after a copy of its texture goes ahead of the pass with it.
-  // A device's own open pass takes none, and says so.
+  // Metal's own open pass takes none, and says so. The others queue it or
+  // write it at once.
   if (recorded)
   {
     fill(corners.get(), 0, 0, 0, 4, kWrong);
@@ -1866,8 +1895,12 @@ void copyTextures(TestingWindow* window, bool recorded)
     data.width = 1;
     data.height = 1;
     std::string error;
-    CHECK_FALSE(corners->upload(data, &error));
-    CHECK(error.find("cannot go inside a pass") != std::string::npos);
+    const bool refused = TestingWindow::backend() ==
+                         TestingWindow::Backend::metal;
+    CHECK(corners->upload(data, &error) == !refused);
+    CHECK(
+        (error.find("cannot go inside a pass") != std::string::npos) ==
+        refused);
   }
   make.clearLastError();
   pass->draw(3);
@@ -3907,6 +3940,13 @@ TEST_CASE("ore gl draws every slice of a 3d texture", "[ore][gl]")
 {
   if (ore_test::runOnBackends(ore_test::kGLBackends, sampleVolume) == 0)
     WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl copies texels between textures", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, copyTexturesAtOnce) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+  ore_test::runOnBackends(ore_test::kGLBackends, copyTexturesRecorded);
 }
 
 TEST_CASE("ore gl renders and reads integer textures exactly", "[ore][gl]")

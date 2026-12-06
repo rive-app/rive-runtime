@@ -71,6 +71,13 @@ GLAPI PFNGLGETFRAMEBUFFERPIXELLOCALSTORAGEPARAMETERIVANGLEPROC glad_glGetFramebu
 #define glGetFramebufferPixelLocalStorageParameterivANGLE glad_glGetFramebufferPixelLocalStorageParameterivANGLE
 #endif /* GL_ANGLE_shader_pixel_local_storage */
 
+// glCopyImageSubData under whichever name the context has it: desktop GL 4.3
+// or ARB_copy_image, GLES 3.2, EXT_copy_image or OES_copy_image.
+GLAPI int GLAD_RIVE_copy_image;
+typedef void (GLAD_API_PTR* PFNGLCOPYIMAGESUBDATARIVEPROC) (GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth);
+GLAPI PFNGLCOPYIMAGESUBDATARIVEPROC glad_glCopyImageSubDataRIVE;
+#define glCopyImageSubDataRIVE glad_glCopyImageSubDataRIVE
+
 #ifndef GL_ANGLE_polygon_mode
 #define GL_ANGLE_polygon_mode 1
 #define GL_POLYGON_MODE_ANGLE 0x0B40

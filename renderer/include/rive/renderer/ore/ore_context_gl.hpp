@@ -57,6 +57,13 @@ public:
   std::unique_ptr<RenderPass> beginRenderPass(
       const RenderPassDesc& desc,
       std::string* outError = nullptr) override;
+#ifdef RIVE_DESKTOP_GL
+  bool copyTextureImpl(
+      const TextureCopySide& source,
+      const TextureCopySide& destination,
+      const TextureCopySize& size,
+      std::string* outError) override;
+#endif
 
   void beginFrame(const FrameDescriptor&) override;
   void endFrame() override;
