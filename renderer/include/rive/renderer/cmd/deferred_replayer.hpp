@@ -87,14 +87,15 @@ public:
   }
   virtual void endCanvasContent() {}
 
-  // A foreign image — one the recorder did not create, such as a file asset
-  // decoded through the immediate factory — may not be GPU resident yet.
-  // Backends whose images upload lazily return the uploaded image here;
-  // null means not ready this frame, which drops the dependent make rather
-  // than binding nothing. The default suits backends whose images are
-  // already RiveRenderImages by the time they reach replay. Also asked for
-  // the decoded images a paint samples, null leaving that paint unimaged.
+  // The image a paint samples, uploaded where a backend's images upload
+  // lazily. Null means not ready this frame and leaves that paint unimaged.
   virtual RenderImage* prepForeignImage(RenderImage* image) { return image; }
+  // The image a GPU view wraps, null skipping that view's make. Nothing makes
+  // it again, so a backend whose images arrive late answers a texture at once.
+  virtual RenderImage* prepViewImage(RenderImage* image)
+  {
+    return prepForeignImage(image);
+  }
 };
 
 // Immutable snapshot of one recorded frame so the producer can record the next
@@ -438,12 +439,12 @@ private:
             if (imageId & kCanvasHandleFlag)
             {
               RenderImage* foreign = canvasImage(imageId & kCanvasHandleMask);
-              return foreign != nullptr ? sink.prepForeignImage(foreign)
-                                        : nullptr;
+              return foreign != nullptr ? sink.prepViewImage(foreign) : nullptr;
             }
             // Resident 2D image, created by the hoisted create pass
             // or an earlier frame.
-            return m_2d.images.get(imageId);
+            RenderImage* resident = m_2d.images.get(imageId);
+            return resident != nullptr ? sink.prepViewImage(resident) : nullptr;
           },
           holdPasses);
       realOre->setRenderTarget(nullptr);

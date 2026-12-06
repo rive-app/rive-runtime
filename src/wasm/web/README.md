@@ -113,7 +113,8 @@ in any build.
   harness's pool. A page without cross origin isolation loads the build
   without threads and runs its jobs on the page, and the build with threads
   refuses to load there.
-  `fixture/bake.sh` rebakes the files and needs rive-cli built.
+  `fixture/bake.sh` rebakes the files and needs rive-cli built, and a rive
+  login for a fixture that holds a `signed` file.
 - `packages/runtime_wasm/js`: `npm run test:scripting`. Loads baked files
   through the JS runtime's public API under jest, from a canvas build with
   this backend and tools on, so unsigned files run. Build that in
