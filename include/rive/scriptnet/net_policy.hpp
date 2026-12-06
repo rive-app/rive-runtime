@@ -52,8 +52,8 @@ struct NetLimits
   /// request, as a browser allows.
   uint32_t maxRedirects = 20;
   /// Lets a host resolve to a local or private address, which a transport
-  /// that checks addresses (Windows, curl) refuses otherwise. For tests against
-  /// a server on loopback; off everywhere else.
+  /// that checks addresses (Windows, curl, Apple) refuses otherwise. For
+  /// tests against a server on loopback; off everywhere else.
   bool allowLocalAddresses = false;
   /// Hosts scripts may fetch from, checked on every request and on every
   /// redirect a transport follows: "*" for any host the other rules allow,
@@ -76,10 +76,14 @@ struct NetLimits
 /// before the request is sent, as a browser's private network access check
 /// refuses it, and a connection through a proxy is the proxy's to judge.
 /// The curl transport checks each address but a proxy's before it opens a
-/// socket to it, and again before each request on it. Neither checks the
-/// host's own rive-cloud endpoint (HttpRequest::hostChosen).
-/// Known gap, to be closed later: the Apple and Android transports do not
-/// check yet. There, since only https: is allowed, the server must still hold a
+/// socket to it, and again before each request on it. The Apple transport
+/// is not told the address, so it looks each hop's host up first, behind a
+/// proxy too, and refuses when any answer is local; a name that answers
+/// its session differently, or not at all here, still needs a valid
+/// certificate for that name. None checks the host's own rive-cloud
+/// endpoint (HttpRequest::hostChosen).
+/// Known gap, to be closed later: the Android transport does not check
+/// yet. There, since only https: is allowed, the server must still hold a
 /// valid certificate for that name, which rules out routers and most local
 /// devices but not intranet sites with public certificates, and a failed
 /// connection still tells a script whether something answered.

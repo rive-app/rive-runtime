@@ -717,8 +717,7 @@ TEST_CASE(
 }
 
 #if defined(_WIN32) || defined(WITH_RIVE_SCRIPTNET_CURL)
-// The transports that read header bytes, follow redirects and check addresses
-// themselves.
+// The transports that read header bytes and follow redirects themselves.
 
 // WinHTTP decodes header bytes with the system's ANSI code page; the
 // transport turns them back into the bytes the server sent.
@@ -767,6 +766,10 @@ TEST_CASE(
       "a redirect was refused: Rive's own hosts are not reachable from "
       "scripts");
 }
+#endif
+
+#if defined(__APPLE__) || defined(_WIN32) || defined(WITH_RIVE_SCRIPTNET_CURL)
+// The transports that check addresses.
 
 TEST_CASE(
     "the platform provider refuses a host that resolves to a local address "

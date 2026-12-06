@@ -9,7 +9,10 @@
 #import <Foundation/Foundation.h>
 
 #include <mutex>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <string>
+#include <sys/socket.h>
 #include <unordered_map>
 #include <vector>
 
@@ -18,7 +21,8 @@
 // cache, and authentication challenges other than server trust are refused so
 // neither keychain identities nor Kerberos/NTLM single sign-on answer for a
 // script. Redirect hops are re-checked against NetPolicy, which a browser
-// cannot offer.
+// cannot offer. The session does not say which address it connects to, so
+// each hop's host is looked up here first and refused for a local one.
 
 using namespace rive;
 using namespace rive::scriptnet;
@@ -51,6 +55,37 @@ HttpResponse headOf(NSHTTPURLResponse* http)
   return response;
 }
 
+// Why a script may not reach `host` for what it resolves to, empty when it
+// may. A name with no answer here is left to the session's own lookup.
+std::string addressRefusal(NSString* host)
+{
+  addrinfo hints = {};
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo* found = nullptr;
+  if (host == nil || getaddrinfo(host.UTF8String, nullptr, &hints, &found) != 0)
+  {
+    return std::string();
+  }
+  std::string refusal;
+  for (addrinfo* at = found; at != nullptr && refusal.empty(); at = at->ai_next)
+  {
+    if (at->ai_family == AF_INET)
+    {
+      auto* v4 = reinterpret_cast<const sockaddr_in*>(at->ai_addr);
+      NetPolicy::checkAddress(
+          reinterpret_cast<const uint8_t*>(&v4->sin_addr), 4, &refusal);
+    }
+    else if (at->ai_family == AF_INET6)
+    {
+      auto* v6 = reinterpret_cast<const sockaddr_in6*>(at->ai_addr);
+      NetPolicy::checkAddress(
+          reinterpret_cast<const uint8_t*>(&v6->sin6_addr), 16, &refusal);
+    }
+  }
+  freeaddrinfo(found);
+  return refusal;
+}
+
 struct TaskState
 {
   RequestId id = 0;
@@ -69,7 +104,13 @@ struct TaskState
   // that is not HTTP); it is reported instead of the cancellation it causes.
   bool failed = false;
   NetError error;
+  // What its hop does once the host is looked up. Dropped when it is
+  // stopped, so a lookup still waiting keeps nothing of it.
+  void (^lookedUp)(const std::string& refusal) = nil;
 };
+
+// Lookups queued or running at once, those of stopped requests among them.
+constexpr NSUInteger kMaxLookups = 256;
 } // namespace
 
 @interface RiveScriptNetDelegate : NSObject <NSURLSessionDataDelegate>
@@ -79,6 +120,9 @@ struct TaskState
 - (void)stopTask:(NSUInteger)taskIdentifier
            error:(NetError)error
        timedOnly:(BOOL)timedOnly;
+- (void)lookUp:(NSURL*)url
+           for:(NSUInteger)taskIdentifier
+          then:(void (^)(const std::string& refusal))then;
 @end
 
 @implementation RiveScriptNetDelegate
@@ -86,6 +130,67 @@ struct TaskState
   std::mutex _mutex;
   std::unordered_map<NSUInteger, TaskState> _tasks;
   std::unordered_map<RequestId, NSUInteger> _taskIds;
+  NSOperationQueue* _lookups;
+}
+
+- (instancetype)init
+{
+  if ((self = [super init]))
+  {
+    _lookups = [[NSOperationQueue alloc] init];
+    // Each holds a thread until the resolver answers.
+    _lookups.maxConcurrentOperationCount = 8;
+  }
+  return self;
+}
+
+// The task's hop, for its lookup to finish: nil once the task has stopped.
+- (void (^)(const std::string&))takeLookup:(NSUInteger)taskIdentifier
+{
+  std::lock_guard<std::mutex> lock(_mutex);
+  auto it = _tasks.find(taskIdentifier);
+  if (it == _tasks.end())
+  {
+    return nil;
+  }
+  void (^then)(const std::string&) = it->second.lookedUp;
+  it->second.lookedUp = nil;
+  return then;
+}
+
+// Calls `then` with why the task's hop to `url` may not be made, empty when it
+// may, at once or from the lookup's thread, and not at all once it has stopped.
+- (void)lookUp:(NSURL*)url
+           for:(NSUInteger)taskIdentifier
+          then:(void (^)(const std::string& refusal))then
+{
+  if (scriptnet::limits().allowLocalAddresses)
+  {
+    then(std::string());
+    return;
+  }
+  if (_lookups.operationCount >= kMaxLookups)
+  {
+    then("too many requests are waiting for a name lookup");
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(_mutex);
+    auto it = _tasks.find(taskIdentifier);
+    if (it == _tasks.end() || it->second.failed || it->second.cancelled)
+    {
+      return;
+    }
+    it->second.lookedUp = then;
+  }
+  NSString* host = url.host;
+  [_lookups addOperationWithBlock:^{
+    void (^hop)(const std::string&) = [self takeLookup:taskIdentifier];
+    if (hop != nil)
+    {
+      hop(addressRefusal(host));
+    }
+  }];
 }
 
 - (void)track:(NSURLSessionTask*)task id:(RequestId)requestId
@@ -111,6 +216,7 @@ struct TaskState
     if (state != _tasks.end())
     {
       state->second.cancelled = true;
+      state->second.lookedUp = nil;
       task = state->second.task;
     }
   }
@@ -159,6 +265,7 @@ struct TaskState
     }
     it->second.failed = true;
     it->second.error = std::move(error);
+    it->second.lookedUp = nil;
     task = it->second.task;
   }
   [task cancel];
@@ -199,6 +306,19 @@ struct TaskState
   [self answerChallenge:challenge completionHandler:completionHandler];
 }
 
+// Stops the task first, so the redirect's own response is not taken for an
+// answer.
+- (void)refuseRedirect:(NSUInteger)taskIdentifier
+                   why:(const std::string&)why
+                  then:(void (^)(NSURLRequest*))completionHandler
+{
+  [self
+       stopTask:taskIdentifier
+          error:NetError{NetErrorCode::Policy, "a redirect was refused: " + why}
+      timedOnly:NO];
+  completionHandler(nil);
+}
+
 - (void)URLSession:(NSURLSession*)session
                           task:(NSURLSessionTask*)task
     willPerformHTTPRedirection:(NSHTTPURLResponse*)response
@@ -208,18 +328,27 @@ struct TaskState
   HttpRequest hop;
   hop.url = toString(request.URL.absoluteString);
   hop.method = toString(request.HTTPMethod);
+  NSUInteger taskIdentifier = task.taskIdentifier;
   NetError error;
-  if (NetPolicy::check(hop, scriptnet::limits(), &error))
+  if (!NetPolicy::check(hop, scriptnet::limits(), &error))
   {
-    completionHandler(request);
+    [self refuseRedirect:taskIdentifier
+                     why:error.message
+                    then:completionHandler];
     return;
   }
-  completionHandler(nil);
-  [self stopTask:task.taskIdentifier
-           error:NetError{
-                     NetErrorCode::Policy,
-                     "a redirect was refused: " + error.message}
-       timedOnly:NO];
+  [self lookUp:request.URL
+           for:taskIdentifier
+          then:^(const std::string& refusal) {
+    if (refusal.empty())
+    {
+      completionHandler(request);
+    }
+    else
+    {
+      [self refuseRedirect:taskIdentifier why:refusal then:completionHandler];
+    }
+          }];
 }
 
 - (void)URLSession:(NSURLSession*)session
@@ -404,11 +533,6 @@ public:
       NSURLSessionDataTask* task = [m_session dataTaskWithRequest:urlRequest];
       [m_delegate track:task id:id];
 
-      // Not yet done (see NetPolicy): resolving the host on a background
-      // queue before this resume, and before each redirect, to refuse
-      // local and private addresses through NetPolicy::checkAddress, as
-      // the Windows transport does.
-
       // The script's timeout covers the exchange, or only the wait for the
       // response when its body is read as it arrives. Such a body's stall
       // is the session's own idle timeout to catch.
@@ -425,7 +549,26 @@ public:
                                    "no response before the timeout"}
                      timedOnly:YES];
           });
-      [task resume];
+      // The host's own endpoint may be anywhere.
+      if (request.hostChosen)
+      {
+        [task resume];
+        return;
+      }
+      [delegate lookUp:url
+                   for:taskIdentifier
+                  then:^(const std::string& refusal) {
+        if (refusal.empty())
+        {
+          [task resume];
+        }
+        else
+        {
+          [delegate stopTask:taskIdentifier
+                       error:NetError{NetErrorCode::Policy, refusal}
+                   timedOnly:NO];
+        }
+                  }];
     }
   }
 
