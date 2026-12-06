@@ -21,6 +21,9 @@ enum class Kind : uint8_t
   load,
   playing,
   scale,
+  // How a request its file made came out, for a child, which has no
+  // network of its own.
+  fetched,
   tick,
   open,
   close,
@@ -39,6 +42,10 @@ enum class Kind : uint8_t
   loaded,
   frame,
   ack,
+  // From a child, whenever its file asks: a request for its host's network
+  // to make, and one to give up.
+  fetch,
+  unfetch,
 };
 
 // What a turn's tick asks of the lane, each more than the one before.

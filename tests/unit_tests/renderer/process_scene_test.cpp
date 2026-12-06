@@ -15,9 +15,14 @@
 #include "rive/renderer/cmd/deferred_replayer.hpp"
 #include "rive/viewmodel/viewmodel_instance.hpp"
 #include "rive/viewmodel/viewmodel_instance_number.hpp"
+#include "rive/viewmodel/viewmodel_instance_string.hpp"
+#ifdef WITH_RIVE_SCRIPTNET
+#include "rive/scriptnet/net.hpp"
+#endif
 #include "splice_test_helpers.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
@@ -72,6 +77,87 @@ ViewModelInstanceNumber* number(
 }
 
 bool alive(int process) { return kill(process, 0) == 0 || errno != ESRCH; }
+
+#ifdef WITH_RIVE_SCRIPTNET
+// A network that answers each request at once, with its address as the body,
+// or holds them all.
+class TestNet : public scriptnet::Provider
+{
+public:
+  explicit TestNet(bool holds) : m_holds(holds) {}
+  void start(scriptnet::RequestId id, const scriptnet::HttpRequest& request)
+      override
+  {
+    starts++;
+    if (request.url == kPress)
+    {
+      presses++;
+    }
+    if (m_holds)
+    {
+      return;
+    }
+    scriptnet::HttpResponse response;
+    response.status = 200;
+    response.url = request.url;
+    response.body.assign(request.url.begin(), request.url.end());
+    scriptnet::complete(id, std::move(response));
+  }
+  void abort(scriptnet::RequestId) override { aborts++; }
+  std::atomic<int> starts{0};
+  std::atomic<int> aborts{0};
+  // Of what the game asks from a press.
+  std::atomic<int> presses{0};
+  static constexpr const char* kPress = "https://example.com/press";
+
+private:
+  bool m_holds;
+};
+
+// The host's network for a scope, under the default limits, which leaves none
+// and the limits as they were.
+struct NetScope
+{
+  explicit NetScope(rcp<scriptnet::Provider> net) : limits(scriptnet::limits())
+  {
+    scriptnet::setLimits(scriptnet::NetLimits());
+    scriptnet::setProvider(std::move(net));
+  }
+  ~NetScope()
+  {
+    scriptnet::setProvider(nullptr);
+    scriptnet::setLimits(limits);
+  }
+  scriptnet::NetLimits limits;
+};
+
+// Has the game fetch url, and gives what it said came of it once it has.
+std::string fetched(
+    cmd::DeferredFactory& host,
+    ArtboardLane& scene,
+    uint32_t game,
+    Renderer& renderer,
+    const std::string& url)
+{
+  auto data = scene.data(game);
+  auto said = data->propertyValue("said")->as<ViewModelInstanceString>();
+  auto got = number(scene, game, "got");
+  got->propertyValue(0);
+  data->propertyValue("ask")->as<ViewModelInstanceString>()->propertyValue(url);
+  auto began = Clock::now();
+  while (got->propertyValue() == 0)
+  {
+    REQUIRE(Clock::now() - began < kPlenty);
+    host.resetFrame();
+    frame(scene, game, renderer);
+    scene.settle();
+    // As a host's own artboard does each frame.
+    scriptnet::poll();
+  }
+  return std::to_string(static_cast<int>(got->propertyValue())) + " " +
+         said->propertyValue();
+}
+#endif
 } // namespace
 
 TEST_CASE("a scene's child process", "[.scene-child]")
@@ -610,4 +696,240 @@ TEST_CASE("what a scene's frame costs to reach its host", "[.scene-bench]")
       microseconds(Clock::now() - began) / 1000);
   host.resetFrame();
 }
+#ifdef WITH_RIVE_SCRIPTNET
+TEST_CASE(
+    "a file on a lane of its own fetches through its host's network",
+    "[deferred][splice][process][thread][wasm][scriptnet]")
+{
+  childIsThisBinary();
+  for (bool process : {false, true})
+  {
+    INFO("in a process: " << process);
+    NetScope net(make_rcp<TestNet>(false));
+    cmd::DeferredFactory host;
+    auto renderer = host.makeRenderer();
+    auto scene = open(host, read(kGame), process);
+    auto game = scene->open(0);
+    frame(*scene, game, *renderer);
+    CHECK(
+        fetched(host, *scene, game, *renderer, "https://example.com/a") ==
+        "200 https://example.com/a");
+
+    // What the host stops allowing after the file loaded is refused, though
+    // a child's own copy of the limits still allows it.
+    scriptnet::NetLimits narrowed = scriptnet::limits();
+    narrowed.allowedHosts = {"other.example.com"};
+    scriptnet::setLimits(narrowed);
+    CHECK(
+        fetched(host, *scene, game, *renderer, "https://example.com/b")
+            .rfind("-1 policy", 0) == 0);
+
+    // With no network in its host it hears there is none.
+    scriptnet::setProvider(nullptr);
+    CHECK(
+        fetched(host, *scene, game, *renderer, "https://example.com/c")
+            .rfind("-1 disabled", 0) == 0);
+    scene.reset();
+    host.resetFrame();
+  }
+}
+
+TEST_CASE(
+    "a scene in a process that keeps asking for the network while stuck is "
+    "still killed",
+    "[deferred][splice][process][wasm][scriptnet]")
+{
+  childIsThisBinary();
+  auto held = make_rcp<TestNet>(true);
+  NetScope net(held);
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  ArtboardLane::Options options;
+  options.stopAfter = std::chrono::milliseconds(1000);
+  auto scene = open(host, read(kGame), true, options);
+  auto game = scene->open(0);
+  int child = static_cast<cmd::ProcessScene&>(*scene).childProcess();
+  frame(*scene, game, *renderer);
+
+  // It asks ten times a second, and its host must not read that as a sign
+  // of life: by that it would live for all 64 it may ask for.
+  scene->data(game)
+      ->propertyValue("ask")
+      ->as<ViewModelInstanceString>()
+      ->propertyValue("https://example.com/held");
+  number(*scene, game, "stall")->propertyValue(600000);
+  auto began = Clock::now();
+  while (scene->state() != ArtboardLane::State::stopped)
+  {
+    REQUIRE(Clock::now() - began < kPlenty);
+    host.resetFrame();
+    frame(*scene, game, *renderer, std::chrono::milliseconds(1));
+    scriptnet::poll();
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  CHECK(Clock::now() - began < std::chrono::seconds(6));
+  CHECK_FALSE(alive(child));
+  CHECK(held->starts.load() > 1);
+  host.resetFrame();
+}
+
+TEST_CASE(
+    "a scene in a process may ask its host's network for only so much at "
+    "once",
+    "[deferred][splice][process][wasm][scriptnet]")
+{
+  childIsThisBinary();
+  auto held = make_rcp<TestNet>(true);
+  NetScope net(held);
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  auto scene = open(host, read(kGame), true);
+  auto game = scene->open(0);
+  frame(*scene, game, *renderer);
+
+  // One advance asks 72 times: its host hears of 64, and the game is told
+  // the rest were too many.
+  auto got = number(*scene, game, "got");
+  number(*scene, game, "burst")->propertyValue(1);
+  auto began = Clock::now();
+  while (got->propertyValue() < 8)
+  {
+    REQUIRE(Clock::now() - began < kPlenty);
+    host.resetFrame();
+    frame(*scene, game, *renderer);
+    scene->settle();
+    scriptnet::poll();
+  }
+  CHECK(got->propertyValue() == 8);
+  CHECK(held->starts.load() == 64);
+  scene.reset();
+  host.resetFrame();
+}
+
+TEST_CASE(
+    "what a scene in a process asks from an input counts with its turn's "
+    "advance",
+    "[deferred][splice][process][wasm][scriptnet]")
+{
+  childIsThisBinary();
+  auto held = make_rcp<TestNet>(true);
+  NetScope net(held);
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  auto scene = open(host, read(kGame), true);
+  auto game = scene->open(0);
+  frame(*scene, game, *renderer);
+
+  // The press asks once and the advance behind it 72 times: 64 reach the
+  // host between them.
+  auto got = number(*scene, game, "got");
+  number(*scene, game, "burst")->propertyValue(2);
+  scene->pointer(game, ArtboardLane::Pointer::down, Vec2D(5, 5));
+  auto began = Clock::now();
+  while (got->propertyValue() < 8)
+  {
+    REQUIRE(Clock::now() - began < kPlenty);
+    host.resetFrame();
+    frame(*scene, game, *renderer);
+    scene->settle();
+    scriptnet::poll();
+  }
+  CHECK(held->presses.load() == 1);
+  CHECK(held->starts.load() == 64);
+  scene.reset();
+  host.resetFrame();
+}
+
+TEST_CASE(
+    "a request of a scene in a process passes a frame its host has yet to "
+    "take",
+    "[deferred][splice][process][wasm][scriptnet]")
+{
+  childIsThisBinary();
+  auto held = make_rcp<TestNet>(true);
+  NetScope net(held);
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  auto scene = open(host, read(kGame), true);
+  auto game = scene->open(0);
+  // The host's frame holds this one from here on, so it can take no other.
+  frame(*scene, game, *renderer);
+
+  // A frame that arrives and waits.
+  scene->advance(game, kFrame);
+  scene->flush();
+  auto began = Clock::now();
+  while (Clock::now() - began < std::chrono::milliseconds(200))
+  {
+    CHECK(scene->state() == ArtboardLane::State::ready);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+
+  // What the game asks for in a later turn is behind it.
+  scene->data(game)
+      ->propertyValue("ask")
+      ->as<ViewModelInstanceString>()
+      ->propertyValue("https://example.com/behind");
+  scene->advance(game, kFrame);
+  scene->flush();
+  began = Clock::now();
+  while (held->starts.load() == 0)
+  {
+    REQUIRE(Clock::now() - began < kPlenty);
+    CHECK(scene->state() == ArtboardLane::State::ready);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  // Taken once, however often the host looks again.
+  for (int i = 0; i < 10; i++)
+  {
+    CHECK(scene->state() == ArtboardLane::State::ready);
+    scriptnet::poll();
+  }
+  CHECK(held->starts.load() == 1);
+  scene.reset();
+  host.resetFrame();
+}
+
+TEST_CASE(
+    "what a file on a lane of its own asked its host's network for goes "
+    "with it",
+    "[deferred][splice][process][thread][wasm][scriptnet]")
+{
+  childIsThisBinary();
+  for (bool process : {false, true})
+  {
+    INFO("in a process: " << process);
+    auto held = make_rcp<TestNet>(true);
+    NetScope net(held);
+    cmd::DeferredFactory host;
+    auto renderer = host.makeRenderer();
+    auto scene = open(host, read(kGame), process);
+    auto game = scene->open(0);
+    frame(*scene, game, *renderer);
+    scene->data(game)
+        ->propertyValue("ask")
+        ->as<ViewModelInstanceString>()
+        ->propertyValue("https://example.com/held");
+    auto began = Clock::now();
+    while (held->starts.load() == 0)
+    {
+      REQUIRE(Clock::now() - began < kPlenty);
+      host.resetFrame();
+      frame(*scene, game, *renderer);
+      scriptnet::poll();
+    }
+    CHECK(held->aborts.load() == 0);
+    scene.reset();
+    // A thread's scripts go a moment after their scene.
+    began = Clock::now();
+    while (held->aborts.load() == 0)
+    {
+      REQUIRE(Clock::now() - began < kPlenty);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(held->aborts.load() == 1);
+    host.resetFrame();
+  }
+}
+#endif
 #endif

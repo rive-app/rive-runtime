@@ -5,6 +5,10 @@
 #include "rive/renderer/cmd/process_scene.hpp"
 
 #ifdef RIVE_PROCESS_SCENE
+#ifdef WITH_RIVE_SCRIPTNET
+#include "rive/async/work_pool.hpp"
+#include <unordered_set>
+#endif
 #include <algorithm>
 #include <cstring>
 
@@ -57,6 +61,142 @@ template <typename F> void takeMessages(Inbox& inbox, F message)
     memmove(inbox.bytes.get(), inbox.bytes.get() + taken, inbox.size);
   }
 }
+
+// Walks the inbox's whole messages and takes out those drop answers true to,
+// wherever they are.
+template <typename F> void dropMessages(Inbox& inbox, F drop)
+{
+  uint8_t* data = inbox.bytes.get();
+  size_t at = 0;
+  size_t kept = 0;
+  while (inbox.size - at >= sizeof(uint32_t))
+  {
+    uint32_t length;
+    memcpy(&length, data + at, sizeof(length));
+    if (inbox.size - at - sizeof(length) < length)
+    {
+      break;
+    }
+    size_t whole = sizeof(length) + length;
+    if (!drop(data + at + sizeof(length)))
+    {
+      // Nothing moves until something was dropped: what waits may be large.
+      if (kept != at)
+      {
+        memmove(data + kept, data + at, whole);
+      }
+      kept += whole;
+    }
+    at += whole;
+  }
+  if (kept != at)
+  {
+    memmove(data + kept, data + at, inbox.size - at);
+    inbox.size -= at - kept;
+  }
+}
+
+// Whether the inbox ends part way through one of a child's answers.
+bool endsInAnswer(const Inbox& inbox)
+{
+  size_t whole = scene_wire::takeMessages(
+      inbox.bytes.get(),
+      inbox.size,
+      [](const uint8_t*) { return true; });
+  if (inbox.size - whole <= sizeof(uint32_t))
+  {
+    return false;
+  }
+  auto kind = static_cast<Kind>(inbox.bytes[whole + sizeof(uint32_t)]);
+  return kind == Kind::frame || kind == Kind::ack;
+}
+
+// A file or a large body leaves the inbox as large as itself.
+void fit(Inbox& inbox)
+{
+  Inbox fitted;
+  fitted.size = fitted.capacity = inbox.size;
+  fitted.bytes.reset(new uint8_t[fitted.size]);
+  memcpy(fitted.bytes.get(), inbox.bytes.get(), fitted.size);
+  inbox = std::move(fitted);
+}
+
+#ifdef WITH_RIVE_SCRIPTNET
+using scriptnet::NetLimits;
+constexpr uint32_t NetLimits::* kLimitCounts[] = {
+    &NetLimits::maxInFlightPerOwner,
+    &NetLimits::maxQueuedPerOwner,
+    &NetLimits::maxQueuedBodyBytesPerOwner,
+    &NetLimits::maxUndeliveredPerOwner,
+    &NetLimits::maxUndeliveredBytesPerOwner,
+    &NetLimits::maxRequestBodyBytes,
+    &NetLimits::maxResponseBodyBytes,
+    &NetLimits::defaultTimeoutMs,
+    &NetLimits::maxTimeoutMs,
+    &NetLimits::watchdogGraceMs,
+    &NetLimits::maxUrlLength,
+    &NetLimits::maxHeaderCount,
+    &NetLimits::maxHeaderBytes,
+    &NetLimits::maxRedirects,
+};
+
+void putLimits(Writer& message, const NetLimits& limits)
+{
+  for (auto count : kLimitCounts)
+  {
+    message.pod(limits.*count);
+  }
+  message.pod(static_cast<uint8_t>(limits.allowLocalAddresses));
+  message.pod(static_cast<uint32_t>(limits.allowedHosts.size()));
+  for (const std::string& host : limits.allowedHosts)
+  {
+    message.text(host);
+  }
+}
+
+NetLimits takeLimits(Reader& reader)
+{
+  NetLimits limits;
+  for (auto count : kLimitCounts)
+  {
+    limits.*count = reader.pod<uint32_t>();
+  }
+  limits.allowLocalAddresses = reader.pod<uint8_t>() != 0;
+  limits.allowedHosts.resize(reader.pod<uint32_t>());
+  for (std::string& host : limits.allowedHosts)
+  {
+    host = reader.text();
+  }
+  return limits;
+}
+
+void putHeaders(Writer& message, const scriptnet::HttpHeaders& headers)
+{
+  message.pod(static_cast<uint32_t>(headers.size()));
+  for (const scriptnet::HttpHeader& header : headers)
+  {
+    message.text(header.name);
+    message.text(header.value);
+  }
+}
+
+scriptnet::HttpHeaders takeHeaders(Reader& reader)
+{
+  scriptnet::HttpHeaders headers(reader.pod<uint32_t>());
+  for (scriptnet::HttpHeader& header : headers)
+  {
+    header.name = reader.text();
+    header.value = reader.text();
+  }
+  return headers;
+}
+
+std::vector<uint8_t> takeBody(Reader& reader)
+{
+  Span<const uint8_t> body = reader.bytes();
+  return std::vector<uint8_t>(body.begin(), body.end());
+}
+#endif
 } // namespace
 
 std::unique_ptr<ProcessScene> ProcessScene::start(
@@ -69,6 +209,10 @@ std::unique_ptr<ProcessScene> ProcessScene::start(
   load.pod(capsOf(host));
   load.pod(targetOf(host));
   load.pod(options.displayScale);
+#ifdef WITH_RIVE_SCRIPTNET
+  // What its own policy starts from. This process checks each request again.
+  putLimits(load, scriptnet::limits());
+#endif
   load.pod(static_cast<uint32_t>(bytes.size()));
   load.finish(bytes.size());
   std::unique_ptr<SceneChild> child = SceneChild::start(std::move(head), bytes);
@@ -95,6 +239,66 @@ ProcessScene::~ProcessScene()
   m_stream.release();
 }
 
+#ifdef WITH_RIVE_SCRIPTNET
+// Tells the scene how a request of its child's came out.
+class ProcessScene::Fetch : public scriptnet::FetchListener
+{
+public:
+  Fetch(ProcessScene& scene, scriptnet::RequestId id) : m_scene(scene), m_id(id)
+  {}
+  void onResponse(scriptnet::HttpResponse&& response) override
+  {
+    m_scene.fetched(m_id, &response, nullptr);
+  }
+  void onError(const scriptnet::NetError& error) override
+  {
+    m_scene.fetched(m_id, nullptr, &error);
+  }
+
+private:
+  // Outlived by it: the scene cancels what it asked for before it goes.
+  ProcessScene& m_scene;
+  scriptnet::RequestId m_id;
+};
+
+void ProcessScene::fetched(
+    scriptnet::RequestId id,
+    const scriptnet::HttpResponse* response,
+    const scriptnet::NetError* error)
+{
+  m_fetches.erase(id);
+  Writer message = say(Kind::fetched);
+  message.pod(id);
+  message.pod(static_cast<uint8_t>(response != nullptr));
+  if (response != nullptr)
+  {
+    message.pod(response->status);
+    message.text(response->statusText);
+    message.text(response->url);
+    putHeaders(message, response->headers);
+    message.bytes(response->body.data(), response->body.size());
+  }
+  else
+  {
+    message.pod(error->code);
+    message.text(error->message);
+  }
+  message.finish();
+}
+
+void ProcessScene::cancelFetches()
+{
+  // An owner that has asked keeps a record in scriptnet until this, with or
+  // without a request still out.
+  if (m_fetchOwner != 0)
+  {
+    scriptnet::cancelAllForOwner(m_fetchOwner);
+    m_fetchOwner = 0;
+    m_fetches.clear();
+  }
+}
+#endif
+
 int ProcessScene::childProcess() const
 {
   return m_child != nullptr ? m_child->id() : -1;
@@ -102,9 +306,14 @@ int ProcessScene::childProcess() const
 
 void ProcessScene::stop()
 {
+#ifdef WITH_RIVE_SCRIPTNET
+  cancelFetches();
+#endif
   m_child = nullptr;
   m_outgoing.clear();
   m_sent = 0;
+  // Nothing a stopped scene was sent is taken.
+  m_incoming = Inbox();
   if (m_state == State::loading || m_state == State::ready)
   {
     m_state = State::stopped;
@@ -147,6 +356,12 @@ void ProcessScene::flushOutgoing()
     {
       return;
     }
+    // One a full socket held back moves on as the child reads: it is taking
+    // its turn in, not stuck on it.
+    if (m_sent != 0)
+    {
+      m_owedSince = Clock::now();
+    }
     m_sent += wrote;
     if (m_sent == message.size())
     {
@@ -173,10 +388,15 @@ void ProcessScene::pump(bool frames)
   if (m_child != nullptr)
   {
     flushOutgoing();
+    bool read = false;
     while ((got = receiveInto(*m_child, m_incoming)) > 0)
     {
-      // A child part way through an answer is not stuck, however long its
-      // host took to read.
+      read = true;
+    }
+    // A child part way through an answer is not stuck, however long its
+    // host took to read. One that only asks for the network may be.
+    if (read && endsInAnswer(m_incoming))
+    {
       m_owedSince = Clock::now();
     }
   }
@@ -189,19 +409,23 @@ void ProcessScene::pump(bool frames)
     receive(at);
     return true;
   });
-  // An answer that waits here to be taken is one the child no longer owes.
-  scene_wire::takeMessages(
-      m_incoming.bytes.get(),
-      m_incoming.size,
-      [this](const uint8_t* at) {
-        Reader reader(at);
-        auto kind = reader.pod<Kind>();
-        if (kind == Kind::frame || kind == Kind::ack)
-        {
-          answered(reader.pod<uint64_t>());
-        }
-        return true;
-      });
+  // Behind a frame that waits to be taken: an answer is one the child no
+  // longer owes, and a request is taken now, since no frame orders it.
+  dropMessages(m_incoming, [this](const uint8_t* at) {
+    Reader reader(at);
+    auto kind = reader.pod<Kind>();
+    if (kind == Kind::frame || kind == Kind::ack)
+    {
+      answered(reader.pod<uint64_t>());
+      return false;
+    }
+    if (kind != Kind::fetch && kind != Kind::unfetch)
+    {
+      return false;
+    }
+    receive(at);
+    return true;
+  });
   if (got == 0)
   {
     // It ended or was killed: what it last drew stays.
@@ -327,6 +551,55 @@ void ProcessScene::receive(const uint8_t* at)
       answered(answer.turn);
       break;
     }
+#ifdef WITH_RIVE_SCRIPTNET
+    case Kind::fetch:
+    {
+      auto id = reader.pod<scriptnet::RequestId>();
+      scriptnet::HttpRequest request;
+      request.url = reader.text();
+      request.method = reader.text();
+      request.headers = takeHeaders(reader);
+      request.body = takeBody(reader);
+      request.timeoutMs = reader.pod<uint32_t>();
+      if (m_child == nullptr)
+      {
+        break;
+      }
+      // Its own check refuses these: here one would carry this host's token.
+      if (request.url.compare(
+              0,
+              scriptnet::kCloudScheme.size(),
+              scriptnet::kCloudScheme) == 0)
+      {
+        scriptnet::NetError refused{
+            scriptnet::NetErrorCode::Disabled,
+            "rive-cloud is not asked of a host"};
+        fetched(id, nullptr, &refused);
+        break;
+      }
+      if (m_fetchOwner == 0)
+      {
+        m_fetchOwner = WorkPool::nextOwnerId();
+      }
+      scriptnet::RequestId ours = scriptnet::fetch(
+          m_fetchOwner,
+          std::move(request),
+          make_rcp<Fetch>(*this, id));
+      m_fetches[id] = ours;
+      break;
+    }
+    case Kind::unfetch:
+    {
+      auto found = m_fetches.find(reader.pod<scriptnet::RequestId>());
+      if (found != m_fetches.end())
+      {
+        scriptnet::RequestId ours = found->second;
+        m_fetches.erase(found);
+        scriptnet::cancel(ours);
+      }
+      break;
+    }
+#endif
     default:
       break;
   }
@@ -374,8 +647,96 @@ void ProcessScene::awaitTurn(std::chrono::microseconds patience)
   }
 }
 
-SceneChildRun::SceneChildRun(SceneLink& host) : m_host(host) {}
-SceneChildRun::~SceneChildRun() = default;
+#ifdef WITH_RIVE_SCRIPTNET
+// A child's network: its host's, asked over the link.
+class SceneChildRun::HostNet : public scriptnet::Provider
+{
+public:
+  explicit HostNet(SceneLink& host) : m_host(host) {}
+  void start(scriptnet::RequestId id, const scriptnet::HttpRequest& request)
+      override
+  {
+    // What may go to its host between two ticks. A file that asks for more
+    // hears so here, and its host hears of no more until the next.
+    constexpr uint32_t kRequestsATurn = 64;
+    scriptnet::NetLimits limits = scriptnet::limits();
+    m_bytes += request.body.size();
+    if (++m_requests > kRequestsATurn ||
+        m_bytes >
+            uint64_t(limits.maxInFlightPerOwner) * limits.maxRequestBodyBytes)
+    {
+      scriptnet::fail(
+          id,
+          {scriptnet::NetErrorCode::RateLimited,
+           "too much asked of the host at once"});
+      return;
+    }
+    m_sent.insert(id);
+    std::vector<uint8_t> out;
+    Writer message(out, Kind::fetch);
+    message.pod(id);
+    message.text(request.url);
+    message.text(request.method);
+    putHeaders(message, request.headers);
+    message.bytes(request.body.data(), request.body.size());
+    message.pod(request.timeoutMs);
+    message.finish();
+    tell(out);
+  }
+  void abort(scriptnet::RequestId id) override
+  {
+    if (m_sent.erase(id) == 0)
+    {
+      return;
+    }
+    std::vector<uint8_t> out;
+    Writer message(out, Kind::unfetch);
+    message.pod(id);
+    message.finish();
+    tell(out);
+  }
+  // The host said how a request came out.
+  void heard(scriptnet::RequestId id) { m_sent.erase(id); }
+  // Its host ticked: what was asked before counts no more.
+  void turned()
+  {
+    m_requests = 0;
+    m_bytes = 0;
+  }
+
+private:
+  // On the child's main thread, as every write to the host is: it alone
+  // fetches, polls and ends the file's scripts.
+  void tell(const std::vector<uint8_t>& out)
+  {
+    SceneLink::Bytes whole{out.data(), out.size()};
+    m_host.writeAll(&whole, 1);
+  }
+  SceneLink& m_host;
+  // The requests its host has and has not answered.
+  std::unordered_set<scriptnet::RequestId> m_sent;
+  uint32_t m_requests = 0;
+  uint64_t m_bytes = 0;
+};
+#endif
+
+SceneChildRun::SceneChildRun(SceneLink& host) : m_host(host)
+{
+#if defined(WITH_RIVE_SCRIPTNET) && !defined(__EMSCRIPTEN__)
+  m_net = make_rcp<HostNet>(m_host);
+  scriptnet::setProvider(m_net);
+#endif
+}
+
+SceneChildRun::~SceneChildRun()
+{
+#ifdef WITH_RIVE_SCRIPTNET
+  if (m_net != nullptr)
+  {
+    scriptnet::setProvider(nullptr);
+  }
+#endif
+}
 
 void SceneChildRun::end(int code)
 {
@@ -426,6 +787,9 @@ void SceneChildRun::load()
     caps = reader.pod<ore::ReplayCaps>();
     target = reader.pod<SceneBody::Target>();
     m_options.displayScale = reader.pod<float>();
+#ifdef WITH_RIVE_SCRIPTNET
+    scriptnet::setLimits(takeLimits(reader));
+#endif
     Span<const uint8_t> bytes = reader.bytes();
     file.assign(bytes.begin(), bytes.end());
     sent = true;
@@ -443,12 +807,7 @@ void SceneChildRun::load()
       caps,
       target);
   file = std::vector<uint8_t>();
-  // The file left the inbox as large as itself.
-  Inbox after;
-  after.size = after.capacity = m_incoming.size;
-  after.bytes.reset(new uint8_t[after.size]);
-  memcpy(after.bytes.get(), m_incoming.bytes.get(), after.size);
-  m_incoming = std::move(after);
+  fit(m_incoming);
   std::vector<uint8_t> answer;
   {
     Writer message(answer, Kind::loaded);
@@ -516,14 +875,35 @@ bool SceneChildRun::answered()
   {
     return false;
   }
+#ifdef WITH_RIVE_SCRIPTNET
+  // Before its inputs are taken: what they ask counts with its advance.
+  if (m_net != nullptr)
+  {
+    m_net->turned();
+  }
+#endif
+  // Whether the turn brought a request's outcome, whose body may be large.
+  bool heard = false;
   takeMessages(m_incoming, [&](const uint8_t* at) {
     if (at > tick)
     {
       return false;
     }
+#ifdef WITH_RIVE_SCRIPTNET
+    if (static_cast<Kind>(*at) == Kind::fetched)
+    {
+      fetched(at);
+      heard = true;
+      return true;
+    }
+#endif
     m_body->take(at);
     return true;
   });
+  if (heard)
+  {
+    fit(m_incoming);
+  }
   SceneFrame frame = m_body->answer();
   if (!write(frame))
   {
@@ -536,6 +916,36 @@ bool SceneChildRun::answered()
   }
   return true;
 }
+
+#ifdef WITH_RIVE_SCRIPTNET
+// The host's outcome for a request, which the file's script hears with its
+// next frame.
+void SceneChildRun::fetched(const uint8_t* at)
+{
+  Reader reader(at);
+  reader.pod<Kind>();
+  auto id = reader.pod<scriptnet::RequestId>();
+  if (m_net != nullptr)
+  {
+    m_net->heard(id);
+  }
+  if (reader.pod<uint8_t>() != 0)
+  {
+    scriptnet::HttpResponse response;
+    response.status = reader.pod<uint16_t>();
+    response.statusText = reader.text();
+    response.url = reader.text();
+    response.headers = takeHeaders(reader);
+    response.body = takeBody(reader);
+    scriptnet::complete(id, std::move(response));
+    return;
+  }
+  scriptnet::NetError error;
+  error.code = reader.pod<scriptnet::NetErrorCode>();
+  error.message = reader.text();
+  scriptnet::fail(id, std::move(error));
+}
+#endif
 
 bool SceneChildRun::write(SceneFrame& frame)
 {

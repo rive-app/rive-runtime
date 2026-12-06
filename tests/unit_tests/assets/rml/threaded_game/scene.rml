@@ -17,12 +17,20 @@
     <ViewModelPropertyBoolean name="wantsTextInput" id="0:63"/>
     <ViewModelPropertyNumber name="stall" id="0:64"/>
     <ViewModelPropertyNumber name="hog" id="0:66"/>
+    <ViewModelPropertyString name="ask" id="0:67"/>
+    <ViewModelPropertyNumber name="got" id="0:68"/>
+    <ViewModelPropertyString name="said" id="0:69"/>
+    <ViewModelPropertyNumber name="burst" id="0:71"/>
     <ViewModelInstance exports="true" name="Default" id="0:65">
         <ViewModelInstanceNumber viewModelPropertyId="0:61"/>
         <ViewModelInstanceTrigger viewModelPropertyId="0:62"/>
         <ViewModelInstanceBoolean viewModelPropertyId="0:63"/>
         <ViewModelInstanceNumber viewModelPropertyId="0:64"/>
         <ViewModelInstanceNumber viewModelPropertyId="0:66"/>
+        <ViewModelInstanceString viewModelPropertyId="0:67"/>
+        <ViewModelInstanceNumber viewModelPropertyId="0:68"/>
+        <ViewModelInstanceString viewModelPropertyId="0:69"/>
+        <ViewModelInstanceNumber viewModelPropertyId="0:71"/>
     </ViewModelInstance>
 </ViewModel>
 <ScriptAsset file="game.as" name="game" id="0:80"/>

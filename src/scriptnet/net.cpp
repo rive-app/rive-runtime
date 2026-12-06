@@ -1095,7 +1095,6 @@ public:
       error->message = "network access is not enabled for scripts in this host";
       return false;
     }
-    static const std::string kCloudScheme = "rive-cloud:";
     if (request.url.compare(0, kCloudScheme.size(), kCloudScheme) == 0)
     {
       return allowCloud(request, entry, kCloudScheme.size(), error);
@@ -1194,7 +1193,7 @@ public:
     }
     entry.cloud = true;
     entry.epoch = session.epoch;
-    entry.scriptUrl = "rive-cloud:" + path;
+    entry.scriptUrl = std::string(kCloudScheme) + path;
     std::string route = path.substr(0, path.find('?'));
     if (inRouteFamily(route, "/v1/identity"))
     {

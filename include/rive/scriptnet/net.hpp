@@ -8,6 +8,7 @@
 #include "rive/scriptnet/net_policy.hpp"
 #include "rive/refcnt.hpp"
 
+#include <string_view>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -87,6 +88,9 @@ void setJavaVM(void* javaVM);
 
 /// Replaces the transport. Null (the default) denies every request.
 void setProvider(rcp<Provider> provider);
+
+/// What a script's rive/cloud address starts with.
+inline constexpr std::string_view kCloudScheme = "rive-cloud:";
 
 /// Where a script's rive/cloud calls go. The host supplies this at startup and
 /// nothing in a file can set it. A script names only a path, as

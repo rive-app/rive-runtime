@@ -5,6 +5,10 @@
 
 #include "rive/renderer/cmd/scene_link.hpp"
 #include "rive/renderer/cmd/threaded_scene.hpp"
+#ifdef WITH_RIVE_SCRIPTNET
+#include "rive/scriptnet/net.hpp"
+#include <unordered_map>
+#endif
 #include <deque>
 #include <memory>
 #include <string>
@@ -72,6 +76,20 @@ private:
   void receive(const uint8_t* at);
   // The child answered turn.
   void answered(uint64_t turn);
+#ifdef WITH_RIVE_SCRIPTNET
+  class Fetch;
+  // Tells the child how its request came out, with its next turn.
+  void fetched(
+      scriptnet::RequestId id,
+      const scriptnet::HttpResponse* response,
+      const scriptnet::NetError* error);
+  void cancelFetches();
+
+  // The child's requests in flight, by its id for each, and whose they are
+  // to this process's limits.
+  std::unordered_map<scriptnet::RequestId, scriptnet::RequestId> m_fetches;
+  uint64_t m_fetchOwner = 0;
+#endif
 
   // Null once it is stopped or gone.
   std::unique_ptr<SceneChild> m_child;
@@ -104,8 +122,16 @@ private:
   void load();
   bool answered();
   bool write(SceneFrame& frame);
+#ifdef WITH_RIVE_SCRIPTNET
+  class HostNet;
+  void fetched(const uint8_t* at);
+#endif
 
   SceneLink& m_host;
+#ifdef WITH_RIVE_SCRIPTNET
+  // Null in a Worker, whose page is not asked.
+  rcp<HostNet> m_net;
+#endif
   ProcessScene::Inbox m_incoming;
   // Before the body, which keeps a reference to them.
   ArtboardLaneOptions m_options;
