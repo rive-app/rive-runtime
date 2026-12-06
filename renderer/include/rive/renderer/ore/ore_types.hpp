@@ -807,6 +807,9 @@ struct PipelineDesc
   IndexFormat indexFormat = IndexFormat::none;
   CullMode cullMode = CullMode::none;
   FaceWinding winding = FaceWinding::counterClockwise;
+  // Depth past the near and far planes is clamped, not clipped. Needs
+  // features().depthClipControl.
+  bool unclippedDepth = false;
 
   ColorTargetState colorTargets[kMaxColorAttachments] = {};
   uint32_t colorCount = 1;
@@ -985,6 +988,10 @@ struct Features
   bool textureViewSampling = false;
   bool drawBaseInstance = false;
   bool depthBiasClamp = false;
+  // PipelineDesc::unclippedDepth.
+  bool depthClipControl = false;
+  // A shader may filter r32float, rg32float and rgba32float.
+  bool float32Filterable = false;
   bool anisotropicFiltering = false;
   bool texture3D = false;
   bool textureArrays = false;

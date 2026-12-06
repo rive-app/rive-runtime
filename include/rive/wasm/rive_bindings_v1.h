@@ -239,6 +239,7 @@ typedef struct rive_gpu_pipeline_desc_v1
     uint32_t stencilReadMask;
     uint32_t stencilWriteMask;
     uint32_t sampleCount;
+    uint32_t unclippedDepth;
 } rive_gpu_pipeline_desc_v1;
 
 // rive_rt_v1

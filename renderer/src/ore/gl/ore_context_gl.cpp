@@ -6,6 +6,7 @@
 #include "rive/renderer/gl/render_target_gl.hpp"
 #include "rive/math/math_types.hpp"
 #include "rive/renderer/ore/ore_context_gl.hpp"
+#include "rive/renderer/ore/ore_script_guards.hpp"
 #include "ore_bind_group_gl.hpp"
 #include "ore_buffer_gl.hpp"
 #include "ore_pipeline_gl.hpp"
@@ -454,6 +455,9 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   f.colorBufferPackedFloat = !GLAD_GL_version_es;
   // No fallback where the context has no glCopyImageSubData.
   f.textureCopy = GLAD_RIVE_copy_image;
+  // Core in desktop GL. GLES and WebGL have them as extensions.
+  f.depthClipControl = !GLAD_GL_version_es;
+  f.float32Filterable = !GLAD_GL_version_es;
 #endif
   // GLES3 / WebGL2 baseline capabilities.
   f.colorBufferFloat = false; // Requires EXT_color_buffer_float.
@@ -531,6 +535,10 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       f.astc = true;
     else if (strcmp(ext, "GL_KHR_parallel_shader_compile") == 0)
       ctx->m_parallelShaderCompile = true;
+    else if (strcmp(ext, "GL_EXT_depth_clamp") == 0)
+      f.depthClipControl = true;
+    else if (strcmp(ext, "GL_OES_texture_float_linear") == 0)
+      f.float32Filterable = true;
 #ifdef RIVE_DESKTOP_GL
     else if (strcmp(ext, "GL_EXT_texture_compression_s3tc") == 0)
       s3tc = true;
@@ -573,6 +581,10 @@ std::unique_ptr<ContextGL> ContextGL::Make()
           webglCtx,
           "KHR_parallel_shader_compile"))
     ctx->m_parallelShaderCompile = true;
+  if (emscripten_webgl_enable_extension(webglCtx, "EXT_depth_clamp"))
+    f.depthClipControl = true;
+  if (emscripten_webgl_enable_extension(webglCtx, "OES_texture_float_linear"))
+    f.float32Filterable = true;
 #endif
 
   return ctx;
@@ -1092,7 +1104,8 @@ rcp<Pipeline> ContextGL::makePipeline(
             pipeline->m_bindingMap,
             NativeSlotScope::perKind,
             LayoutSlots::ignored,
-            &err))
+            &err) ||
+        !validateUnclippedDepth(this, desc, &err))
     {
       if (outError)
         *outError = err;
@@ -1256,7 +1269,12 @@ rcp<BindGroup> ContextGL::makeBindGroup(const BindGroupDesc& desc)
     setLastError("makeBindGroup: BindGroupDesc::layout is null");
     return nullptr;
   }
-  if (std::string err; !validateBindGroupDesc(desc, &err))
+  if (std::string err; !validateBindGroupDesc(
+          desc,
+          &err,
+          StorageBinding::refused,
+          StorageBinding::refused,
+          m_features.float32Filterable))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;

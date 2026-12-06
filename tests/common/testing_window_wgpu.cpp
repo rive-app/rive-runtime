@@ -155,9 +155,14 @@ public:
           WGPUFeatureName_WagyuBlendEquationAdvancedCoherent));
     }
 #endif
-    if (m_adapter.HasFeature(wgpu::FeatureName::ClipDistances))
+    // ClipDistances for the renderer, the rest so Ore's tests reach them.
+    for (wgpu::FeatureName feature :
+         {wgpu::FeatureName::ClipDistances,
+          wgpu::FeatureName::DepthClipControl,
+          wgpu::FeatureName::Float32Filterable})
     {
-      requiredFeatures.push_back(wgpu::FeatureName::ClipDistances);
+      if (m_adapter.HasFeature(feature))
+        requiredFeatures.push_back(feature);
     }
     deviceDesc.requiredFeatureCount = requiredFeatures.size();
     deviceDesc.requiredFeatures = requiredFeatures.data();

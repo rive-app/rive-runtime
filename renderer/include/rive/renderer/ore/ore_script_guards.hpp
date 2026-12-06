@@ -85,6 +85,12 @@ bool validateColorTargetFormats(
     const PipelineDesc& desc,
     std::string* outError);
 
+// unclippedDepth needs a device known to have depthClipControl.
+bool validateUnclippedDepth(
+    const Context* context,
+    const PipelineDesc& desc,
+    std::string* outError);
+
 // An ordered LOD range and a power of two anisotropy up to 16, which needs
 // anisotropic filtering once the device's features are known.
 bool validateSamplerDesc(

@@ -1457,11 +1457,25 @@ namespace
 {
 using SampleType = BindGroupLayoutEntry::SampleType;
 
-// No WebGPU host of ours requests float32-filterable, so 32 bit float formats
-// never filter there.
-bool viewSupportsSampleType(const TextureView& view, SampleType type)
+bool isFloat32Color(TextureFormat format)
 {
-  switch (view.texture()->format())
+  return format == TextureFormat::rgba32float ||
+         format == TextureFormat::rg32float ||
+         format == TextureFormat::r32float;
+}
+
+bool viewSupportsSampleType(
+    const TextureView& view,
+    SampleType type,
+    bool float32Filterable)
+{
+  const TextureFormat format = view.texture()->format();
+  if (isFloat32Color(format))
+  {
+    return type == SampleType::floatUnfilterable ||
+           (float32Filterable && type == SampleType::floatFilterable);
+  }
+  switch (format)
   {
     case TextureFormat::depth24plusStencil8:
     case TextureFormat::depth32floatStencil8:
@@ -1471,10 +1485,6 @@ bool viewSupportsSampleType(const TextureView& view, SampleType type)
     case TextureFormat::depth16unorm:
     case TextureFormat::depth32float:
       return type == SampleType::depth || type == SampleType::floatUnfilterable;
-    case TextureFormat::rgba32float:
-    case TextureFormat::rg32float:
-    case TextureFormat::r32float:
-      return type == SampleType::floatUnfilterable;
     case TextureFormat::r32uint:
     case TextureFormat::rg32uint:
     case TextureFormat::rgba8uint:
@@ -1563,7 +1573,8 @@ bool validateBindGroupDesc(
     const BindGroupDesc& desc,
     std::string* outError,
     StorageBinding storageBinding,
-    StorageBinding storageTextures)
+    StorageBinding storageTextures,
+    bool float32Filterable)
 {
   if (desc.storageBufferCount > 0 && storageBinding == StorageBinding::refused)
   {
@@ -1858,8 +1869,24 @@ bool validateBindGroupDesc(
           tex.slot);
       return fail();
     }
-    if (!viewSupportsSampleType(view, entry->textureSampleType))
+    if (!viewSupportsSampleType(
+            view,
+            entry->textureSampleType,
+            float32Filterable))
     {
+      if (isFloat32Color(format) &&
+          entry->textureSampleType == SampleType::floatFilterable)
+      {
+        snprintf(
+            message,
+            sizeof(message),
+            "@group(%u) @binding(%u): the shader filters this texture, and "
+            "a 32 bit float one filters only with the float32Filterable "
+            "feature",
+            group,
+            tex.slot);
+        return fail();
+      }
       snprintf(
           message,
           sizeof(message),
@@ -2280,6 +2307,23 @@ bool validateColorTargetFormats(
     }
   }
   return true;
+}
+
+bool validateUnclippedDepth(
+    const Context* context,
+    const PipelineDesc& desc,
+    std::string* outError)
+{
+  // Unknown features refuse too, where a recording would only fail at replay.
+  if (!desc.unclippedDepth || context == nullptr ||
+      (context->featuresKnown() && context->features().depthClipControl))
+  {
+    return true;
+  }
+  return scriptGuardFailed(
+      "GPUPipeline.new: unclippedDepth requires the depthClipControl "
+      "feature, which the active backend does not support",
+      outError);
 }
 
 bool validateTextureFormat(

@@ -3105,7 +3105,14 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
     return 34;
   }
   out[34] = f.textureCopy ? 1 : 0;
-  return 35;
+  // Guests built before unclipped depth and float32 filtering ask for 35.
+  if (outCount < 37)
+  {
+    return 35;
+  }
+  out[35] = f.depthClipControl ? 1 : 0;
+  out[36] = f.float32Filterable ? 1 : 0;
+  return 37;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -5078,7 +5085,8 @@ uint32_t gpuPipelineNewImpl(
     uint32_t blobCount)
 {
   ore::Context* oreContext = gpuOreContext(vm);
-  if (oreContext == nullptr || descByteCount < sizeof(*podDesc))
+  if (oreContext == nullptr ||
+      descByteCount < offsetof(rive_gpu_pipeline_desc_v1, unclippedDepth))
   {
     return 0;
   }
@@ -5356,6 +5364,16 @@ uint32_t gpuPipelineNewImpl(
   desc.stencilReadMask = (uint8_t)podDesc->stencilReadMask;
   desc.stencilWriteMask = (uint8_t)podDesc->stencilWriteMask;
   desc.sampleCount = podDesc->sampleCount;
+  // A script built before unclipped depth sends a desc without the flag.
+  desc.unclippedDepth = descByteCount >= sizeof(*podDesc) &&
+                        podDesc->unclippedDepth != 0;
+  if (!guardPassed(
+          vm,
+          ore::validateUnclippedDepth(oreContext, desc, &error),
+          error))
+  {
+    return 0;
+  }
 
   oreContext->clearLastError();
   auto pipeline = compiling(vm, [&] { return oreContext->makePipeline(desc); });

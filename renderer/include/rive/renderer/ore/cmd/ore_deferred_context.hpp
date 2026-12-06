@@ -228,8 +228,12 @@ public:
                                                    !features().storageTextures
                                                ? StorageBinding::refused
                                                : StorageBinding::bound;
-    if (std::string err;
-        !validateBindGroupDesc(desc, &err, storageBinding, storageTextures))
+    if (std::string err; !validateBindGroupDesc(
+            desc,
+            &err,
+            storageBinding,
+            storageTextures,
+            m_caps.featuresKnown && features().float32Filterable))
     {
       setLastError("makeBindGroup: %s", err.c_str());
       return nullptr;

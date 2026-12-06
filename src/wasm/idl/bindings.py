@@ -254,6 +254,7 @@ PODS = [
         u32('stencilReadMask'),
         u32('stencilWriteMask'),
         u32('sampleCount'),
+        u32('unclippedDepth'),
     ]),
 ]
 

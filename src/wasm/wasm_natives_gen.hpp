@@ -215,6 +215,7 @@ typedef struct rive_gpu_pipeline_desc_v1
     uint32_t stencilReadMask;
     uint32_t stencilWriteMask;
     uint32_t sampleCount;
+    uint32_t unclippedDepth;
 } rive_gpu_pipeline_desc_v1;
 
 void rtLogImpl(WasmScriptingVM* vm, int32_t level, const char* message, uint32_t length);

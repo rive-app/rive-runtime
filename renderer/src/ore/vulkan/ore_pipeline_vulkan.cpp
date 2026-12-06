@@ -3,6 +3,7 @@
  */
 
 #include "rive/renderer/ore/ore_context_vulkan.hpp"
+#include "rive/renderer/ore/ore_script_guards.hpp"
 #include "ore_pipeline_vulkan.hpp"
 #include "ore_bind_group_vulkan.hpp"
 #include "ore_bind_group_layout_vulkan.hpp"
@@ -286,7 +287,8 @@ rcp<Pipeline> ContextVulkan::makePipeline(
             pipeline->m_bindingMap,
             NativeSlotScope::perGroup,
             LayoutSlots::bound,
-            &err))
+            &err) ||
+        !validateUnclippedDepth(this, desc, &err))
     {
       if (outError)
         *outError = err;
@@ -414,6 +416,7 @@ rcp<Pipeline> ContextVulkan::makePipeline(
   raster.polygonMode = VK_POLYGON_MODE_FILL;
   raster.cullMode = oreCullModeToVk(desc.cullMode);
   raster.frontFace = oreWindingToVk(desc.winding);
+  raster.depthClampEnable = desc.unclippedDepth;
   raster.lineWidth = 1.0f;
   if (desc.depthStencil.depthBias != 0 ||
       desc.depthStencil.depthBiasSlopeScale != 0.0f)

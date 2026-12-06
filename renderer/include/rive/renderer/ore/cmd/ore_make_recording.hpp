@@ -193,6 +193,7 @@ inline void recordMakePipeline(
   pod.indexFormat = desc.indexFormat;
   pod.cullMode = desc.cullMode;
   pod.winding = desc.winding;
+  pod.unclippedDepth = desc.unclippedDepth;
   // Struct assignment is only safe for gapless types, since a copy drags
   // the caller's indeterminate padding into the recorded stream.
   static_assert(sizeof(ColorTargetState) == 9, "ColorTargetState grew gaps");

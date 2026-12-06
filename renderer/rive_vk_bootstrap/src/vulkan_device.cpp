@@ -124,6 +124,7 @@ VulkanDevice::VulkanDevice(
       .independentBlend = !opts.coreFeaturesOnly &&
                           supportedFeatures.independentBlend,
       .drawIndirectFirstInstance = supportedFeatures.drawIndirectFirstInstance,
+      .depthClamp = supportedFeatures.depthClamp,
       .depthBiasClamp = supportedFeatures.depthBiasClamp,
       // We use wireframe for debugging, so enable it even in core mode
       .fillModeNonSolid = supportedFeatures.fillModeNonSolid,
@@ -165,6 +166,7 @@ VulkanDevice::VulkanDevice(
       .shaderClipDistance = bool(requestedFeatures.shaderClipDistance),
       .samplerAnisotropy = bool(requestedFeatures.samplerAnisotropy),
       .depthBiasClamp = bool(requestedFeatures.depthBiasClamp),
+      .depthClamp = bool(requestedFeatures.depthClamp),
       .textureCompressionBC = bool(requestedFeatures.textureCompressionBC),
       .textureCompressionASTC_LDR = bool(
           requestedFeatures.textureCompressionASTC_LDR),

@@ -1042,7 +1042,7 @@ rcp<Pipeline> ContextD3D11::d3d11MakePipeline(
     rd.DepthBias = desc.depthStencil.depthBias;
     rd.DepthBiasClamp = desc.depthStencil.depthBiasClamp;
     rd.SlopeScaledDepthBias = desc.depthStencil.depthBiasSlopeScale;
-    rd.DepthClipEnable = TRUE;
+    rd.DepthClipEnable = !desc.unclippedDepth;
     rd.ScissorEnable = TRUE; // Always enable scissor; set full rect when not
                              // clipping.
     rd.MultisampleEnable = (desc.sampleCount > 1) ? TRUE : FALSE;
@@ -1162,7 +1162,8 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
           m_features.storageBuffers ? StorageBinding::bound
                                     : StorageBinding::refused,
           m_features.storageTextures ? StorageBinding::bound
-                                     : StorageBinding::refused))
+                                     : StorageBinding::refused,
+          m_features.float32Filterable))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;
@@ -2020,6 +2021,8 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
   f.drawBaseInstance = true; // DrawInstanced/DrawIndexedInstanced support
                              // baseInstance.
   f.depthBiasClamp = true;
+  f.depthClipControl = true;
+  f.float32Filterable = true;
   f.anisotropicFiltering = true;
   f.texture3D = true;
   f.textureArrays = true;

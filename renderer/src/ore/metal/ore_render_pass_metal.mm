@@ -102,6 +102,11 @@ void RenderPassMetal::setPipeline(Pipeline* pipeline)
   const auto& desc = pipeline->desc();
   [m_mtlEncoder setCullMode:oreCullModeToMTL(desc.cullMode)];
   [m_mtlEncoder setFrontFacingWinding:oreWindingToMTL(desc.winding)];
+  if (m_context != nullptr && m_context->features().depthClipControl)
+  {
+    [m_mtlEncoder setDepthClipMode:desc.unclippedDepth ? MTLDepthClipModeClamp
+                                                       : MTLDepthClipModeClip];
+  }
   m_mtlPrimitiveType = orePrimitiveTopologyToMTL(desc.topology);
   m_currentPipeline = ref_rcp(pipeline);
   // Each pipeline places vertex buffers at its own slots.

@@ -585,6 +585,7 @@ inline bool replayOreLifecycle(
       d.indexFormat = pod.indexFormat;
       d.cullMode = pod.cullMode;
       d.winding = pod.winding;
+      d.unclippedDepth = pod.unclippedDepth != 0;
       for (uint32_t i = 0; i < 4; ++i)
       {
         d.colorTargets[i] = pod.colorTargets[i];

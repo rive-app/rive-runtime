@@ -2260,6 +2260,154 @@ void sampleVolume(TestingWindow* window)
   expectPixel(px, kSize - 2, kSize / 2, kRight);
 }
 
+// A triangle past the far plane lands only where a pipeline leaves depth
+// unclipped, and a 32 bit float texture read between two texels gives their
+// mean. Each where the device has the feature, and is refused where not. It
+// needs no compute, so it runs on GL too.
+void clampDepthAndFilterFloats(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 17);
+  const std::string beyondVertex = shader.physical("vs_beyond");
+  const std::string green = shader.physical("fs_green");
+  auto beyond = [&](bool unclipped, std::string* error) {
+    PipelineDesc desc{};
+    desc.vertexModule = shader.moduleFor("vs_beyond");
+    desc.fragmentModule = shader.moduleFor("fs_green");
+    desc.vertexEntryPoint = beyondVertex.c_str();
+    desc.fragmentEntryPoint = green.c_str();
+    desc.colorTargets[0].format = TextureFormat::rgba8unorm;
+    desc.colorCount = 1;
+    desc.unclippedDepth = unclipped;
+    return ctx.makePipeline(desc, error);
+  };
+  const bool clamps = ctx.features().depthClipControl;
+  std::string error;
+  rcp<Pipeline> clipped = beyond(false, &error);
+  INFO("clipped: " << error);
+  REQUIRE(clipped != nullptr);
+  rcp<Pipeline> unclipped = beyond(true, &error);
+  INFO("unclipped: " << error);
+  CHECK((unclipped != nullptr) == clamps);
+  CHECK((error.find("depthClipControl") != std::string::npos) == !clamps);
+
+  TextureDesc textureDesc{};
+  textureDesc.width = 2;
+  textureDesc.height = 1;
+  textureDesc.format = TextureFormat::r32float;
+  textureDesc.type = TextureType::texture2D;
+  textureDesc.numMipmaps = 1;
+  textureDesc.sampleCount = 1;
+  rcp<ore::Texture> ramp = ctx.makeTexture(textureDesc);
+  INFO("makeTexture: " << ctx.lastError());
+  REQUIRE(ramp != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = ramp.get();
+  viewDesc.dimension = TextureViewDimension::texture2D;
+  viewDesc.mipCount = 1;
+  viewDesc.layerCount = 1;
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  SamplerDesc samplerDesc{};
+  samplerDesc.minFilter = Filter::linear;
+  samplerDesc.magFilter = Filter::linear;
+  rcp<Sampler> blended = ctx.makeSampler(samplerDesc);
+  REQUIRE(blended != nullptr);
+
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> filtered = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_filtered"),
+      shader.physical("fs_filtered"),
+      layout);
+  const BindGroupDesc::TexEntry texture = {0, view.get()};
+  const BindGroupDesc::SampEntry sampler = {1, blended.get()};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = layout.get();
+  groupDesc.textures = &texture;
+  groupDesc.textureCount = 1;
+  groupDesc.samplers = &sampler;
+  groupDesc.samplerCount = 1;
+  // The shared rule as a device without the feature applies it.
+  std::string refusal;
+  CHECK(!validateBindGroupDesc(groupDesc, &refusal));
+  INFO("refusal: " << refusal);
+  CHECK(refusal.find("float32Filterable") != std::string::npos);
+  const bool filters = ctx.features().float32Filterable;
+  ctx.clearLastError();
+  rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  CHECK((group != nullptr) == filters);
+  CHECK(
+      (ctx.lastError().find("float32Filterable") != std::string::npos) ==
+      !filters);
+
+  beginOreFrame(window, oreGM, renderContext);
+  const float texels[2] = {0.f, 1.f};
+  TextureDataDesc data{};
+  data.data = texels;
+  data.dataSize = sizeof(texels);
+  data.width = 2;
+  data.height = 1;
+  data.bytesPerRow = sizeof(texels);
+  data.rowsPerImage = 1;
+  ramp->upload(data);
+  ctx.clearLastError();
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  constexpr uint32_t kStrip = kSize / 4;
+  if (unclipped != nullptr)
+  {
+    pass->setScissorRect(0, 0, kStrip, kSize);
+    pass->setPipeline(unclipped.get());
+    pass->draw(3);
+  }
+  // After the unclipped one in the same pass, where a clamp left on shows.
+  pass->setScissorRect(kStrip, 0, kStrip, kSize);
+  pass->setPipeline(clipped.get());
+  pass->draw(3);
+  if (group != nullptr)
+  {
+    pass->setScissorRect(kStrip * 2, 0, kStrip, kSize);
+    pass->setPipeline(filtered.get());
+    pass->setBindGroup(0, group.get());
+    pass->draw(3);
+  }
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  // GL shares its state with the renderer that draws the canvas next.
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  const uint8_t kDrawn[3] = {0, 255, 0};
+  const uint8_t kCleared[3] = {0, 0, 0};
+  INFO("past the far plane, unclipped");
+  expectPixel(px, kStrip / 2, kSize / 2, clamps ? kDrawn : kCleared);
+  INFO("past the far plane, clipped");
+  expectPixel(px, kStrip + kStrip / 2, kSize / 2, kCleared);
+  INFO("the mean of two 32 bit float texels");
+  expectPixel(
+      px,
+      kStrip * 2 + kStrip / 2,
+      kSize / 2,
+      filters ? kDrawn : kCleared);
+}
+
 // One sample, and a view of every mip.
 rcp<TextureView> integerTexture(
     Context& ctx,
@@ -3497,6 +3645,12 @@ TEST_CASE("ore metal compute reads textures a pass drew", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal leaves depth unclipped and filters 32 bit floats", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, clampDepthAndFilterFloats) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, sampleVolume) == 0)
@@ -3628,6 +3782,14 @@ TEST_CASE("ore vulkan copies texels between textures", "[ore]")
 TEST_CASE("ore vulkan compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, computeReadsTextures) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore vulkan leaves depth unclipped and filters 32 bit floats",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, clampDepthAndFilterFloats) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -3765,6 +3927,12 @@ TEST_CASE("ore d3d11 compute reads textures a pass drew", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 leaves depth unclipped and filters 32 bit floats", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, clampDepthAndFilterFloats) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, sampleVolume) == 0)
@@ -3899,6 +4067,12 @@ TEST_CASE("ore d3d12 compute reads textures a pass drew", "[ore]")
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 leaves depth unclipped and filters 32 bit floats", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, clampDepthAndFilterFloats) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d12 draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, sampleVolume) == 0)
@@ -3942,6 +4116,16 @@ TEST_CASE(
 #endif // ORE_BACKEND_D3D12
 
 #if defined(ORE_BACKEND_GL)
+TEST_CASE(
+    "ore gl leaves depth unclipped and filters 32 bit floats",
+    "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          clampDepthAndFilterFloats) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
 TEST_CASE("ore gl draws every slice of a 3d texture", "[ore][gl]")
 {
   if (ore_test::runOnBackends(ore_test::kGLBackends, sampleVolume) == 0)

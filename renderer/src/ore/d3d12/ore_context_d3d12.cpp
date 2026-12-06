@@ -579,6 +579,8 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
   f.textureViewSampling = true;
   f.drawBaseInstance = true;
   f.depthBiasClamp = true;
+  f.depthClipControl = true;
+  f.float32Filterable = true;
   f.anisotropicFiltering = true;
   f.texture3D = true;
   f.textureArrays = true;
@@ -2057,7 +2059,7 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
   rastDesc.DepthBias = desc.depthStencil.depthBias;
   rastDesc.DepthBiasClamp = desc.depthStencil.depthBiasClamp;
   rastDesc.SlopeScaledDepthBias = desc.depthStencil.depthBiasSlopeScale;
-  rastDesc.DepthClipEnable = TRUE;
+  rastDesc.DepthClipEnable = !desc.unclippedDepth;
   rastDesc.MultisampleEnable = (desc.sampleCount > 1) ? TRUE : FALSE;
   rastDesc.AntialiasedLineEnable = FALSE;
 
@@ -2166,7 +2168,8 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
           m_features.storageBuffers ? StorageBinding::bound
                                     : StorageBinding::refused,
           m_features.storageTextures ? StorageBinding::bound
-                                     : StorageBinding::refused))
+                                     : StorageBinding::refused,
+          m_features.float32Filterable))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;

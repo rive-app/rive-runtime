@@ -14,6 +14,7 @@
 #include "rive/renderer/render_canvas.hpp"
 #include "rive/renderer/metal/render_context_metal_impl.h"
 #include "rive/renderer/ore/cmd/ore_replay.hpp"
+#include "rive/renderer/ore/ore_script_guards.hpp"
 #include "rive/rive_types.hpp"
 
 #include <cstring>
@@ -430,6 +431,12 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.textureViewSampling = true;
   f.drawBaseInstance = true;
   f.depthBiasClamp = true;
+  // The simulator's device aborts on setDepthClipMode.
+  f.depthClipControl = !TARGET_OS_SIMULATOR;
+  if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *))
+  {
+    f.float32Filterable = device.supports32BitFloatFiltering;
+  }
   f.anisotropicFiltering = true;
   f.texture3D = true;
   f.textureArrays = true;
@@ -744,7 +751,8 @@ inline rcp<Pipeline> ContextMetal::mtlMakePipeline(
             pipeline->m_bindingMap,
             NativeSlotScope::perStage,
             LayoutSlots::ignored,
-            &err))
+            &err) ||
+        !validateUnclippedDepth(this, desc, &err))
     {
       if (outError)
         *outError = err;
@@ -982,7 +990,11 @@ inline rcp<BindGroup> ContextMetal::mtlMakeBindGroup(const BindGroupDesc& desc)
     return nullptr;
   }
   if (std::string err; !validateBindGroupDesc(
-          desc, &err, StorageBinding::bound, StorageBinding::bound))
+          desc,
+          &err,
+          StorageBinding::bound,
+          StorageBinding::bound,
+          m_features.float32Filterable))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;

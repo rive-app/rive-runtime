@@ -386,6 +386,23 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   f.textureViewSampling = true;
   f.drawBaseInstance = true;
   f.depthBiasClamp = enabled.depthBiasClamp;
+  f.depthClipControl = enabled.depthClamp;
+  f.float32Filterable = true;
+  for (VkFormat format :
+       {VK_FORMAT_R32_SFLOAT,
+        VK_FORMAT_R32G32_SFLOAT,
+        VK_FORMAT_R32G32B32A32_SFLOAT})
+  {
+    VkFormatProperties filtered{};
+    ctx->m_vk->GetPhysicalDeviceFormatProperties(
+        ctx->m_vk->physicalDevice,
+        format,
+        &filtered);
+    f.float32Filterable = f.float32Filterable &&
+                          (filtered.optimalTilingFeatures &
+                           VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) !=
+                              0;
+  }
   f.anisotropicFiltering = enabled.samplerAnisotropy;
   f.texture3D = true;
   f.textureArrays = true;
@@ -1920,7 +1937,8 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
           m_features.storageBuffers ? StorageBinding::bound
                                     : StorageBinding::refused,
           m_features.storageTextures ? StorageBinding::bound
-                                     : StorageBinding::refused))
+                                     : StorageBinding::refused,
+          m_features.float32Filterable))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;

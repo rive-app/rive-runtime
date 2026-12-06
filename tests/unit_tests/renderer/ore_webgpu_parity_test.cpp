@@ -233,7 +233,7 @@ TEST_CASE(
   auto r32 = viewOf(ctx, TextureFormat::r32float);
   CHECK(contains(
       textureError(ctx, texture(0), r32),
-      "cannot read this view's format as a float texture"));
+      "filters only with the float32Filterable feature"));
   CHECK(textureError(ctx, texture(0, SampleType::floatUnfilterable), r32)
             .empty());
 

@@ -1564,6 +1564,19 @@ static int gpubindgroup_construct(lua_State* L)
   desc.samplers = sampEntries;
   desc.samplerCount = sampCount;
 
+  // Luau has no float32Filterable to ask, so it filters none on any device.
+  lua_checkguard(L, [&](std::string* err) {
+    if (ore::validateBindGroupDesc(
+            desc,
+            err,
+            ore::StorageBinding::bound,
+            ore::StorageBinding::bound))
+    {
+      return true;
+    }
+    err->insert(0, "GPUBindGroup.new: ");
+    return false;
+  });
   oreCtx->clearLastError();
   auto bindGroup = oreCtx->makeBindGroup(desc);
   if (!bindGroup)

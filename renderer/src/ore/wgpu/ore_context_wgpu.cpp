@@ -3,6 +3,7 @@
  */
 
 #include "rive/renderer/ore/ore_context_wgpu.hpp"
+#include "rive/renderer/ore/ore_script_guards.hpp"
 #include "ore_buffer_wgpu.hpp"
 #include "ore_texture_wgpu.hpp"
 #include "ore_bind_group_wgpu.hpp"
@@ -423,6 +424,10 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   f.textureViewSampling = true;
   f.drawBaseInstance = true;
   f.depthBiasClamp = true;
+  f.depthClipControl = ctx->m_wgpuDevice.HasFeature(
+      wgpu::FeatureName::DepthClipControl);
+  f.float32Filterable = ctx->m_wgpuDevice.HasFeature(
+      wgpu::FeatureName::Float32Filterable);
   f.anisotropicFiltering = true;
   f.texture3D = true;
   f.textureArrays = true;
@@ -971,6 +976,7 @@ rcp<Pipeline> ContextWGPU::makePipeline(
                                         : wgpu::IndexFormat::Undefined;
   primitiveState.frontFace = oreWindingToWGPU(desc.winding);
   primitiveState.cullMode = oreCullModeToWGPU(desc.cullMode);
+  primitiveState.unclippedDepth = desc.unclippedDepth;
 
   // --- Depth/stencil state ---
   //
@@ -1084,7 +1090,8 @@ rcp<Pipeline> ContextWGPU::makePipeline(
             pipeline->m_bindingMap,
             NativeSlotScope::perStage,
             LayoutSlots::ignored,
-            &err))
+            &err) ||
+        !validateUnclippedDepth(this, desc, &err))
     {
       if (outError)
         *outError = err;
@@ -1210,7 +1217,8 @@ rcp<BindGroup> ContextWGPU::makeBindGroup(const BindGroupDesc& desc)
           m_features.storageBuffers ? StorageBinding::bound
                                     : StorageBinding::refused,
           m_features.storageTextures ? StorageBinding::bound
-                                     : StorageBinding::refused))
+                                     : StorageBinding::refused,
+          m_features.float32Filterable))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;

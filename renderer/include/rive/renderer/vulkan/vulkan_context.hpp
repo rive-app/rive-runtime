@@ -26,6 +26,7 @@ struct VulkanFeatures
   bool shaderClipDistance = false;
   bool samplerAnisotropy = false;
   bool depthBiasClamp = false;
+  bool depthClamp = false;
 
   // EXT_rasterization_order_attachment_access.
   bool rasterizationOrderColorAttachmentAccess = false;

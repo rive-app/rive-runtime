@@ -349,10 +349,12 @@ bool textureCopyPassesLevelEdge(
 
 // Every backend's `makeBindGroup` runs this before touching native objects,
 // so a group Dawn refuses, or a UBO shorter than its block, fails everywhere.
+// `float32Filterable` is the device's feature, false where it is not known.
 bool validateBindGroupDesc(
     const BindGroupDesc& desc,
     std::string* outError,
     StorageBinding storageBinding = StorageBinding::refused,
-    StorageBinding storageTextures = StorageBinding::refused);
+    StorageBinding storageTextures = StorageBinding::refused,
+    bool float32Filterable = false);
 
 } // namespace rive::ore

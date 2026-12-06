@@ -162,7 +162,8 @@ struct PipelineDescPOD
   FaceWinding winding;
   uint8_t stencilReadMask;
   uint8_t stencilWriteMask;
-  uint8_t pad[6];
+  uint8_t unclippedDepth;
+  uint8_t pad[5];
 };
 static_assert(sizeof(PipelineDescPOD) == 176, "wire POD must be padding-free");
 

@@ -12,6 +12,11 @@
 #include "rive/rive_types.hpp"
 #include <algorithm>
 
+// Core in desktop GL 3.2, EXT_depth_clamp elsewhere.
+#ifndef GL_DEPTH_CLAMP
+#define GL_DEPTH_CLAMP 0x864F
+#endif
+
 namespace rive::ore
 {
 
@@ -267,6 +272,14 @@ void RenderPassGL::setPipeline(Pipeline* pipeline)
   // Face winding — inverted to compensate for the WGSL→GLSL Y-flip
   // baked into every vertex shader at compile time.
   glFrontFace(desc.winding == FaceWinding::counterClockwise ? GL_CW : GL_CCW);
+
+  if (m_context->features().depthClipControl)
+  {
+    if (desc.unclippedDepth)
+      glEnable(GL_DEPTH_CLAMP);
+    else
+      glDisable(GL_DEPTH_CLAMP);
+  }
 
   if (desc.depthStencil.depthCompare != CompareFunction::always ||
       desc.depthStencil.depthWriteEnabled)
@@ -776,6 +789,8 @@ void RenderPassGL::finish()
   glDisable(GL_STENCIL_TEST);
   glDisable(GL_CULL_FACE);
   glDisable(GL_POLYGON_OFFSET_FILL);
+  if (m_context->features().depthClipControl)
+    glDisable(GL_DEPTH_CLAMP);
   glDepthMask(GL_TRUE);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 
