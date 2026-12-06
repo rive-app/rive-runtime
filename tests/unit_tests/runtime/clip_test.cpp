@@ -1,7 +1,9 @@
 #include <rive/clip_result.hpp>
 #include <rive/file.hpp>
 #include <rive/node.hpp>
+#include <rive/math/raw_path.hpp>
 #include <rive/shapes/clipping_shape.hpp>
+#include <rive/shapes/path.hpp>
 #include <rive/shapes/rectangle.hpp>
 #include <rive/shapes/shape.hpp>
 #include <utils/no_op_renderer.hpp>
@@ -195,4 +197,118 @@ TEST_CASE("Animated layout clippings work", "[silver]")
   }
 
   CHECK(silver.matches("animated_clipping-layout"));
+}
+
+// Which way each contour of [path] winds on screen (y down): 1 clockwise, -1
+// counter-clockwise. Only reads end points, enough for straight edges.
+static std::vector<int> contourWindings(const rive::RawPath& path)
+{
+  std::vector<int> windings;
+  std::vector<rive::Vec2D> contour;
+  auto finishContour = [&]() {
+    if (contour.size() > 2)
+    {
+      float area = 0;
+      for (size_t i = 0; i < contour.size(); i++)
+      {
+        rive::Vec2D a = contour[i];
+        rive::Vec2D b = contour[(i + 1) % contour.size()];
+        area += a.x * b.y - b.x * a.y;
+      }
+      windings.push_back(area > 0 ? 1 : -1);
+    }
+    contour.clear();
+  };
+  for (auto [verb, pts] : path)
+  {
+    switch (verb)
+    {
+      case rive::PathVerb::move:
+        finishContour();
+        contour.push_back(pts[0]);
+        break;
+      case rive::PathVerb::line:
+        contour.push_back(pts[1]);
+        break;
+      case rive::PathVerb::quad:
+        contour.push_back(pts[2]);
+        break;
+      case rive::PathVerb::cubic:
+        contour.push_back(pts[3]);
+        break;
+      case rive::PathVerb::close:
+        break;
+    }
+  }
+  finishContour();
+  return windings;
+}
+
+static rive::ClippingShape* onlyClipOf(
+    rive::Artboard* artboard,
+    const char* shapeName)
+{
+  auto shape = artboard->find<rive::Shape>(shapeName);
+  REQUIRE(shape != nullptr);
+  REQUIRE(shape->clippingShapes().size() == 1);
+  auto clip = shape->clippingShapes()[0];
+  REQUIRE(clip->path() != nullptr);
+  return clip;
+}
+
+// cw_source holds, in order: an outer rectangle, a counter-clockwise square
+// (ccw_solid), a clockwise square marked as a hole (cw_hole) and a
+// counter-clockwise one marked as a hole (ccw_hole). mirrored_source has
+// scaleX -1, an outer rectangle and a square marked as a hole, clockwise in its
+// own space.
+TEST_CASE(
+    "a clockwise clip turns its source's paths as a clockwise fill does",
+    "[clipping]")
+{
+  auto file = ReadRiveFile("assets/clip_clockwise_holes.riv");
+  auto artboard = file->artboardDefault();
+  artboard->advance(0.0f);
+
+  auto clockwise = onlyClipOf(artboard.get(), "clipped_cw");
+  CHECK(clockwise->path()->fillRule() == rive::FillRule::clockwise);
+  // Solids clockwise and holes counter-clockwise, however they were drawn.
+  CHECK(
+      contourWindings(*clockwise->path()->rawPath()) ==
+      std::vector<int>{1, 1, -1, -1});
+
+  // An evenOdd clip of the same source keeps the paths as drawn.
+  auto evenOdd = onlyClipOf(artboard.get(), "clipped_evenodd");
+  CHECK(evenOdd->path()->fillRule() == rive::FillRule::evenOdd);
+  CHECK(
+      contourWindings(*evenOdd->path()->rawPath()) ==
+      std::vector<int>{1, -1, 1, -1});
+
+  // Mirroring the source turns every path around on screen; the clip turns
+  // them back, as the renderer does for the source's own clockwise fill.
+  auto mirrored = onlyClipOf(artboard.get(), "clipped_mirrored");
+  CHECK(
+      contourWindings(*mirrored->path()->rawPath()) == std::vector<int>{1, -1});
+}
+
+TEST_CASE(
+    "a clockwise clip follows a path that stops being a hole",
+    "[clipping]")
+{
+  auto file = ReadRiveFile("assets/clip_clockwise_holes.riv");
+  auto artboard = file->artboardDefault();
+  artboard->advance(0.0f);
+
+  auto clip = onlyClipOf(artboard.get(), "clipped_cw");
+  REQUIRE(
+      contourWindings(*clip->path()->rawPath()) ==
+      std::vector<int>{1, 1, -1, -1});
+
+  auto cwHole = artboard->find<rive::Path>("cw_hole");
+  REQUIRE(cwHole != nullptr);
+  cwHole->isHole(false);
+  artboard->advance(0.0f);
+
+  CHECK(
+      contourWindings(*clip->path()->rawPath()) ==
+      std::vector<int>{1, 1, 1, -1});
 }

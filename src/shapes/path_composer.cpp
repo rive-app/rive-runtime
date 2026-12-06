@@ -162,6 +162,18 @@ bool PathComposer::intrinsicBoundsChanged()
   return changed;
 }
 
+bool PathComposer::drawsBackwardsClockwise(
+    Path* path,
+    const Mat2D& localTransform)
+{
+  bool isNotClockwise = path->is<PointsPath>() &&
+                        localTransform.determinant() *
+                                path->as<PointsPath>()->winding() <
+                            0;
+  // Only draw backwards if values are different
+  return isNotClockwise != path->isHole();
+}
+
 void PathComposer::update(ComponentDirt value)
 {
   m_shapeNotified = false;
@@ -210,13 +222,7 @@ void PathComposer::update(ComponentDirt value)
           continue;
         }
         const auto localTransform = inverseWorld * path->pathTransform();
-        bool isNotClockwise = path->is<PointsPath>() &&
-                              localTransform.determinant() *
-                                      path->as<PointsPath>()->winding() <
-                                  0;
-        bool isHole = path->isHole();
-        // Only draw backwards if values are different
-        if (isNotClockwise != isHole)
+        if (drawsBackwardsClockwise(path, localTransform))
         {
           m_localClockwisePath.addPathBackwards(
               path->rawPath(),

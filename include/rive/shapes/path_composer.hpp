@@ -12,6 +12,7 @@
 namespace rive
 {
 class Shape;
+class Path;
 class CommandPath;
 
 class PathComposer : public Component
@@ -27,6 +28,11 @@ public:
   ShapePaintPath* localPath() { return &m_localPath; }
   ShapePaintPath* worldPath() { return &m_worldPath; }
   ShapePaintPath* localClockwisePath() { return &m_localClockwisePath; }
+
+  // Whether a clockwise fill draws [path] backwards, [localTransform] being
+  // the path's transform in its shape: the fill turns every path clockwise,
+  // and holes counter-clockwise. A clockwise clip asks too, so the two agree.
+  static bool drawsBackwardsClockwise(Path* path, const Mat2D& localTransform);
 
   void pathCollapseChanged();
 

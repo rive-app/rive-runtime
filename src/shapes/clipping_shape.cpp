@@ -5,6 +5,7 @@
 #include "rive/node.hpp"
 #include "rive/renderer.hpp"
 #include "rive/shapes/paint/fill.hpp"
+#include "rive/shapes/path.hpp"
 #include "rive/shapes/path_composer.hpp"
 #include "rive/shapes/shape.hpp"
 
@@ -219,6 +220,12 @@ void ClippingShape::buildDependencies()
 // Strokes are skipped: their effect output is a centerline, meaningless filled.
 bool ClippingShape::addFillPaths(Shape* shape)
 {
+  const bool clockwise = (FillRule)fillRule() == FillRule::clockwise;
+  const Mat2D& world = shape->worldTransform();
+  // A fill draws its local path under the shape's transform, and the renderer
+  // turns a clockwise fill around when that transform mirrors. The clip draws
+  // in world space, so a clockwise one makes that turn itself.
+  const bool turnAround = clockwise && world.determinant() < 0;
   bool addedEffected = false;
   bool needsRawPath = false;
   for (auto paint : shape->shapePaints())
@@ -237,14 +244,50 @@ bool ClippingShape::addFillPaths(Shape* shape)
     }
     if (!effected->empty())
     {
-      const Mat2D& world = shape->worldTransform();
-      m_path.addPath(effected, effected->isLocal() ? &world : nullptr);
+      if (!effected->isLocal())
+      {
+        m_path.addPath(effected);
+      }
+      else if (turnAround)
+      {
+        m_path.addPathBackwards(effected, &world);
+      }
+      else
+      {
+        m_path.addPath(effected, &world);
+      }
     }
     addedEffected = true;
   }
 
   if (addedEffected && !needsRawPath)
   {
+    return true;
+  }
+  if (clockwise)
+  {
+    // A clockwise clip draws its source the way a clockwise fill does: every
+    // path clockwise and holes counter-clockwise, decided in the shape's space
+    // as the fill decides them.
+    const Mat2D inverseWorld = world.invertOrIdentity();
+    for (auto path : shape->paths())
+    {
+      if (path->isHidden() || path->isCollapsed())
+      {
+        continue;
+      }
+      const Mat2D& transform = path->pathTransform();
+      if (PathComposer::drawsBackwardsClockwise(
+              path,
+              inverseWorld * transform) != turnAround)
+      {
+        m_path.addPathBackwards(path->rawPath(), &transform);
+      }
+      else
+      {
+        m_path.addPath(path->rawPath(), &transform);
+      }
+    }
     return true;
   }
   auto path = shape->pathComposer()->worldPath();
