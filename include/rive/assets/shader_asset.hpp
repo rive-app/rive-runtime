@@ -56,6 +56,15 @@ public:
   /// Indexes the content once it is accepted; false when malformed.
   bool admit();
 
+  /// Replaces the shader with a bare RSTB container (no signature
+  /// envelope) and counts the replacement: a host keeping the shader live
+  /// from its source while an editor runs. Scripts see the count through
+  /// `version` and build their modules again. False, with the asset
+  /// unchanged, when the bytes do not index.
+  bool replace(Span<const uint8_t> rstb);
+  /// One plus the number of replacements since the file loaded.
+  uint32_t version() const { return m_version; }
+
   /// Returns the blob for the given target, or an empty span if not present.
   /// The span is valid for the lifetime of this asset.
   Span<const uint8_t> findShader(uint8_t target) const;
@@ -151,6 +160,7 @@ private:
 
   SimpleArray<uint8_t> m_bytes;
   bool m_indexed = false;
+  uint32_t m_version = 1;
 #ifdef WITH_RIVE_SCRIPTING
   bool m_imported = false;
   bool m_requireSignedScripts = false;

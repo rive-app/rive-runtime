@@ -7,6 +7,8 @@
 #include "rive/artboard.hpp"
 #include "rive/file.hpp"
 #include "rive/script_input_artboard.hpp"
+#include "rive/script_input_vector.hpp"
+#include "rive/script_input_viewmodel_property.hpp"
 #include "rive/animation/scripted_listener_action.hpp"
 #include "rive/animation/scripted_transition_condition.hpp"
 #include "rive/scripted/scripted_data_converter.hpp"
@@ -120,6 +122,49 @@ void ScriptedObject::setStringInput(std::string name, std::string value)
     return;
   }
   m_vm->setInputString(m_self, name.c_str(), this, value.c_str());
+  addScriptedDirt(ComponentDirt::ScriptUpdate);
+}
+
+void ScriptedObject::setBytesInput(std::string name, Span<const uint8_t> bytes)
+{
+  if (m_vm == nullptr || !m_vm->valid())
+  {
+    return;
+  }
+  m_vm->setInputBytes(m_self, name.c_str(), bytes);
+  addScriptedDirt(ComponentDirt::ScriptUpdate);
+}
+
+void ScriptedObject::vectorInputChanged()
+{
+  m_vectorsPending = true;
+  // The script runs again as a push would have it.
+  addScriptedDirt(ComponentDirt::ScriptUpdate);
+}
+
+void ScriptedObject::flushPendingInputs()
+{
+  if (!m_vectorsPending)
+  {
+    return;
+  }
+  m_vectorsPending = false;
+  for (CustomProperty* property : customProperties())
+  {
+    if (property->is<ScriptInputVector>())
+    {
+      property->as<ScriptInputVector>()->flushPush();
+    }
+  }
+}
+
+void ScriptedObject::setVectorInput(std::string name, float x, float y, float z)
+{
+  if (m_vm == nullptr || !m_vm->valid())
+  {
+    return;
+  }
+  m_vm->setInputVector(m_self, name.c_str(), this, x, y, z);
   addScriptedDirt(ComponentDirt::ScriptUpdate);
 }
 
@@ -306,6 +351,7 @@ bool ScriptedObject::ensureScriptInitialized(
     m_vm->unregisterScriptedObject(this);
   }
   m_userLuaInitDone = false;
+  m_inputsHydrated = false;
 
   for (auto prop : m_customProperties)
   {
@@ -348,15 +394,30 @@ bool ScriptedObject::hydrateScriptInputs()
       return false;
     }
   }
-  // Next hydrate all properties
+  // Next hydrate the properties: all of them the first time. After that
+  // (a new data context) only those that read from one, a bound input, a
+  // view model property or an artboard; pushing a plain value again would
+  // undo what the script did with it since, and decoding a packed record
+  // again would leave references taken in init() on records it replaced.
   for (auto prop : m_customProperties)
   {
     auto scriptInput = ScriptInput::from(prop);
-    if (scriptInput != nullptr && !scriptInput->hydrateScriptInput())
+    if (scriptInput == nullptr)
+    {
+      continue;
+    }
+    if (m_inputsHydrated && scriptInput->dataBind() == nullptr &&
+        !prop->is<ScriptInputViewModelProperty>() &&
+        !prop->is<ScriptInputArtboard>())
+    {
+      continue;
+    }
+    if (!scriptInput->hydrateScriptInput())
     {
       return false;
     }
   }
+  m_inputsHydrated = true;
   // Finally initialize the script if it hasn't been initialized before.
   if (inits() && !m_userLuaInitDone)
   {
@@ -426,6 +487,7 @@ void ScriptedObject::scriptDispose()
   }
   m_self = 0;
   m_userLuaInitDone = false;
+  m_inputsHydrated = false;
 }
 #else
 void ScriptedObject::setArtboardInput(std::string name, Artboard* artboard) {}
@@ -439,6 +501,16 @@ void ScriptedObject::setIntegerInput(std::string name, int value) {}
 void ScriptedObject::setNumberInput(std::string name, float value) {}
 
 void ScriptedObject::setStringInput(std::string name, std::string value) {}
+
+void ScriptedObject::setBytesInput(std::string name, Span<const uint8_t> bytes)
+{}
+
+void ScriptedObject::setVectorInput(std::string name, float x, float y, float z)
+{}
+
+void ScriptedObject::vectorInputChanged() {}
+
+void ScriptedObject::flushPendingInputs() {}
 
 void ScriptedObject::setViewModelInput(
     std::string name,

@@ -310,6 +310,9 @@ FEATURES = [
     'identity',
     'hostArtboard',
     'transitionArtboard',
+    # Bytes and Vector inputs: records that ship packed, a buffer input,
+    # a Vector input or field.
+    'packedInputs',
 ]
 HOST_FEATURES = (1 << len(FEATURES)) - 1
 
@@ -530,6 +533,7 @@ NAMESPACES = [
     ns('rive_artboard_v1', 'artboard', [
         op('release', [handle('artboard')]),
         op('advance', [handle('artboard'), f32('seconds')], ret='u32'),
+        op('update', [handle('artboard')]),
         op('draw', [handle('artboard'), handle('renderer')]),
         # vmi 0 auto-creates the clone's instance like the Luau lane.
         op('instance', [handle('artboard'), handle('vmi')], ret='u32'),
@@ -585,6 +589,10 @@ NAMESPACES = [
         # A handle on the lane the artboard runs on, as rive_file_v1.lane
         # gives one: the main lane unless its file was decoded onto another.
         op('lane', [handle('artboard')], ret='u32'),
+        # The global view model instance called `name` that the artboard's
+        # own scripts reach, a viewModelInstance handle; 0 for none.
+        op('global_view_model', [handle('artboard'), string('name', 'length')],
+           ret='u32'),
         op('animation', [handle('artboard'), string('name', 'length')],
            ret='u32'),
         op('animation_release', [handle('animation')]),
@@ -695,6 +703,26 @@ NAMESPACES = [
         # origin for a node with no size of its own, or a stale one.
         op('node_bounds', [handle('node'), u32('world'),
                            mutbuf('float', 'out', 'outCount')]),
+        # The key custom properties called name are read by in the calling
+        # script's file, as property_key is in an artboard's.
+        op('context_property_key', [handle('object'),
+                                    string('name', 'length')], ret='u32'),
+        # The script instance the node's scripted object runs in this module,
+        # as the module's ref, 0 when it runs none here.
+        op('node_script', [handle('node')], ret='u32'),
+        # The node's own custom properties, as drawable_value and
+        # drawable_string read a drawable's.
+        op('node_value', [handle('node'), u32('key'),
+                          mutbuf('uint32_t', 'out', 'outCount')],
+           ret='u32'),
+        op('node_string', [handle('node'), u32('key'),
+                           mutbuf('char', 'out', 'outCount')],
+           ret='u32'),
+        # How many fills and strokes a shape has, in draw order, writing the
+        # node_paint snapshot of the one at index when there is one.
+        op('node_shape_paint', [handle('node'), u32('index'),
+                                mutbuf('uint32_t', 'out', 'outCount')],
+           ret='u32'),
     ]),
     # The Luau Audio surface: sources resolve from the object's file by
     # asset name, sounds come back from the play ops. Frame clocks cross as
@@ -1027,6 +1055,15 @@ NAMESPACES = [
             handle('object'),
             string('name', 'nameLength'),
         ], ret='u32'),
+        # How many times the host replaced the named ShaderAsset's bytes
+        # since the file loaded, plus one; 0 when there is no such asset. An
+        # editor keeps a shader live from its source this way, and a script
+        # that built modules from it builds them again when the number
+        # moves.
+        op('shader_asset_version', [
+            handle('object'),
+            string('name', 'nameLength'),
+        ], ret='u32'),
         # The host builds the module from the named ShaderAsset, so no
         # module bytes reach a shader compiler. entry indexes the asset's
         # entry container; a whole module target's module serves them all.
@@ -1210,6 +1247,14 @@ NAMESPACES = [
             string('name', 'nameLength'),
             u32('offset'),
             mutbuf('uint8_t', 'out', 'outByteCount', written='size'),
+        ], ret='u32'),
+        # How many times the host replaced the named BlobAsset's bytes
+        # since the file loaded, plus one; 0 when there is no such asset.
+        # An editor keeps a blob live from its source file this way, and a
+        # script that caches what it read re-reads when the number moves.
+        op('asset_version', [
+            handle('object'),
+            string('name', 'nameLength'),
         ], ret='u32'),
     ]),
     ns('rive_image_v1', 'image', [
@@ -1680,6 +1725,21 @@ NAMESPACES = [
         op('retain', [u32('object')], ret='u32'),
         op('release', [u32('object')]),
     ], lanes=LANES, boots=True),
+    # What an editor answers a plugin about the file it edits, as the plugin
+    # asks rather than with every snapshot.
+    ns('rive_editor_v1', 'editor', [
+        # The bytes of a buffer input (a typed array or ArrayBuffer) of the
+        # scripted object the editor names by id, at its path ("mesh" or
+        # "rig.bones.2.weights"), copied from offset, as many as out holds.
+        # Answers the input's full byte count, 0 when there is none, so a
+        # first call with no room asks the size.
+        op('input_bytes', [
+            string('objectId', 'objectIdLength'),
+            string('path', 'pathLength'),
+            u32('offset'),
+            mutbuf('uint8_t', 'out', 'outByteCount', written='size'),
+        ], ret='u32', guard='WITH_RIVE_TOOLS'),
+    ], as_class=False),
 ]
 
 

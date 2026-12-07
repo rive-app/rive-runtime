@@ -244,13 +244,16 @@
 #include "rive/nested_artboard_leaf.hpp"
 #include "rive/node.hpp"
 #include "rive/open_url_event.hpp"
+#include "rive/script_export.hpp"
 #include "rive/script_input_artboard.hpp"
 #include "rive/script_input_boolean.hpp"
+#include "rive/script_input_bytes.hpp"
 #include "rive/script_input_color.hpp"
 #include "rive/script_input_component.hpp"
 #include "rive/script_input_number.hpp"
 #include "rive/script_input_string.hpp"
 #include "rive/script_input_trigger.hpp"
+#include "rive/script_input_vector.hpp"
 #include "rive/script_input_viewmodel_property.hpp"
 #include "rive/scripted/scripted_data_converter.hpp"
 #include "rive/scripted/scripted_drawable.hpp"
@@ -491,6 +494,8 @@ public:
         return new ScaleConstraint();
       case RotationConstraintBase::typeKey:
         return new RotationConstraint();
+      case ScriptInputBytesBase::typeKey:
+        return new ScriptInputBytes();
       case NodeBase::typeKey:
         return new Node();
       case ForegroundLayoutDrawableBase::typeKey:
@@ -891,6 +896,8 @@ public:
         return new BindablePropertyViewModel();
       case NestedArtboardLeafBase::typeKey:
         return new NestedArtboardLeaf();
+      case ScriptInputVectorBase::typeKey:
+        return new ScriptInputVector();
       case WeightBase::typeKey:
         return new Weight();
       case BoneBase::typeKey:
@@ -965,6 +972,8 @@ public:
         return new BitmapCache();
       case ScriptInputComponentBase::typeKey:
         return new ScriptInputComponent();
+      case ScriptExportBase::typeKey:
+        return new ScriptExport();
       case AudioEventBase::typeKey:
         return new AudioEvent();
       case UserInputBase::typeKey:
@@ -3184,6 +3193,15 @@ public:
       case NestedArtboardLeafBase::alignmentYPropertyKey:
         object->as<NestedArtboardLeafBase>()->alignmentY(value);
         break;
+      case ScriptInputVectorBase::xPropertyKey:
+        object->as<ScriptInputVectorBase>()->x(value);
+        break;
+      case ScriptInputVectorBase::yPropertyKey:
+        object->as<ScriptInputVectorBase>()->y(value);
+        break;
+      case ScriptInputVectorBase::zPropertyKey:
+        object->as<ScriptInputVectorBase>()->z(value);
+        break;
       case BoneBase::lengthPropertyKey:
         object->as<BoneBase>()->length(value);
         break;
@@ -4879,6 +4897,12 @@ public:
         return object->as<NestedArtboardLeafBase>()->alignmentX();
       case NestedArtboardLeafBase::alignmentYPropertyKey:
         return object->as<NestedArtboardLeafBase>()->alignmentY();
+      case ScriptInputVectorBase::xPropertyKey:
+        return object->as<ScriptInputVectorBase>()->x();
+      case ScriptInputVectorBase::yPropertyKey:
+        return object->as<ScriptInputVectorBase>()->y();
+      case ScriptInputVectorBase::zPropertyKey:
+        return object->as<ScriptInputVectorBase>()->z();
       case BoneBase::lengthPropertyKey:
         return object->as<BoneBase>()->length();
       case RootBoneBase::xPropertyKey:
@@ -5632,6 +5656,9 @@ public:
       case BindablePropertyNumberBase::propertyValuePropertyKey:
       case NestedArtboardLeafBase::alignmentXPropertyKey:
       case NestedArtboardLeafBase::alignmentYPropertyKey:
+      case ScriptInputVectorBase::xPropertyKey:
+      case ScriptInputVectorBase::yPropertyKey:
+      case ScriptInputVectorBase::zPropertyKey:
       case BoneBase::lengthPropertyKey:
       case RootBoneBase::xPropertyKey:
       case RootBoneBase::yPropertyKey:
@@ -5685,6 +5712,7 @@ public:
       case BitmapCacheBase::resolutionPropertyKey:
         return CoreDoubleType::id;
       case ScriptInputViewModelPropertyBase::dataBindPathIdsPropertyKey:
+      case ScriptInputBytesBase::propertyValuePropertyKey:
       case NestedArtboardBase::dataBindPathIdsPropertyKey:
       case StateMachineFireTriggerBase::viewModelPathIdsPropertyKey:
       case StateMachineListenerSingleBase::viewModelPathIdsPropertyKey:
@@ -5696,6 +5724,7 @@ public:
       case FileAssetBase::cdnUuidPropertyKey:
       case FileAssetContentsBase::bytesPropertyKey:
       case FileAssetContentsBase::signaturePropertyKey:
+      case ScriptExportBase::bytesPropertyKey:
         return CoreBytesType::id;
       case GridItemPlacementBase::gridColumnPropertyKey:
       case GridItemPlacementBase::gridRowPropertyKey:
@@ -6989,6 +7018,12 @@ public:
         return NestedArtboardLeafBase::typeKey;
       case NestedArtboardLeafBase::alignmentYPropertyKey:
         return NestedArtboardLeafBase::typeKey;
+      case ScriptInputVectorBase::xPropertyKey:
+        return ScriptInputVectorBase::typeKey;
+      case ScriptInputVectorBase::yPropertyKey:
+        return ScriptInputVectorBase::typeKey;
+      case ScriptInputVectorBase::zPropertyKey:
+        return ScriptInputVectorBase::typeKey;
       case BoneBase::lengthPropertyKey:
         return BoneBase::typeKey;
       case RootBoneBase::xPropertyKey:

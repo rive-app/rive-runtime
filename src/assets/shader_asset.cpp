@@ -48,6 +48,34 @@ bool ShaderAsset::accepted() const
 #endif
 }
 
+bool ShaderAsset::replace(Span<const uint8_t> rstb)
+{
+  // The replacement indexes on a copy first so a container that fails to
+  // parse leaves the running shader in place.
+  ShaderAsset trial;
+  trial.m_bytes = SimpleArray<uint8_t>(rstb.data(), rstb.size());
+  if (!trial.index())
+  {
+    return false;
+  }
+  m_bytes = std::move(trial.m_bytes);
+  m_index = std::move(trial.m_index);
+  m_pairs = std::move(trial.m_pairs);
+  m_entryBindingsOffset = trial.m_entryBindingsOffset;
+  m_entryBindingsSize = trial.m_entryBindingsSize;
+  m_bindingNamesOffset = trial.m_bindingNamesOffset;
+  m_bindingNamesSize = trial.m_bindingNamesSize;
+  m_workgroupsOffset = trial.m_workgroupsOffset;
+  m_workgroupsSize = trial.m_workgroupsSize;
+  m_fragmentOutputsOffset = trial.m_fragmentOutputsOffset;
+  m_fragmentOutputsSize = trial.m_fragmentOutputsSize;
+  // Bytes the host hands over at run time pass no signature; they are the
+  // host's own, so they stand admitted like a file the host accepted.
+  m_indexed = true;
+  m_version++;
+  return true;
+}
+
 bool ShaderAsset::admit()
 {
   if (m_indexed || !accepted())

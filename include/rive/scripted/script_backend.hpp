@@ -9,6 +9,7 @@
 #include "rive/math/mat2d.hpp"
 #include "rive/math/vec2d.hpp"
 #include "rive/scroll_event.hpp"
+#include "rive/span.hpp"
 
 #include <string>
 #include <unordered_set>
@@ -192,6 +193,31 @@ public:
       ListenerType hitType,
       float timeStamp,
       HitResult* outResult) = 0;
+  /// The same, with the button of the press (W3C: 0 primary, 1 middle, 2
+  /// secondary) and the modifier keys held (bit 0 shift, 1 control, 2 alt,
+  /// 3 meta). A backend that carries neither drops them.
+  virtual bool callPointerEvent(
+      ScriptedObject* object,
+      int selfRef,
+      const char* method,
+      int pointerId,
+      Vec2D localPosition,
+      ListenerType hitType,
+      float timeStamp,
+      int button,
+      uint32_t modifiers,
+      HitResult* outResult)
+  {
+    return callPointerEvent(
+        object,
+        selfRef,
+        method,
+        pointerId,
+        localPosition,
+        hitType,
+        timeStamp,
+        outResult);
+  }
   /// Drawable protocol: self.pointerScroll(self, scrollEvent), with
   /// localPosition and event.delta already in the drawable's space. False
   /// when not implemented; outResult carries the event's hit result.
@@ -296,6 +322,23 @@ public:
       const char* name,
       ScriptedObject* object,
       const char* value) = 0;
+  /// A buffer input's bytes (ScriptInputBytes). Only AnimaScript declares
+  /// them; a backend without them ignores the call.
+  virtual void setInputBytes(
+      int selfRef,
+      const char* name,
+      Span<const uint8_t> bytes)
+  {}
+  /// A Vector input's components (ScriptInputVector). Only AnimaScript
+  /// declares them; a backend without them ignores the call.
+  virtual void setInputVector(
+      int selfRef,
+      const char* name,
+      ScriptedObject* object,
+      float x,
+      float y,
+      float z)
+  {}
   virtual void setInputArtboard(
       int selfRef,
       const char* name,

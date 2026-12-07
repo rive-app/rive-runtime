@@ -75,6 +75,7 @@
 #include "rive/shapes/paint/shape_paint.hpp"
 #include "rive/shapes/paint/solid_color.hpp"
 #include "rive/shapes/paint/stroke.hpp"
+#include "rive/shapes/shape.hpp"
 #include "rive/math/raw_path.hpp"
 #include "rive/math/contour_measure.hpp"
 #include "rive/math/path_measure.hpp"
@@ -2547,18 +2548,33 @@ FileAsset* findFileAsset(
   auto object = static_cast<ScriptedObject*>(vm->handles().resolve(
       objectHandle,
       WasmScriptingVM::HandleTable::Tag::object));
-  if (object == nullptr || object->scriptAsset() == nullptr ||
-      object->scriptAsset()->file() == nullptr)
+  // The object's file, or, for a script the host runs outside any file
+  // object (an editor's document view, handle 0), the file the host gave
+  // the VM, then the host's own file behind it.
+  const File* files[2] = {nullptr, nullptr};
+  if (object != nullptr && object->scriptAsset() != nullptr)
   {
-    return nullptr;
+    files[0] = object->scriptAsset()->file();
+  }
+  if (files[0] == nullptr)
+  {
+    files[0] = vm->file();
+    files[1] = vm->hostFile();
   }
   std::string_view key(name, length);
-  for (const auto& asset : object->scriptAsset()->file()->assets())
+  for (const File* file : files)
   {
-    if (asset->isTypeOf(typeKey) && answersTo(asset.get(), key) &&
-        (accept == nullptr || accept(asset.get())))
+    if (file == nullptr)
     {
-      return asset.get();
+      continue;
+    }
+    for (const auto& asset : file->assets())
+    {
+      if (asset->isTypeOf(typeKey) && answersTo(asset.get(), key) &&
+          (accept == nullptr || accept(asset.get())))
+      {
+        return asset.get();
+      }
     }
   }
   return nullptr;
@@ -4704,6 +4720,27 @@ template <typename Make> auto compiling(WasmScriptingVM* vm, Make&& make)
   return make();
 }
 
+uint32_t gpuShaderAssetVersionImpl(
+    WasmScriptingVM* vm,
+    uint32_t objectHandle,
+    const char* name,
+    uint32_t nameLength)
+{
+  auto asset = findFileAsset<ShaderAsset>(vm, objectHandle, name, nameLength);
+  uint32_t version = asset != nullptr ? asset->version() : 0;
+#ifdef WITH_RIVE_TOOLS
+  // A shader the host registered shadows the file's (the natives consult
+  // the registry first), so each registration moves the version too.
+  const uint32_t registered = vm->shaderRstbRegistrations(
+      std::string(name, nameLength));
+  if (registered > 0)
+  {
+    version = (version == 0 ? 1 : version) + registered;
+  }
+#endif
+  return version;
+}
+
 uint32_t mintShaderModule(
     WasmScriptingVM* vm,
     ore::Context* oreContext,
@@ -6001,6 +6038,14 @@ uint32_t gpuShaderAssetBytesImpl(
   return 0;
 }
 uint32_t gpuShaderAssetIdImpl(WasmScriptingVM*, uint32_t, const char*, uint32_t)
+{
+  return 0;
+}
+uint32_t gpuShaderAssetVersionImpl(
+    WasmScriptingVM*,
+    uint32_t,
+    const char*,
+    uint32_t)
 {
   return 0;
 }
@@ -8181,6 +8226,11 @@ struct HostArtboardLane
 // machine, and the bound view model instance; module userdata share it by ref.
 struct HostArtboard : public RefCnt<HostArtboard>
 {
+  // Set on an artboard the host adopted (and its clones): the instance and
+  // its view model read their definitions from `file`, which the host may
+  // let go of while the script still holds the artboard. First, so it is
+  // released after everything below.
+  rcp<File> pinnedFile;
   File* file = nullptr;
   std::unique_ptr<ArtboardInstance> artboard;
   std::unique_ptr<StateMachineInstance> stateMachine;
@@ -8350,6 +8400,15 @@ static bool drawApartArtboard(
     apart->lane().settle();
   }
   return true;
+}
+
+void artboardUpdateImpl(WasmScriptingVM* vm, uint32_t handle)
+{
+  auto host = resolveArtboard(vm, handle);
+  if (host != nullptr)
+  {
+    host->artboard->advance(0);
+  }
 }
 
 void artboardDrawImpl(
@@ -8626,15 +8685,22 @@ uint32_t artboardInstanceImpl(
         WasmScriptingVM::HandleTable::Tag::artboard,
         new HostArtboard(host->decodedFile, std::move(root)));
   }
-  auto clone = host->artboard->instance();
+  // From the artboard's definition, as the file instances it, not from the
+  // live instance: a clone copies its source's current state and data
+  // context, so the scripts in a clone of a bound instance would read and
+  // write the source's view model rather than the one bound below.
+  auto clone = host->artboard->artboardSource()->instance();
+  clone->file(host->artboard->file());
   clone->frameOrigin(false);
+  auto cloned = new HostArtboard(
+      host->file,
+      std::move(clone),
+      std::move(vmi),
+      host->parentDataContext);
+  cloned->pinnedFile = host->pinnedFile;
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::artboard,
-      new HostArtboard(
-          host->file,
-          std::move(clone),
-          std::move(vmi),
-          host->parentDataContext));
+      cloned);
 }
 
 uint32_t artboardDataImpl(WasmScriptingVM* vm, uint32_t handle)
@@ -8977,12 +9043,19 @@ void artboardAnimationSetTimeImpl(
 // it reads as stale, and drops writes, once the transition ends the lease.
 // With no owner, object or lease the node is borrowed for the host's call
 // into the module: a path effect's shape for that update.
+// A node the host hands over unowned, borrowed, a NodeRef's or the
+// script's own artboard and node, also keeps
+// the node it was handed over at as its scope, and the nodes reached from it
+// keep the same one: only scripts at or under the scope are handed back by
+// node_script, so walking up to the parent never reaches the instances of
+// the scripts beside or above the caller.
 struct HostNode
 {
   rcp<HostArtboard> owner;
   TransformComponent* component;
   uint32_t object = 0;
   rcp<ScriptedObjectLease> lease;
+  TransformComponent* scope = nullptr;
 #ifdef WITH_RIVE_TOOLS
   // Set in place of component when a host's source backs the node. A
   // borrowed one is read once per call: the guest reads a path's verbs and
@@ -9006,12 +9079,22 @@ uint32_t mintNode(
     rcp<HostArtboard> owner,
     TransformComponent* component,
     uint32_t object = 0,
-    rcp<ScriptedObjectLease> lease = nullptr)
+    rcp<ScriptedObjectLease> lease = nullptr,
+    TransformComponent* scope = nullptr)
 {
   bool borrowed = owner == nullptr && object == 0 && lease == nullptr;
+  if (owner == nullptr && scope == nullptr)
+  {
+    scope = component;
+  }
   uint32_t handle = vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::node,
-      new HostNode{std::move(owner), component, object, std::move(lease)});
+      new HostNode{
+          std::move(owner),
+          component,
+          object,
+          std::move(lease),
+          scope});
   if (borrowed)
   {
     vm->scopedNodes().push_back(handle);
@@ -9211,6 +9294,35 @@ uint32_t artboardTextEventImpl(
     return 0;
   }
   return host->stateMachine->textInput(std::string(text, length)) ? 1 : 0;
+}
+
+uint32_t artboardGlobalViewModelImpl(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    const char* name,
+    uint32_t length)
+{
+  auto host = resolveArtboard(vm, handle);
+  if (host == nullptr || host->file == nullptr || name == nullptr)
+  {
+    return 0;
+  }
+  auto context = host->artboard->dataContext();
+  if (context == nullptr)
+  {
+    return 0;
+  }
+  // The same lookup the artboard's own scripts make
+  // (Context.globalViewModel), so both reach one instance.
+  std::string key(name, length);
+  auto instance = context->resolveGlobalViewModel(host->file, key.c_str());
+  if (instance == nullptr)
+  {
+    return 0;
+  }
+  return vm->handles().mint(
+      WasmScriptingVM::HandleTable::Tag::viewModelInstance,
+      new HostViewModelInstance{std::move(instance)});
 }
 
 HostNode* resolveNodeHandle(WasmScriptingVM* vm, uint32_t handle)
@@ -9551,21 +9663,10 @@ uint32_t artboardNodePathPointsImpl(
   return fillOut(pathFloats(*rawPath), out, outCount);
 }
 
-uint32_t artboardNodePaintImpl(
-    WasmScriptingVM* vm,
-    uint32_t handle,
-    uint32_t* out,
-    uint32_t outCount)
+// The same snapshot ScriptedPaintData(const ShapePaint*) takes, seven words:
+// style, join, cap, blend mode, color, thickness and feather bits.
+static void writePaintSnapshot(ShapePaint* shapePaint, uint32_t* out)
 {
-  auto host = resolveNode(vm, handle);
-  // A source backed node is a shape or one of its kin, never a paint.
-  if (host == nullptr || host->component == nullptr ||
-      !host->component->is<ShapePaint>() || outCount < 7)
-  {
-    return 0;
-  }
-  // The same snapshot ScriptedPaintData(const ShapePaint*) takes.
-  auto shapePaint = host->component->as<ShapePaint>();
   uint32_t style = (uint32_t)RenderPaintStyle::fill;
   uint32_t join = (uint32_t)StrokeJoin::miter;
   uint32_t cap = (uint32_t)StrokeCap::butt;
@@ -9599,6 +9700,22 @@ uint32_t artboardNodePaintImpl(
   out[4] = color;
   memcpy(&out[5], &thickness, sizeof(float));
   memcpy(&out[6], &featherStrength, sizeof(float));
+}
+
+uint32_t artboardNodePaintImpl(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    uint32_t* out,
+    uint32_t outCount)
+{
+  auto host = resolveNode(vm, handle);
+  // A source backed node is a shape or one of its kin, never a paint.
+  if (host == nullptr || host->component == nullptr ||
+      !host->component->is<ShapePaint>() || outCount < 7)
+  {
+    return 0;
+  }
+  writePaintSnapshot(host->component->as<ShapePaint>(), out);
   return 1;
 }
 
@@ -9657,7 +9774,8 @@ uint32_t artboardNodeChildrenImpl(
           host->owner,
           child->as<TransformComponent>(),
           host->object,
-          host->lease);
+          host->lease,
+          host->scope);
     }
   }
   return count;
@@ -9689,7 +9807,8 @@ uint32_t artboardNodeParentImpl(WasmScriptingVM* vm, uint32_t handle)
       host->owner,
       parent->as<TransformComponent>(),
       host->object,
-      host->lease);
+      host->lease,
+      host->scope);
 }
 
 uint32_t artboardNodeRefImpl(
@@ -9756,7 +9875,25 @@ uint32_t artboardHostArtboardImpl(WasmScriptingVM* vm, uint32_t object)
 #endif
   auto component = scriptedObject->component();
   auto artboard = component != nullptr ? component->artboard() : nullptr;
-  return artboard != nullptr ? mintNode(vm, nullptr, artboard, object) : 0;
+  if (artboard == nullptr)
+  {
+    return 0;
+  }
+  // Scoped to the object's own node, or the nearest node above one that is
+  // none (a path effect's shape): script() reaches only the instances at or
+  // under it, not a sibling's.
+  Component* scope = component;
+  while (scope != nullptr && !scope->is<TransformComponent>())
+  {
+    scope = scope->parent();
+  }
+  return mintNode(
+      vm,
+      nullptr,
+      artboard,
+      object,
+      nullptr,
+      scope != nullptr ? scope->as<TransformComponent>() : artboard);
 }
 
 uint32_t artboardHostNodeImpl(WasmScriptingVM* vm, uint32_t object)
@@ -9845,9 +9982,14 @@ uint32_t artboardNodeFindImpl(
   auto component = artboard != nullptr ? artboard->find<TransformComponent>(
                                              std::string(name, length))
                                        : nullptr;
-  return component != nullptr
-             ? mintNode(vm, host->owner, component, host->object, host->lease)
-             : 0;
+  return component != nullptr ? mintNode(
+                                    vm,
+                                    host->owner,
+                                    component,
+                                    host->object,
+                                    host->lease,
+                                    host->scope)
+                              : 0;
 }
 
 void artboardNodeArtboardMetricsImpl(
@@ -9940,6 +10082,159 @@ void artboardNodeBoundsImpl(
   out[1] = bounds.minY;
   out[2] = bounds.maxX;
   out[3] = bounds.maxY;
+}
+
+uint32_t artboardContextPropertyKeyImpl(
+    WasmScriptingVM* vm,
+    uint32_t object,
+    const char* name,
+    uint32_t length)
+{
+  return File::customPropertyKey(
+      vm != nullptr ? vm->file() : nullptr,
+      name,
+      length);
+}
+
+uint32_t artboardNodeScriptImpl(WasmScriptingVM* vm, uint32_t handle)
+{
+  auto host = resolveNode(vm, handle);
+  if (host == nullptr || host->component == nullptr)
+  {
+    return 0;
+  }
+  // A borrowed node hands back only the scripts at or under its scope.
+  if (host->scope != nullptr)
+  {
+    const Component* walk = host->component;
+    while (walk != nullptr && walk != host->scope)
+    {
+      walk = walk->parent();
+    }
+    if (walk == nullptr)
+    {
+      return 0;
+    }
+  }
+  // Only an instance of this module means anything to the caller: another
+  // backend's ref names something else entirely.
+  auto scripted = ScriptedObject::from(host->component);
+  if (scripted == nullptr || scripted->backend() != vm)
+  {
+    return 0;
+  }
+  return (uint32_t)scripted->self();
+}
+
+namespace
+{
+// A custom property the node carries, as Drawable::customProperty finds a
+// drawable's.
+CustomProperty* nodeProperty(WasmScriptingVM* vm, uint32_t handle, uint32_t key)
+{
+  auto host = resolveNode(vm, handle);
+  if (host == nullptr || host->component == nullptr ||
+      !host->component->is<ContainerComponent>())
+  {
+    return nullptr;
+  }
+  for (auto child : host->component->as<ContainerComponent>()->children())
+  {
+    auto property = CustomProperty::tagging(child);
+    if (property != nullptr && property->nameId() == key)
+    {
+      return property;
+    }
+  }
+  return nullptr;
+}
+} // namespace
+
+uint32_t artboardNodeValueImpl(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    uint32_t key,
+    uint32_t* out,
+    uint32_t outCount)
+{
+  auto property = nodeProperty(vm, handle, key);
+  if (property == nullptr)
+  {
+    return 0;
+  }
+  CustomPropertyKind kind = property->kind();
+  uint32_t bits = 0;
+  switch (kind)
+  {
+    case CustomPropertyKind::number:
+    {
+      float value = property->as<CustomPropertyNumber>()->propertyValue();
+      memcpy(&bits, &value, sizeof(bits));
+      break;
+    }
+    case CustomPropertyKind::boolean:
+      bits = property->as<CustomPropertyBoolean>()->propertyValue();
+      break;
+    case CustomPropertyKind::color:
+      bits = property->as<CustomPropertyColor>()->propertyValue();
+      break;
+    default:
+      break;
+  }
+  if (outCount > 0)
+  {
+    out[0] = bits;
+  }
+  return (uint32_t)kind + 1;
+}
+
+uint32_t artboardNodeStringImpl(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    uint32_t key,
+    char* out,
+    uint32_t outCount)
+{
+  auto property = nodeProperty(vm, handle, key);
+  if (property == nullptr || !property->is<CustomPropertyString>())
+  {
+    return ~0u;
+  }
+  return fillModuleString(
+      vm,
+      property->as<CustomPropertyString>()->propertyValue(),
+      out,
+      outCount);
+}
+
+uint32_t artboardNodeShapePaintImpl(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    uint32_t index,
+    uint32_t* out,
+    uint32_t outCount)
+{
+  auto host = resolveNode(vm, handle);
+  if (host == nullptr || host->component == nullptr ||
+      !host->component->is<Shape>())
+  {
+    return 0;
+  }
+  // Children in order are the paints in draw order once the file is loaded.
+  uint32_t count = 0;
+  for (auto child : host->component->as<Shape>()->children())
+  {
+    if (!child->is<ShapePaint>())
+    {
+      continue;
+    }
+    if (count == index && outCount >= 7)
+    {
+      writePaintSnapshot(child->as<ShapePaint>(), out);
+    }
+    count++;
+  }
+  return count;
 }
 
 // --- rive_data_v1 asset properties (image/font/blob) ------------------------
@@ -10825,6 +11120,42 @@ uint32_t blobAssetReadImpl(
     return 0;
   }
   return readBlobBytes(asset->bytes(), offset, out, outByteCount);
+}
+
+#ifdef WITH_RIVE_TOOLS
+uint32_t editorInputBytesImpl(
+    WasmScriptingVM* vm,
+    const char* objectId,
+    uint32_t objectIdLength,
+    const char* path,
+    uint32_t pathLength,
+    uint32_t offset,
+    uint8_t* out,
+    uint32_t outByteCount)
+{
+  WasmInputBytesSource* source = vm == nullptr ? nullptr
+                                               : vm->inputBytesSource();
+  if (source == nullptr)
+  {
+    return 0;
+  }
+  return source->inputBytes(
+      std::string(objectId, objectIdLength),
+      std::string(path, pathLength),
+      offset,
+      out,
+      outByteCount);
+}
+#endif
+
+uint32_t blobAssetVersionImpl(
+    WasmScriptingVM* vm,
+    uint32_t objectHandle,
+    const char* name,
+    uint32_t nameLength)
+{
+  auto asset = findFileAsset<BlobAsset>(vm, objectHandle, name, nameLength);
+  return asset == nullptr ? 0 : asset->version();
 }
 
 // --- rive_file_v1 and artboard properties -----------------------------------
@@ -14398,6 +14729,11 @@ private:
 
 bool WasmScriptingVM::startFetch(Span<const uint8_t> wire, uint32_t token)
 {
+  // The module rejects it as a host without fetch(): "disabled".
+  if (!m_fetchAllowed)
+  {
+    return false;
+  }
 #ifdef WITH_RIVE_SCRIPTNET
   // Reusing a live token would leave its first request uncancellable.
   if (m_pendingFetches.count(token) != 0 || m_fetchBodies.count(token) != 0)
@@ -14435,6 +14771,42 @@ bool WasmScriptingVM::startFetch(Span<const uint8_t> wire, uint32_t token)
   (void)token;
   return false;
 #endif
+}
+
+void WasmScriptingVM::allowFetch(bool allowed)
+{
+  m_fetchAllowed = allowed;
+  if (allowed)
+  {
+    return;
+  }
+  auto pending = std::move(m_pendingFetches);
+  m_pendingFetches.clear();
+  for (const auto& entry : pending)
+  {
+#ifdef WITH_RIVE_SCRIPTNET
+    scriptnet::cancel(entry.second);
+#endif
+    deliverFetchFailure(
+        entry.first,
+        0,
+        "disabled: fetch() isn't available here");
+  }
+  // A response already reading its body stops too: what it has yet to
+  // read fails as the fetch would have.
+  std::vector<uint32_t> streaming;
+  streaming.reserve(m_fetchBodies.size());
+  for (const auto& entry : m_fetchBodies)
+  {
+    streaming.push_back(entry.first);
+  }
+  for (uint32_t token : streaming)
+  {
+#ifdef WITH_RIVE_SCRIPTNET
+    scriptnet::cancel(m_fetchBodies[token].request);
+#endif
+    failFetchBody(token, "disabled: fetch() isn't available here");
+  }
 }
 
 void WasmScriptingVM::cancelFetch(uint32_t token)
@@ -16134,6 +16506,7 @@ bool WasmScriptingVM::bootModule()
   m_inputSlotExport = hasExport("host_obj_input_slot");
   m_pathEffectV2 = hasExport("host_obj_path_effect_v2");
   m_pointerEventV2 = hasExport("host_obj_pointer_event_v2");
+  m_pointerEventV3 = hasExport("host_obj_pointer_event_v3");
   m_layoutResizeV2 = hasExport("host_obj_layout_resize_v2");
   m_transitionManagesToExport = hasExport("host_obj_transition_manages_to");
 
@@ -16726,7 +17099,27 @@ void WasmScriptingVM::registerShaderRstb(
     std::string name,
     std::vector<uint8_t> bytes)
 {
+  m_shaderRstbRegistrations[name]++;
   m_shaderRstbs[std::move(name)] = std::move(bytes);
+}
+
+uint32_t WasmScriptingVM::shaderRstbRegistrations(const std::string& name) const
+{
+  auto it = m_shaderRstbRegistrations.find(name);
+  if (it != m_shaderRstbRegistrations.end())
+  {
+    return it->second;
+  }
+  // The same short-name match findShaderRstb makes.
+  for (const auto& entry : m_shaderRstbRegistrations)
+  {
+    size_t slash = entry.first.rfind('/');
+    if (slash != std::string::npos && entry.first.substr(slash + 1) == name)
+    {
+      return entry.second;
+    }
+  }
+  return 0;
 }
 
 const std::vector<uint8_t>* WasmScriptingVM::findShaderRstb(
@@ -17295,6 +17688,55 @@ bool WasmScriptingVM::callPointerEvent(
              : callHitExport("host_obj_pointer_event", args, 6, outResult);
 }
 
+bool WasmScriptingVM::callPointerEvent(
+    ScriptedObject* object,
+    int selfRef,
+    const char* method,
+    int pointerId,
+    Vec2D localPosition,
+    ListenerType hitType,
+    float timeStamp,
+    int button,
+    uint32_t modifiers,
+    HitResult* outResult)
+{
+  // Modules built before _v3 take no button or modifiers.
+  if (!m_pointerEventV3)
+  {
+    return callPointerEvent(
+        object,
+        selfRef,
+        method,
+        pointerId,
+        localPosition,
+        hitType,
+        timeStamp,
+        outResult);
+  }
+  if (!valid())
+  {
+    return false;
+  }
+  GuestName methodCopy(this, method);
+  uint32_t methodPtr = methodCopy.ptr;
+  if (methodPtr == 0)
+  {
+    return false;
+  }
+  double args[10] = {
+      (double)m_L,
+      (double)selfRef,
+      (double)methodPtr,
+      (double)pointerId,
+      localPosition.x,
+      localPosition.y,
+      (double)hitType,
+      timeStamp,
+      (double)button,
+      (double)modifiers};
+  return callHitExport("host_obj_pointer_event_v3", args, 10, outResult);
+}
+
 bool WasmScriptingVM::callScrollEvent(
     ScriptedObject* object,
     int selfRef,
@@ -17781,6 +18223,137 @@ void WasmScriptingVM::setInputString(
   guestFree(owned);
 }
 
+WasmScriptingVM::CallerScope::CallerScope(
+    WasmScriptingVM* vm,
+    ScriptedObject* object)
+    : m_vm(vm)
+    , m_previous(vm->m_caller)
+{
+  vm->m_caller = object;
+  if (object != nullptr)
+  {
+    object->flushPendingInputs();
+  }
+}
+
+void WasmScriptingVM::setInputVector(
+    int selfRef,
+    const char* name,
+    ScriptedObject* object,
+    float x,
+    float y,
+    float z)
+{
+#ifdef WITH_RIVE_TOOLS
+  m_vectorInputPushes++;
+#endif
+  if (!hasExport("host_obj_set_vector"))
+  {
+    return;
+  }
+  CallerScope caller(this, object);
+  uint32_t arg = 0;
+  uint32_t owned = 0;
+  if (!inputArg(selfRef, name, arg, owned))
+  {
+    return;
+  }
+  double args[6] = {(double)m_L, (double)selfRef, (double)arg, x, y, z};
+  double unused = 0;
+  callF64("host_obj_set_vector", args, 6, &unused);
+  guestFree(owned);
+}
+
+void WasmScriptingVM::setInputBytes(
+    int selfRef,
+    const char* name,
+    Span<const uint8_t> bytes)
+{
+  if (!hasExport("host_obj_set_bytes"))
+  {
+    return;
+  }
+  uint32_t arg = 0;
+  uint32_t owned = 0;
+  if (!inputArg(selfRef, name, arg, owned))
+  {
+    return;
+  }
+  // The guest wraps a copy in its own ArrayBuffer, so this one goes after.
+  uint32_t sizeArgs[1] = {(uint32_t)bytes.size()};
+  uint32_t ptr = bytes.empty() ? 0 : callModule("malloc", 1, sizeArgs);
+  if (ptr != 0 || bytes.empty())
+  {
+    if (ptr != 0)
+    {
+      copyToModule(ptr, bytes.data(), (uint32_t)bytes.size());
+    }
+    uint32_t args[5] =
+        {m_L, (uint32_t)selfRef, arg, ptr, (uint32_t)bytes.size()};
+    callModule("host_obj_set_bytes", 5, args);
+    guestFree(ptr);
+  }
+  guestFree(owned);
+}
+
+#ifdef WITH_RIVE_TOOLS
+bool WasmScriptingVM::runExport(
+    Span<const uint8_t> request,
+    std::vector<uint8_t>& out)
+{
+  return runScriptHook("host_script_export", request, out) >= 0;
+}
+
+int32_t WasmScriptingVM::runScriptHook(
+    const char* hook,
+    Span<const uint8_t> request,
+    std::vector<uint8_t>& out)
+{
+  out.clear();
+  if (!hasExport(hook) || !hasExport("host_script_exported"))
+  {
+    return kHookMissing;
+  }
+  if (request.empty())
+  {
+    return -1;
+  }
+  uint32_t sizeArgs[1] = {(uint32_t)request.size()};
+  uint32_t ptr = callModule("malloc", 1, sizeArgs);
+  if (ptr == 0)
+  {
+    return -1;
+  }
+  copyToModule(ptr, request.data(), (uint32_t)request.size());
+  uint32_t args[2] = {ptr, (uint32_t)request.size()};
+  uint32_t length = 0;
+  CallOutcome outcome = callModuleChecked(hook, 2, args, &length);
+  guestFree(ptr);
+  if (outcome == CallOutcome::missing)
+  {
+    return kHookMissing;
+  }
+  if (outcome != CallOutcome::ok)
+  {
+    return kHookTrapped;
+  }
+  if ((int32_t)length < 0)
+  {
+    return (int32_t)length;
+  }
+  uint32_t data = callModule("host_script_exported", 0, nullptr);
+  const void* bytes = length == 0 ? nullptr : resolveModulePtr(data, length);
+  if (length != 0 && bytes == nullptr)
+  {
+    return -1;
+  }
+  out.assign(
+      (const uint8_t*)bytes,
+      (const uint8_t*)bytes + (length == 0 ? 0 : length));
+  return (int32_t)length;
+}
+#endif
+
 void WasmScriptingVM::setInputViewModel(
     int selfRef,
     const char* name,
@@ -17899,6 +18472,20 @@ void WasmScriptingVM::setInputArtboard(
     releaseHostHandle(this, handle, HandleTable::Tag::artboard);
   }
   guestFree(owned);
+}
+
+uint32_t WasmScriptingVM::adoptArtboard(
+    File* file,
+    std::unique_ptr<ArtboardInstance> artboard)
+{
+  if (!valid() || artboard == nullptr)
+  {
+    return 0;
+  }
+  artboard->frameOrigin(false);
+  auto host = new HostArtboard(file, std::move(artboard), nullptr, nullptr);
+  host->pinnedFile = ref_rcp(file);
+  return m_handles.mint(HandleTable::Tag::artboard, host);
 }
 
 uint32_t WasmScriptingVM::guestString(const char* text, const char* allocator)

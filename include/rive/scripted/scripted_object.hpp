@@ -73,6 +73,11 @@ private:
   // Whether the running update or advance wrote something after reading it;
   // see wroteAfterRead.
   bool m_readsWentStale = false;
+  // Every input has been pushed into this instance once; a later hydrate
+  // (a new data context) pushes only what reads from one.
+  bool m_inputsHydrated = false;
+  // A Vector input changed since flushPendingInputs last ran.
+  bool m_vectorsPending = false;
   bool tryUserInit();
   // The object whose update or advance is running on this thread and
   // noting what it reads, null when none is; see trackRead.
@@ -99,6 +104,14 @@ public:
   void setIntegerInput(std::string name, int value);
   void setNumberInput(std::string name, float value);
   void setStringInput(std::string name, std::string value);
+  void setBytesInput(std::string name, Span<const uint8_t> bytes);
+  void setVectorInput(std::string name, float x, float y, float z);
+  /// A Vector input's component changed: the input pushes once, before the
+  /// script next runs, rather than once per component.
+  void vectorInputChanged();
+  /// Pushes the Vector inputs that changed since they last did. The backend
+  /// calls it as any call into the script for this object starts.
+  void flushPendingInputs();
   void setViewModelInput(std::string name, ViewModelInstanceValue* value);
   /// id is a ScriptInputComponent's NodeRef id: its target's index in this
   /// object's artboard plus one, 0 for none.
@@ -143,7 +156,11 @@ public:
   void reinit();
 #ifdef WITH_RIVE_SCRIPTING
   bool userLuaInitDone() { return m_userLuaInitDone; }
-  void resetLuaInit() { m_userLuaInitDone = false; }
+  void resetLuaInit()
+  {
+    m_userLuaInitDone = false;
+    m_inputsHydrated = false;
+  }
 #else
   bool userLuaInitDone() { return true; }
   void resetLuaInit() {}

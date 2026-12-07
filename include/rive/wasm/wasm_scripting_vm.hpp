@@ -42,6 +42,7 @@ class SharedRegion;
 /// compiled scripts) under WAMR. One instance per file instance. Implements
 /// the ScriptBackend seam over the module's host_obj_* exports, whose bodies
 /// mirror the Luau backend.
+class ArtboardInstance;
 class Factory;
 class File;
 class RenderPaint;
@@ -120,6 +121,25 @@ public:
   {
     out[0] = out[1] = out[2] = out[3] = 0.0f;
   }
+};
+
+/// Where an editor's plugin module reads a scripted object's buffer inputs
+/// (rive_editor_v1 input_bytes), as the plugin asks for them rather than
+/// with every snapshot of the objects. Called during the module call that
+/// asks, on the thread running it.
+class WasmInputBytesSource
+{
+public:
+  virtual ~WasmInputBytesSource() = default;
+  /// The full byte count of the buffer input at path of the object the
+  /// editor names by objectId, copying from offset as many as out holds;
+  /// 0 when there is none.
+  virtual uint32_t inputBytes(
+      const std::string& objectId,
+      const std::string& path,
+      uint32_t offset,
+      uint8_t* out,
+      uint32_t outCount) = 0;
 };
 #endif
 
@@ -225,6 +245,16 @@ public:
   /// are this source's, and it checks their types before it pushes them.
   void nodeRefSource(WasmNodeSource* source) { m_nodeRefSource = source; }
   WasmNodeSource* nodeRefSource() const { return m_nodeRefSource; }
+  /// Where the module's input_bytes reads, for a VM running an editor's
+  /// plugins; none answers 0 for every input.
+  void inputBytesSource(WasmInputBytesSource* source)
+  {
+    m_inputBytesSource = source;
+  }
+  WasmInputBytesSource* inputBytesSource() const { return m_inputBytesSource; }
+  /// How many times a Vector input pushed into the module, for a test that
+  /// checks an animation's components arrive as one push.
+  uint32_t vectorInputPushes() const { return m_vectorInputPushes; }
 #endif
 
   /// Brackets one call into the module. Calls nest, so the exit reclaims
@@ -303,6 +333,20 @@ public:
   /// registry; the file outlives the VM.
   void file(File* value) { m_file = value; }
   File* file() const { return m_file; }
+  /// A second file a script run outside any file object (an editor's
+  /// document view) looks assets up in after `file`: the file being
+  /// edited, when the view's own file is a plugin's. The file outlives the
+  /// VM.
+  void hostFile(File* value) { m_hostFile = value; }
+  File* hostFile() const { return m_hostFile; }
+  /// Hands the module an artboard instance the host made (of `file`),
+  /// bound to its default view model: the handle a script wraps in an
+  /// `Artboard`, which owns it from then on. 0 when the VM is not valid.
+  /// The handle keeps `file` alive: the host may move the module to a new
+  /// file while the script still holds the artboard.
+  uint32_t adoptArtboard(
+      File* file,
+      std::unique_ptr<ArtboardInstance> artboard);
 
   /// Loads and runs a module registered in the embedded registry; returns
   /// false with the error in lastError(). outResultRef, when set, receives
@@ -352,6 +396,12 @@ public:
   bool startFetch(Span<const uint8_t> request, uint32_t token);
   /// The script cancelled: aborted at the transport, never delivered.
   void cancelFetch(uint32_t token);
+  /// Whether this VM's fetch() reaches the network; on by default. Turned
+  /// off, a fetch() rejects with "disabled", and one the module's top level
+  /// started as it booted is aborted and rejected the same way. An editor
+  /// turns it off for the VMs that run its plugins and scripts' edit time
+  /// hooks.
+  void allowFetch(bool allowed);
   /// scriptnet listener callbacks: the response, or the NetErrorCode and
   /// its "<code>: <message>" rejection.
   void resolveFetch(uint32_t token, scriptnet::HttpResponse&& response);
@@ -557,6 +607,17 @@ public:
       ListenerType hitType,
       float timeStamp,
       HitResult* outResult) override;
+  bool callPointerEvent(
+      ScriptedObject* object,
+      int selfRef,
+      const char* method,
+      int pointerId,
+      Vec2D localPosition,
+      ListenerType hitType,
+      float timeStamp,
+      int button,
+      uint32_t modifiers,
+      HitResult* outResult) override;
   bool callScrollEvent(
       ScriptedObject* object,
       int selfRef,
@@ -615,6 +676,15 @@ public:
       const char* name,
       ScriptedObject* object,
       const char* value) override;
+  void setInputBytes(int selfRef, const char* name, Span<const uint8_t> bytes)
+      override;
+  void setInputVector(
+      int selfRef,
+      const char* name,
+      ScriptedObject* object,
+      float x,
+      float y,
+      float z) override;
   /// self[name] becomes a module Artboard userdata over a host-owned
   /// instance handle, mirroring the Luau lane's ScriptedArtboard.
   void setInputArtboard(
@@ -645,11 +715,33 @@ public:
   int embeddedModuleCount() const { return m_embeddedModules; }
 
 #ifdef WITH_RIVE_TOOLS
+  /// Runs a script's export() in an edit time module (host_script_export):
+  /// `request` names the script class and carries the object's inputs.
+  /// False when the module has no such class or the call traps; `out`
+  /// holds what export() wrote.
+  bool runExport(Span<const uint8_t> request, std::vector<uint8_t>& out);
+  /// What runScriptHook answers when the hook trapped (or ran out of its
+  /// call budget), and when the module has no such hook.
+  static constexpr int32_t kHookTrapped = -3;
+  static constexpr int32_t kHookMissing = -4;
+  /// Runs an edit time hook export of the module, host_script_export,
+  /// host_script_problems or host_script_pick, on `request` (editor.as
+  /// gives each one's layout). Returns what the hook returned, the byte
+  /// count of `out` when not negative, or kHookTrapped or kHookMissing.
+  int32_t runScriptHook(
+      const char* hook,
+      Span<const uint8_t> request,
+      std::vector<uint8_t>& out);
   /// Edit-time shader side-band, the wasm twin of ScriptingContext's RSTB
   /// registry: hosts register freshly compiled WGSL here and the module's
   /// shader natives consult it before file assets.
   void registerShaderRstb(std::string name, std::vector<uint8_t> bytes);
   const std::vector<uint8_t>* findShaderRstb(const std::string& name) const;
+  /// How many times a shader of that name was registered (0 for none): an
+  /// editor registering each new compile of a shader moves the version
+  /// scripts read through Context.shaderVersion, as replacing a file's
+  /// ShaderAsset does.
+  uint32_t shaderRstbRegistrations(const std::string& name) const;
   /// The wasm twin of ScriptingContext::isPlaying: hosts pause and resume
   /// it with playback, and audio refuses to play while it is off.
   void isPlaying(bool value) { m_isPlaying = value; }
@@ -954,6 +1046,7 @@ protected:
   bool m_inputSlotExport = false;
   bool m_pathEffectV2 = false;
   bool m_pointerEventV2 = false;
+  bool m_pointerEventV3 = false;
   bool m_layoutResizeV2 = false;
   bool m_transitionManagesToExport = false;
   std::function<void(const char*, size_t)> m_print;
@@ -1056,6 +1149,8 @@ private:
   std::vector<uint32_t> m_scopedNodes;
 #ifdef WITH_RIVE_TOOLS
   WasmNodeSource* m_nodeRefSource = nullptr;
+  WasmInputBytesSource* m_inputBytesSource = nullptr;
+  uint32_t m_vectorInputPushes = 0;
 #endif
   /// Canvas frames begun and not ended, as handles with a monotonic token
   /// so a script call's exit reclaims only the frames it began.
@@ -1079,12 +1174,9 @@ private:
   class CallerScope
   {
   public:
-    CallerScope(WasmScriptingVM* vm, ScriptedObject* object)
-        : m_vm(vm)
-        , m_previous(vm->m_caller)
-    {
-      vm->m_caller = object;
-    }
+    // The object's Vector inputs that changed push first, so the call
+    // sees them whole.
+    CallerScope(WasmScriptingVM* vm, ScriptedObject* object);
     ~CallerScope() { m_vm->m_caller = m_previous; }
     CallerScope(const CallerScope&) = delete;
     CallerScope& operator=(const CallerScope&) = delete;
@@ -1155,6 +1247,7 @@ private:
       uint32_t event,
       uint32_t value,
       const std::string& message);
+  bool m_fetchAllowed = true;
   void deliverFetchFailure(
       uint32_t token,
       uint32_t code,
@@ -1306,9 +1399,11 @@ private:
   ScriptDataResult* m_convertResultOut = nullptr;
   std::vector<ViewModel*>* m_viewModels = nullptr;
   File* m_file = nullptr;
+  File* m_hostFile = nullptr;
   int m_embeddedModules = 0;
 #ifdef WITH_RIVE_TOOLS
   std::unordered_map<std::string, std::vector<uint8_t>> m_shaderRstbs;
+  std::unordered_map<std::string, uint32_t> m_shaderRstbRegistrations;
   bool m_isPlaying = false;
 #endif
 

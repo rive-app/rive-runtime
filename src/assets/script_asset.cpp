@@ -16,6 +16,12 @@
 #endif
 #include "rive/script_input_artboard.hpp"
 #include "rive/script_input_boolean.hpp"
+#include "rive/script_input_bytes.hpp"
+#include "rive/script_input_vector.hpp"
+#include "rive/script_export.hpp"
+#include "rive/importers/scripted_object_importer.hpp"
+#include "rive/importers/import_stack.hpp"
+#include "rive/scripted/scripted_drawable.hpp"
 #include "rive/script_input_color.hpp"
 #include "rive/script_input_component.hpp"
 #include "rive/script_input_number.hpp"
@@ -45,6 +51,10 @@ ScriptInput* ScriptInput::from(Core* component)
       return component->as<ScriptInputArtboard>();
     case ScriptInputBoolean::typeKey:
       return component->as<ScriptInputBoolean>();
+    case ScriptInputBytes::typeKey:
+      return component->as<ScriptInputBytes>();
+    case ScriptExport::typeKey:
+      return component->as<ScriptExport>();
     case ScriptInputColor::typeKey:
       return component->as<ScriptInputColor>();
     case ScriptInputComponent::typeKey:
@@ -55,6 +65,8 @@ ScriptInput* ScriptInput::from(Core* component)
       return component->as<ScriptInputString>();
     case ScriptInputTrigger::typeKey:
       return component->as<ScriptInputTrigger>();
+    case ScriptInputVector::typeKey:
+      return component->as<ScriptInputVector>();
     case ScriptInputViewModelProperty::typeKey:
       return component->as<ScriptInputViewModelProperty>();
   }

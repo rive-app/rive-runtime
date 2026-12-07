@@ -428,6 +428,9 @@ public:
   // on clang-cl, which takes any constant 0 for a null pointer.
   ViewModel* viewModel(std::string name) const;
   ViewModel* viewModel(size_t index) const;
+  /// Every view model of the file, as a host hands them to a scripting VM
+  /// it runs outside the file's own scripts (WasmScriptingVM::viewModels).
+  std::vector<ViewModel*>& viewModels() { return m_ViewModels; }
   /// @returns the file index (definition order) of the view model with the
   /// given name — the slot key used for data-context slots — or the view
   /// model count if no such view model exists.

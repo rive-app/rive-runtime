@@ -21,3 +21,10 @@ bool BlobAsset::decode(SimpleArray<uint8_t>& data, Factory*)
 }
 
 std::string BlobAsset::fileExtension() const { return "blob"; }
+
+void BlobAsset::replace(Span<const uint8_t> bytes)
+{
+  m_bytes = SimpleArray<uint8_t>(bytes.data(), bytes.size());
+  m_bytesId = nextBytesId();
+  m_version++;
+}

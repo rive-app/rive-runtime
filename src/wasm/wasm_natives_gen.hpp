@@ -326,6 +326,7 @@ void dataUnwatchImpl(WasmScriptingVM* vm, uint32_t property);
 void dataConvertResultImpl(WasmScriptingVM* vm, uint32_t kind, float number, uint32_t booleanValue, uint32_t color, const char* value, uint32_t length);
 void artboardReleaseImpl(WasmScriptingVM* vm, uint32_t artboard);
 uint32_t artboardAdvanceImpl(WasmScriptingVM* vm, uint32_t artboard, float seconds);
+void artboardUpdateImpl(WasmScriptingVM* vm, uint32_t artboard);
 void artboardDrawImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t renderer);
 uint32_t artboardInstanceImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t vmi);
 uint32_t artboardDataImpl(WasmScriptingVM* vm, uint32_t artboard);
@@ -342,6 +343,7 @@ uint32_t artboardGamepadEventImpl(WasmScriptingVM* vm, uint32_t artboard, const 
 uint32_t artboardKeyboardEventImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t key, uint32_t modifiers, uint32_t isPressed, uint32_t isRepeat);
 uint32_t artboardTextEventImpl(WasmScriptingVM* vm, uint32_t artboard, const char* text, uint32_t length);
 uint32_t artboardLaneImpl(WasmScriptingVM* vm, uint32_t artboard);
+uint32_t artboardGlobalViewModelImpl(WasmScriptingVM* vm, uint32_t artboard, const char* name, uint32_t length);
 uint32_t artboardAnimationImpl(WasmScriptingVM* vm, uint32_t artboard, const char* name, uint32_t length);
 void artboardAnimationReleaseImpl(WasmScriptingVM* vm, uint32_t animation);
 float artboardAnimationDurationImpl(WasmScriptingVM* vm, uint32_t animation);
@@ -377,6 +379,11 @@ uint32_t artboardNodeNameImpl(WasmScriptingVM* vm, uint32_t node, char* out, uin
 uint32_t artboardNodeFindImpl(WasmScriptingVM* vm, uint32_t node, const char* name, uint32_t length);
 void artboardNodeArtboardMetricsImpl(WasmScriptingVM* vm, uint32_t node, float* out, uint32_t outCount);
 void artboardNodeBoundsImpl(WasmScriptingVM* vm, uint32_t node, uint32_t world, float* out, uint32_t outCount);
+uint32_t artboardContextPropertyKeyImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t length);
+uint32_t artboardNodeScriptImpl(WasmScriptingVM* vm, uint32_t node);
+uint32_t artboardNodeValueImpl(WasmScriptingVM* vm, uint32_t node, uint32_t key, uint32_t* out, uint32_t outCount);
+uint32_t artboardNodeStringImpl(WasmScriptingVM* vm, uint32_t node, uint32_t key, char* out, uint32_t outCount);
+uint32_t artboardNodeShapePaintImpl(WasmScriptingVM* vm, uint32_t node, uint32_t index, uint32_t* out, uint32_t outCount);
 uint32_t audioSourceImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t nameLength);
 void audioSourceReleaseImpl(WasmScriptingVM* vm, uint32_t source);
 float audioSourceDurationImpl(WasmScriptingVM* vm, uint32_t source);
@@ -486,6 +493,7 @@ void gpuTextureViewReleaseImpl(WasmScriptingVM* vm, uint32_t view);
 uint32_t gpuShaderTargetImpl(WasmScriptingVM* vm);
 uint32_t gpuShaderAssetBytesImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t nameLength, uint8_t* out, uint32_t outCount);
 uint32_t gpuShaderAssetIdImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t nameLength);
+uint32_t gpuShaderAssetVersionImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t nameLength);
 uint32_t gpuShaderModuleFromAssetImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t nameLength, uint32_t entry);
 #ifdef WITH_RIVE_TOOLS
 uint32_t gpuShaderModuleFromRstbImpl(WasmScriptingVM* vm, const uint8_t* rstb, uint32_t rstbCount, uint32_t assetId, uint32_t entry);
@@ -523,6 +531,7 @@ void meshInstancesUpdateImpl(WasmScriptingVM* vm, uint32_t instances, uint32_t f
 void meshInstancesReleaseImpl(WasmScriptingVM* vm, uint32_t instances);
 uint32_t blobAssetBytesImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t nameLength, uint8_t* out, uint32_t outCount);
 uint32_t blobAssetReadImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t nameLength, uint32_t offset, uint8_t* out, uint32_t outByteCount);
+uint32_t blobAssetVersionImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t nameLength);
 uint32_t imageFromAssetImpl(WasmScriptingVM* vm, uint32_t object, const char* name, uint32_t length);
 uint32_t imageWidthImpl(WasmScriptingVM* vm, uint32_t image);
 uint32_t imageHeightImpl(WasmScriptingVM* vm, uint32_t image);
@@ -698,9 +707,12 @@ uint32_t sharedBlobSizeImpl(WasmScriptingVM* vm, uint32_t blob);
 uint32_t sharedBlobReadImpl(WasmScriptingVM* vm, uint32_t blob, uint32_t offset, uint8_t* out, uint32_t outByteCount);
 uint32_t sharedRetainImpl(WasmScriptingVM* vm, uint32_t object);
 void sharedReleaseImpl(WasmScriptingVM* vm, uint32_t object);
+#ifdef WITH_RIVE_TOOLS
+uint32_t editorInputBytesImpl(WasmScriptingVM* vm, const char* objectId, uint32_t objectIdLength, const char* path, uint32_t pathLength, uint32_t offset, uint8_t* out, uint32_t outByteCount);
+#endif
 
 // What rt.features answers, and what a booting module is told.
-constexpr uint32_t kHostFeatures = 0xfu;
+constexpr uint32_t kHostFeatures = 0x1fu;
 
 #ifndef __EMSCRIPTEN__
 void rtLog(wasm_exec_env_t env, int32_t level, const char* message, uint32_t length)
@@ -1211,6 +1223,11 @@ uint32_t artboardAdvance(wasm_exec_env_t env, uint32_t artboard, float seconds)
     WasmScriptingVM* vm = vmFromEnv(env);
     return artboardAdvanceImpl(vm, artboard, seconds);
 }
+void artboardUpdate(wasm_exec_env_t env, uint32_t artboard)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    artboardUpdateImpl(vm, artboard);
+}
 void artboardDraw(wasm_exec_env_t env, uint32_t artboard, uint32_t renderer)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -1295,6 +1312,12 @@ uint32_t artboardLane(wasm_exec_env_t env, uint32_t artboard)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
     return artboardLaneImpl(vm, artboard);
+}
+uint32_t artboardGlobalViewModel(wasm_exec_env_t env, uint32_t artboard, const char* name, uint32_t length)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg nameUtf8(vm, name, length);
+    return artboardGlobalViewModelImpl(vm, artboard, nameUtf8.data(), nameUtf8.size());
 }
 uint32_t artboardAnimation(wasm_exec_env_t env, uint32_t artboard, const char* name, uint32_t length)
 {
@@ -1506,6 +1529,40 @@ void artboardNodeBounds(wasm_exec_env_t env, uint32_t node, uint32_t world, floa
         return;
     }
     artboardNodeBoundsImpl(vm, node, world, out, outCount);
+}
+uint32_t artboardContextPropertyKey(wasm_exec_env_t env, uint32_t object, const char* name, uint32_t length)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg nameUtf8(vm, name, length);
+    return artboardContextPropertyKeyImpl(vm, object, nameUtf8.data(), nameUtf8.size());
+}
+uint32_t artboardNodeScript(wasm_exec_env_t env, uint32_t node)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return artboardNodeScriptImpl(vm, node);
+}
+uint32_t artboardNodeValue(wasm_exec_env_t env, uint32_t node, uint32_t key, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return artboardNodeValueImpl(vm, node, key, out, outCount);
+}
+uint32_t artboardNodeString(wasm_exec_env_t env, uint32_t node, uint32_t key, char* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return artboardNodeStringImpl(vm, node, key, out, outCount);
+}
+uint32_t artboardNodeShapePaint(wasm_exec_env_t env, uint32_t node, uint32_t index, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return artboardNodeShapePaintImpl(vm, node, index, out, outCount);
 }
 uint32_t audioSource(wasm_exec_env_t env, uint32_t object, const char* name, uint32_t nameLength)
 {
@@ -2107,6 +2164,12 @@ uint32_t gpuShaderAssetId(wasm_exec_env_t env, uint32_t object, const char* name
     WasmStringArg nameUtf8(vm, name, nameLength);
     return gpuShaderAssetIdImpl(vm, object, nameUtf8.data(), nameUtf8.size());
 }
+uint32_t gpuShaderAssetVersion(wasm_exec_env_t env, uint32_t object, const char* name, uint32_t nameLength)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg nameUtf8(vm, name, nameLength);
+    return gpuShaderAssetVersionImpl(vm, object, nameUtf8.data(), nameUtf8.size());
+}
 uint32_t gpuShaderModuleFromAsset(wasm_exec_env_t env, uint32_t object, const char* name, uint32_t nameLength, uint32_t entry)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -2304,6 +2367,12 @@ uint32_t blobAssetRead(wasm_exec_env_t env, uint32_t object, const char* name, u
     WasmScriptingVM* vm = vmFromEnv(env);
     WasmStringArg nameUtf8(vm, name, nameLength);
     return blobAssetReadImpl(vm, object, nameUtf8.data(), nameUtf8.size(), offset, out, outByteCount);
+}
+uint32_t blobAssetVersion(wasm_exec_env_t env, uint32_t object, const char* name, uint32_t nameLength)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg nameUtf8(vm, name, nameLength);
+    return blobAssetVersionImpl(vm, object, nameUtf8.data(), nameUtf8.size());
 }
 uint32_t imageFromAsset(wasm_exec_env_t env, uint32_t object, const char* name, uint32_t length)
 {
@@ -3107,6 +3176,15 @@ void sharedRelease(wasm_exec_env_t env, uint32_t object)
     WasmScriptingVM* vm = bootVmFromEnv(env);
     sharedReleaseImpl(vm, object);
 }
+#ifdef WITH_RIVE_TOOLS
+uint32_t editorInputBytes(wasm_exec_env_t env, const char* objectId, uint32_t objectIdLength, const char* path, uint32_t pathLength, uint32_t offset, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg objectIdUtf8(vm, objectId, objectIdLength);
+    WasmStringArg pathUtf8(vm, path, pathLength);
+    return editorInputBytesImpl(vm, objectIdUtf8.data(), objectIdUtf8.size(), pathUtf8.data(), pathUtf8.size(), offset, out, outByteCount);
+}
+#endif
 
 NativeSymbol kRtNatives[] = {
     {"log", (void*)rtLog, "(i*~)", nullptr},
@@ -3209,6 +3287,7 @@ NativeSymbol kDataNatives[] = {
 NativeSymbol kArtboardNatives[] = {
     {"release", (void*)artboardRelease, "(i)", nullptr},
     {"advance", (void*)artboardAdvance, "(if)i", nullptr},
+    {"update", (void*)artboardUpdate, "(i)", nullptr},
     {"draw", (void*)artboardDraw, "(ii)", nullptr},
     {"instance", (void*)artboardInstance, "(ii)i", nullptr},
     {"data", (void*)artboardData, "(i)i", nullptr},
@@ -3225,6 +3304,7 @@ NativeSymbol kArtboardNatives[] = {
     {"keyboard_event", (void*)artboardKeyboardEvent, "(iiiii)i", nullptr},
     {"text_event", (void*)artboardTextEvent, "(i*~)i", nullptr},
     {"lane", (void*)artboardLane, "(i)i", nullptr},
+    {"global_view_model", (void*)artboardGlobalViewModel, "(i*~)i", nullptr},
     {"animation", (void*)artboardAnimation, "(i*~)i", nullptr},
     {"animation_release", (void*)artboardAnimationRelease, "(i)", nullptr},
     {"animation_duration", (void*)artboardAnimationDuration, "(i)f", nullptr},
@@ -3260,6 +3340,11 @@ NativeSymbol kArtboardNatives[] = {
     {"node_find", (void*)artboardNodeFind, "(i*~)i", nullptr},
     {"node_artboard_metrics", (void*)artboardNodeArtboardMetrics, "(i*~)", nullptr},
     {"node_bounds", (void*)artboardNodeBounds, "(ii*~)", (void*)&wasm_runtime_rive_leaf_native},
+    {"context_property_key", (void*)artboardContextPropertyKey, "(i*~)i", nullptr},
+    {"node_script", (void*)artboardNodeScript, "(i)i", nullptr},
+    {"node_value", (void*)artboardNodeValue, "(ii*~)i", nullptr},
+    {"node_string", (void*)artboardNodeString, "(ii*~)i", nullptr},
+    {"node_shape_paint", (void*)artboardNodeShapePaint, "(ii*~)i", nullptr},
 };
 
 NativeSymbol kAudioNatives[] = {
@@ -3387,6 +3472,7 @@ NativeSymbol kGpuNatives[] = {
     {"shader_target", (void*)gpuShaderTarget, "()i", nullptr},
     {"shader_asset_bytes", (void*)gpuShaderAssetBytes, "(i*~*~)i", nullptr},
     {"shader_asset_id", (void*)gpuShaderAssetId, "(i*~)i", nullptr},
+    {"shader_asset_version", (void*)gpuShaderAssetVersion, "(i*~)i", nullptr},
     {"shader_module_from_asset", (void*)gpuShaderModuleFromAsset, "(i*~i)i", nullptr},
 #ifdef WITH_RIVE_TOOLS
     {"shader_module_from_rstb", (void*)gpuShaderModuleFromRstb, "(*~ii)i", nullptr},
@@ -3436,6 +3522,7 @@ NativeSymbol kMeshInstancesNatives[] = {
 NativeSymbol kBlobNatives[] = {
     {"asset_bytes", (void*)blobAssetBytes, "(i*~*~)i", nullptr},
     {"asset_read", (void*)blobAssetRead, "(i*~i*~)i", nullptr},
+    {"asset_version", (void*)blobAssetVersion, "(i*~)i", nullptr},
 };
 
 NativeSymbol kImageNatives[] = {
@@ -3652,6 +3739,12 @@ NativeSymbol kSharedNatives[] = {
     {"release", (void*)sharedRelease, "(i)", nullptr},
 };
 
+NativeSymbol kEditorNatives[] = {
+#ifdef WITH_RIVE_TOOLS
+    {"input_bytes", (void*)editorInputBytes, "(*~*~i*~)i", nullptr},
+#endif
+};
+
 inline bool registerRiveBindingNatives()
 {
     return wasm_runtime_register_natives(
@@ -3757,6 +3850,10 @@ inline bool registerRiveBindingNatives()
            wasm_runtime_register_natives(
                "rive_shared_v1",
                kSharedNatives,
-               sizeof(kSharedNatives) / sizeof(NativeSymbol));
+               sizeof(kSharedNatives) / sizeof(NativeSymbol)) &&
+           wasm_runtime_register_natives(
+               "rive_editor_v1",
+               kEditorNatives,
+               sizeof(kEditorNatives) / sizeof(NativeSymbol));
 }
 #endif

@@ -489,6 +489,11 @@ uint32_t rive_web_artboard_advance(uint32_t vmHandle, uint32_t artboard, float s
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     return artboardAdvanceImpl(vm, artboard, seconds);
 }
+void rive_web_artboard_update(uint32_t vmHandle, uint32_t artboard)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    artboardUpdateImpl(vm, artboard);
+}
 void rive_web_artboard_draw(uint32_t vmHandle, uint32_t artboard, uint32_t renderer)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -569,6 +574,12 @@ uint32_t rive_web_artboard_lane(uint32_t vmHandle, uint32_t artboard)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     return artboardLaneImpl(vm, artboard);
+}
+uint32_t rive_web_artboard_global_view_model(uint32_t vmHandle, uint32_t artboard, const char* name, uint32_t length)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg nameUtf8(vm, name, length);
+    return artboardGlobalViewModelImpl(vm, artboard, nameUtf8.data(), nameUtf8.size());
 }
 uint32_t rive_web_artboard_animation(uint32_t vmHandle, uint32_t artboard, const char* name, uint32_t length)
 {
@@ -740,6 +751,32 @@ void rive_web_artboard_node_bounds(uint32_t vmHandle, uint32_t node, uint32_t wo
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     artboardNodeBoundsImpl(vm, node, world, out, outCount);
+}
+uint32_t rive_web_artboard_context_property_key(uint32_t vmHandle, uint32_t object, const char* name, uint32_t length)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg nameUtf8(vm, name, length);
+    return artboardContextPropertyKeyImpl(vm, object, nameUtf8.data(), nameUtf8.size());
+}
+uint32_t rive_web_artboard_node_script(uint32_t vmHandle, uint32_t node)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return artboardNodeScriptImpl(vm, node);
+}
+uint32_t rive_web_artboard_node_value(uint32_t vmHandle, uint32_t node, uint32_t key, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return artboardNodeValueImpl(vm, node, key, out, outCount);
+}
+uint32_t rive_web_artboard_node_string(uint32_t vmHandle, uint32_t node, uint32_t key, char* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return artboardNodeStringImpl(vm, node, key, out, outCount);
+}
+uint32_t rive_web_artboard_node_shape_paint(uint32_t vmHandle, uint32_t node, uint32_t index, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return artboardNodeShapePaintImpl(vm, node, index, out, outCount);
 }
 uint32_t rive_web_audio_source(uint32_t vmHandle, uint32_t object, const char* name, uint32_t nameLength)
 {
@@ -1289,6 +1326,12 @@ uint32_t rive_web_gpu_shader_asset_id(uint32_t vmHandle, uint32_t object, const 
     WasmStringArg nameUtf8(vm, name, nameLength);
     return gpuShaderAssetIdImpl(vm, object, nameUtf8.data(), nameUtf8.size());
 }
+uint32_t rive_web_gpu_shader_asset_version(uint32_t vmHandle, uint32_t object, const char* name, uint32_t nameLength)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg nameUtf8(vm, name, nameLength);
+    return gpuShaderAssetVersionImpl(vm, object, nameUtf8.data(), nameUtf8.size());
+}
 uint32_t rive_web_gpu_shader_module_from_asset(uint32_t vmHandle, uint32_t object, const char* name, uint32_t nameLength, uint32_t entry)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -1474,6 +1517,12 @@ uint32_t rive_web_blob_asset_read(uint32_t vmHandle, uint32_t object, const char
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     WasmStringArg nameUtf8(vm, name, nameLength);
     return blobAssetReadImpl(vm, object, nameUtf8.data(), nameUtf8.size(), offset, out, outByteCount);
+}
+uint32_t rive_web_blob_asset_version(uint32_t vmHandle, uint32_t object, const char* name, uint32_t nameLength)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg nameUtf8(vm, name, nameLength);
+    return blobAssetVersionImpl(vm, object, nameUtf8.data(), nameUtf8.size());
 }
 uint32_t rive_web_image_from_asset(uint32_t vmHandle, uint32_t object, const char* name, uint32_t length)
 {
@@ -2192,6 +2241,15 @@ void rive_web_shared_release(uint32_t vmHandle, uint32_t object)
     WasmScriptingVM* vm = bootVmFromHandle(vmHandle);
     sharedReleaseImpl(vm, object);
 }
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_editor_input_bytes(uint32_t vmHandle, const char* objectId, uint32_t objectIdLength, const char* path, uint32_t pathLength, uint32_t offset, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg objectIdUtf8(vm, objectId, objectIdLength);
+    WasmStringArg pathUtf8(vm, path, pathLength);
+    return editorInputBytesImpl(vm, objectIdUtf8.data(), objectIdUtf8.size(), pathUtf8.data(), pathUtf8.size(), offset, out, outByteCount);
+}
+#endif
 
 static void* const kRiveWebCalls[] = {
     (void*)rive_web_rt_log,
@@ -2284,6 +2342,7 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_data_convert_result,
     (void*)rive_web_artboard_release,
     (void*)rive_web_artboard_advance,
+    (void*)rive_web_artboard_update,
     (void*)rive_web_artboard_draw,
     (void*)rive_web_artboard_instance,
     (void*)rive_web_artboard_data,
@@ -2300,6 +2359,7 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_artboard_keyboard_event,
     (void*)rive_web_artboard_text_event,
     (void*)rive_web_artboard_lane,
+    (void*)rive_web_artboard_global_view_model,
     (void*)rive_web_artboard_animation,
     (void*)rive_web_artboard_animation_release,
     (void*)rive_web_artboard_animation_duration,
@@ -2337,6 +2397,11 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_artboard_node_find,
     (void*)rive_web_artboard_node_artboard_metrics,
     (void*)rive_web_artboard_node_bounds,
+    (void*)rive_web_artboard_context_property_key,
+    (void*)rive_web_artboard_node_script,
+    (void*)rive_web_artboard_node_value,
+    (void*)rive_web_artboard_node_string,
+    (void*)rive_web_artboard_node_shape_paint,
     (void*)rive_web_audio_source,
     (void*)rive_web_audio_source_release,
     (void*)rive_web_audio_source_duration,
@@ -2446,6 +2511,7 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_gpu_shader_target,
     (void*)rive_web_gpu_shader_asset_bytes,
     (void*)rive_web_gpu_shader_asset_id,
+    (void*)rive_web_gpu_shader_asset_version,
     (void*)rive_web_gpu_shader_module_from_asset,
 #ifdef WITH_RIVE_TOOLS
     (void*)rive_web_gpu_shader_module_from_rstb,
@@ -2485,6 +2551,7 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_mesh_instances_release,
     (void*)rive_web_blob_asset_bytes,
     (void*)rive_web_blob_asset_read,
+    (void*)rive_web_blob_asset_version,
     (void*)rive_web_image_from_asset,
     (void*)rive_web_image_width,
     (void*)rive_web_image_height,
@@ -2699,6 +2766,11 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_shared_blob_read,
     (void*)rive_web_shared_retain,
     (void*)rive_web_shared_release,
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_editor_input_bytes,
+#else
+    nullptr,
+#endif
     (void*)rive_web_console,
     (void*)rive_web_trace,
 };
