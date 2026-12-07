@@ -2417,6 +2417,14 @@ bool validateTextureDesc(const TextureDesc& desc, std::string* outError)
         "format",
         outError);
   }
+  const uint32_t block = textureFormatBlockSide(desc.format);
+  if (desc.width % block != 0 || desc.height % block != 0)
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: a compressed texture's width and height are whole "
+        "blocks of its format",
+        outError);
+  }
   if (desc.numMipmaps == 0)
   {
     return scriptGuardFailed(
@@ -2629,27 +2637,6 @@ static bool copyRefused(std::string* outError, const char* format, ...)
   return refused;
 }
 
-// The side of a compressed format's block of texels, one for any other.
-static uint32_t formatBlockSide(TextureFormat format)
-{
-  switch (format)
-  {
-    case TextureFormat::bc1unorm:
-    case TextureFormat::bc3unorm:
-    case TextureFormat::bc7unorm:
-    case TextureFormat::etc2rgb8:
-    case TextureFormat::etc2rgba8:
-    case TextureFormat::astc4x4:
-      return 4;
-    case TextureFormat::astc6x6:
-      return 6;
-    case TextureFormat::astc8x8:
-      return 8;
-    default:
-      return 1;
-  }
-}
-
 // What a mip level holds: its sides in texels, a compressed one's last block
 // counted whole, then its slices or the texture's layers.
 static void copyLevelExtent(
@@ -2657,7 +2644,7 @@ static void copyLevelExtent(
     uint32_t mipLevel,
     uint64_t extent[3])
 {
-  const uint32_t block = formatBlockSide(texture->format());
+  const uint32_t block = textureFormatBlockSide(texture->format());
   const uint32_t sides[2] = {texture->width(), texture->height()};
   for (int axis = 0; axis < 2; ++axis)
   {
@@ -2708,7 +2695,7 @@ static bool copySideFits(
         side.mipLevel,
         texture->numMipmaps());
   }
-  const uint32_t block = formatBlockSide(texture->format());
+  const uint32_t block = textureFormatBlockSide(texture->format());
   uint64_t extent[3];
   copyLevelExtent(texture, side.mipLevel, extent);
   const uint64_t origin[3] = {side.x, side.y, side.z};

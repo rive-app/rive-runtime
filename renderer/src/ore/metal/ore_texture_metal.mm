@@ -25,8 +25,14 @@ void TextureMetal::uploadImpl(const TextureDataDesc& data)
     return;
   }
 
+  // A compressed block that overhangs the mip stops at its edge.
   MTLRegion region = MTLRegionMake3D(
-      data.x, data.y, data.z, data.width, data.height, data.depth);
+      data.x,
+      data.y,
+      data.z,
+      uploadWidth(data),
+      uploadHeight(data),
+      data.depth);
 
   // Apple's `replaceRegion:` docs require `bytesPerImage = 0` for
   // non-array 2D textures (Metal API Validation aborts on any other

@@ -5,6 +5,8 @@
 #include "rive/renderer/gl/load_gles_extensions.hpp"
 #include "ore_texture_gl.hpp"
 #include "rive/rive_types.hpp"
+#include <cstring>
+#include <vector>
 
 namespace rive::ore
 {
@@ -230,8 +232,30 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
 
   if (isCompressedFormat(m_format))
   {
-    const uint32_t imageSize = data.bytesPerRow * data.rowsPerImage *
-                               data.depth;
+    // GL takes the blocks with nothing between their rows, in a box that
+    // stops at the mip's own edge.
+    const uint32_t rowBytes = textureDataRowBytes(data, m_format);
+    const uint32_t rows = textureDataRows(data, m_format);
+    const uint32_t imageSize = rowBytes * rows * data.depth;
+    const uint32_t width = uploadWidth(data);
+    const uint32_t height = uploadHeight(data);
+    const auto* blocks = static_cast<const uint8_t*>(data.data);
+    std::vector<uint8_t> packed;
+    if (data.bytesPerRow != rowBytes || data.rowsPerImage != rows)
+    {
+      packed.resize(imageSize);
+      for (uint32_t z = 0; z < data.depth; ++z)
+      {
+        for (uint32_t y = 0; y < rows; ++y)
+        {
+          memcpy(
+              packed.data() + (size_t(z) * rows + y) * rowBytes,
+              blocks + (size_t(z) * data.rowsPerImage + y) * data.bytesPerRow,
+              rowBytes);
+        }
+      }
+      blocks = packed.data();
+    }
     if (m_glTarget == GL_TEXTURE_3D || m_glTarget == GL_TEXTURE_2D_ARRAY)
     {
       glCompressedTexSubImage3D(
@@ -240,12 +264,12 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
           data.x,
           data.y,
           zOffset,
-          data.width,
-          data.height,
+          width,
+          height,
           data.depth,
           internalFmt,
           imageSize,
-          data.data);
+          blocks);
     }
     else if (m_glTarget == GL_TEXTURE_CUBE_MAP)
     {
@@ -254,11 +278,11 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
           data.mipLevel,
           data.x,
           data.y,
-          data.width,
-          data.height,
+          width,
+          height,
           internalFmt,
           imageSize,
-          data.data);
+          blocks);
     }
     else
     {
@@ -267,11 +291,11 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
           data.mipLevel,
           data.x,
           data.y,
-          data.width,
-          data.height,
+          width,
+          height,
           internalFmt,
           imageSize,
-          data.data);
+          blocks);
     }
     glBindTexture(m_glTarget, 0);
     return;

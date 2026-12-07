@@ -863,10 +863,9 @@ void ContextWGPU::uploadInOrder(
   }
   // The encoder wants rows a multiple of 256 bytes apart, where a queue
   // write takes them as they come. A compressed format's are rows of blocks.
-  const uint32_t bpt = textureFormatBytesPerTexel(texture->format());
-  const uint32_t rowBytes = bpt != 0 ? data.width * bpt : data.bytesPerRow;
+  const uint32_t rowBytes = textureDataRowBytes(data, texture->format());
   const uint32_t stride = (rowBytes + 255u) & ~255u;
-  const uint32_t rows = bpt != 0 ? data.height : data.rowsPerImage;
+  const uint32_t rows = textureDataRows(data, texture->format());
   const size_t size = size_t(stride) * rows * data.depth;
   wgpu::BufferDescriptor stagingDesc{};
   stagingDesc.size = size;

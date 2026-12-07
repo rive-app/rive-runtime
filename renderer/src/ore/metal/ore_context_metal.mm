@@ -1656,7 +1656,10 @@ void ContextMetal::uploadThroughBlit(
              sourceOffset:0
         sourceBytesPerRow:data.bytesPerRow
       sourceBytesPerImage:bytesPerImage
-               sourceSize:MTLSizeMake(data.width, data.height, data.depth)
+               sourceSize:MTLSizeMake(
+                              texture->uploadWidth(data),
+                              texture->uploadHeight(data),
+                              data.depth)
                 toTexture:texture->mtlTexture()
          destinationSlice:data.layer
          destinationLevel:data.mipLevel

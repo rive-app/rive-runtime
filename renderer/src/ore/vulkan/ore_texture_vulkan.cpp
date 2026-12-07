@@ -73,14 +73,6 @@ void TextureVulkan::uploadImpl(const TextureDataDesc& data)
   // no recording CB (verify hooks, scripted shader setup).
   assert(m_vkOreContext != nullptr);
   assert(m_vkImage != VK_NULL_HANDLE);
-  const uint32_t bptVK = textureFormatBytesPerTexel(m_format);
-  // No block-size-aware path for bufferRowLength yet.
-  if (bptVK == 0)
-  {
-    m_vkOreContext->setLastError(
-        "upload: block-compressed formats not yet supported");
-    return;
-  }
   const VkDeviceSize uploadSize = static_cast<uint64_t>(data.bytesPerRow) *
                                   data.rowsPerImage * data.depth;
   // BufferVulkan size is uint32_t; refuse larger uploads rather than
@@ -126,13 +118,20 @@ void TextureVulkan::uploadImpl(const TextureDataDesc& data)
   }
   stagingBuffer->m_vkMappedPtr = allocInfo.pMappedData;
 
-  stagingBuffer->update(data.data, static_cast<uint32_t>(uploadSize), 0);
+  // The caller's bytes may end at the region's last texel or block.
+  stagingBuffer->update(
+      data.data,
+      static_cast<uint32_t>(textureDataBytesNeeded(data, m_format)),
+      0);
 
-  // bufferRowLength and bufferImageHeight are in texels.
+  // bufferRowLength and bufferImageHeight are in texels, and the extent
+  // stops at the mip's own edge.
+  const uint32_t block = textureFormatBlockSide(m_format);
   VkBufferImageCopy region{};
   region.bufferOffset = 0;
-  region.bufferRowLength = data.bytesPerRow / bptVK;
-  region.bufferImageHeight = data.rowsPerImage;
+  region.bufferRowLength = data.bytesPerRow /
+                           textureFormatBlockBytes(m_format) * block;
+  region.bufferImageHeight = data.rowsPerImage * block;
   region.imageSubresource.aspectMask = aspectMask(m_format);
   region.imageSubresource.mipLevel = data.mipLevel;
   region.imageSubresource.baseArrayLayer = data.layer;
@@ -141,7 +140,7 @@ void TextureVulkan::uploadImpl(const TextureDataDesc& data)
       static_cast<int32_t>(data.x),
       static_cast<int32_t>(data.y),
       static_cast<int32_t>(data.z)};
-  region.imageExtent = {data.width, data.height, data.depth};
+  region.imageExtent = {uploadWidth(data), uploadHeight(data), data.depth};
 
   vkMarkWritten(data.mipLevel, data.layer);
   m_vkOreContext->vkQueuePendingTextureUpload({

@@ -621,6 +621,96 @@ TEST_CASE("an upload is refused where WebGPU writes no texels", "[ore]")
   CHECK(color->upload(data, &error));
 }
 
+TEST_CASE("a compressed upload is laid out in rows of blocks", "[ore]")
+{
+  DeferredOreContext ctx(nullptr);
+  // Mip 1 is 6 texels, which still holds two blocks of four.
+  auto blocks = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::bc1unorm,
+      12,
+      1,
+      2);
+  auto wide = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::astc6x6,
+      12);
+  REQUIRE(blocks != nullptr);
+  REQUIRE(wide != nullptr);
+  const std::vector<uint8_t> bytes(256);
+  struct Upload
+  {
+    uint32_t dataSize, mip, x, y, width, height, bytesPerRow, rowsPerImage;
+    const char* refusal;
+  };
+  auto refusedOrMade = [&](ore::Texture* texture, const Upload& upload) {
+    TextureDataDesc data{};
+    data.data = bytes.data();
+    data.dataSize = upload.dataSize;
+    data.mipLevel = upload.mip;
+    data.x = upload.x;
+    data.y = upload.y;
+    data.width = upload.width;
+    data.height = upload.height;
+    data.bytesPerRow = upload.bytesPerRow;
+    data.rowsPerImage = upload.rowsPerImage;
+    std::string error;
+    const bool made = texture->upload(data, &error);
+    INFO("upload: " << error);
+    CHECK(made == error.empty());
+    return made ? upload.refusal == nullptr
+                : upload.refusal != nullptr &&
+                      error.find(upload.refusal) != std::string::npos;
+  };
+  const Upload kBc1[] = {
+      // One block, its row eight bytes and its image one row.
+      {8, 0, 4, 8, 4, 4, 8, 1, nullptr},
+      // Nine blocks, packed where nothing says otherwise.
+      {72, 0, 0, 0, 0, 0, 0, 0, nullptr},
+      {71, 0, 0, 0, 0, 0, 0, 0, "the region needs 72"},
+      // The level of 6 texels is two blocks a side.
+      {32, 1, 0, 0, 0, 0, 0, 0, nullptr},
+      {32, 1, 0, 0, 8, 8, 0, 0, nullptr},
+      {8, 1, 4, 4, 4, 4, 0, 0, nullptr},
+      {32, 1, 0, 0, 6, 6, 0, 0, "whole 4x4 blocks"},
+      {8, 0, 2, 0, 4, 4, 0, 0, "whole 4x4 blocks"},
+      {8, 1, 8, 0, 4, 4, 0, 0, "outside mip 1"},
+      // Two rows of two blocks, a third block's bytes after each.
+      {48, 0, 0, 0, 8, 8, 24, 0, nullptr},
+      {96, 0, 0, 0, 8, 8, 24, 4, nullptr},
+      {47, 0, 0, 0, 8, 8, 24, 0, "the region needs 48"},
+      {48, 0, 0, 0, 8, 8, 12, 0, "multiple of 8 bytes that covers 2 blocks"},
+      {48, 0, 0, 0, 8, 8, 20, 0, "multiple of 8 bytes that covers 2 blocks"},
+      {48, 0, 0, 0, 8, 8, 16, 1, "less than the region's 2 rows of blocks"},
+  };
+  for (const Upload& upload : kBc1)
+  {
+    INFO(
+        "bc1 " << upload.width << "x" << upload.height << " at " << upload.x
+               << "," << upload.y << " of mip " << upload.mip << ", "
+               << upload.dataSize << " bytes, rows " << upload.bytesPerRow
+               << " apart, images of " << upload.rowsPerImage);
+    CHECK(refusedOrMade(blocks.get(), upload));
+  }
+  CHECK(refusedOrMade(wide.get(), {32, 0, 6, 0, 6, 12, 0, 0, nullptr}));
+  CHECK(refusedOrMade(wide.get(), {32, 0, 6, 0, 6, 12, 16, 2, nullptr}));
+  CHECK(
+      refusedOrMade(wide.get(), {32, 0, 0, 0, 4, 4, 0, 0, "whole 6x6 blocks"}));
+  CHECK(refusedOrMade(
+      wide.get(),
+      {32,
+       0,
+       0,
+       0,
+       12,
+       6,
+       16,
+       0,
+       "multiple of 16 bytes that covers 2 blocks"}));
+}
+
 TEST_CASE("a frame held for a build holds its copies with its passes", "[ore]")
 {
   DeferredOreContext rec(nullptr);

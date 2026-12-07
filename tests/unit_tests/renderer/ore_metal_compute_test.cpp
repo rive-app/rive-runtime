@@ -2629,6 +2629,361 @@ void copyTextures(TestingWindow* window, bool recorded)
 void copyTexturesAtOnce(TestingWindow* window) { copyTextures(window, false); }
 void copyTexturesRecorded(TestingWindow* window) { copyTextures(window, true); }
 
+// Colours every compressed format here holds to within two of 255.
+const uint8_t kSolid[7][3] = {
+    {255, 0, 0},
+    {0, 255, 0},
+    {0, 0, 255},
+    {255, 255, 0},
+    {0, 255, 255},
+    {255, 0, 255},
+    {255, 255, 255}};
+
+// One block of `format` whose every texel is `rgb`, opaque.
+std::vector<uint8_t> solidBlock(TextureFormat format, const uint8_t (&rgb)[3])
+{
+  switch (format)
+  {
+    case TextureFormat::bc1unorm:
+    case TextureFormat::bc3unorm:
+    {
+      // Both end points the one 5:6:5 colour, and every texel the first.
+      const uint16_t colour = static_cast<uint16_t>(
+          (rgb[0] >> 3) << 11 | (rgb[1] >> 2) << 5 | rgb[2] >> 3);
+      const uint8_t low = colour & 0xff, high = colour >> 8;
+      std::vector<uint8_t> block;
+      if (format == TextureFormat::bc3unorm)
+        block = {255, 255, 0, 0, 0, 0, 0, 0};
+      block.insert(block.end(), {low, high, low, high, 0, 0, 0, 0});
+      return block;
+    }
+    case TextureFormat::etc2rgb8:
+    case TextureFormat::etc2rgba8:
+    {
+      // Both halves the one 4:4:4 colour, two added to each channel. The
+      // alpha before it is 255 with two added.
+      std::vector<uint8_t> block;
+      if (format == TextureFormat::etc2rgba8)
+        block = {255, 0x10, 0x92, 0x49, 0x24, 0x92, 0x49, 0x24};
+      block.insert(block.end(), {rgb[0], rgb[1], rgb[2], 0, 0, 0, 0, 0});
+      return block;
+    }
+    default:
+      // An ASTC block of one colour, whatever its footprint.
+      return {
+          0xfc,
+          0xfd,
+          0xff,
+          0xff,
+          0xff,
+          0xff,
+          0xff,
+          0xff,
+          rgb[0],
+          rgb[0],
+          rgb[1],
+          rgb[1],
+          rgb[2],
+          rgb[2],
+          0xff,
+          0xff};
+  }
+}
+
+// Solid blocks `columns` to a row, the rows `stride` blocks apart and the
+// images `rowsPerImage` rows, with bytes that are no block's in between.
+std::vector<uint8_t> blockRows(
+    TextureFormat format,
+    const std::vector<int>& colours,
+    uint32_t columns,
+    uint32_t stride,
+    uint32_t rowsPerImage)
+{
+  const uint32_t blockBytes = textureFormatBlockBytes(format);
+  std::vector<uint8_t> bytes(size_t(stride) * rowsPerImage * blockBytes, 0x5a);
+  for (size_t i = 0; i < colours.size(); ++i)
+  {
+    const std::vector<uint8_t> block = solidBlock(format, kSolid[colours[i]]);
+    memcpy(
+        bytes.data() + (i / columns * stride + i % columns) * blockBytes,
+        block.data(),
+        blockBytes);
+  }
+  return bytes;
+}
+
+// ANGLE uploads a compressed cube face through a view of it, which the
+// virtual GPU of our CI Macs writes to twice the face asked for.
+bool compressedCubeFacesLand()
+{
+#if defined(ORE_BACKEND_GL)
+  if (TestingWindow::backend() == TestingWindow::Backend::angle)
+  {
+    const auto* renderer = reinterpret_cast<const char*>(
+        glGetString(GL_RENDERER));
+    return renderer == nullptr || strstr(renderer, "Paravirtual") == nullptr;
+  }
+#endif
+  return true;
+}
+
+// Every compressed format the device has takes blocks in WebGPU's layout:
+// packed, with rows and images further apart, into part of a mip, into a mip
+// whose last block overhangs it, into a layer and a face, and after a copy.
+void uploadCompressed(TestingWindow* window, bool recorded)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  INFO((recorded ? "recorded" : "at once"));
+  const Features& has = ctx.features();
+  const struct
+  {
+    TextureFormat format;
+    bool present;
+    const char* name;
+  } kFormats[] = {
+      {TextureFormat::bc1unorm, has.bc, "bc1"},
+      {TextureFormat::bc3unorm, has.bc, "bc3"},
+      {TextureFormat::etc2rgb8, has.etc2, "etc2 rgb8"},
+      {TextureFormat::etc2rgba8, has.etc2, "etc2 rgba8"},
+      {TextureFormat::astc4x4, has.astc, "astc 4x4"},
+      {TextureFormat::astc6x6, has.astc, "astc 6x6"},
+      {TextureFormat::astc8x8, has.astc, "astc 8x8"}};
+  if (!has.bc && !has.etc2 && !has.astc)
+  {
+    WARN("no compressed formats on this device; skipping");
+    return;
+  }
+  const bool facesLand = compressedCubeFacesLand();
+  if (!facesLand)
+  {
+    WARN("this GPU misplaces compressed cube faces; not reading them");
+  }
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+  for (const auto& kind : kFormats)
+  {
+    if (!kind.present)
+      continue;
+    INFO(kind.name);
+    const TextureFormat format = kind.format;
+    const uint32_t side = textureFormatBlockSide(format);
+    const uint32_t blockBytes = textureFormatBlockBytes(format);
+    ore::cmd::DeferredOreContext recorder(&ctx);
+    ore::cmd::OreResident replayed;
+    Context& make = recorded ? static_cast<Context&>(recorder) : ctx;
+    const Shader shader = bakedShaderAt(make, 18);
+    rcp<BindGroupLayout> layout;
+    rcp<Pipeline> draw = drawPipelineFor(
+        make,
+        shader.moduleFor("vs_cover"),
+        shader.physical("vs_cover"),
+        shader.moduleFor("fs_texels"),
+        shader.physical("fs_texels"),
+        layout);
+
+    auto textureOf =
+        [&](TextureType type, uint32_t blocks, uint32_t layers, uint32_t mips) {
+          TextureDesc desc{};
+          desc.width = blocks * side;
+          desc.height = blocks * side;
+          desc.depthOrArrayLayers = layers;
+          desc.format = format;
+          desc.type = type;
+          desc.numMipmaps = mips;
+          rcp<ore::Texture> texture = make.makeTexture(desc);
+          INFO("makeTexture: " << make.lastError());
+          REQUIRE(texture != nullptr);
+          return texture;
+        };
+    auto viewOf = [&](ore::Texture* texture, TextureViewDimension dimension) {
+      TextureViewDesc desc{};
+      desc.texture = texture;
+      desc.dimension = dimension;
+      desc.mipCount = 0;
+      desc.layerCount = 0;
+      rcp<TextureView> view = make.makeTextureView(desc);
+      INFO("makeTextureView: " << make.lastError());
+      REQUIRE(view != nullptr);
+      return view;
+    };
+    // Three blocks a side, so the second mip is a block and a half.
+    rcp<ore::Texture> flat = textureOf(TextureType::texture2D, 3, 1, 2);
+    rcp<ore::Texture> twin = textureOf(TextureType::texture2D, 3, 1, 2);
+    rcp<ore::Texture> stacked = textureOf(TextureType::array2D, 2, 2, 1);
+    rcp<ore::Texture> boxed = textureOf(TextureType::cube, 1, 6, 1);
+    rcp<TextureView> flatView = viewOf(
+        flat.get(),
+        TextureViewDimension::texture2D);
+    rcp<TextureView> stackedView = viewOf(
+        stacked.get(),
+        TextureViewDimension::array2D);
+    rcp<TextureView> boxedView = viewOf(
+        boxed.get(),
+        TextureViewDimension::cube);
+    rcp<Sampler> pointed = make.makeSampler(SamplerDesc{});
+    REQUIRE(pointed != nullptr);
+    const BindGroupDesc::TexEntry textures[] = {
+        {0, flatView.get()},
+        {1, stackedView.get()},
+        {2, boxedView.get()}};
+    const BindGroupDesc::SampEntry sampler = {3, pointed.get()};
+    BindGroupDesc groupDesc;
+    groupDesc.layout = layout.get();
+    groupDesc.textures = textures;
+    groupDesc.textureCount = 3;
+    groupDesc.samplers = &sampler;
+    groupDesc.samplerCount = 1;
+    make.clearLastError();
+    rcp<BindGroup> group = make.makeBindGroup(groupDesc);
+    INFO("makeBindGroup: " << make.lastError());
+    REQUIRE(group != nullptr);
+
+    beginOreFrame(window, oreGM, renderContext);
+    // `colours` in rows of `columns` blocks at a block of a mip or layer. A
+    // zero width or stride leaves that field for the upload to fill.
+    struct Placed
+    {
+      uint32_t mip = 0, layer = 0, x = 0, y = 0;
+      bool sized = true;
+      uint32_t stride = 0, rowsPerImage = 0;
+    };
+    auto upload = [&](ore::Texture* texture,
+                      const std::vector<int>& colours,
+                      uint32_t columns,
+                      const Placed& at) {
+      const uint32_t rows = static_cast<uint32_t>(colours.size()) / columns;
+      const std::vector<uint8_t> bytes = blockRows(
+          format,
+          colours,
+          columns,
+          std::max(columns, at.stride),
+          std::max(rows, at.rowsPerImage));
+      TextureDataDesc data{};
+      data.data = bytes.data();
+      data.dataSize = static_cast<uint32_t>(bytes.size());
+      data.bytesPerRow = at.stride * blockBytes;
+      data.rowsPerImage = at.rowsPerImage;
+      data.mipLevel = at.mip;
+      data.layer = at.layer;
+      data.x = at.x * side;
+      data.y = at.y * side;
+      data.width = at.sized ? columns * side : 0;
+      data.height = at.sized ? rows * side : 0;
+      std::string error;
+      const bool uploaded = texture->upload(data, &error);
+      INFO("upload: " << error);
+      CHECK(uploaded);
+    };
+    upload(flat.get(), {0, 1, 2, 3, 4, 5, 6, 0, 1}, 3, {0, 0, 0, 0, false});
+    // Over four of them, a third block's bytes after each row and a third
+    // row's after the image.
+    upload(flat.get(), {2, 6, 5, 3}, 2, {0, 0, 1, 1, true, 3, 3});
+    upload(flat.get(), {1, 2, 4, 5}, 2, {1, 0, 0, 0, false});
+    // The block that overhangs the mip on both sides, named whole.
+    upload(flat.get(), {6}, 1, {1, 0, 1, 1});
+    if (ctx.features().textureCopy)
+    {
+      // Metal and WebGPU queue an upload behind a copy of its texture.
+      std::string error;
+      const bool copied = make.copyTextureToTexture(
+          {flat.get(), 1},
+          {twin.get(), 1},
+          {2 * side, 2 * side},
+          &error);
+      INFO("copyTextureToTexture: " << error);
+      CHECK(copied);
+    }
+    // The whole mip again, its rows and images further apart.
+    upload(flat.get(), {0, 3, 5, 2}, 2, {1, 0, 0, 0, true, 3, 3});
+    upload(stacked.get(), {6, 6, 6, 6}, 2, {0, 0, 0, 0, false});
+    upload(stacked.get(), {1, 2, 3, 4}, 2, {0, 1, 0, 0, true, 2, 2});
+    // A column of the second layer, a block's bytes after each of its rows.
+    upload(stacked.get(), {5, 0}, 1, {0, 1, 1, 0, true, 2, 2});
+    for (uint32_t face = 0; face < 6; ++face)
+      upload(boxed.get(), {static_cast<int>(face)}, 1, {0, face});
+
+    auto pass = make.beginRenderPass(clearInto(target.get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(draw.get());
+    pass->setBindGroup(0, group.get());
+    pass->draw(3);
+    pass->finish();
+    INFO("frame: " << make.lastError());
+    CHECK(make.lastError().empty());
+    if (recorded)
+    {
+      ore::cmd::replayOreStream(
+          ctx,
+          recorder.stream(),
+          replayed,
+          [&](ore::cmd::ResourceHandle h) {
+            return recorder.realResources()[h & ore::cmd::kRealResourceMask]
+                .get();
+          });
+      recorder.resetFrame();
+      INFO("replay: " << ctx.lastError());
+      CHECK(ctx.lastError().empty());
+    }
+    oreGM.endFrame(renderContext);
+    // GL shares its state with the renderer that draws the canvas next.
+    ore_gm::invalidateGLStateAfterOre(renderContext);
+    window->endFrame();
+
+    const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+    // The draw shows every other texel, 16 pixels to a cell, and the window's
+    // rows come bottom first.
+    auto expectTexel = [&](int cellX, int cellY, int x, int y, int colour) {
+      expectPixel(
+          px,
+          cellX * 16 + x / 2,
+          kSize - 1 - (cellY * 16 + y / 2),
+          kSolid[colour]);
+    };
+    // The first and last texel shown of each block, `texels` to a side.
+    auto expectBlocks = [&](const char* what,
+                            int cellX,
+                            int cellY,
+                            int texels,
+                            const std::vector<int>& colours,
+                            int columns) {
+      for (int i = 0; i < static_cast<int>(colours.size()); ++i)
+      {
+        const int column = i % columns, row = i / columns;
+        INFO(what << ", block " << column << "," << row);
+        const int left = column * side, top = row * side;
+        const int right = std::min<int>(left + side, texels) - 1;
+        const int bottom = std::min<int>(top + side, texels) - 1;
+        expectTexel(cellX, cellY, left, top, colours[i]);
+        expectTexel(cellX, cellY, right, bottom, colours[i]);
+      }
+    };
+    expectBlocks("mip 0", 0, 0, 3 * side, {0, 1, 2, 3, 2, 6, 6, 5, 3}, 3);
+    expectBlocks("mip 1", 1, 0, 3 * side / 2, {0, 3, 5, 2}, 2);
+    expectBlocks("layer 1", 0, 1, 2 * side, {1, 5, 3, 0}, 2);
+    for (int face = 0; facesLand && face < 6; ++face)
+    {
+      INFO("face " << face);
+      expectTexel(1, 1, face * 4, 16, face);
+    }
+  }
+}
+
+void uploadCompressedAtOnce(TestingWindow* window)
+{
+  uploadCompressed(window, false);
+}
+void uploadCompressedRecorded(TestingWindow* window)
+{
+  uploadCompressed(window, true);
+}
+
 // A draw samples and loads each slice of a 3D texture, and asks its size.
 // It needs no compute, so it runs on GL too.
 void sampleVolume(TestingWindow* window)
@@ -4126,6 +4481,13 @@ TEST_CASE("ore metal copies texels between textures", "[ore]")
   ore_test::runOnBackends(kMetal, copyTexturesRecorded);
 }
 
+TEST_CASE("ore metal uploads compressed blocks in rows", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, uploadCompressedAtOnce) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, uploadCompressedRecorded);
+}
+
 TEST_CASE("ore metal reads buffers back", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, readBuffersBackAtOnce) == 0)
@@ -4284,6 +4646,13 @@ TEST_CASE("ore vulkan copies texels between textures", "[ore]")
   if (ore_test::runOnBackends(kVulkan, copyTexturesAtOnce) == 0)
     WARN("Vulkan is not available headless; skipping");
   ore_test::runOnBackends(kVulkan, copyTexturesRecorded);
+}
+
+TEST_CASE("ore vulkan uploads compressed blocks in rows", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, uploadCompressedAtOnce) == 0)
+    WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, uploadCompressedRecorded);
 }
 
 TEST_CASE("ore vulkan reads buffers back", "[ore]")
@@ -4448,6 +4817,13 @@ TEST_CASE("ore d3d11 copies texels between textures", "[ore]")
   ore_test::runOnBackends(kD3D11, copyTexturesRecorded);
 }
 
+TEST_CASE("ore d3d11 uploads compressed blocks in rows", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, uploadCompressedAtOnce) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, uploadCompressedRecorded);
+}
+
 TEST_CASE("ore d3d11 reads buffers back", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, readBuffersBackAtOnce) == 0)
@@ -4608,6 +4984,13 @@ TEST_CASE("ore d3d12 copies texels between textures", "[ore]")
   ore_test::runOnBackends(kD3D12, copyTexturesRecorded);
 }
 
+TEST_CASE("ore d3d12 uploads compressed blocks in rows", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, uploadCompressedAtOnce) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, uploadCompressedRecorded);
+}
+
 TEST_CASE("ore d3d12 reads buffers back", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, readBuffersBackAtOnce) == 0)
@@ -4704,6 +5087,14 @@ TEST_CASE("ore gl copies texels between textures", "[ore][gl]")
   if (ore_test::runOnBackends(ore_test::kGLBackends, copyTexturesAtOnce) == 0)
     WARN("no Ore GL backend available headless; skipping");
   ore_test::runOnBackends(ore_test::kGLBackends, copyTexturesRecorded);
+}
+
+TEST_CASE("ore gl uploads compressed blocks in rows", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, uploadCompressedAtOnce) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
+  ore_test::runOnBackends(ore_test::kGLBackends, uploadCompressedRecorded);
 }
 
 TEST_CASE("ore gl renders and reads integer textures exactly", "[ore][gl]")

@@ -76,15 +76,8 @@ void TextureD3D12::uploadImpl(const TextureDataDesc& data)
         "upload: cannot upload into an external (canvas-wrapped) texture");
     return;
   }
-  const uint32_t bpt = textureFormatBytesPerTexel(m_format);
-  // No block-aware path yet.
-  if (bpt == 0)
-  {
-    ctx->setLastError("upload: block-compressed formats not yet supported");
-    return;
-  }
-  const uint32_t width = data.width;
-  const uint32_t height = data.height;
+  // Rows of texels, or of blocks for a compressed format.
+  const uint32_t rows = textureDataRows(data, m_format);
   const uint32_t depth = data.depth;
 
   // Subresource index: mipSlice + arraySlice * MipLevels. Transposing it
@@ -97,12 +90,12 @@ void TextureD3D12::uploadImpl(const TextureDataDesc& data)
   // write. 64-bit so the total can't wrap before the uint32_t guard.
   const uint64_t srcRow = data.bytesPerRow;
   const uint64_t srcSliceStride = srcRow * data.rowsPerImage;
-  const uint64_t copyRowBytes = static_cast<uint64_t>(width) * bpt;
+  const uint64_t copyRowBytes = textureDataRowBytes(data, m_format);
   const uint64_t dstRowPitch = (copyRowBytes +
                                 (D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1)) &
                                ~static_cast<uint64_t>(
                                    D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
-  const uint64_t totalBytes = dstRowPitch * height * depth;
+  const uint64_t totalBytes = dstRowPitch * rows * depth;
   // BufferD3D12 size is uint32_t. Refuse rather than truncate.
   if (totalBytes > UINT32_MAX)
   {
@@ -165,10 +158,10 @@ void TextureD3D12::uploadImpl(const TextureDataDesc& data)
   uint8_t* dst = static_cast<uint8_t*>(mapped);
   for (uint32_t z = 0; z < depth; ++z)
   {
-    for (uint32_t y = 0; y < height; ++y)
+    for (uint32_t y = 0; y < rows; ++y)
     {
       memcpy(
-          dst + (static_cast<uint64_t>(z) * height + y) * dstRowPitch,
+          dst + (static_cast<uint64_t>(z) * rows + y) * dstRowPitch,
           src + static_cast<uint64_t>(z) * srcSliceStride +
               static_cast<uint64_t>(y) * srcRow,
           static_cast<size_t>(copyRowBytes));
@@ -179,8 +172,8 @@ void TextureD3D12::uploadImpl(const TextureDataDesc& data)
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
   footprint.Offset = 0;
   footprint.Footprint.Format = texDesc.Format;
-  footprint.Footprint.Width = width;
-  footprint.Footprint.Height = height;
+  footprint.Footprint.Width = data.width;
+  footprint.Footprint.Height = data.height;
   footprint.Footprint.Depth = depth;
   footprint.Footprint.RowPitch = static_cast<UINT>(dstRowPitch);
 

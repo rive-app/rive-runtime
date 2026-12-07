@@ -226,6 +226,47 @@ inline uint32_t textureFormatBytesPerTexel(TextureFormat fmt)
   }
 }
 
+// The side of a compressed format's block of texels, one for any other.
+inline uint32_t textureFormatBlockSide(TextureFormat format)
+{
+  switch (format)
+  {
+    case TextureFormat::bc1unorm:
+    case TextureFormat::bc3unorm:
+    case TextureFormat::bc7unorm:
+    case TextureFormat::etc2rgb8:
+    case TextureFormat::etc2rgba8:
+    case TextureFormat::astc4x4:
+      return 4;
+    case TextureFormat::astc6x6:
+      return 6;
+    case TextureFormat::astc8x8:
+      return 8;
+    default:
+      return 1;
+  }
+}
+
+// The bytes of one block, a texel's for a format that is not compressed.
+inline uint32_t textureFormatBlockBytes(TextureFormat format)
+{
+  switch (format)
+  {
+    case TextureFormat::bc1unorm:
+    case TextureFormat::etc2rgb8:
+      return 8;
+    case TextureFormat::bc3unorm:
+    case TextureFormat::bc7unorm:
+    case TextureFormat::etc2rgba8:
+    case TextureFormat::astc4x4:
+    case TextureFormat::astc6x6:
+    case TextureFormat::astc8x8:
+      return 16;
+    default:
+      return textureFormatBytesPerTexel(format);
+  }
+}
+
 enum class TextureType : uint8_t
 {
   texture2D,
@@ -538,21 +579,31 @@ struct TextureDataDesc
   uint32_t width = 0, height = 0, depth = 1;
 };
 
-// Bytes of data a filled upload region needs: to its last texel, as in
-// WebGPU. Block compressed formats count whole images.
+// A filled upload region's rows of texels or of blocks, and the bytes of one.
+inline uint32_t textureDataRows(
+    const TextureDataDesc& data,
+    TextureFormat format)
+{
+  return data.height / textureFormatBlockSide(format);
+}
+inline uint32_t textureDataRowBytes(
+    const TextureDataDesc& data,
+    TextureFormat format)
+{
+  return data.width / textureFormatBlockSide(format) *
+         textureFormatBlockBytes(format);
+}
+
+// Bytes of data a filled upload region needs: to its last texel or block, as
+// in WebGPU.
 inline uint64_t textureDataBytesNeeded(
     const TextureDataDesc& data,
     TextureFormat format)
 {
   uint64_t bytesPerImage = uint64_t(data.bytesPerRow) * data.rowsPerImage;
-  uint32_t bpt = textureFormatBytesPerTexel(format);
-  if (bpt == 0)
-  {
-    return bytesPerImage * data.depth;
-  }
   return bytesPerImage * (data.depth - 1) +
-         uint64_t(data.bytesPerRow) * (data.height - 1) +
-         uint64_t(data.width) * bpt;
+         uint64_t(data.bytesPerRow) * (textureDataRows(data, format) - 1) +
+         textureDataRowBytes(data, format);
 }
 
 struct SamplerDesc

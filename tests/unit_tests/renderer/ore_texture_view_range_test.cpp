@@ -270,6 +270,17 @@ TEST_CASE("a texture's shape follows WebGPU's rules", "[ore]")
     CHECK_FALSE(validateTextureDesc(td, &error));
     CHECK(error.find("neither a compressed nor a depth") != std::string::npos);
   }
+  // A compressed texture is whole blocks at its first mip.
+  TextureDesc blocks{};
+  blocks.width = 12;
+  blocks.height = 6;
+  blocks.format = TextureFormat::bc1unorm;
+  CHECK_FALSE(validateTextureDesc(blocks, &error));
+  CHECK(error.find("whole blocks") != std::string::npos);
+  blocks.height = 8;
+  CHECK(validateTextureDesc(blocks, &error));
+  blocks.format = TextureFormat::astc6x6;
+  CHECK_FALSE(validateTextureDesc(blocks, &error));
   td.format = TextureFormat::rgba8unorm;
   td.type = TextureType::cube;
   td.depthOrArrayLayers = 1;
@@ -306,8 +317,11 @@ TEST_CASE("a texture's shape follows WebGPU's rules", "[ore]")
   td.format = TextureFormat::r32float;
   CHECK(validateTextureDesc(td, &error));
 
-  // A render target has a format WebGPU renders to.
+  // A render target has a format WebGPU renders to. 24 texels are whole
+  // blocks of every compressed format.
   td.sampleCount = 1;
+  td.width = 24;
+  td.height = 24;
   for (TextureFormat format :
        {TextureFormat::rgba8snorm,
         TextureFormat::bc1unorm,

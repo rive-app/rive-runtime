@@ -47,6 +47,20 @@ public:
   // or a buffer too small for it, and hands the result to the backend.
   // Returns false with the reason in `outError` and uploads nothing.
   bool upload(TextureDataDesc data, std::string* outError = nullptr);
+  // A filled region's sides in the mip's own texels, short of a compressed
+  // block that reaches past its edge.
+  uint32_t uploadWidth(const TextureDataDesc& data) const
+  {
+    return std::min(
+        data.width,
+        std::max(1u, m_width >> data.mipLevel) - data.x);
+  }
+  uint32_t uploadHeight(const TextureDataDesc& data) const
+  {
+    return std::min(
+        data.height,
+        std::max(1u, m_height >> data.mipLevel) - data.y);
+  }
 
   virtual ~Texture() = default;
 
@@ -217,8 +231,12 @@ inline bool Texture::upload(TextureDataDesc data, std::string* outError)
         data.layer,
         layers);
   }
-  uint32_t mipW = std::max(1u, m_width >> data.mipLevel);
-  uint32_t mipH = std::max(1u, m_height >> data.mipLevel);
+  // A compressed mip's last block counts whole, as in WebGPU.
+  const uint32_t block = textureFormatBlockSide(m_format);
+  uint32_t mipW = (std::max(1u, m_width >> data.mipLevel) + block - 1) / block *
+                  block;
+  uint32_t mipH = (std::max(1u, m_height >> data.mipLevel) + block - 1) /
+                  block * block;
   uint32_t mipD = m_type == TextureType::texture3D
                       ? std::max(1u, m_depthOrArrayLayers >> data.mipLevel)
                       : 1u;
@@ -265,41 +283,47 @@ inline bool Texture::upload(TextureDataDesc data, std::string* outError)
         mipH,
         mipD);
   }
-  uint32_t bpt = textureFormatBytesPerTexel(m_format);
+  if (data.x % block != 0 || data.y % block != 0 || data.width % block != 0 ||
+      data.height % block != 0)
+  {
+    return uploadFail(
+        outError,
+        "upload: the region is not made of whole %ux%u blocks of its "
+        "compressed format",
+        block,
+        block);
+  }
+  const char* unit = block == 1 ? "texels" : "blocks";
+  const uint32_t blockBytes = textureFormatBlockBytes(m_format);
+  const uint32_t rowBytes = textureDataRowBytes(data, m_format);
   if (data.bytesPerRow == 0)
   {
-    if (bpt == 0)
-    {
-      return uploadFail(
-          outError,
-          "upload: bytesPerRow is required for block compressed "
-          "formats");
-    }
-    data.bytesPerRow = data.width * bpt;
+    data.bytesPerRow = rowBytes;
   }
-  else if (
-      bpt != 0 && (data.bytesPerRow % bpt != 0 ||
-                   data.bytesPerRow < uint64_t(data.width) * bpt))
+  else if (data.bytesPerRow % blockBytes != 0 || data.bytesPerRow < rowBytes)
   {
     return uploadFail(
         outError,
-        "upload: bytesPerRow %u does not cover %u texels of %u "
-        "bytes",
+        "upload: bytesPerRow %u is not a multiple of %u bytes that covers "
+        "%u %s",
         data.bytesPerRow,
-        data.width,
-        bpt);
+        blockBytes,
+        data.width / block,
+        unit);
   }
+  const uint32_t rows = textureDataRows(data, m_format);
   if (data.rowsPerImage == 0)
   {
-    data.rowsPerImage = data.height;
+    data.rowsPerImage = rows;
   }
-  else if (data.rowsPerImage < data.height)
+  else if (data.rowsPerImage < rows)
   {
     return uploadFail(
         outError,
-        "upload: rowsPerImage %u is less than height %u",
+        "upload: rowsPerImage %u is less than the region's %u rows of %s",
         data.rowsPerImage,
-        data.height);
+        rows,
+        unit);
   }
   uint64_t bytesPerImage = uint64_t(data.bytesPerRow) * data.rowsPerImage;
   // Three 32 bit factors can wrap 64 bits, and dataSize counts 32.

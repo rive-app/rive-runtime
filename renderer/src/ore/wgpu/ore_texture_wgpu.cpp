@@ -41,9 +41,8 @@ void TextureWGPU::uploadImpl(const TextureDataDesc& data)
   // If the data is tightly packed and doesn't meet alignment, upload row by
   // row for uncompressed 2D textures (bpt != 0, depth == 1): height == 1 per
   // call allows WGPU_COPY_STRIDE_UNDEFINED, avoiding the alignment
-  // requirement. Block-compressed formats (bpt == 0) can't use this path
-  // since we can't compute a packed row size — callers must supply
-  // 256-aligned strides. For depth > 1, bytesPerRow and rowsPerImage must be
+  // requirement. Block compressed formats (bpt == 0) go as they are, in rows
+  // of blocks. For depth > 1, bytesPerRow and rowsPerImage must be
   // valid — callers are expected to supply aligned strides for 3D/array
   // uploads.
   bool needsRowByRow = (bpt != 0) && (data.height > 1) && (data.depth == 1) &&
