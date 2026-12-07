@@ -188,6 +188,7 @@ public:
   void flush() override;
   void settle() override;
   void awaitAnswers(std::chrono::microseconds patience) override;
+  bool awaitSettled(std::chrono::microseconds patience) override;
   void draw(
       Instance instance,
       Renderer& renderer,
@@ -343,6 +344,8 @@ private:
   bool m_stepped = false;
   // settle() ran since the last turn was sent.
   bool m_synced = false;
+  // The turn of the newest answer taken.
+  uint64_t m_heard = 0;
   // The last few frames' times, a spike among which the wait ignores.
   std::array<uint32_t, 5> m_frameTimes{};
   size_t m_frameCount = 0;

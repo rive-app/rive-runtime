@@ -517,6 +517,36 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a threaded scene answers and fills its mirror ahead of its first frame",
+    "[deferred][splice][thread][wasm]")
+{
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  std::atomic<int> frames{0};
+  ArtboardLane::Options options;
+  options.beforeFrame = [&](File&) { frames++; };
+  cmd::ThreadedScene scene(host, read(kGame), options);
+  untilLoaded(scene);
+  auto game = scene.open(0);
+  auto score = mirrored<ViewModelInstanceNumber>(scene, game, "score");
+  REQUIRE(score != nullptr);
+  scene.pointer(game, ArtboardLane::Pointer::down, Vec2D(5, 5));
+  auto began = Clock::now();
+  while (!scene.awaitSettled(std::chrono::milliseconds(10)))
+  {
+    REQUIRE(Clock::now() - began < kPlenty);
+  }
+  CHECK(score->propertyValue() == 1);
+  CHECK(scene.answers(game).pointer != 0);
+  CHECK(frames.load() == 0);
+
+  // The open's frame is still its next.
+  frame(scene, game, *renderer);
+  CHECK(frames.load() == 1);
+  CHECK(scene.current());
+}
+
+TEST_CASE(
     "a threaded scene whose frames outlast the wait is not waited for",
     "[deferred][splice][thread]")
 {

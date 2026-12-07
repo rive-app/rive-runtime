@@ -862,6 +862,26 @@ void SplicedScene::awaitAnswers(std::chrono::microseconds patience)
   pump(true);
 }
 
+bool SplicedScene::awaitSettled(std::chrono::microseconds patience)
+{
+  // Inside a host frame the answer may sit behind a frame it cannot take.
+  if (state() != State::ready || m_stepDue || m_skip == Skip::begun ||
+      !mayTake())
+  {
+    return true;
+  }
+  // A turn that asks for no frame: the one due stays due.
+  bool due = m_frameDue;
+  m_frameDue = false;
+  post();
+  m_frameDue = due;
+  awaitTurn(patience);
+  settle();
+  // What it still owes is the next advance's to settle.
+  m_synced = m_state != State::ready || m_heard >= m_turn;
+  return m_synced;
+}
+
 void SplicedScene::take(
     const SceneFrame& answer,
     Span<const SceneFrame::Instance> instances,
@@ -903,6 +923,7 @@ void SplicedScene::take(
   {
     m_changes.push_back({answer.turn, std::move(change)});
   }
+  m_heard = answer.turn;
 }
 
 bool SplicedScene::advance(Instance instance, float seconds)

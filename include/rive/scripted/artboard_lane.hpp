@@ -335,6 +335,9 @@ public:
   /// Sends the input said and waits up to patience for the lane's answer, not
   /// after an advance or an open. What the lane changed shows at a settle.
   virtual void awaitAnswers(std::chrono::microseconds patience) = 0;
+  /// Sends what was said and waits up to patience for the lane to answer, then
+  /// settles; a due frame stays due. Between host frames; false until answered.
+  virtual bool awaitSettled(std::chrono::microseconds patience) = 0;
   /// Draws the instance from the lane's newest finished frame at the
   /// renderer's place, after waiting up to patience for the frame the last
   /// flush asked for. It does not wait for a lane still loading, for one
