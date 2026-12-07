@@ -12,6 +12,7 @@
 #include "rive/artboard_component_list.hpp"
 #include "rive/focus_data.hpp"
 #include "rive/node.hpp"
+#include "rive/input/scene_keys.hpp"
 #include "rive/input/focus_node.hpp"
 #include "rive/input/focus_manager.hpp"
 #include "utils/no_op_factory.hpp"
@@ -2190,6 +2191,66 @@ TEST_CASE("Focusable::acceptsKeyboardInput defaults to false", "[Focusable]")
 
   KeyboardAcceptingFocusable kf;
   CHECK(kf.acceptsKeyboardInput() == true);
+}
+
+TEST_CASE("an unclaimed Tab moves focus for its whole press", "[SceneKeys]")
+{
+  NoOpFactory factory;
+  Artboard artboard(&factory);
+  auto instance = instanceWithFocus(artboard);
+  StateMachine machine;
+  StateMachineInstance smi(&machine, instance.get());
+  MockFocusable first, second, third;
+  auto firstNode = make_rcp<FocusNode>(&first);
+  auto secondNode = make_rcp<FocusNode>(&second);
+  auto thirdNode = make_rcp<FocusNode>(&third);
+  FocusManager* manager = smi.focusManager();
+  manager->addChild(nullptr, firstNode);
+  manager->addChild(nullptr, secondNode);
+  manager->addChild(nullptr, thirdNode);
+  manager->setFocus(firstNode);
+
+  SceneKeys keys;
+  CHECK(keys.key(smi, Key::tab, KeyModifiers::none, true, false));
+  CHECK(manager->primaryFocus() == secondNode);
+  CHECK(keys.key(smi, Key::tab, KeyModifiers::none, true, true));
+  CHECK(manager->primaryFocus() == thirdNode);
+  // The release goes to nobody: the press was focus's.
+  const int heard = third.keyInputCount;
+  CHECK(keys.key(smi, Key::tab, KeyModifiers::none, false, false));
+  CHECK(manager->primaryFocus() == thirdNode);
+  CHECK(third.keyInputCount == heard);
+
+  CHECK(keys.key(smi, Key::tab, KeyModifiers::shift, true, false));
+  CHECK(manager->primaryFocus() == secondNode);
+}
+
+TEST_CASE("a Tab the scene takes stays with it to its release", "[SceneKeys]")
+{
+  NoOpFactory factory;
+  Artboard artboard(&factory);
+  auto instance = instanceWithFocus(artboard);
+  StateMachine machine;
+  StateMachineInstance smi(&machine, instance.get());
+  MockFocusable taker, other;
+  taker.returnValue = true;
+  auto takerNode = make_rcp<FocusNode>(&taker);
+  FocusManager* manager = smi.focusManager();
+  manager->addChild(nullptr, takerNode);
+  manager->addChild(nullptr, make_rcp<FocusNode>(&other));
+  manager->setFocus(takerNode);
+
+  SceneKeys keys;
+  CHECK(keys.key(smi, Key::tab, KeyModifiers::none, true, false));
+  CHECK(keys.key(smi, Key::tab, KeyModifiers::none, true, true));
+  CHECK(keys.key(smi, Key::tab, KeyModifiers::none, false, false));
+  CHECK(taker.keyInputCount == 3);
+  CHECK(manager->primaryFocus() == takerNode);
+
+  // The next press decides again.
+  taker.returnValue = false;
+  CHECK(keys.key(smi, Key::tab, KeyModifiers::none, true, false));
+  CHECK(manager->primaryFocus() != takerNode);
 }
 
 TEST_CASE(

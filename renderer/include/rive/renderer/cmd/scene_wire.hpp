@@ -33,6 +33,7 @@ enum class Kind : uint8_t
   key,
   text,
   gamepad,
+  gamepads,
   resize,
   frameOrigin,
   set,

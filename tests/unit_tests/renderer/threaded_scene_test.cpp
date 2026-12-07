@@ -121,6 +121,36 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a root opened as its host's scene plays its first animation",
+    "[deferred][splice][thread]")
+{
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  std::atomic<int> opened{0};
+  ArtboardLane::Options options;
+  options.opened = [&](NestedEventNotifier&, const LaneLog&) { opened++; };
+  // A timeline and no state machine.
+  cmd::ThreadedScene scene(host, read("assets/juice.riv"), options);
+  untilLoaded(scene);
+  auto still = scene.open(0);
+  auto played = scene.open(0, true);
+  CHECK_FALSE(scene.frameOrigin(still));
+  CHECK(scene.frameOrigin(played));
+  for (int i = 0; i < 4; i++)
+  {
+    scene.advance(still, kFrame);
+    frame(scene, played, *renderer);
+    scene.draw(still, *renderer, kPlenty);
+    host.resetFrame();
+  }
+  scene.settle();
+  CHECK_FALSE(scene.advance(still, kFrame));
+  CHECK(scene.advance(played, kFrame));
+  // Its host listens to the scene alone.
+  CHECK(opened.load() == 1);
+}
+
+TEST_CASE(
     "a scene's next frame waits for the host's next once the host drew it",
     "[deferred][splice][thread]")
 {
@@ -473,6 +503,7 @@ TEST_CASE(
     scene.settle();
   }
   CHECK(scene.answers(game).pointer != 0);
+  CHECK(scene.answers(game).bounded);
   CHECK(frames.load() == drawn);
   CHECK(scene.current());
 

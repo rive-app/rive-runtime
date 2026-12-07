@@ -18,6 +18,7 @@
 
 namespace rive
 {
+class NestedEventNotifier;
 class Renderer;
 class ViewModel;
 class ViewModelInstance;
@@ -67,6 +68,9 @@ struct ArtboardLaneOptions
   std::function<rcp<
       File>(Span<const uint8_t>, Factory*, ImportResult*, const LaneImport&)>
       import;
+  /// Runs on the lane as a root opens as its host's scene, with what reports
+  /// its events and the host's log. A child process uses its executable's.
+  std::function<void(NestedEventNotifier&, const LaneLog&)> opened;
   /// Handed to import as it is, in a child process too.
   std::string note;
   /// Takes what import's log is given, on the host's thread. It may ask how
@@ -232,13 +236,18 @@ public:
   };
   /// What the instance made of the last pointer, scroll, key and text it
   /// handled: a HitResult for the first two, whether it used the others.
-  /// All say it did before the first.
+  /// Those say it did before the first.
   struct Answers
   {
     uint8_t pointer = 1;
     uint8_t scroll = 1;
     bool key = true;
     bool text = true;
+    /// Whether its last pointer was over something that takes it within
+    /// its own bounds (StateMachineInstance::hitTestBounded).
+    bool bounded = false;
+    /// Whether what holds its focus expects the keyboard.
+    bool expectsKeyboard = false;
   };
   using Instance = uint32_t;
   using Options = ArtboardLaneOptions;
@@ -267,8 +276,8 @@ public:
   virtual const std::vector<Artboard>& artboards() const = 0;
 
   /// A new instance of artboards()[artboard], set up as RiveFile.artboard()
-  /// sets up a root.
-  virtual Instance open(size_t artboard) = 0;
+  /// sets up a root or, with scene, as a host sets up the scene it plays.
+  virtual Instance open(size_t artboard, bool scene = false) = 0;
   virtual void close(Instance instance) = 0;
   /// The instance's main view model instance as a mirror the host reads,
   /// writes and listens to; null when its artboard has no view model. What
@@ -302,6 +311,9 @@ public:
   virtual void text(Instance instance, const std::string& text) = 0;
   /// A gamepad event as rive_artboard_v1 carries one.
   virtual void gamepad(Instance instance, Span<const uint8_t> payload) = 0;
+  /// Gamepads as a host's window reports them, in the batch
+  /// StateMachineInstance::submitGamepadsFromBuffer takes.
+  virtual void gamepads(Instance instance, Span<const uint8_t> batch) = 0;
   /// Whether the file's scripts see their host as playing.
   virtual void playing(bool on) = 0;
   /// The host's display scale changed.

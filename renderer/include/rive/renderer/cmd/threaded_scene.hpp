@@ -3,7 +3,9 @@
  */
 #pragma once
 
+#include "rive/animation/linear_animation_instance.hpp"
 #include "rive/async/job_pool.hpp"
+#include "rive/input/scene_keys.hpp"
 #include "rive/renderer/cmd/scene_wire.hpp"
 #include "rive/renderer/cmd/stream_splice.hpp"
 #include "rive/scripted/artboard_lane.hpp"
@@ -15,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -40,6 +43,8 @@ struct SceneFrame
     uint8_t scroll;
     uint8_t key;
     uint8_t text;
+    uint8_t bounded;
+    uint8_t expectsKeyboard;
   };
   struct Change
   {
@@ -99,6 +104,9 @@ private:
   {
     explicit Root(DecodedRoot&& decoded) : root(std::move(decoded)) {}
     DecodedRoot root;
+    // What plays it as its host's scene, where it was opened as one.
+    std::unique_ptr<LinearAnimationInstance> animation;
+    std::optional<SceneKeys> keys;
     // Its view model's index in the schema.
     size_t viewModel = 0;
     float seconds = 0;
@@ -109,7 +117,7 @@ private:
     std::unique_ptr<LaneData> data;
     bool unsent = false;
   };
-  void open(uint32_t instance, size_t artboard);
+  void open(uint32_t instance, size_t artboard, bool scene);
 
   const ArtboardLaneOptions& m_options;
   // Before the file, whose scripts log through it.
@@ -148,7 +156,7 @@ public:
   void stopAfter(std::chrono::milliseconds limit) override;
   const std::vector<Artboard>& artboards() const override;
 
-  Instance open(size_t artboard) override;
+  Instance open(size_t artboard, bool scene = false) override;
   void close(Instance instance) override;
   rcp<ViewModelInstance> data(Instance instance) override;
   Vec2D size(Instance instance) const override;
@@ -172,6 +180,7 @@ public:
       bool repeat) override;
   void text(Instance instance, const std::string& text) override;
   void gamepad(Instance instance, Span<const uint8_t> payload) override;
+  void gamepads(Instance instance, Span<const uint8_t> batch) override;
   void playing(bool on) override;
   void displayScale(float scale) override;
   bool advance(Instance instance, float seconds) override;

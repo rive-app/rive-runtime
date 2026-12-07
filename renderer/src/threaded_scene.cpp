@@ -121,7 +121,7 @@ std::vector<ArtboardLane::Artboard> SceneBody::artboards() const
   return artboards;
 }
 
-void SceneBody::open(uint32_t instance, size_t artboard)
+void SceneBody::open(uint32_t instance, size_t artboard, bool scene)
 {
   if (artboard >= m_file->artboardCount())
   {
@@ -136,6 +136,35 @@ void SceneBody::open(uint32_t instance, size_t artboard)
   root->viewModel = m_file->artboardHeader(artboard)->viewModelId();
   // Its first frame draws it, advanced or not.
   root->advanced = true;
+  StateMachineInstance* machine = root->root.stateMachine.get();
+  if (scene)
+  {
+    ArtboardInstance& played = *root->root.artboard;
+    played.frameOrigin(true);
+    root->keys.emplace();
+    if (machine != nullptr)
+    {
+      // Focus given before its first advance does not hold.
+      played.advance(0.0f);
+      if (FocusData* focus = scriptedLayoutFocus(played))
+      {
+        machine->setFocus(focus);
+      }
+    }
+    else if (played.animationCount() > 0)
+    {
+      root->animation = played.animationAt(0);
+    }
+    NestedEventNotifier* reports = machine;
+    if (root->animation != nullptr)
+    {
+      reports = root->animation.get();
+    }
+    if (reports != nullptr && m_options.opened)
+    {
+      m_options.opened(*reports, m_log);
+    }
+  }
   m_roots[instance] = std::move(root);
 }
 
@@ -192,7 +221,8 @@ void SceneBody::take(const uint8_t* message)
   auto instance = reader.pod<uint32_t>();
   if (kind == Kind::open)
   {
-    open(instance, reader.pod<uint32_t>());
+    auto artboard = reader.pod<uint32_t>();
+    open(instance, artboard, reader.pod<uint8_t>() != 0);
     return;
   }
   auto found = m_roots.find(instance);
@@ -238,6 +268,9 @@ void SceneBody::take(const uint8_t* message)
         }
       }
       root.answers.pointer = static_cast<uint8_t>(hit);
+      root.answers.bounded = machine != nullptr &&
+                             pointer != ArtboardLane::Pointer::exit &&
+                             machine->hitTestBounded(position);
       break;
     }
     case Kind::scroll:
@@ -261,8 +294,14 @@ void SceneBody::take(const uint8_t* message)
       auto modifiers = reader.pod<KeyModifiers>();
       bool pressed = reader.pod<uint8_t>() != 0;
       bool repeat = reader.pod<uint8_t>() != 0;
-      root.answers.key = machine != nullptr &&
-                         machine->keyInput(key, modifiers, pressed, repeat);
+      bool used = false;
+      if (machine != nullptr)
+      {
+        used = root.keys
+                   ? root.keys->key(*machine, key, modifiers, pressed, repeat)
+                   : machine->keyInput(key, modifiers, pressed, repeat);
+      }
+      root.answers.key = used;
       break;
     }
     case Kind::text:
@@ -271,6 +310,13 @@ void SceneBody::take(const uint8_t* message)
       break;
     case Kind::gamepad:
       gamepadInput(machine, reader.bytes());
+      break;
+    case Kind::gamepads:
+      if (machine != nullptr)
+      {
+        Span<const uint8_t> batch = reader.bytes();
+        machine->submitGamepadsFromBuffer(batch.data(), batch.size());
+      }
       break;
     case Kind::resize:
     {
@@ -323,13 +369,18 @@ SceneFrame SceneBody::answer()
   }
   for (auto& [id, root] : m_roots)
   {
+    StateMachineInstance* machine = root->root.stateMachine.get();
     finished.instances.push_back(
         {id,
          static_cast<uint8_t>(root->keepGoing),
          root->answers.pointer,
          root->answers.scroll,
          static_cast<uint8_t>(root->answers.key),
-         static_cast<uint8_t>(root->answers.text)});
+         static_cast<uint8_t>(root->answers.text),
+         static_cast<uint8_t>(root->answers.bounded),
+         static_cast<uint8_t>(
+             machine != nullptr &&
+             machine->focusState().expectsKeyboardInput)});
     if (root->data != nullptr)
     {
       for (LaneData::Change& change : root->data->take(root->unsent))
@@ -362,10 +413,13 @@ void SceneBody::advance(Root& root)
 {
   if (root.advanced)
   {
-    root.keepGoing = advanceDecodedRoot(
-        *root.root.artboard,
-        root.root.stateMachine.get(),
-        root.seconds);
+    root.keepGoing = root.animation != nullptr
+                         ? root.animation->advanceAndApply(root.seconds) ||
+                               root.root.artboard->hasPendingAsyncWork()
+                         : advanceDecodedRoot(
+                               *root.root.artboard,
+                               root.root.stateMachine.get(),
+                               root.seconds);
     root.seconds = 0;
     root.advanced = false;
     m_uncollected = true;
@@ -532,17 +586,19 @@ Writer SplicedScene::say(Kind kind, Instance instance)
   return message;
 }
 
-ArtboardLane::Instance SplicedScene::open(size_t artboard)
+ArtboardLane::Instance SplicedScene::open(size_t artboard, bool scene)
 {
   Instance instance = m_nextInstance++;
   Hosted& made = m_instances[instance];
   made.artboard = artboard;
+  made.frameOrigin = scene;
   if (artboard < artboards().size())
   {
     made.size = m_artboards[artboard].size;
   }
   Writer message = say(Kind::open, instance);
   message.pod(static_cast<uint32_t>(artboard));
+  message.pod(static_cast<uint8_t>(scene));
   message.finish();
   // Its first picture, advanced or not.
   m_frameDue = true;
@@ -684,6 +740,13 @@ void SplicedScene::gamepad(Instance instance, Span<const uint8_t> payload)
   message.finish();
 }
 
+void SplicedScene::gamepads(Instance instance, Span<const uint8_t> batch)
+{
+  Writer message = say(Kind::gamepads, instance);
+  message.bytes(batch.data(), batch.size());
+  message.finish();
+}
+
 void SplicedScene::playing(bool on)
 {
   Writer message = say(Kind::playing);
@@ -802,8 +865,13 @@ void SplicedScene::take(
     if (Hosted* found = hosted(open.id))
     {
       found->keepGoing = open.keepGoing != 0;
-      found->answers =
-          {open.pointer, open.scroll, open.key != 0, open.text != 0};
+      found->answers = {
+          open.pointer,
+          open.scroll,
+          open.key != 0,
+          open.text != 0,
+          open.bounded != 0,
+          open.expectsKeyboard != 0};
     }
   }
   for (SceneFrame::Change& change : changes)
