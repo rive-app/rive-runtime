@@ -195,6 +195,16 @@ std::vector<rcp<rive::ViewModel>> LaneSchema::define() const
   return definitions;
 }
 
+// A number from the other side as a count, an index or a color.
+static uint32_t toUint32(double number)
+{
+  if (!(number >= 1))
+  {
+    return 0;
+  }
+  return number >= UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(number);
+}
+
 struct LaneData::Slot final : public ViewModelInstanceValueDelegate
 {
   LaneData* owner = nullptr;
@@ -278,17 +288,17 @@ struct LaneData::Slot final : public ViewModelInstanceValueDelegate
         break;
       case Kind::color:
         value->as<ViewModelInstanceColor>()->propertyValue(
-            static_cast<int>(static_cast<uint32_t>(change.number)));
+            static_cast<int>(toUint32(change.number)));
         break;
       case Kind::enumeration:
-        value->as<ViewModelInstanceEnum>()->value(
-            static_cast<uint32_t>(change.number));
+        value->as<ViewModelInstanceEnum>()->value(toUint32(change.number));
         break;
       case Kind::string:
         value->as<ViewModelInstanceString>()->propertyValue(change.text);
         break;
       case Kind::trigger:
-        for (auto fire = static_cast<uint32_t>(change.number); fire > 0; fire--)
+        for (auto fire = std::min(toUint32(change.number), kFires); fire > 0;
+             fire--)
         {
           value->as<ViewModelInstanceTrigger>()->trigger();
         }

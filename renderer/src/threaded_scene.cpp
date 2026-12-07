@@ -13,6 +13,7 @@
 #include "rive/viewmodel/viewmodel_instance.hpp"
 #include "rive/wasm/gamepad_wire.hpp"
 #include <algorithm>
+#include <cassert>
 #ifdef __APPLE__
 #include <pthread/qos.h>
 #endif
@@ -200,14 +201,20 @@ static void gamepadInput(
   machine->broadcastGamepadToScriptedDrawables(*invocation, dispatched);
 }
 
-void SceneBody::take(const uint8_t* message)
+bool SceneBody::take(const uint8_t* message)
+{
+  Reader reader(message);
+  take(reader);
+  return !reader.failed();
+}
+
+void SceneBody::take(Reader& reader)
 {
   if (!m_inTurn)
   {
     m_inTurn = true;
     m_began = std::chrono::steady_clock::now();
   }
-  Reader reader(message);
   auto kind = reader.pod<Kind>();
   switch (kind)
   {
@@ -586,6 +593,12 @@ const SplicedScene::Hosted* SplicedScene::hosted(Instance instance) const
   return found != m_instances.end() ? &found->second : nullptr;
 }
 
+bool SplicedScene::mirrors(Instance instance, uint32_t slot) const
+{
+  const Hosted* found = hosted(instance);
+  return found != nullptr && slot < found->held.size();
+}
+
 // What the host wrote to a mirror before saying this goes before it.
 Writer SplicedScene::say(Kind kind)
 {
@@ -825,21 +838,41 @@ void SplicedScene::settle()
   pump(true);
   std::vector<Pending> changes;
   changes.swap(m_changes);
-  for (const Pending& pending : changes)
+  // What every trigger together may fire in one settle, so a lane with
+  // thousands of them holds its host no longer: any past it are dropped.
+  double fires = 65536;
+  [[maybe_unused]] bool cut = false;
+  for (Pending& pending : changes)
   {
     // Found again each time: a listener may close an instance.
     Hosted* found = hosted(pending.change.instance);
-    const LaneData::Change& change = pending.change.change;
+    LaneData::Change& change = pending.change.change;
     if (found != nullptr && found->data != nullptr &&
         change.slot < found->held.size() &&
         pending.turn >= found->held[change.slot])
     {
       std::shared_ptr<LaneData> data = found->data;
+      if (data->trigger(change.slot))
+      {
+        double most = std::min<double>(LaneData::kFires, fires);
+        double asked = std::max(0.0, change.number);
+        cut = cut || asked > most;
+        change.number = std::min(asked, most);
+        fires -= change.number;
+      }
       data->apply(change, false);
       // What a listener wrote in answer is newer than the changes left.
       sendWrites();
     }
   }
+#ifdef WITH_RIVE_TOOLS
+  if (cut)
+  {
+    m_logged.push_back(
+        {true, "lane triggers cut: it fired more than its host takes at once"});
+    tellLogged();
+  }
+#endif
 }
 
 void SplicedScene::awaitAnswers(std::chrono::microseconds patience)
@@ -1331,7 +1364,10 @@ void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
         inbox.data(),
         inbox.size(),
         [&](const uint8_t* message) {
-          body.take(message);
+          // Its host is this process, which writes what this reads.
+          bool taken = body.take(message);
+          assert(taken);
+          (void)taken;
           return true;
         });
     inbox.clear();

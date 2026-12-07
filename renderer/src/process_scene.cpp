@@ -11,6 +11,7 @@
 #endif
 #include <algorithm>
 #include <cstring>
+#include <new>
 
 namespace rive::cmd
 {
@@ -25,23 +26,58 @@ constexpr size_t kReadBytes = 64 << 10;
 // One pump reads no more: a child that logs without end must not hold its
 // host.
 constexpr size_t kPumpBytes = 8 << 20;
+// The most an answer may say it holds, with the textures its file uploads
+// and the text it set.
+#ifdef __EMSCRIPTEN__
+// Less on the web, where an inbox doubling to hold two must fit a 2 GiB heap.
+constexpr uint32_t kAnswerBytes = 256 << 20;
+#else
+constexpr uint32_t kAnswerBytes = 1u << 30;
+#endif
+// The most any other message may: a schema, a line, a request less its body.
+constexpr uint32_t kMessageBytes = 4 << 20;
+// What an inbox may hold: an answer its host has yet to take, and the next.
+constexpr uint64_t kInboxBytes = 2 * uint64_t(kAnswerBytes);
+// What may wait unread for a child past what its answers may: turns and
+// refusals, each small.
+constexpr uint64_t kQueuedBytes = 64 << 20;
+// No steady frame takes an inbox this large.
+constexpr size_t kSpareBytes = 64 << 20;
+// What a child's log line may hold, which leaves its message room to say so.
+constexpr size_t kLineBytes = kMessageBytes - 64;
 
 using Inbox = ProcessScene::Inbox;
 
-// Appends what the link holds to the inbox: how much, 0 once the other end
-// is gone and -1 when there is nothing yet.
-ptrdiff_t receiveInto(SceneLink& link, Inbox& inbox)
+// Gives the inbox room for capacity bytes and no more, which is no less
+// than it holds. False, with the inbox as it was, without the memory.
+bool fit(Inbox& inbox, size_t capacity)
 {
-  if (inbox.capacity - inbox.size < kReadBytes)
+  Inbox fitted;
+  fitted.size = inbox.size;
+  fitted.capacity = capacity;
+  fitted.bytes.reset(new (std::nothrow) uint8_t[capacity]);
+  if (fitted.bytes == nullptr)
   {
-    size_t capacity = std::max(inbox.capacity * 2, inbox.size + kReadBytes);
-    std::unique_ptr<uint8_t[]> grown(new uint8_t[capacity]);
-    if (inbox.size != 0)
-    {
-      memcpy(grown.get(), inbox.bytes.get(), inbox.size);
-    }
-    inbox.bytes = std::move(grown);
-    inbox.capacity = capacity;
+    return false;
+  }
+  if (inbox.size != 0)
+  {
+    memcpy(fitted.bytes.get(), inbox.bytes.get(), inbox.size);
+  }
+  inbox = std::move(fitted);
+  return true;
+}
+
+// What receiveInto answers when the inbox may hold no more.
+constexpr ptrdiff_t kNoRoom = -2;
+
+// Appends what the link holds to the inbox, which holds no more than most:
+// how much, 0 once the other end is gone and -1 when there is nothing yet.
+ptrdiff_t receiveInto(SceneLink& link, Inbox& inbox, size_t most)
+{
+  if (!ProcessScene::makeRoom(inbox, most))
+  {
+    return kNoRoom;
   }
   ptrdiff_t got = link.read(
       inbox.bytes.get() + inbox.size,
@@ -74,14 +110,14 @@ template <typename F> void dropMessages(Inbox& inbox, F drop)
   size_t kept = 0;
   while (inbox.size - at >= sizeof(uint32_t))
   {
-    uint32_t length;
-    memcpy(&length, data + at, sizeof(length));
+    const uint8_t* message = data + at + sizeof(uint32_t);
+    uint32_t length = scene_wire::sizeOf(message);
     if (inbox.size - at - sizeof(length) < length)
     {
       break;
     }
     size_t whole = sizeof(length) + length;
-    if (!drop(data + at + sizeof(length)))
+    if (!drop(message))
     {
       // Nothing moves until something was dropped: what waits may be large.
       if (kept != at)
@@ -99,29 +135,17 @@ template <typename F> void dropMessages(Inbox& inbox, F drop)
   }
 }
 
-// Whether the inbox ends part way through one of a child's answers.
-bool endsInAnswer(const Inbox& inbox)
+// The message the inbox ends part way through: null when it ends on a whole
+// one or has yet to say what kind the next is.
+const uint8_t* partial(const Inbox& inbox)
 {
   size_t whole = scene_wire::takeMessages(
       inbox.bytes.get(),
       inbox.size,
       [](const uint8_t*) { return true; });
-  if (inbox.size - whole <= sizeof(uint32_t))
-  {
-    return false;
-  }
-  auto kind = static_cast<Kind>(inbox.bytes[whole + sizeof(uint32_t)]);
-  return kind == Kind::frame || kind == Kind::ack;
-}
-
-// A file or a large body leaves the inbox as large as itself.
-void fit(Inbox& inbox)
-{
-  Inbox fitted;
-  fitted.size = fitted.capacity = inbox.size;
-  fitted.bytes.reset(new uint8_t[fitted.size]);
-  memcpy(fitted.bytes.get(), inbox.bytes.get(), fitted.size);
-  inbox = std::move(fitted);
+  return inbox.size - whole > sizeof(uint32_t)
+             ? inbox.bytes.get() + whole + sizeof(uint32_t)
+             : nullptr;
 }
 
 #ifdef WITH_RIVE_SCRIPTNET
@@ -165,7 +189,7 @@ NetLimits takeLimits(Reader& reader)
     limits.*count = reader.pod<uint32_t>();
   }
   limits.allowLocalAddresses = reader.pod<uint8_t>() != 0;
-  limits.allowedHosts.resize(reader.pod<uint32_t>());
+  limits.allowedHosts.resize(reader.count(sizeof(uint32_t)));
   for (std::string& host : limits.allowedHosts)
   {
     host = reader.text();
@@ -185,7 +209,7 @@ void putHeaders(Writer& message, const scriptnet::HttpHeaders& headers)
 
 scriptnet::HttpHeaders takeHeaders(Reader& reader)
 {
-  scriptnet::HttpHeaders headers(reader.pod<uint32_t>());
+  scriptnet::HttpHeaders headers(reader.count(2 * sizeof(uint32_t)));
   for (scriptnet::HttpHeader& header : headers)
   {
     header.name = reader.text();
@@ -199,8 +223,80 @@ std::vector<uint8_t> takeBody(Reader& reader)
   Span<const uint8_t> body = reader.bytes();
   return std::vector<uint8_t>(body.begin(), body.end());
 }
+
+// The requests a child may send its host in one turn.
+constexpr uint32_t kRequestsATurn = 64;
 #endif
+
+// The bodies of as many answers as a child may have out at once and more
+// besides, each as large as one may be.
+uint64_t answersBytes(uint32_t more)
+{
+#ifdef WITH_RIVE_SCRIPTNET
+  scriptnet::NetLimits limits = scriptnet::limits();
+  return (uint64_t(limits.maxInFlightPerOwner) + more) *
+         limits.maxResponseBodyBytes;
+#else
+  (void)more;
+  return 0;
+#endif
+}
+
+// The most a child's message of a kind may say it holds.
+uint64_t mostBytes(Kind kind)
+{
+  if (kind == Kind::frame || kind == Kind::ack)
+  {
+    return kAnswerBytes;
+  }
+#ifdef WITH_RIVE_SCRIPTNET
+  if (kind == Kind::fetch)
+  {
+    return uint64_t(kMessageBytes) + scriptnet::limits().maxRequestBodyBytes;
+  }
+#endif
+  return kMessageBytes;
+}
+
+// Whether a child's schema is one LaneSchema::of makes: its host builds a
+// view model from each kind and looks each enumeration up.
+bool sound(const LaneSchema& schema)
+{
+  for (const LaneSchema::ViewModel& viewModel : schema.viewModels)
+  {
+    for (const LaneSchema::Property& property : viewModel.properties)
+    {
+      if (property.kind > LaneSchema::Kind::viewModel ||
+          (property.kind == LaneSchema::Kind::enumeration &&
+           property.reference >= schema.enums.size()))
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
 } // namespace
+
+bool ProcessScene::makeRoom(Inbox& inbox, size_t most)
+{
+  if (inbox.capacity - inbox.size >= kReadBytes)
+  {
+    return true;
+  }
+  size_t capacity = std::min(
+      std::max(inbox.capacity * 2, inbox.size + kReadBytes),
+      most);
+  return capacity >= inbox.size + kReadBytes && fit(inbox, capacity);
+}
+
+void ProcessScene::giveBack(Inbox& inbox, size_t spare)
+{
+  if (inbox.size == 0 && inbox.capacity > spare)
+  {
+    inbox = Inbox();
+  }
+}
 
 std::unique_ptr<ProcessScene> ProcessScene::start(
     DeferredFactory& host,
@@ -275,6 +371,20 @@ void ProcessScene::fetched(
     const scriptnet::NetError* error)
 {
   m_fetches.erase(id);
+  if (m_broke)
+  {
+    return;
+  }
+  // A child that leaves unread as many answers as it may ask for at once
+  // hears so in place of the next.
+  if (response != nullptr && m_queued + m_outbox.size() > answersBytes(0))
+  {
+    scriptnet::NetError unread{
+        scriptnet::NetErrorCode::RateLimited,
+        "the file left its answers unread"};
+    fetched(id, nullptr, &unread);
+    return;
+  }
   Writer message = say(Kind::fetched);
   message.pod(id);
   message.pod(static_cast<uint8_t>(response != nullptr));
@@ -292,6 +402,7 @@ void ProcessScene::fetched(
     message.text(error->message);
   }
   message.finish();
+  heedQueued();
 }
 
 void ProcessScene::cancelFetches()
@@ -318,8 +429,7 @@ void ProcessScene::stop()
   cancelFetches();
 #endif
   m_child = nullptr;
-  m_outgoing.clear();
-  m_sent = 0;
+  dropOutgoing();
   // Nothing a stopped scene was sent is taken.
   m_incoming = Inbox();
   if (m_state == State::loading || m_state == State::ready)
@@ -339,8 +449,60 @@ void ProcessScene::send(std::vector<uint8_t>&& messages)
   {
     m_owedSince = Clock::now();
   }
+  m_queued += messages.size();
   m_outgoing.push_back(std::move(messages));
   flushOutgoing();
+  heedQueued();
+}
+
+void ProcessScene::dropOutgoing()
+{
+  m_outgoing.clear();
+  m_sent = 0;
+  m_queued = 0;
+}
+
+// Answers stop one body past their allowance, short of this, so a child
+// past it has left its turns unread and is not coming back for them.
+void ProcessScene::heedQueued()
+{
+  uint64_t queued = m_queued + m_outbox.size();
+  // The first alone most times: the second copies the limits under a lock.
+  if (queued > kQueuedBytes && queued > kQueuedBytes + answersBytes(1))
+  {
+    broke(Broke::unread);
+  }
+}
+
+void ProcessScene::broke(Broke why)
+{
+#ifdef WITH_RIVE_TOOLS
+  static const char* const kWhy[] = {
+      "sent a message that does not hold what it says",
+      "sent a message larger than its kind may be",
+      "sent a message only its host sends",
+      "answered a turn it was never sent",
+      "answered out of order",
+      "sent an answer whose instances or changes are out of order",
+      "reused the id of a request still out",
+      "said it loaded what no file holds",
+      "sent more than its host may hold",
+      "left too much unread",
+  };
+  static_assert(
+      sizeof(kWhy) / sizeof(kWhy[0]) == static_cast<size_t>(Broke::unread) + 1,
+      "a reason for each");
+  if (!m_broke)
+  {
+    m_logged.push_back(
+        {true,
+         std::string("lane ended: its process ") +
+             kWhy[static_cast<size_t>(why)]});
+  }
+#else
+  (void)why;
+#endif
+  m_broke = true;
 }
 
 // Never waits: a child inside a long frame reads nothing, and what it has
@@ -356,8 +518,7 @@ void ProcessScene::flushOutgoing()
     if (wrote < 0)
     {
       // The child is gone, which the next read says.
-      m_outgoing.clear();
-      m_sent = 0;
+      dropOutgoing();
       return;
     }
     if (wrote == 0)
@@ -371,6 +532,7 @@ void ProcessScene::flushOutgoing()
       m_owedSince = Clock::now();
     }
     m_sent += wrote;
+    m_queued -= wrote;
     if (m_sent == message.size())
     {
       m_outgoing.pop_front();
@@ -404,20 +566,33 @@ void ProcessScene::pump(bool frames)
     bool read = false;
     size_t before = m_incoming.size;
     while (m_incoming.size - before < kPumpBytes &&
-           (got = receiveInto(*m_child, m_incoming)) > 0)
+           (got = receiveInto(*m_child, m_incoming, kInboxBytes + kReadBytes)) >
+               0)
     {
       read = true;
     }
-    // A child part way through an answer is not stuck, however long its
-    // host took to read. One that only logs or asks for the network may be.
-    if (read && endsInAnswer(m_incoming))
+    if (got == kNoRoom)
     {
-      m_owedSince = Clock::now();
+      broke(Broke::held);
+    }
+    if (const uint8_t* message = read ? partial(m_incoming) : nullptr)
+    {
+      auto kind = Reader(message).pod<Kind>();
+      if (scene_wire::sizeOf(message) > mostBytes(kind))
+      {
+        broke(Broke::size);
+      }
+      // A child part way through an answer is not stuck, however long its
+      // host took to read. One that only logs or asks for the network may be.
+      else if (kind == Kind::frame || kind == Kind::ack)
+      {
+        m_owedSince = Clock::now();
+      }
     }
   }
   takeMessages(m_incoming, [this, frames](const uint8_t* at) {
     // Asked of each frame: the one before it may now hold the host's.
-    if (static_cast<Kind>(*at) == Kind::frame && !(frames && mayTake()))
+    if (Reader(at).pod<Kind>() == Kind::frame && !(frames && mayTake()))
     {
       return false;
     }
@@ -425,27 +600,31 @@ void ProcessScene::pump(bool frames)
     return true;
   });
   tellSizes();
-  // Behind a frame that waits to be taken: an answer is one the child no
-  // longer owes, and a request or a line is taken now, since no frame orders
-  // it and lines kept would only grow.
-  dropMessages(m_incoming, [this](const uint8_t* at) {
+  // Behind a frame that waits to be taken, an answer is one the child no
+  // longer owes and all else is taken now: no frame orders it.
+  uint64_t last = 0;
+  dropMessages(m_incoming, [this, &last](const uint8_t* at) {
     Reader reader(at);
     auto kind = reader.pod<Kind>();
     if (kind == Kind::frame || kind == Kind::ack)
     {
-      answered(reader.pod<uint64_t>());
-      return false;
-    }
-    if (kind != Kind::fetch && kind != Kind::unfetch && kind != Kind::log)
-    {
+      // One answer a turn, so only as many are kept as turns were sent.
+      auto turn = reader.pod<uint64_t>();
+      if (turn <= last)
+      {
+        broke(Broke::order);
+      }
+      last = turn;
+      answered(turn);
       return false;
     }
     receive(at);
     return true;
   });
-  if (got == 0)
+  giveBack(m_incoming, kSpareBytes);
+  if (got == 0 || m_broke)
   {
-    // It ended or was killed: what it last drew stays.
+    // It ended, was killed or is to be: what it last drew stays.
     if (m_state == State::loading)
     {
       m_state = State::failed;
@@ -469,15 +648,27 @@ void ProcessScene::pump(bool frames)
 
 void ProcessScene::receive(const uint8_t* at)
 {
+  if (m_broke)
+  {
+    return;
+  }
+  // Read to its end before any of it is acted on.
   Reader reader(at);
   auto kind = reader.pod<Kind>();
+  if (reader.failed() || scene_wire::sizeOf(at) > mostBytes(kind))
+  {
+    broke(reader.failed() ? Broke::read : Broke::size);
+    return;
+  }
   switch (kind)
   {
     case Kind::loaded:
     {
       auto state = reader.pod<State>();
       auto importResult = reader.pod<ImportResult>();
-      std::vector<Artboard> artboards(reader.pod<uint32_t>());
+      // Each count is held to the least its items take in the message.
+      std::vector<Artboard> artboards(
+          reader.count(sizeof(uint32_t) + sizeof(Vec2D) + sizeof(int32_t)));
       for (Artboard& artboard : artboards)
       {
         artboard.name = reader.text();
@@ -485,11 +676,12 @@ void ProcessScene::receive(const uint8_t* at)
         artboard.viewModel = reader.pod<int32_t>();
       }
       LaneSchema schema;
-      schema.viewModels.resize(reader.pod<uint32_t>());
+      schema.viewModels.resize(reader.count(2 * sizeof(uint32_t)));
       for (LaneSchema::ViewModel& viewModel : schema.viewModels)
       {
         viewModel.name = reader.text();
-        viewModel.properties.resize(reader.pod<uint32_t>());
+        viewModel.properties.resize(
+            reader.count(3 * sizeof(uint32_t) + sizeof(LaneSchema::Kind)));
         for (LaneSchema::Property& property : viewModel.properties)
         {
           property.name = reader.text();
@@ -498,15 +690,33 @@ void ProcessScene::receive(const uint8_t* at)
           property.reference = reader.pod<uint32_t>();
         }
       }
-      schema.enums.resize(reader.pod<uint32_t>());
+      schema.enums.resize(reader.count(sizeof(uint32_t)));
       for (std::vector<std::string>& keys : schema.enums)
       {
-        keys.resize(reader.pod<uint32_t>());
+        keys.resize(reader.count(sizeof(uint32_t)));
         for (std::string& key : keys)
         {
           key = reader.text();
         }
       }
+      if (!reader.whole())
+      {
+        break;
+      }
+      // What a child may say came of its file, and no more.
+      if (state == State::loading || state > State::failed ||
+          importResult < ImportResult::success ||
+          importResult > ImportResult::malformed || !sound(schema))
+      {
+        broke(Broke::schema);
+        break;
+      }
+#ifdef WITH_RIVE_SCRIPTNET
+      if (m_state == State::loading)
+      {
+        m_requests = 0;
+      }
+#endif
       // Killing it ends it whatever its scripts are doing.
       loaded(
           state,
@@ -527,14 +737,50 @@ void ProcessScene::receive(const uint8_t* at)
       // Small, and copied so they are aligned; the streams are read where
       // they lie.
       std::vector<SceneFrame::Instance> instances;
-      reader.list(instances);
-      std::vector<SceneFrame::Change> changes(reader.pod<uint32_t>());
-      for (SceneFrame::Change& change : changes)
+      Span<const uint8_t> listed = reader.bytes();
+      // Each instance its host opened once and each of its slots once, in
+      // order, as this code says them: no answer holds its host for more.
+      uint64_t last = 0;
+      for (size_t next = 0;
+           next + sizeof(SceneFrame::Instance) <= listed.size();
+           next += sizeof(SceneFrame::Instance))
       {
+        SceneFrame::Instance instance;
+        memcpy(&instance, listed.data() + next, sizeof(instance));
+        if (instance.id <= last || !opened(instance.id))
+        {
+          broke(Broke::listed);
+          break;
+        }
+        last = instance.id;
+        instances.push_back(instance);
+      }
+      std::vector<SceneFrame::Change> changes;
+      last = 0;
+      for (uint32_t left = reader.count(3 * sizeof(uint32_t) + sizeof(double));
+           left > 0 && !m_broke;
+           left--)
+      {
+        SceneFrame::Change change;
         change.instance = reader.pod<uint32_t>();
         change.change.slot = reader.pod<uint32_t>();
         change.change.number = reader.pod<double>();
         change.change.text = reader.text();
+        // One cut short reads as nothing, which is no place to be out of.
+        if (reader.failed())
+        {
+          break;
+        }
+        uint64_t place = uint64_t(change.instance) << 32 | change.change.slot;
+        if (place <= last)
+        {
+          broke(Broke::listed);
+        }
+        else if (mirrors(change.instance, change.change.slot))
+        {
+          changes.push_back(std::move(change));
+        }
+        last = place;
       }
       SplicedFrame::View frame;
       std::vector<SplicedFrame::Canvas> images;
@@ -561,18 +807,35 @@ void ProcessScene::receive(const uint8_t* at)
         frame.retired = Span<const uint64_t>(retired.data(), retired.size());
         frame.groups = Span<const uint32_t>(groups.data(), groups.size());
       }
+      if (m_broke || !reader.whole())
+      {
+        break;
+      }
+      // One answer a turn, as this code gives.
+      if (answer.turn <= m_heard)
+      {
+        broke(Broke::order);
+      }
+      answered(answer.turn);
+      if (m_broke)
+      {
+        break;
+      }
       take(
           answer,
           Span<const SceneFrame::Instance>(instances.data(), instances.size()),
           changes,
           frame);
-      answered(answer.turn);
       break;
     }
     case Kind::log:
     {
       bool error = reader.pod<uint8_t>() != 0;
-      m_logged.push_back({error, reader.text()});
+      std::string line = reader.text();
+      if (reader.whole())
+      {
+        m_logged.push_back({error, std::move(line)});
+      }
       break;
     }
 #ifdef WITH_RIVE_SCRIPTNET
@@ -585,19 +848,35 @@ void ProcessScene::receive(const uint8_t* at)
       request.headers = takeHeaders(reader);
       request.body = takeBody(reader);
       request.timeoutMs = reader.pod<uint32_t>();
-      if (m_child == nullptr)
+      if (!reader.whole() || m_child == nullptr)
       {
         break;
       }
-      // Its own check refuses these: here one would carry this host's token.
+      // Its own ids never repeat while one is out.
+      if (m_fetches.count(id) != 0)
+      {
+        broke(Broke::request);
+        break;
+      }
+      const char* refusal = nullptr;
+      scriptnet::NetErrorCode code = scriptnet::NetErrorCode::Disabled;
+      // Its own checks refuse both: here the first would carry this host's
+      // token, and the second is a child that does not count.
       if (request.url.compare(
               0,
               scriptnet::kCloudScheme.size(),
               scriptnet::kCloudScheme) == 0)
       {
-        scriptnet::NetError refused{
-            scriptnet::NetErrorCode::Disabled,
-            "rive-cloud is not asked of a host"};
+        refusal = "rive-cloud is not asked of a host";
+      }
+      else if (++m_requests > kRequestsATurn)
+      {
+        code = scriptnet::NetErrorCode::RateLimited;
+        refusal = "too much asked of the host at once";
+      }
+      if (refusal != nullptr)
+      {
+        scriptnet::NetError refused{code, refusal};
         fetched(id, nullptr, &refused);
         break;
       }
@@ -615,7 +894,7 @@ void ProcessScene::receive(const uint8_t* at)
     case Kind::unfetch:
     {
       auto found = m_fetches.find(reader.pod<scriptnet::RequestId>());
-      if (found != m_fetches.end())
+      if (reader.whole() && found != m_fetches.end())
       {
         scriptnet::RequestId ours = found->second;
         m_fetches.erase(found);
@@ -625,17 +904,33 @@ void ProcessScene::receive(const uint8_t* at)
     }
 #endif
     default:
+      // No kind of a child's: its host's, or none at all.
+      broke(Broke::kind);
       break;
+  }
+  // No message of this code's holds more or less than it reads.
+  if (!reader.whole())
+  {
+    broke(Broke::read);
   }
 }
 
 void ProcessScene::answered(uint64_t turn)
 {
+  // A turn its host has yet to send is no answer.
+  if (turn > m_turn)
+  {
+    broke(Broke::turn);
+    return;
+  }
   if (turn > m_answered)
   {
     m_answered = turn;
     // It goes straight on to the turns sent since.
     m_owedSince = Clock::now();
+#ifdef WITH_RIVE_SCRIPTNET
+    m_requests = 0;
+#endif
   }
 }
 
@@ -683,9 +978,8 @@ public:
   void start(scriptnet::RequestId id, const scriptnet::HttpRequest& request)
       override
   {
-    // What may go to its host between two ticks. A file that asks for more
-    // hears so here, and its host hears of no more until the next.
-    constexpr uint32_t kRequestsATurn = 64;
+    // A file that asks for more in a turn hears so here, and its host hears
+    // of no more until the next.
     scriptnet::NetLimits limits = scriptnet::limits();
     m_bytes += request.body.size();
     if (++m_requests > kRequestsATurn ||
@@ -777,8 +1071,13 @@ bool SceneChildRun::step()
   }
   // Everything sent while the last turn ran makes one turn.
   ptrdiff_t got;
-  while ((got = receiveInto(m_host, m_incoming)) > 0)
+  while ((got = receiveInto(m_host, m_incoming, SIZE_MAX)) > 0)
   {
+  }
+  if (got == kNoRoom)
+  {
+    end(1);
+    return false;
   }
   if (m_body == nullptr)
   {
@@ -821,9 +1120,14 @@ void SceneChildRun::load()
     Span<const uint8_t> bytes = reader.bytes();
     file.assign(bytes.begin(), bytes.end());
     sent = true;
+    // Its host is this code: one that says less than it sent is not it.
+    if (reader.failed())
+    {
+      end(1);
+    }
     return true;
   });
-  if (!sent)
+  if (!sent || m_over)
   {
     return;
   }
@@ -837,7 +1141,7 @@ void SceneChildRun::load()
       sizesFollow,
       [this](bool error, const std::string& text) { log(error, text); });
   file = std::vector<uint8_t>();
-  fit(m_incoming);
+  fit(m_incoming, m_incoming.size);
   std::vector<uint8_t> answer;
   {
     Writer message(answer, Kind::loaded);
@@ -894,7 +1198,7 @@ bool SceneChildRun::answered()
       m_incoming.bytes.get(),
       m_incoming.size,
       [&](const uint8_t* at) {
-        if (static_cast<Kind>(*at) == Kind::tick)
+        if (Reader(at).pod<Kind>() == Kind::tick)
         {
           tick = at;
         }
@@ -916,19 +1220,27 @@ bool SceneChildRun::answered()
       return false;
     }
 #ifdef WITH_RIVE_SCRIPTNET
-    if (static_cast<Kind>(*at) == Kind::fetched)
+    if (Reader(at).pod<Kind>() == Kind::fetched)
     {
       fetched(at);
       heard = true;
       return true;
     }
 #endif
-    m_body->take(at);
+    // Its host is this code: one that says less than it sent is not it.
+    if (!m_body->take(at))
+    {
+      end(1);
+    }
     return true;
   });
+  if (m_over)
+  {
+    return false;
+  }
   if (heard)
   {
-    fit(m_incoming);
+    fit(m_incoming, m_incoming.size);
   }
   SceneFrame frame = m_body->answer();
   if (!write(frame))
@@ -956,7 +1268,20 @@ void SceneChildRun::log(bool error, const std::string& text)
   std::vector<uint8_t> line;
   Writer message(line, Kind::log);
   message.pod(static_cast<uint8_t>(error));
-  message.text(text);
+  if (text.size() <= kLineBytes)
+  {
+    message.text(text);
+  }
+  else
+  {
+    // Its host ends a child for a longer line. Cut between two characters.
+    size_t kept = kLineBytes;
+    while (kept > 0 && (text[kept] & 0xc0) == 0x80)
+    {
+      kept--;
+    }
+    message.text(text.substr(0, kept) + "... (cut)");
+  }
   message.finish();
   SceneLink::Bytes whole{line.data(), line.size()};
   send(&whole, 1);
@@ -978,12 +1303,20 @@ void SceneChildRun::fetched(const uint8_t* at)
     response.url = reader.text();
     response.headers = takeHeaders(reader);
     response.body = takeBody(reader);
-    scriptnet::complete(id, std::move(response));
-    return;
+    if (!reader.failed())
+    {
+      scriptnet::complete(id, std::move(response));
+      return;
+    }
   }
   scriptnet::NetError error;
   error.code = reader.pod<scriptnet::NetErrorCode>();
   error.message = reader.text();
+  if (reader.failed())
+  {
+    end(1);
+    return;
+  }
   scriptnet::fail(id, std::move(error));
 }
 #endif

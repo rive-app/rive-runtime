@@ -107,43 +107,88 @@ private:
   size_t m_at;
 };
 
-// Both ends are this code, so nothing here doubts what it reads.
+// The size a message says it has, which comes before it.
+inline uint32_t sizeOf(const uint8_t* message)
+{
+  uint32_t size;
+  memcpy(&size, message - sizeof(size), sizeof(size));
+  return size;
+}
+
+// Reads one message and never past its end. A read that would gives zeros
+// or nothing and fails the reader: whoever acts on the message asks first.
 class Reader
 {
 public:
-  explicit Reader(const uint8_t* at) : m_at(at) {}
+  // message is one takeMessages found whole.
+  explicit Reader(const uint8_t* message)
+      : m_at(message)
+      , m_end(message + sizeOf(message))
+  {}
+
+  bool failed() const { return m_failed; }
+  // Whether it was read to its end and no further, as its writer wrote it.
+  bool whole() const { return !m_failed && m_at == m_end; }
 
   template <typename T> T pod()
   {
-    T value;
-    memcpy(&value, m_at, sizeof(T));
-    m_at += sizeof(T);
+    T value{};
+    Span<const uint8_t> data = raw(sizeof(T));
+    if (!data.empty())
+    {
+      memcpy(&value, data.data(), sizeof(T));
+    }
     return value;
   }
   Span<const uint8_t> raw(size_t size)
   {
+    if (size > left())
+    {
+      m_failed = true;
+      m_at = m_end;
+      return Span<const uint8_t>();
+    }
     const uint8_t* at = m_at;
     m_at += size;
     return Span<const uint8_t>(at, size);
   }
   Span<const uint8_t> bytes() { return raw(pod<uint32_t>()); }
+  // How many items of at least each bytes follow: none, failing the reader,
+  // when the message has no room for that many.
+  uint32_t count(size_t each)
+  {
+    auto items = pod<uint32_t>();
+    if (items > left() / each)
+    {
+      m_failed = true;
+      return 0;
+    }
+    return items;
+  }
   template <typename T> void list(std::vector<T>& items)
   {
     Span<const uint8_t> data = bytes();
     items.resize(data.size() / sizeof(T));
     if (!items.empty())
     {
-      memcpy(items.data(), data.data(), data.size());
+      memcpy(items.data(), data.data(), items.size() * sizeof(T));
     }
   }
   std::string text()
   {
     Span<const uint8_t> data = bytes();
-    return std::string(reinterpret_cast<const char*>(data.data()), data.size());
+    return data.empty() ? std::string()
+                        : std::string(
+                              reinterpret_cast<const char*>(data.data()),
+                              data.size());
   }
 
 private:
+  size_t left() const { return static_cast<size_t>(m_end - m_at); }
+
   const uint8_t* m_at;
+  const uint8_t* m_end;
+  bool m_failed = false;
 };
 
 // Calls message with each whole message in size bytes at data, in order,
@@ -155,10 +200,9 @@ size_t takeMessages(const uint8_t* data, size_t size, F message)
   size_t at = 0;
   while (size - at >= sizeof(uint32_t))
   {
-    uint32_t length;
-    memcpy(&length, data + at, sizeof(length));
-    if (size - at - sizeof(length) < length ||
-        !message(data + at + sizeof(length)))
+    const uint8_t* next = data + at + sizeof(uint32_t);
+    uint32_t length = sizeOf(next);
+    if (size - at - sizeof(length) < length || !message(next))
     {
       break;
     }

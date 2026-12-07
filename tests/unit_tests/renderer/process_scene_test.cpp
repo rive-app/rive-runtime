@@ -17,6 +17,7 @@
 #include "rive/viewmodel/viewmodel_instance.hpp"
 #include "rive/viewmodel/viewmodel_instance_number.hpp"
 #include "rive/viewmodel/viewmodel_instance_string.hpp"
+#include "rive/viewmodel/viewmodel_instance_trigger.hpp"
 #ifdef WITH_RIVE_SCRIPTNET
 #include "rive/scriptnet/net.hpp"
 #endif
@@ -27,6 +28,8 @@
 #include <cerrno>
 #include <csignal>
 #include <cstdlib>
+#include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -81,12 +84,27 @@ ViewModelInstanceNumber* number(
 
 bool alive(int process) { return kill(process, 0) == 0 || errno != ESRCH; }
 
+// Set by the signal that has a child that reads nothing begin to.
+volatile sig_atomic_t listens = 0;
+
 #ifdef WITH_RIVE_SCRIPTNET
 // A network that answers each request at once, with its address as the body
 // or one of bodyBytes, or holds them all.
 class TestNet : public scriptnet::Provider
 {
 public:
+  // Letters no stretch of which repeats, so a part out of place shows.
+  static std::string body(size_t bytes)
+  {
+    std::string body(bytes, 'a');
+    uint32_t next = 1;
+    for (char& letter : body)
+    {
+      next = next * 1664525u + 1013904223u;
+      letter += (next >> 24) % 26;
+    }
+    return body;
+  }
   explicit TestNet(bool holds, size_t bodyBytes = 0)
       : m_holds(holds)
       , m_bodyBytes(bodyBytes)
@@ -108,7 +126,8 @@ public:
     response.url = request.url;
     if (m_bodyBytes != 0)
     {
-      response.body.assign(m_bodyBytes, 'a');
+      std::string sent = body(m_bodyBytes);
+      response.body.assign(sent.begin(), sent.end());
     }
     else
     {
@@ -211,6 +230,362 @@ TEST_CASE(
     }
   };
   _exit(cmd::runSceneChild(cmd::kSceneChildSocket, options));
+}
+
+// A child that is not this code. It says it loaded, then what RIVE_SCENE_LIE
+// names, and logs how its host answers each request.
+TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
+{
+  using cmd::scene_wire::Kind;
+  using cmd::scene_wire::Reader;
+  using cmd::scene_wire::Writer;
+  using Property = std::pair<std::string, uint8_t>;
+  const char* named = getenv("RIVE_SCENE_LIE");
+  const std::string lie = named != nullptr ? named : "";
+  std::vector<uint8_t> out;
+  // That it loaded: with properties, one artboard whose view model has them.
+  auto loaded = [&](uint8_t state,
+                    int result,
+                    const std::vector<Property>& properties = {}) {
+    const uint32_t data = properties.empty() ? 0 : 1;
+    Writer message(out, Kind::loaded);
+    message.pod(state);
+    message.pod(result);
+    message.pod<uint32_t>(lie == "artboards" ? 0xffffffffu : data);
+    if (data != 0)
+    {
+      message.text("main");
+      message.pod(Vec2D(100, 100));
+      message.pod<int32_t>(0);
+    }
+    message.pod(data);
+    if (data != 0)
+    {
+      message.text("data");
+      message.pod(static_cast<uint32_t>(properties.size()));
+      uint32_t id = 0;
+      for (const Property& property : properties)
+      {
+        message.text(property.first);
+        message.pod(property.second);
+        message.pod(id++);
+        message.pod<uint32_t>(0);
+      }
+    }
+    message.pod<uint32_t>(0);
+    message.finish();
+  };
+  // A request with no body, whatever it says of its headers and its body.
+  auto fetch = [&](uint32_t id,
+                   const char* url = "https://example.com/lie",
+                   uint32_t headers = 0,
+                   uint32_t bodyBytes = 0) {
+    Writer message(out, Kind::fetch);
+    message.pod(id);
+    message.text(url);
+    message.text("GET");
+    message.pod(headers);
+    message.pod(bodyBytes);
+    message.pod<uint32_t>(0);
+    message.finish();
+  };
+  // An answer to a turn, with the slots of an instance it says changed and
+  // the instances it says it has.
+  auto ack = [&](uint64_t turn,
+                 uint32_t instance = 0,
+                 const std::vector<std::pair<uint32_t, double>>& changes = {},
+                 const std::vector<cmd::SceneFrame::Instance>& instances = {}) {
+    Writer message(out, Kind::ack);
+    message.pod(turn);
+    message.pod<uint8_t>(0);
+    message.pod<uint32_t>(0);
+    message.list(instances);
+    message.pod(static_cast<uint32_t>(changes.size()));
+    for (const auto& [slot, number] : changes)
+    {
+      message.pod(instance);
+      message.pod(slot);
+      message.pod(number);
+      message.text("");
+    }
+    message.finish();
+  };
+  // A turn's frame of nothing: each of its lists and streams is empty.
+  auto frame = [&](uint64_t turn) {
+    Writer message(out, Kind::frame);
+    message.pod(turn);
+    message.pod<uint8_t>(0);
+    for (int i = 0; i < 11; i++)
+    {
+      message.pod<uint32_t>(0);
+    }
+    message.finish();
+  };
+
+  const auto ready = static_cast<uint8_t>(ArtboardLane::State::ready);
+  if (lie == "kind")
+  {
+    loaded(ready, 0, {{"none", 7}});
+  }
+  else if (lie == "enum")
+  {
+    loaded(ready, 0, {{"none", uint8_t(LaneSchema::Kind::enumeration)}});
+  }
+  else if (lie == "state")
+  {
+    loaded(9, 0);
+  }
+  else if (lie == "import")
+  {
+    loaded(ready, 7);
+  }
+  else if (lie == "fires" || lie == "deaf")
+  {
+    // Two triggers, then more than may all fire at once, then a string.
+    std::vector<Property> properties;
+    for (int i = -2; i < 66; i++)
+    {
+      properties.push_back(
+          {i == -2   ? "none"
+           : i == -1 ? "less"
+                     : "fire" + std::to_string(i),
+           uint8_t(LaneSchema::Kind::trigger)});
+    }
+    properties.push_back({"text", uint8_t(LaneSchema::Kind::string)});
+    loaded(ready, 0, properties);
+  }
+  else
+  {
+    loaded(ready, 0);
+  }
+
+  if (lie == "log")
+  {
+    Writer line(out, Kind::log);
+    line.pod<uint8_t>(0);
+    line.pod<uint32_t>(1 << 20);
+    line.finish();
+  }
+  else if (lie == "trailing")
+  {
+    Writer line(out, Kind::log);
+    line.pod<uint8_t>(0);
+    line.text("a line");
+    line.pod<uint8_t>(0);
+    line.finish();
+  }
+  else if (lie == "long")
+  {
+    Writer line(out, Kind::log);
+    line.pod<uint8_t>(0);
+    line.finish(5 << 20);
+  }
+  else if (lie == "size")
+  {
+    Writer answer(out, Kind::frame);
+    answer.finish(0x80000000u);
+  }
+  else if (lie == "empty")
+  {
+    out.insert(out.end(), sizeof(uint32_t), 0);
+  }
+  else if (lie == "unknown")
+  {
+    Writer(out, static_cast<Kind>(200)).finish();
+  }
+  else if (lie == "host")
+  {
+    Writer tick(out, Kind::tick);
+    tick.pod<uint64_t>(1);
+    tick.finish();
+  }
+  else if (lie == "turn")
+  {
+    ack(99);
+  }
+  else if (lie == "headers")
+  {
+    fetch(1, "https://example.com/lie", 0xffffffffu);
+  }
+  else if (lie == "body")
+  {
+    fetch(1, "https://example.com/lie", 0, 1 << 20);
+  }
+  else if (lie == "twice")
+  {
+    fetch(1);
+    fetch(1);
+  }
+  else if (lie == "cloud")
+  {
+    fetch(1, "rive-cloud:file");
+  }
+  else if (lie == "many" || lie == "deaf")
+  {
+    for (uint32_t id = 1; id <= (lie == "many" ? 66u : 8u); id++)
+    {
+      fetch(id);
+    }
+  }
+  else if (lie == "rounds")
+  {
+    // A turn's worth twice, with that it loaded said again between.
+    for (uint32_t id = 1; id <= 128; id++)
+    {
+      fetch(id);
+      if (id == 64)
+      {
+        loaded(ready, 0);
+      }
+    }
+  }
+  auto say = [&] {
+    for (size_t sent = 0; sent < out.size();)
+    {
+      ssize_t wrote = write(
+          cmd::kSceneChildSocket,
+          out.data() + sent,
+          out.size() - sent);
+      if (wrote <= 0)
+      {
+        _exit(1);
+      }
+      sent += wrote;
+    }
+    out.clear();
+  };
+  signal(SIGUSR1, [](int) { listens = 1; });
+  say();
+  if (lie == "deaf")
+  {
+    // Until its host says to read, ends it or is gone itself, and no longer
+    // than a minute: a host that went may leave it to a parent not the first.
+    auto began = Clock::now();
+    while (listens == 0 && getppid() != 1 &&
+           Clock::now() - began < std::chrono::minutes(1))
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    if (listens == 0)
+    {
+      _exit(0);
+    }
+  }
+  std::vector<uint8_t> in;
+  uint8_t part[1 << 16];
+  uint32_t opened = 0;
+  bool fired = false;
+  ssize_t got;
+  while ((got = read(cmd::kSceneChildSocket, part, sizeof(part))) > 0)
+  {
+    in.insert(in.end(), part, part + got);
+    size_t taken = cmd::scene_wire::takeMessages(
+        in.data(),
+        in.size(),
+        [&](const uint8_t* at) {
+          Reader reader(at);
+          auto kind = reader.pod<Kind>();
+          if (kind == Kind::open)
+          {
+            opened = reader.pod<uint32_t>();
+          }
+          else if (kind == Kind::tick)
+          {
+            auto turn = reader.pod<uint64_t>();
+            if (fired)
+            {
+              return true;
+            }
+            fired = true;
+            if (lie == "order")
+            {
+              frame(turn);
+              ack(turn);
+            }
+            else if (lie == "again")
+            {
+              ack(turn);
+              ack(turn);
+            }
+            else if (lie == "unordered")
+            {
+              ack(turn, opened, {{0, 1}, {0, 1}});
+            }
+            else if (lie == "instances")
+            {
+              ack(turn, opened, {}, {{opened}, {opened}});
+            }
+            else if (lie == "fires")
+            {
+              // No count, less than none, and for each of the rest more
+              // than a host has time for.
+              std::vector<std::pair<uint32_t, double>> changes{
+                  {0, std::numeric_limits<double>::quiet_NaN()},
+                  {1, -5}};
+              for (uint32_t slot = 2; slot < 68; slot++)
+              {
+                changes.push_back({slot, 4294967295.0});
+              }
+              ack(turn, opened, changes);
+            }
+            else if (lie == "short")
+            {
+              // Two changes, the first with a text it does not hold.
+              Writer message(out, Kind::ack);
+              message.pod(turn);
+              message.pod<uint8_t>(0);
+              message.pod<uint32_t>(0);
+              message.pod<uint32_t>(0);
+              message.pod<uint32_t>(2);
+              message.pod(opened);
+              message.pod<uint32_t>(0);
+              message.pod<double>(1);
+              message.pod<uint32_t>(1000);
+              out.insert(out.end(), 20, 0);
+              message.finish();
+            }
+            else if (lie == "parked")
+            {
+              // Behind a frame its host has yet to take, a turn's worth
+              // twice, the second after its host has looked again.
+              frame(turn);
+              for (uint32_t id = 1; id <= 128; id++)
+              {
+                fetch(id);
+                if (id == 64)
+                {
+                  say();
+                  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+                }
+              }
+            }
+          }
+#ifdef WITH_RIVE_SCRIPTNET
+          else if (kind == Kind::fetched)
+          {
+            std::string came = std::to_string(
+                reader.pod<scriptnet::RequestId>());
+            if (reader.pod<uint8_t>() == 0)
+            {
+              reader.pod<scriptnet::NetErrorCode>();
+              came = "refused " + came + ": " + reader.text();
+            }
+            else
+            {
+              came = "answered " + came;
+            }
+            Writer line(out, Kind::log);
+            line.pod<uint8_t>(0);
+            line.text(came);
+            line.finish();
+          }
+#endif
+          return true;
+        });
+    in.erase(in.begin(), in.begin() + taken);
+    say();
+  }
+  _exit(0);
 }
 
 TEST_CASE(
@@ -429,6 +804,247 @@ TEST_CASE(
   CHECK(scene->state() == ArtboardLane::State::failed);
   // No import said why.
   CHECK(scene->importResult() == ImportResult::success);
+}
+
+TEST_CASE(
+    "a line of a scene's child longer than its host takes is cut to fit",
+    "[deferred][splice][process][wasm]")
+{
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  std::vector<std::string> lines;
+  ArtboardLane::Options options;
+  // Its child logs the note. Each character is two bytes.
+  for (int i = 0; i < 2500000; i++)
+  {
+    options.note += "\xc3\xa9";
+  }
+  options.log = [&](bool, const std::string& text) { lines.push_back(text); };
+  options.childArguments = {"[scene-child-import]"};
+  auto scene = open(host, read(kGame), true, options);
+  REQUIRE(lines.size() == 1);
+  const std::string cut = "... (cut)";
+  const std::string& line = lines[0];
+  CHECK(line.size() < (4 << 20));
+  CHECK(line.size() > (4 << 20) - 128);
+  REQUIRE(line.size() > cut.size());
+  size_t kept = line.size() - cut.size();
+  CHECK(line.compare(kept, cut.size(), cut) == 0);
+  // Whole characters, to the last.
+  CHECK(kept % 2 == 0);
+  CHECK(options.note.compare(0, kept, line, 0, kept) == 0);
+
+  auto game = scene->open(0);
+  frame(*scene, game, *renderer);
+  CHECK(scene->current());
+  scene.reset();
+  host.resetFrame();
+}
+
+// A scene whose child tells the lie named, and the lines it logged.
+struct Lied
+{
+  explicit Lied(const char* lie)
+  {
+    setenv("RIVE_SCENE_LIE", lie, 1);
+    ArtboardLane::Options options;
+    options.process = true;
+    options.childArguments = {"[scene-child-liar]"};
+    // No limit, so only what it said or left unread ends it.
+    options.stopAfter = std::chrono::milliseconds(0);
+    options.log = [this](bool, const std::string& text) {
+      lines.push_back(text);
+    };
+    scene.reset(host.makeArtboardLane(read(kGame), options));
+    REQUIRE(scene != nullptr);
+    child = static_cast<cmd::ProcessScene&>(*scene).childProcess();
+  }
+  ~Lied()
+  {
+    scene.reset();
+    host.resetFrame();
+  }
+  // Past its loading, for a lie that comes after.
+  void loaded()
+  {
+    untilLoaded(*scene);
+    REQUIRE(scene->state() == ArtboardLane::State::ready);
+  }
+  // Whether its host's log has why it was ended, and nothing else.
+  bool endedFor(const std::string& why) const
+  {
+    return lines == std::vector<std::string>{"lane ended: its process " + why};
+  }
+  // The scene's state once it is over or done says so, its host's frames
+  // going by meanwhile.
+  ArtboardLane::State until(const std::function<bool()>& done = [] {
+    return false;
+  })
+  {
+    auto began = Clock::now();
+    ArtboardLane::State state;
+    while (((state = scene->state()) == ArtboardLane::State::loading ||
+            state == ArtboardLane::State::ready) &&
+           !done() && Clock::now() - began < kPlenty)
+    {
+      scene->flush();
+#ifdef WITH_RIVE_SCRIPTNET
+      scriptnet::poll();
+#endif
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return state;
+  }
+
+  cmd::DeferredFactory host;
+  std::unique_ptr<ArtboardLane> scene;
+  int child = -1;
+  std::vector<std::string> lines;
+};
+
+namespace
+{
+struct Lie
+{
+  const char* name;
+  // Why a tooling build's log says its child was ended.
+  const char* why;
+  bool loading = false;
+};
+constexpr const char*
+    kUnheld = "sent a message that does not hold what it says";
+constexpr const char* kTooLarge = "sent a message larger than its kind may be";
+constexpr const char* kNotItsOwn = "sent a message only its host sends";
+constexpr const char* kNoFile = "said it loaded what no file holds";
+constexpr const char*
+    kUnordered = "sent an answer whose instances or changes are out of order";
+} // namespace
+
+TEST_CASE(
+    "a scene whose child says what none of this code would is ended",
+    "[deferred][splice][process][wasm]")
+{
+  Lie lie = GENERATE(
+      // More artboards than its message holds, a line longer than it, a line
+      // with more after it and a message of nothing.
+      Lie{"artboards", kUnheld, true},
+      Lie{"log", kUnheld},
+      Lie{"trailing", kUnheld},
+      Lie{"empty", kUnheld},
+      // A frame of two gigabytes and a line of five megabytes.
+      Lie{"size", kTooLarge},
+      Lie{"long", kTooLarge},
+      // A kind there is none of, and one of its host's.
+      Lie{"unknown", kNotItsOwn},
+      Lie{"host", kNotItsOwn},
+      // A property of no kind, an enumeration it never listed, a state and
+      // an import result there are none of.
+      Lie{"kind", kNoFile, true},
+      Lie{"enum", kNoFile, true},
+      Lie{"state", kNoFile, true},
+      Lie{"import", kNoFile, true},
+      Lie{"turn", "answered a turn it was never sent"});
+  INFO(lie.name);
+  Lied lied(lie.name);
+  // Failed where the lie came before its host took that it had loaded.
+  ArtboardLane::State state = lied.until();
+  CHECK(
+      (state == ArtboardLane::State::failed ||
+       (state == ArtboardLane::State::stopped && !lie.loading)));
+  CHECK_FALSE(alive(lied.child));
+  CHECK(lied.endedFor(lie.why));
+}
+
+TEST_CASE(
+    "a scene whose child answers a turn twice or out of order is ended",
+    "[deferred][splice][process][wasm]")
+{
+  Lie lie = GENERATE(
+      // A turn's answer again, behind a frame its host has yet to take and
+      // with nothing between.
+      Lie{"order", "answered out of order"},
+      Lie{"again", "answered out of order"},
+      // A slot changed twice, and an instance named twice.
+      Lie{"unordered", kUnordered},
+      Lie{"instances", kUnordered},
+      // A change cut short, which is not one out of order.
+      Lie{"short", kUnheld});
+  INFO(lie.name);
+  Lied lied(lie.name);
+  lied.loaded();
+  tick(*lied.scene, lied.scene->open(0));
+  // Its host only looks, so a frame waits and what follows is behind it.
+  CHECK(lied.until() == ArtboardLane::State::stopped);
+  CHECK_FALSE(alive(lied.child));
+  CHECK(lied.endedFor(lie.why));
+}
+
+TEST_CASE(
+    "a scene's host fires triggers no more often than a turn could have",
+    "[deferred][splice][process][wasm]")
+{
+  Lied lied("fires");
+  lied.loaded();
+  auto game = lied.scene->open(0);
+  auto data = lied.scene->data(game);
+  REQUIRE(data != nullptr);
+  auto fires = [&](const char* name) {
+    return data->propertyValue(name)
+        ->as<ViewModelInstanceTrigger>()
+        ->propertyValue();
+  };
+  tick(*lied.scene, game);
+  CHECK(lied.until([&] {
+    lied.scene->settle();
+    return fires("fire0") != 0;
+  }) == ArtboardLane::State::ready);
+  CHECK(fires("none") == 0);
+  CHECK(fires("less") == 0);
+  // No more than 1024 of one, nor than 65536 in all.
+  CHECK(fires("fire0") == 1024);
+  CHECK(fires("fire63") == 1024);
+  CHECK(fires("fire64") == 0);
+  CHECK(fires("fire65") == 0);
+  CHECK(
+      lied.lines ==
+      std::vector<std::string>{
+          "lane triggers cut: it fired more than its host takes at once"});
+}
+
+TEST_CASE(
+    "a scene's inbox doubles and holds no more than it may",
+    "[deferred][splice][process][wasm]")
+{
+  using cmd::ProcessScene;
+  constexpr size_t kMost = 1 << 20;
+  ProcessScene::Inbox inbox;
+  std::vector<size_t> sizes;
+  while (ProcessScene::makeRoom(inbox, kMost))
+  {
+    REQUIRE(inbox.capacity <= kMost);
+    REQUIRE(inbox.capacity > inbox.size);
+    if (inbox.size == 0)
+    {
+      inbox.bytes[0] = 42;
+    }
+    // Read full.
+    inbox.size = inbox.capacity;
+    sizes.push_back(inbox.size);
+  }
+  CHECK(
+      sizes ==
+      std::vector<size_t>{64 << 10, 128 << 10, 256 << 10, 512 << 10, kMost});
+  CHECK(inbox.bytes[0] == 42);
+
+  // What it holds is kept, and so is an empty one no larger than spare.
+  ProcessScene::giveBack(inbox, kMost / 2);
+  CHECK(inbox.capacity == kMost);
+  inbox.size = 0;
+  ProcessScene::giveBack(inbox, kMost);
+  CHECK(inbox.capacity == kMost);
+  ProcessScene::giveBack(inbox, kMost / 2);
+  CHECK(inbox.capacity == 0);
+  CHECK(inbox.bytes == nullptr);
 }
 
 TEST_CASE(
@@ -908,10 +1524,142 @@ TEST_CASE(
   std::string
       came = fetched(host, *scene, game, *renderer, "https://example.com/big");
   CHECK(came.size() == 4 + kBodyBytes);
-  CHECK(came.rfind("200 a", 0) == 0);
+  CHECK(came.rfind("200 ", 0) == 0);
+  CHECK(came.compare(4, std::string::npos, TestNet::body(kBodyBytes)) == 0);
   CHECK(scene->state() == ArtboardLane::State::ready);
   scene.reset();
   host.resetFrame();
+}
+
+TEST_CASE(
+    "a request that says more than its child sent reaches no network",
+    "[deferred][splice][process][wasm][scriptnet]")
+{
+  // More headers than its message holds, a body longer than it, and an id
+  // already out.
+  const char* lie = GENERATE("headers", "body", "twice");
+  INFO(lie);
+  const bool twice = std::string(lie) == "twice";
+  auto held = make_rcp<TestNet>(true);
+  NetScope net(held);
+  Lied lied(lie);
+  CHECK(lied.until() == ArtboardLane::State::stopped);
+  CHECK_FALSE(alive(lied.child));
+  CHECK(held->starts.load() <= (twice ? 1 : 0));
+  CHECK(
+      lied.endedFor(twice ? "reused the id of a request still out" : kUnheld));
+}
+
+TEST_CASE(
+    "a scene's host refuses what its child should have refused itself",
+    "[deferred][splice][process][wasm][scriptnet]")
+{
+  auto held = make_rcp<TestNet>(true);
+  NetScope net(held);
+  SECTION("rive-cloud")
+  {
+    Lied lied("cloud");
+    lied.until([&] { return !lied.lines.empty(); });
+    REQUIRE(lied.lines.size() == 1);
+    CHECK(lied.lines[0] == "refused 1: rive-cloud is not asked of a host");
+    CHECK(held->starts.load() == 0);
+  }
+  SECTION("more than a turn's requests")
+  {
+    Lied lied("many");
+    CHECK(lied.until([&] {
+      return lied.lines.size() >= 2;
+    }) == ArtboardLane::State::ready);
+    REQUIRE(lied.lines.size() == 2);
+    CHECK(lied.lines[0] == "refused 65: too much asked of the host at once");
+    CHECK(lied.lines[1] == "refused 66: too much asked of the host at once");
+  }
+  SECTION("a turn's requests again with no new turn answered")
+  {
+    // After saying again that it loaded, and behind a frame that waits.
+    const char* lie = GENERATE("rounds", "parked");
+    INFO(lie);
+    Lied lied(lie);
+    lied.loaded();
+    tick(*lied.scene, lied.scene->open(0));
+    CHECK(lied.until([&] {
+      return lied.lines.size() >= 64;
+    }) == ArtboardLane::State::ready);
+    REQUIRE(lied.lines.size() == 64);
+    CHECK(lied.lines[0] == "refused 65: too much asked of the host at once");
+    CHECK(lied.lines[63] == "refused 128: too much asked of the host at once");
+  }
+}
+
+TEST_CASE(
+    "a scene whose child reads nothing is ended for its turns and never for "
+    "its answers",
+    "[deferred][splice][process][wasm][scriptnet]")
+{
+  // Eight answers of half a megabyte to a child that may have two megabytes
+  // of them waiting.
+  constexpr uint32_t kBodyBytes = 512 << 10;
+  auto answers = make_rcp<TestNet>(false, kBodyBytes);
+  NetScope net(answers);
+  scriptnet::NetLimits limits;
+  limits.maxInFlightPerOwner = 2;
+  limits.maxResponseBodyBytes = 2 * kBodyBytes;
+  scriptnet::setLimits(limits);
+  Lied lied("deaf");
+  lied.until([&] { return answers->starts.load() == 8; });
+  for (int i = 0; i < 3; i++)
+  {
+    scriptnet::poll();
+    lied.scene->flush();
+  }
+  REQUIRE(lied.scene->state() == ArtboardLane::State::ready);
+  REQUIRE(lied.lines.empty());
+
+  SECTION("it hears that it left those past what may wait unread")
+  {
+    kill(lied.child, SIGUSR1);
+    CHECK(lied.until([&] {
+      return lied.lines.size() >= 8;
+    }) == ArtboardLane::State::ready);
+    REQUIRE(lied.lines.size() == 8);
+    // The first always fits.
+    CHECK(lied.lines[0] == "answered 1");
+    size_t refused = 0;
+    for (const std::string& line : lied.lines)
+    {
+      if (line.rfind("answered ", 0) != 0)
+      {
+        refused++;
+        CHECK(line.rfind("refused ", 0) == 0);
+        CHECK(line.find(": the file left its answers unread") != line.npos);
+      }
+    }
+    CHECK(refused >= 1);
+  }
+  SECTION("it is ended once its turns come to more than may wait")
+  {
+    auto game = lied.scene->open(0);
+    auto text = lied.scene->data(game)
+                    ->propertyValue("text")
+                    ->as<ViewModelInstanceString>();
+    // A megabyte a turn.
+    auto turns = [&](int count) {
+      for (int i = 0; i < count; i++)
+      {
+        text->propertyValue(
+            std::string(1 << 20, static_cast<char>('a' + i % 2)));
+        tick(*lied.scene, game);
+      }
+    };
+    turns(60);
+    CHECK(lied.scene->state() == ArtboardLane::State::ready);
+    CHECK(lied.lines.empty());
+    // Well past it, whatever a system's socket takes of them.
+    turns(40);
+    CHECK(lied.until() == ArtboardLane::State::stopped);
+    CHECK_FALSE(alive(lied.child));
+    CHECK(lied.endedFor("left too much unread"));
+  }
 }
 
 TEST_CASE(

@@ -91,8 +91,8 @@ public:
   const LaneSchema& schema() const { return m_schema; }
 
   // One message from the host, applied at once. A tick ends a turn, which
-  // an answer is then due.
-  void take(const uint8_t* message);
+  // an answer is then due. False for one that holds less than it says.
+  bool take(const uint8_t* message);
   // Ends the turn the messages since the last answer made, its instances
   // advanced and drawn as its tick asked (see scene_wire::Want).
   SceneFrame answer();
@@ -130,6 +130,7 @@ private:
   // In the order opened, which is the order drawn.
   std::map<uint32_t, std::unique_ptr<Root>> m_roots;
   std::unique_ptr<Renderer> m_renderer;
+  void take(scene_wire::Reader& reader);
   void advance(Root& root);
   void frame(SceneFrame& finished);
 
@@ -259,6 +260,15 @@ protected:
       bool stoppable,
       std::vector<Artboard> artboards,
       LaneSchema schema);
+  // Whether the host ever opened an instance of the id: a lane names no
+  // other.
+  bool opened(Instance instance) const
+  {
+    return instance != 0 && instance < m_nextInstance;
+  }
+  // Whether the host mirrors the instance's slot: a change to any other is
+  // never shown.
+  bool mirrors(Instance instance, uint32_t slot) const;
   // The scene's next answer. None may be skipped. What it changed is kept
   // for settle().
   void take(
@@ -291,6 +301,8 @@ protected:
   uint64_t m_takenFrame = 0;
   // The turn that carries what the lane was last told.
   uint64_t m_said = 0;
+  // The turn of the newest answer taken.
+  uint64_t m_heard = 0;
 
 private:
   struct Hosted
@@ -344,8 +356,6 @@ private:
   bool m_stepped = false;
   // settle() ran since the last turn was sent.
   bool m_synced = false;
-  // The turn of the newest answer taken.
-  uint64_t m_heard = 0;
   // The last few frames' times, a spike among which the wait ignores.
   std::array<uint32_t, 5> m_frameTimes{};
   size_t m_frameCount = 0;

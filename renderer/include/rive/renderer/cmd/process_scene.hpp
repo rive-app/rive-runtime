@@ -58,6 +58,12 @@ public:
     size_t size = 0;
     size_t capacity = 0;
   };
+  // Makes room in the inbox for one more read, twice what it had. False
+  // when that is more than most or the memory is not there.
+  static bool makeRoom(Inbox& inbox, size_t most);
+  // Frees an empty inbox with room for more than spare: one heavy frame's
+  // is not kept for the frames after it.
+  static void giveBack(Inbox& inbox, size_t spare);
 
 protected:
   void send(std::vector<uint8_t>&& messages) override;
@@ -72,6 +78,23 @@ private:
       const Options& options,
       std::unique_ptr<SceneChild> child);
   void flushOutgoing();
+  void dropOutgoing();
+  void heedQueued();
+  // Why a child is believed no further, which a tooling build's log says.
+  enum class Broke : uint8_t
+  {
+    read,
+    size,
+    kind,
+    turn,
+    order,
+    listed,
+    request,
+    schema,
+    held,
+    unread,
+  };
+  void broke(Broke why);
   // Waits for the child to say more. False with no time or no child left.
   bool awaitChild(std::chrono::steady_clock::time_point deadline);
   void receive(const uint8_t* at);
@@ -90,6 +113,8 @@ private:
   // to this process's limits.
   std::unordered_map<scriptnet::RequestId, scriptnet::RequestId> m_fetches;
   uint64_t m_fetchOwner = 0;
+  // How many the child has sent since its last answer.
+  uint32_t m_requests = 0;
 #endif
 
   // Null once it is stopped or gone.
@@ -97,6 +122,10 @@ private:
   // Whole messages in order, and how much of the first is sent.
   std::deque<std::vector<uint8_t>> m_outgoing;
   size_t m_sent = 0;
+  // Their bytes yet to be sent.
+  uint64_t m_queued = 0;
+  // The child said or left what this code never would: the next pump ends it.
+  bool m_broke = false;
   Inbox m_incoming;
   // The newest turn the child is known to have answered, taken or not.
   uint64_t m_answered = 0;

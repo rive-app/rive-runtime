@@ -134,6 +134,9 @@ public:
     double number = 0;
     std::string text;
   };
+  /// The most fires of a trigger one change carries to the other side: any
+  /// past it are dropped.
+  static constexpr uint32_t kFires = 1024;
 
   LaneData();
   ~LaneData();

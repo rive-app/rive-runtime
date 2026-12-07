@@ -234,6 +234,9 @@ public:
             {file.data(), file.size()},
         };
         writeAllTo(socket, parts, 2);
+        // From here its host only writes what the socket takes at once, and
+        // on Apple systems a send's own flag does not keep it from waiting.
+        fcntl(socket, F_SETFL, fcntl(socket, F_GETFL) | O_NONBLOCK);
         sent->store(true);
       })
   {}
