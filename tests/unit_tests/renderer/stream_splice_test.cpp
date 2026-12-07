@@ -10,6 +10,8 @@
 #include "rive/renderer/cmd/deferred_replayer.hpp"
 #include "rive/renderer/cmd/stream_splice.hpp"
 #include "splice_test_helpers.hpp"
+#include "assets/nomoon.png.hpp"
+#include "rive/renderer/cmd/deferred_session.hpp"
 
 #include <catch.hpp>
 #include <thread>
@@ -130,6 +132,92 @@ TEST_CASE(
   CHECK(replayer.droppedDraws() == 0);
   CHECK_FALSE(stream.lostContent());
   CHECK(made(sink) == alone);
+}
+
+namespace
+{
+class LateImage : public RenderImage
+{
+public:
+  void arrive(int width, int height)
+  {
+    m_Width = width;
+    m_Height = height;
+  }
+};
+
+// Decodes a spliced stream's images itself and late, as a web session does.
+class LateHost : public cmd::DeferredSession
+{
+public:
+  LateHost() : cmd::DeferredSession(ore::ReplayCaps{}) {}
+  bool decodesLaneImages() const override { return true; }
+  rcp<RenderImage> decodeImage(Span<const uint8_t>) override
+  {
+    decoded.push_back(make_rcp<LateImage>());
+    return decoded.back();
+  }
+  std::vector<rcp<LateImage>> decoded;
+};
+} // namespace
+
+TEST_CASE(
+    "a spliced recorder's image reads no size until its host has decoded it",
+    "[deferred][splice]")
+{
+  LateHost host;
+  auto renderer = host.makeRenderer();
+  cmd::DeferredFactory game;
+  game.awaitImageSizes();
+  cmd::SplicedStream stream(host);
+
+  rcp<RenderImage> kept = game.decodeImage(assets::nomoon_png());
+  rcp<RenderImage> dropped = game.decodeImage(assets::nomoon_png());
+  CHECK(kept->width() == 0);
+  stream.submit(cmd::takeSplicedFrame(game));
+  stream.draw(*renderer);
+  host.resetFrame();
+  REQUIRE(host.decoded.size() == 2);
+  CHECK(stream.takeSized().empty());
+
+  host.decoded[0]->arrive(640, 480);
+  auto sized = stream.takeSized();
+  REQUIRE(sized.size() == 1);
+  CHECK(stream.takeSized().empty());
+  game.imageSized(
+      sized[0].id,
+      sized[0].generation,
+      sized[0].width,
+      sized[0].height);
+  CHECK(kept->width() == 640);
+  CHECK(kept->height() == 480);
+  CHECK(host.decoded[0]->unique());
+
+  // The second never decodes, so the host holds it until its recorder lets go.
+  auto* stale = static_cast<cmd::DeferredRenderImage*>(dropped.get());
+  const cmd::RenderHandle staleId = stale->id();
+  const uint32_t staleGeneration = stale->generation();
+  CHECK_FALSE(host.decoded[1]->unique());
+  dropped = nullptr;
+  game.forgetUnheldImages();
+  // A free is recorded at the head of the frame after.
+  for (int i = 0; i < 2; i++)
+  {
+    stream.submit(cmd::takeSplicedFrame(game));
+    stream.draw(*renderer);
+    host.resetFrame();
+  }
+  CHECK(host.decoded[1]->unique());
+
+  // The next image takes its id, and a size still on its way to the freed
+  // one does not reach it.
+  rcp<RenderImage> next = game.decodeImage(assets::nomoon_png());
+  auto* reused = static_cast<cmd::DeferredRenderImage*>(next.get());
+  REQUIRE(reused->id() == staleId);
+  REQUIRE(reused->generation() != staleGeneration);
+  game.imageSized(staleId, staleGeneration, 9, 9);
+  CHECK(next->width() == 0);
+  stream.release();
 }
 
 TEST_CASE(

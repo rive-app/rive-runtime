@@ -225,7 +225,8 @@ void SceneBody::take(const uint8_t* message)
     case Kind::sized:
     {
       auto sized = reader.pod<SplicedStream::Sized>();
-      m_recorder.imageSized(sized.id, sized.width, sized.height);
+      m_recorder
+          .imageSized(sized.id, sized.generation, sized.width, sized.height);
       return;
     }
     default:
@@ -445,6 +446,7 @@ void SceneBody::frame(SceneFrame& finished)
   {
     m_options.beforeFrame(*m_file);
   }
+  m_recorder.forgetUnheldImages();
   std::vector<uint32_t> groups;
   // Its draws run scripts too.
   m_uncollected = true;

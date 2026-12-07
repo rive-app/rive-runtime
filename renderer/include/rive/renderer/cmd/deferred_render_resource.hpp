@@ -62,6 +62,7 @@ public:
       , m_kind(kind)
   {}
   RenderHandle id() const { return m_id; }
+  uint32_t generation() const { return m_generation; }
 
 protected:
   ~DeferredResourceBase()

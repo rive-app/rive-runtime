@@ -286,12 +286,25 @@ std::vector<SplicedStream::Sized> SplicedStream::takeSized()
     {
       sized.push_back(
           {m_decoding[i].id,
+           m_decoding[i].generation,
            static_cast<uint32_t>(image.width()),
            static_cast<uint32_t>(image.height())});
       m_decoding.erase(m_decoding.begin() + i);
     }
   }
   return sized;
+}
+
+void SplicedStream::forgetDecoding(RenderHandle id)
+{
+  for (size_t i = 0; i < m_decoding.size(); i++)
+  {
+    if (m_decoding[i].id == id)
+    {
+      m_decoding.erase(m_decoding.begin() + i);
+      return;
+    }
+  }
 }
 
 void SplicedStream::release()
@@ -514,7 +527,7 @@ void SplicedStream::transcode(const SplicedFrame::View& frame)
         {
           c.adopted = m_host.canvasRegistry()->imageDrawId(image.get());
           c.byteCount = 0;
-          m_decoding.push_back({c.id, std::move(image)});
+          m_decoding.push_back({c.id, c.generation, std::move(image)});
         }
         c.id = made.id;
         c.generation = made.generation;
@@ -777,6 +790,10 @@ void SplicedStream::transcode(const SplicedFrame::View& frame)
                ids[c.id].id,
                ids[c.id].generation});
           ids[c.id] = Mapped();
+          if (c.kind == static_cast<uint8_t>(ResourceKind::image))
+          {
+            forgetDecoding(c.id);
+          }
           if (!drew)
           {
             freeDying();

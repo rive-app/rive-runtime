@@ -353,10 +353,14 @@ public:
   // Decoded images read no size until imageSized gives them one, for a
   // recorder whose host decodes them in its own time.
   void awaitImageSizes() { m_awaitsImageSizes = true; }
-  void imageSized(RenderHandle id, uint32_t width, uint32_t height)
+  void imageSized(
+      RenderHandle id,
+      uint32_t generation,
+      uint32_t width,
+      uint32_t height)
   {
     auto found = m_unsized.find(id);
-    if (found == m_unsized.end())
+    if (found == m_unsized.end() || found->second->generation() != generation)
     {
       return;
     }
@@ -366,6 +370,15 @@ public:
     if (!image->unique())
     {
       image->sized(static_cast<int>(width), static_cast<int>(height));
+    }
+  }
+  // One that failed to decode is never sized, so it goes once nothing else
+  // holds it.
+  void forgetUnheldImages()
+  {
+    for (auto it = m_unsized.begin(); it != m_unsized.end();)
+    {
+      it = it->second->unique() ? m_unsized.erase(it) : std::next(it);
     }
   }
 

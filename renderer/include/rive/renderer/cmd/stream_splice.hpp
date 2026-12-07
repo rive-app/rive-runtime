@@ -152,6 +152,7 @@ public:
   struct Sized
   {
     RenderHandle id;
+    uint32_t generation;
     uint32_t width;
     uint32_t height;
   };
@@ -211,6 +212,8 @@ private:
   void supersede();
   // Frees in the host what is held to die.
   void freeDying();
+  // Stops waiting for the host's decode of an image its recorder freed.
+  void forgetDecoding(RenderHandle id);
   // The host's frame now holds draws of the newest frame's.
   void holdHostFrame();
 
@@ -233,6 +236,7 @@ private:
   struct Decoding
   {
     RenderHandle id;
+    uint32_t generation;
     rcp<RenderImage> image;
   };
   std::vector<Decoding> m_decoding;
