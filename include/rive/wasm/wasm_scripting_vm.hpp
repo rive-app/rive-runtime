@@ -1064,6 +1064,7 @@ private:
   uint64_t m_nextCanvasFrameToken = 1;
 #ifdef WITH_RIVE_TOOLS
   bool m_warnedSampledOpenCanvas = false;
+  bool m_warnedSlowTextureCopy = false;
 #endif
   /// Object handles minted for the init scoped context, released once init
   /// completes or the context ref is released.

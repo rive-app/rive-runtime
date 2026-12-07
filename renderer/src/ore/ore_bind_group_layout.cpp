@@ -2795,7 +2795,7 @@ bool textureCopyPassesLevelEdge(
     const TextureCopySide& destination,
     const TextureCopySize& size)
 {
-  if (size.width == 0 || size.height == 0 || size.depthOrArrayLayers == 0)
+  if (size.empty())
     return false;
   const TextureCopySide* sides[2] = {&source, &destination};
   uint32_t clipped[2][2];

@@ -355,6 +355,10 @@ struct rive::WasmScriptingVMNatives
   {
     return vm->m_warnedSampledOpenCanvas;
   }
+  static bool& warnedSlowTextureCopy(WasmScriptingVM* vm)
+  {
+    return vm->m_warnedSlowTextureCopy;
+  }
 #endif
 };
 
@@ -4299,6 +4303,30 @@ void gpuTextureUploadImpl(
   }
 }
 
+#ifdef WITH_RIVE_TOOLS
+// Said on every device, since the author's is rarely the slow one.
+static void warnIfSlowOnDirect3D11(
+    WasmScriptingVM* vm,
+    const ore::Texture* source,
+    const ore::Texture* destination,
+    const ore::TextureCopySize& size)
+{
+  bool& warned = WasmScriptingVMNatives::warnedSlowTextureCopy(vm);
+  if (warned || size.empty() ||
+      (source->type() == ore::TextureType::texture3D) ==
+          (destination->type() == ore::TextureType::texture3D))
+  {
+    return;
+  }
+  warned = true;
+  consoleWrite(
+      vm,
+      "GPUTexture.copyTo: a copy between a 3D texture and one that is not 3D "
+      "is slow on Direct3D 11, where it runs on the CPU and waits for the GPU "
+      "work queued before it.");
+}
+#endif
+
 void gpuTextureCopyImpl(
     WasmScriptingVM* vm,
     uint32_t sourceHandle,
@@ -4344,7 +4372,11 @@ void gpuTextureCopyImpl(
   if (!oreContext->copyTextureToTexture(source, destination, size, &error))
   {
     vm->raiseModuleError(error.c_str());
+    return;
   }
+#ifdef WITH_RIVE_TOOLS
+  warnIfSlowOnDirect3D11(vm, source.texture, destination.texture, size);
+#endif
 }
 
 void gpuTextureReleaseImpl(WasmScriptingVM* vm, uint32_t handle)

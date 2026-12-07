@@ -175,9 +175,7 @@ public:
               "reach past a mip level's edge only between levels that end "
               "alike";
     }
-    else if (
-        size.width == 0 || size.height == 0 || size.depthOrArrayLayers == 0 ||
-        copyTextureImpl(source, destination, size, &error))
+    else if (size.empty() || copyTextureImpl(source, destination, size, &error))
     {
       return true;
     }
@@ -214,7 +212,7 @@ public:
     {
     }
     else if (
-        size.width == 0 || size.height == 0 || size.depthOrArrayLayers == 0 ||
+        size.empty() ||
         copyTextureToBufferImpl(source, size, destination, layout, &error))
     {
       return true;

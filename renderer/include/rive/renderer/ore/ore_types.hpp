@@ -508,6 +508,11 @@ struct TextureCopySize
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t depthOrArrayLayers = 1;
+
+  bool empty() const
+  {
+    return width == 0 || height == 0 || depthOrArrayLayers == 0;
+  }
 };
 
 // Where a texture's texels land in a buffer. As in WebGPU, a zero
