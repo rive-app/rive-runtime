@@ -2603,11 +2603,28 @@ bool validateTextureViewDesc(TextureViewDesc* desc, std::string* outError)
   return true;
 }
 
+static const char kTextureCopy[] = "GPUTexture.copyTo";
+static const char kTextureToBufferCopy[] = "GPUTexture.copyToBuffer";
+
+// `call` and a colon, then the formatted reason.
+static bool callRefused(
+    const char* call,
+    std::string* outError,
+    const char* format,
+    ...)
+{
+  va_list args;
+  va_start(args, format);
+  const bool refused = refusedV(call, outError, format, args);
+  va_end(args);
+  return refused;
+}
+
 static bool copyRefused(std::string* outError, const char* format, ...)
 {
   va_list args;
   va_start(args, format);
-  const bool refused = refusedV("GPUTexture.copyTo", outError, format, args);
+  const bool refused = refusedV(kTextureCopy, outError, format, args);
   va_end(args);
   return refused;
 }
@@ -2672,6 +2689,7 @@ void fillTextureCopySize(const TextureCopySide& source, TextureCopySize* size)
 
 // One side's level and box, `which` naming it in the message.
 static bool copySideFits(
+    const char* call,
     const char* which,
     const TextureCopySide& side,
     const TextureCopySize& size,
@@ -2679,10 +2697,11 @@ static bool copySideFits(
 {
   const Texture* texture = side.texture;
   if (texture == nullptr)
-    return copyRefused(outError, "the %s texture is null", which);
+    return callRefused(call, outError, "the %s texture is null", which);
   if (side.mipLevel >= texture->numMipmaps())
   {
-    return copyRefused(
+    return callRefused(
+        call,
         outError,
         "%s mip level %u exceeds %u levels",
         which,
@@ -2698,7 +2717,8 @@ static bool copySideFits(
   {
     if (origin[axis] + box[axis] > extent[axis])
     {
-      return copyRefused(
+      return callRefused(
+          call,
           outError,
           "the %s box of %ux%ux%u at (%u, %u, %u) reaches outside mip level "
           "%u",
@@ -2715,7 +2735,8 @@ static bool copySideFits(
   if (side.x % block != 0 || side.y % block != 0 || size.width % block != 0 ||
       size.height % block != 0)
   {
-    return copyRefused(
+    return callRefused(
+        call,
         outError,
         "the %s box is not made of whole %ux%u blocks of its compressed "
         "format",
@@ -2728,7 +2749,8 @@ static bool copySideFits(
       (side.x != 0 || side.y != 0 || box[0] != extent[0] ||
        box[1] != extent[1]))
   {
-    return copyRefused(
+    return callRefused(
+        call,
         outError,
         "a depth, stencil or multisampled %s is copied a whole mip level at a "
         "time",
@@ -2743,8 +2765,8 @@ bool validateTextureCopy(
     const TextureCopySize& size,
     std::string* outError)
 {
-  if (!copySideFits("source", source, size, outError) ||
-      !copySideFits("destination", destination, size, outError))
+  if (!copySideFits(kTextureCopy, "source", source, size, outError) ||
+      !copySideFits(kTextureCopy, "destination", destination, size, outError))
   {
     return false;
   }
@@ -2789,6 +2811,272 @@ bool textureCopyPassesLevelEdge(
         std::max(1u, texture->height() >> level) - sides[side]->y);
   }
   return clipped[0][0] != clipped[1][0] || clipped[0][1] != clipped[1][1];
+}
+
+// `which` names the buffer in the message.
+static bool bufferRangeFits(
+    const char* call,
+    const char* which,
+    const Buffer* buffer,
+    uint32_t offset,
+    uint32_t size,
+    std::string* outError)
+{
+  if (static_cast<uint64_t>(offset) + size <= buffer->size())
+    return true;
+  return callRefused(
+      call,
+      outError,
+      "%u bytes at %u reach past the %s's %u bytes",
+      size,
+      offset,
+      which,
+      buffer->size());
+}
+
+bool validateBufferCopy(
+    const Buffer* source,
+    uint32_t sourceOffset,
+    const Buffer* destination,
+    uint32_t destinationOffset,
+    uint32_t size,
+    std::string* outError)
+{
+  static const char call[] = "GPUBuffer.copyTo";
+  if (source == nullptr || destination == nullptr)
+    return callRefused(call, outError, "a buffer is null");
+  if (source == destination)
+    return callRefused(call, outError, "a buffer cannot be copied to itself");
+  if (!source->gpuOwned())
+  {
+    return callRefused(
+        call,
+        outError,
+        "only a storage or an indirect buffer can be copied from");
+  }
+  if (!destination->gpuOwned() && !destination->hasUsage(BufferUsage::readback))
+  {
+    return callRefused(
+        call,
+        outError,
+        "only a storage, an indirect or a readback buffer can be copied into");
+  }
+  // A host checks such a buffer's draws against the bytes it was updated
+  // with, which a copy would leave behind.
+  if (destination->hasUsage(BufferUsage::indirect) &&
+      !destination->hasUsage(BufferUsage::storage))
+  {
+    return callRefused(
+        call,
+        outError,
+        "an indirect buffer takes a copy only when it is a storage buffer too");
+  }
+  if (sourceOffset % 4 != 0 || destinationOffset % 4 != 0 || size % 4 != 0)
+  {
+    return callRefused(
+        call,
+        outError,
+        "the offsets and the size must be multiples of 4 (got %u, %u and %u)",
+        sourceOffset,
+        destinationOffset,
+        size);
+  }
+  if (!bufferRangeFits(call, "source", source, sourceOffset, size, outError) ||
+      !bufferRangeFits(
+          call,
+          "destination",
+          destination,
+          destinationOffset,
+          size,
+          outError))
+  {
+    return false;
+  }
+  if (destination->readPending())
+  {
+    return callRefused(
+        call,
+        outError,
+        "the destination's read has not settled");
+  }
+  return true;
+}
+
+bool validateTextureToBufferCopy(
+    const TextureCopySide& source,
+    const TextureCopySize& size,
+    const Buffer* destination,
+    const TextureBufferLayout& layout,
+    std::string* outError)
+{
+  static const char* const call = kTextureToBufferCopy;
+  const Texture* texture = source.texture;
+  if (texture == nullptr)
+    return callRefused(call, outError, "the source texture is null");
+  if (destination == nullptr)
+    return callRefused(call, outError, "the buffer is null");
+  const uint32_t texelBytes = textureFormatBytesPerTexel(texture->format());
+  if (texelBytes == 0)
+  {
+    return callRefused(
+        call,
+        outError,
+        "a compressed texture is not copied to a buffer");
+  }
+  if (formatHasAspect(texture->format(), TextureAspect::depthOnly) ||
+      formatHasAspect(texture->format(), TextureAspect::stencilOnly))
+  {
+    return callRefused(
+        call,
+        outError,
+        "a depth or stencil texture is not copied to a buffer");
+  }
+  if (texture->sampleCount() > 1)
+  {
+    return callRefused(
+        call,
+        outError,
+        "a multisampled texture is not copied to a buffer");
+  }
+  if (!copySideFits(call, "source", source, size, outError))
+    return false;
+  if (!destination->hasUsage(BufferUsage::readback))
+  {
+    return callRefused(
+        call,
+        outError,
+        "only a readback buffer takes a texture's texels");
+  }
+  if (layout.offset % texelBytes != 0)
+  {
+    return callRefused(
+        call,
+        outError,
+        "the buffer offset %u is not a multiple of the format's %u bytes a "
+        "texel",
+        layout.offset,
+        texelBytes);
+  }
+  if (layout.bytesPerRow % 256 != 0)
+  {
+    return callRefused(
+        call,
+        outError,
+        "bytesPerRow must be a multiple of 256 (got %u)",
+        layout.bytesPerRow);
+  }
+  if (layout.bytesPerRow == 0 &&
+      (size.height > 1 || size.depthOrArrayLayers > 1))
+  {
+    return callRefused(
+        call,
+        outError,
+        "more than one row is copied, so bytesPerRow must be given");
+  }
+  if (layout.rowsPerImage == 0 && size.depthOrArrayLayers > 1)
+  {
+    return callRefused(
+        call,
+        outError,
+        "more than one layer or slice is copied, so rowsPerImage must be "
+        "given");
+  }
+  const uint64_t rowBytes = uint64_t(size.width) * texelBytes;
+  if (layout.bytesPerRow != 0 && rowBytes > layout.bytesPerRow)
+  {
+    return callRefused(
+        call,
+        outError,
+        "a row of %u texels takes %llu bytes, more than the bytesPerRow of "
+        "%u",
+        size.width,
+        static_cast<unsigned long long>(rowBytes),
+        layout.bytesPerRow);
+  }
+  if (layout.rowsPerImage != 0 && size.height > layout.rowsPerImage)
+  {
+    return callRefused(
+        call,
+        outError,
+        "the box's %u rows are more than the rowsPerImage of %u",
+        size.height,
+        layout.rowsPerImage);
+  }
+  // To the last texel, as in WebGPU, which counts the rows of a box no texel
+  // wide. Past this check the sum cannot wrap.
+  const uint64_t imageBytes = uint64_t(layout.bytesPerRow) *
+                              layout.rowsPerImage;
+  if (size.depthOrArrayLayers != 0 &&
+      imageBytes > UINT64_MAX / size.depthOrArrayLayers)
+  {
+    return callRefused(
+        call,
+        outError,
+        "bytesPerRow times rowsPerImage is too many bytes for %u layers or "
+        "slices",
+        size.depthOrArrayLayers);
+  }
+  uint64_t needed = 0;
+  if (size.depthOrArrayLayers != 0)
+  {
+    needed = imageBytes * (size.depthOrArrayLayers - 1);
+    if (size.height != 0)
+      needed += uint64_t(layout.bytesPerRow) * (size.height - 1) + rowBytes;
+  }
+  if (layout.offset > destination->size() ||
+      needed > destination->size() - layout.offset)
+  {
+    return callRefused(
+        call,
+        outError,
+        "the texels take %llu bytes at %u, past the buffer's %u bytes",
+        static_cast<unsigned long long>(needed),
+        layout.offset,
+        destination->size());
+  }
+  if (destination->readPending())
+  {
+    return callRefused(
+        call,
+        outError,
+        "the destination's read has not settled");
+  }
+  return true;
+}
+
+bool validateBufferRead(
+    const Buffer* buffer,
+    uint32_t offset,
+    uint32_t size,
+    std::string* outError)
+{
+  static const char call[] = "GPUBuffer.read";
+  if (buffer == nullptr)
+    return callRefused(call, outError, "the buffer is null");
+  if (!buffer->hasUsage(BufferUsage::readback))
+    return callRefused(call, outError, "only a readback buffer can be read");
+  if (offset % 8 != 0 || size % 4 != 0)
+  {
+    return callRefused(
+        call,
+        outError,
+        "the offset must be a multiple of 8 and the size a multiple of 4 (got "
+        "%u and %u)",
+        offset,
+        size);
+  }
+  if (size == 0)
+    return callRefused(call, outError, "the range is empty");
+  if (!bufferRangeFits(call, "buffer", buffer, offset, size, outError))
+    return false;
+  if (buffer->readPending())
+  {
+    return callRefused(
+        call,
+        outError,
+        "an earlier read of this buffer has not settled");
+  }
+  return true;
 }
 
 bool validateSamplerDesc(

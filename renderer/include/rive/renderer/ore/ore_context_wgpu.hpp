@@ -54,12 +54,32 @@ public:
       const TextureCopySide& destination,
       const TextureCopySize& size,
       std::string* outError) override;
+  bool copyTextureToBufferImpl(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      Buffer* destination,
+      const TextureBufferLayout& layout,
+      std::string* outError) override;
+  bool copyBufferImpl(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size,
+      std::string* outError) override;
+  bool readBufferImpl(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      const rcp<BufferRead>& read,
+      std::string* outError) override;
   std::unique_ptr<ComputePass> beginComputePass(
       const ComputePassDesc& desc,
       std::string* outError = nullptr) override;
 
   void beginFrame(const FrameDescriptor&) override;
   void endFrame() override;
+  void earlierFramesSubmitted() override;
   void waitForGPU() override;
 
   rcp<TextureView> wrapCanvasTexture(gpu::RenderCanvas* canvas) override;
@@ -116,6 +136,17 @@ private:
   wgpu::Queue m_wgpuQueue;
   wgpu::CommandEncoder m_wgpuCommandEncoder;
   uint64_t m_frameSerial = 0;
+  // A buffer in a frame's commands cannot be mapped before the host submits
+  // them, so a read asked inside a frame waits here until it has.
+  struct WaitingRead
+  {
+    wgpu::Buffer buffer;
+    uint32_t offset;
+    uint32_t size;
+    rcp<BufferRead> read;
+  };
+  std::vector<WaitingRead> m_wgpuWaitingReads;
+  static void wgpuMapForRead(const WaitingRead& waiting);
   // A render or compute pass is begun and not finished. The encoder takes
   // neither a copy nor another pass until it ends.
   bool m_wgpuPassOpen = false;

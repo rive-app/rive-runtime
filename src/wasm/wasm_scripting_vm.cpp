@@ -3112,7 +3112,19 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
   }
   out[35] = f.depthClipControl ? 1 : 0;
   out[36] = f.float32Filterable ? 1 : 0;
-  return 37;
+  // Guests built before buffer readback ask for 37.
+  if (outCount < 38)
+  {
+    return 37;
+  }
+  out[37] = f.bufferReadback ? 1 : 0;
+  // Guests built before texture readback ask for 38.
+  if (outCount < 39)
+  {
+    return 38;
+  }
+  out[38] = f.textureReadback ? 1 : 0;
+  return 39;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -3991,7 +4003,8 @@ uint32_t gpuBufferNewImpl(
           usage,
           usage <= (uint32_t)ore::BufferUsage::uniform ||
               usage == (uint32_t)ore::BufferUsage::storage ||
-              usage == (uint32_t)ore::BufferUsage::indirect,
+              usage == (uint32_t)ore::BufferUsage::indirect ||
+              usage == (uint32_t)ore::BufferUsage::readback,
           "BufferUsage") ||
       !validOrdinal(vm, extraUsage, extraUsage <= 0xffff, "BufferUsage"))
   {
@@ -4002,13 +4015,17 @@ uint32_t gpuBufferNewImpl(
   desc.extraUsage = static_cast<uint16_t>(extraUsage);
   // WGSL sizes every storage type in whole words, as each update and each
   // draw argument is.
-  if (ore::gpuOwnedUsages(ore::bufferUsages(desc)) && (sizeInBytes & 3) != 0)
+  const bool readback = usage == (uint32_t)ore::BufferUsage::readback;
+  if ((readback || ore::gpuOwnedUsages(ore::bufferUsages(desc))) &&
+      (sizeInBytes & 3) != 0)
   {
     vm->raiseModuleError(
         usage == (uint32_t)ore::BufferUsage::storage
             ? "GPUBuffer: a storage buffer's size must be a multiple of 4 bytes"
-            : "GPUBuffer: an indirect buffer's size must be a multiple of 4 "
-              "bytes");
+        : readback ? "GPUBuffer: a readback buffer's size must be a "
+                     "multiple of 4 bytes"
+                   : "GPUBuffer: an indirect buffer's size must be a "
+                     "multiple of 4 bytes");
     return 0;
   }
   desc.size = sizeInBytes;
@@ -4061,6 +4078,12 @@ void gpuBufferUpdateImpl(
   if (host == nullptr || host->immutable || dataCount == 0 ||
       uint64_t(dstOffset) + dataCount > host->buffer->size())
   {
+    return;
+  }
+  if (host->buffer->hasUsage(ore::BufferUsage::readback))
+  {
+    vm->raiseModuleError(
+        "Buffer.update: only GPUBuffer.copyTo writes a readback buffer");
     return;
   }
   const bool storage = host->buffer->gpuOwned();
@@ -4327,6 +4350,128 @@ void gpuTextureCopyImpl(
 void gpuTextureReleaseImpl(WasmScriptingVM* vm, uint32_t handle)
 {
   releaseHostHandle(vm, handle, WasmScriptingVM::HandleTable::Tag::gpuTexture);
+}
+
+static ore::Buffer* resolveGpuBuffer(WasmScriptingVM* vm, uint32_t handle)
+{
+  auto host = static_cast<HostGpuBuffer*>(vm->handles().resolve(
+      handle,
+      WasmScriptingVM::HandleTable::Tag::gpuBuffer));
+  return host != nullptr ? host->buffer.get() : nullptr;
+}
+
+void gpuBufferCopyImpl(
+    WasmScriptingVM* vm,
+    uint32_t sourceHandle,
+    uint32_t sourceOffset,
+    uint32_t destinationHandle,
+    uint32_t destinationOffset,
+    uint32_t size)
+{
+  ore::Context* oreContext = gpuOreContext(vm);
+  if (oreContext == nullptr)
+  {
+    return;
+  }
+  ore::Buffer* source = resolveGpuBuffer(vm, sourceHandle);
+  ore::Buffer* destination = resolveGpuBuffer(vm, destinationHandle);
+  std::string error;
+  if (source != nullptr && destination != nullptr &&
+      !oreContext->copyBufferToBuffer(
+          source,
+          sourceOffset,
+          destination,
+          destinationOffset,
+          size,
+          &error))
+  {
+    vm->raiseModuleError(error.c_str());
+  }
+}
+
+void gpuTextureCopyToBufferImpl(
+    WasmScriptingVM* vm,
+    uint32_t sourceHandle,
+    uint32_t destinationHandle,
+    const rive_gpu_texture_buffer_copy_v1* region,
+    uint32_t regionByteCount)
+{
+  ore::Context* oreContext = gpuOreContext(vm);
+  if (oreContext == nullptr || regionByteCount < sizeof(*region))
+  {
+    return;
+  }
+  auto host = static_cast<HostGpuTexture*>(vm->handles().resolve(
+      sourceHandle,
+      WasmScriptingVM::HandleTable::Tag::gpuTexture));
+  ore::Buffer* destination = resolveGpuBuffer(vm, destinationHandle);
+  if (host == nullptr || destination == nullptr)
+  {
+    return;
+  }
+  const ore::TextureCopySide source{
+      host->texture.get(),
+      region->mipLevel,
+      region->x,
+      region->y,
+      region->z};
+  ore::TextureCopySize size{
+      region->width,
+      region->height,
+      region->depthOrArrayLayers};
+  ore::fillTextureCopySize(source, &size);
+  std::string error;
+  if (!oreContext->copyTextureToBuffer(
+          source,
+          size,
+          destination,
+          {region->bufferOffset, region->bytesPerRow, region->rowsPerImage},
+          &error))
+  {
+    vm->raiseModuleError(error.c_str());
+  }
+}
+
+// The blob's id or why not, -1 when the device did not read.
+static double settleBufferRead(WasmScriptingVM* vm, ore::BufferRead& read)
+{
+  const bool done = read.state() == ore::BufferRead::State::done;
+  const std::vector<uint8_t> bytes = read.take();
+  if (!done)
+  {
+    return -1;
+  }
+  return sharedBlobCreateImpl(vm, bytes.data(), (uint32_t)bytes.size());
+}
+
+uint32_t gpuBufferReadImpl(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    uint32_t offset,
+    uint32_t size)
+{
+  ore::Context* oreContext = gpuOreContext(vm);
+  ore::Buffer* buffer = oreContext != nullptr ? resolveGpuBuffer(vm, handle)
+                                              : nullptr;
+  if (buffer == nullptr)
+  {
+    return 0;
+  }
+  rcp<ore::BufferRead> read = make_rcp<ore::BufferRead>();
+  std::string error;
+  if (!oreContext->readBuffer(buffer, offset, size, read, &error))
+  {
+    vm->raiseModuleError(error.c_str());
+    return 0;
+  }
+  return vm->watchSettling([vm, read](double& value) {
+    if (read->state() == ore::BufferRead::State::pending)
+    {
+      return false;
+    }
+    value = settleBufferRead(vm, *read);
+    return true;
+  });
 }
 
 uint32_t gpuSamplerNewImpl(
@@ -5774,6 +5919,25 @@ void gpuTextureCopyImpl(
     const rive_gpu_texture_copy_v1*,
     uint32_t)
 {}
+void gpuTextureCopyToBufferImpl(
+    WasmScriptingVM*,
+    uint32_t,
+    uint32_t,
+    const rive_gpu_texture_buffer_copy_v1*,
+    uint32_t)
+{}
+void gpuBufferCopyImpl(
+    WasmScriptingVM*,
+    uint32_t,
+    uint32_t,
+    uint32_t,
+    uint32_t,
+    uint32_t)
+{}
+uint32_t gpuBufferReadImpl(WasmScriptingVM*, uint32_t, uint32_t, uint32_t)
+{
+  return 0;
+}
 void gpuTextureReleaseImpl(WasmScriptingVM*, uint32_t) {}
 uint32_t gpuSamplerNewImpl(
     WasmScriptingVM*,
@@ -14944,6 +15108,14 @@ uint32_t WasmScriptingVM::watchStream(uint32_t stream)
   return m_nextMainWait++;
 }
 
+uint32_t WasmScriptingVM::watchSettling(std::function<bool(double&)> settled)
+{
+  watchLanes();
+  m_mainWaits.push_back(
+      {SignalWait(m_nextMainWait), 0, nullptr, 0, 0, std::move(settled)});
+  return m_nextMainWait++;
+}
+
 uint32_t WasmScriptingVM::watchApartFile(uint32_t file)
 {
   watchLanes();
@@ -15095,6 +15267,10 @@ void WasmScriptingVM::settleMainWaits()
     else if (it->apartFile != 0)
     {
       fire = apartFileLoaded(this, it->apartFile, value);
+    }
+    else if (it->settled)
+    {
+      fire = it->settled(value);
     }
     else if (it->lane != 0)
     {

@@ -53,6 +53,25 @@ public:
       const TextureCopySide& destination,
       const TextureCopySize& size,
       std::string* outError) override;
+  bool copyTextureToBufferImpl(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      Buffer* destination,
+      const TextureBufferLayout& layout,
+      std::string* outError) override;
+  bool copyBufferImpl(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size,
+      std::string* outError) override;
+  bool readBufferImpl(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      const rcp<BufferRead>& read,
+      std::string* outError) override;
   std::unique_ptr<ComputePass> beginComputePass(
       const ComputePassDesc& desc,
       std::string* outError = nullptr) override;
@@ -131,6 +150,9 @@ private:
   void uploadThroughBlit(TextureMetal* texture, const TextureDataDesc& data);
 
   void replayPendingFrame();
+  // What a copy between passes is encoded on: the frame's commands or, with
+  // no frame open, its own to commit. Nil with `refusal` while a pass is open.
+  id<MTLCommandBuffer> copyCommands(const char* refusal, std::string* outError);
 
   // Metal allows one encoder at a time on a command buffer.
   uint32_t m_openEncoders = 0;

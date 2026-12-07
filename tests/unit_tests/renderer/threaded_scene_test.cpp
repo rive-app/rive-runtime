@@ -64,6 +64,27 @@ std::vector<uint8_t> drawnByHost(const std::vector<uint8_t>& bytes, int frames)
 }
 } // namespace
 
+struct LaneCaps : cmd::SplicedScene
+{
+  using cmd::SplicedScene::capsOf;
+};
+
+TEST_CASE(
+    "a scene on a lane of its own is told its host reads no buffers back",
+    "[deferred][splice]")
+{
+  ore::ReplayCaps caps;
+  caps.featuresKnown = true;
+  caps.features.storageBuffers = true;
+  caps.features.bufferReadback = true;
+  cmd::DeferredSession host(caps);
+  // A read's bytes have no way back across the splice.
+  const ore::ReplayCaps lane = LaneCaps::capsOf(host);
+  CHECK(lane.featuresKnown);
+  CHECK(lane.features.storageBuffers);
+  CHECK_FALSE(lane.features.bufferReadback);
+}
+
 TEST_CASE(
     "a threaded scene replays as the host drawing the file would",
     "[deferred][splice][thread]")

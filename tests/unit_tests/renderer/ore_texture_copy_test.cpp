@@ -688,6 +688,7 @@ TEST_CASE("the makes and the wrap are the commands that claim an id", "[ore]")
         CommandType::textureUpload,
         CommandType::destroyResource,
         CommandType::copyTexture,
+        CommandType::copyTextureToBuffer,
         CommandType::beginRenderPass,
         CommandType::beginComputePass,
         CommandType::draw,
@@ -716,4 +717,346 @@ TEST_CASE("a recorded copy compares in its portable form", "[ore][cmd]")
   };
   CHECK(silverMatch(silverOf(3), silverOf(3)));
   CHECK(!silverMatch(silverOf(3), silverOf(4)));
+}
+
+namespace
+{
+// A recorder for a device that reads buffers and textures back.
+struct ReadingBack
+{
+  DeferredOreContext ctx{nullptr};
+
+  ReadingBack(bool textures = true)
+  {
+    ReplayCaps caps = ctx.caps();
+    caps.featuresKnown = true;
+    caps.features.storageBuffers = true;
+    caps.features.bufferReadback = true;
+    caps.features.textureReadback = textures;
+    ctx.bindCaps(caps);
+  }
+
+  rcp<Buffer> buffer(uint32_t size, BufferUsage usage = BufferUsage::readback)
+  {
+    BufferDesc desc{};
+    desc.usage = usage;
+    desc.size = size;
+    rcp<Buffer> made = ctx.makeBuffer(desc);
+    INFO("makeBuffer: " << ctx.lastError());
+    REQUIRE(made != nullptr);
+    return made;
+  }
+
+  // Why the copy is refused, empty when it is recorded.
+  std::string copy(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      Buffer* destination,
+      const TextureBufferLayout& layout = {})
+  {
+    std::string error;
+    const bool copied = ctx.copyTextureToBuffer(
+        source,
+        size,
+        destination,
+        layout,
+        &error);
+    CHECK(copied == error.empty());
+    return error;
+  }
+};
+} // namespace
+
+TEST_CASE("a texture's texels land in a buffer as WebGPU lays them", "[ore]")
+{
+  ReadingBack scene;
+  Context& ctx = scene.ctx;
+  auto stack = textureOf(
+      ctx,
+      TextureType::array2D,
+      TextureFormat::rgba8unorm,
+      16,
+      2);
+  auto wide = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      128);
+  // Two layers of 16 rows, the last one ending at its texels.
+  const uint32_t kTight = 256 * 16 + 256 * 15 + 64;
+  rcp<Buffer> tight = scene.buffer(kTight);
+  rcp<Buffer> roomy = scene.buffer(kTight + 8);
+  rcp<Buffer> row = scene.buffer(64);
+
+  CHECK(scene.copy({stack.get()}, {16, 1, 1}, row.get()).empty());
+  CHECK(scene.copy({stack.get()}, {16, 16, 1}, tight.get(), {0, 256}).empty());
+  CHECK(scene.copy({stack.get()}, {16, 16, 2}, tight.get(), {0, 256, 16})
+            .empty());
+  CHECK(scene.copy({stack.get()}, {16, 16, 2}, roomy.get(), {8, 256, 16})
+            .empty());
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 16, 2}, tight.get(), {4, 256, 16}),
+      "past the buffer's"));
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 16, 2}, tight.get(), {0, 256, 17}),
+      "past the buffer's"));
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 1, 1}, row.get(), {68}),
+      "past the buffer's"));
+
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 2, 1}, tight.get()),
+      "bytesPerRow must be given"));
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 1, 2}, tight.get(), {0, 0, 1}),
+      "bytesPerRow must be given"));
+  // A sum that wraps 64 bits fits no buffer.
+  auto deep = textureOf(
+      ctx,
+      TextureType::array2D,
+      TextureFormat::rgba8unorm,
+      16,
+      5);
+  CHECK(refusedFor(
+      scene.copy(
+          {deep.get()},
+          {4, 1, 5},
+          row.get(),
+          {0, 0x80000000u, 0x80000000u}),
+      "too many bytes for 5 layers"));
+  CHECK(refusedFor(
+      scene.copy(
+          {deep.get()},
+          {4, 1, 3},
+          tight.get(),
+          {0, 0x80008000u, 0xFFFF0001u}),
+      "too many bytes for 3 layers"));
+  // WebGPU counts the rows of a box no texel wide.
+  CHECK(refusedFor(
+      scene.copy({stack.get(), 0, 16}, {0, 8, 1}, row.get(), {0, 256}),
+      "past the buffer's"));
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 16, 1}, tight.get(), {0, 64}),
+      "multiple of 256"));
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 16, 2}, tight.get(), {0, 256}),
+      "rowsPerImage must be given"));
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 16, 2}, tight.get(), {0, 256, 8}),
+      "more than the rowsPerImage"));
+  CHECK(refusedFor(
+      scene.copy({wide.get()}, {128, 2, 1}, tight.get(), {0, 256}),
+      "more than the bytesPerRow"));
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {4, 1, 1}, row.get(), {2}),
+      "not a multiple of the format's 4 bytes"));
+  CHECK(refusedFor(
+      scene.copy({stack.get(), 0, 8}, {16, 1, 1}, row.get()),
+      "reaches outside mip level"));
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 1, 1}, nullptr),
+      "the buffer is null"));
+  rcp<Buffer> storage = scene.buffer(64, BufferUsage::storage);
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 1, 1}, storage.get()),
+      "only a readback buffer"));
+
+  auto blocks = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::bc7unorm,
+      16);
+  CHECK(refusedFor(
+      scene.copy({blocks.get()}, {4, 4, 1}, row.get()),
+      "a compressed texture is not copied to a buffer"));
+  auto depth = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::depth32float,
+      16);
+  CHECK(refusedFor(
+      scene.copy({depth.get()}, {16, 1, 1}, row.get()),
+      "a depth or stencil texture is not copied to a buffer"));
+  auto samples = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      16,
+      1,
+      1,
+      4);
+  CHECK(refusedFor(
+      scene.copy({samples.get()}, {16, 1, 1}, row.get()),
+      "a multisampled texture is not copied to a buffer"));
+
+  // An empty box is recorded as nothing.
+  const auto copies = [&] {
+    const std::vector<CommandType> commands = commandsOf(scene.ctx.stream());
+    return std::count(
+        commands.begin(),
+        commands.end(),
+        CommandType::copyTextureToBuffer);
+  };
+  const auto before = copies();
+  CHECK(before == 4);
+  CHECK(scene.copy({stack.get()}, {0, 1, 1}, row.get()).empty());
+  CHECK(copies() == before);
+
+  // What a read asked for is what arrives.
+  std::string error;
+  REQUIRE(ctx.readBuffer(row.get(), 0, 64, make_rcp<BufferRead>(), &error));
+  CHECK(refusedFor(
+      scene.copy({stack.get()}, {16, 1, 1}, row.get()),
+      "the destination's read has not settled"));
+}
+
+TEST_CASE(
+    "no texture is copied to a buffer where the device reads none back",
+    "[ore]")
+{
+  DeferredOreContext unknown(nullptr);
+  std::string error;
+  CHECK_FALSE(unknown.copyTextureToBuffer({}, {1, 1, 1}, nullptr, {}, &error));
+  CHECK(refusedFor(error, "before the device is known"));
+
+  ReadingBack scene(false);
+  auto from = textureOf(
+      scene.ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  rcp<Buffer> row = scene.buffer(32);
+  CHECK(refusedFor(
+      scene.copy({from.get()}, {8, 1, 1}, row.get()),
+      "does not copy textures to buffers"));
+}
+
+TEST_CASE(
+    "a copy to a buffer is recorded ahead of an open pass that leaves its "
+    "texture be",
+    "[ore]")
+{
+  ReadingBack scene;
+  Context& ctx = scene.ctx;
+  TextureDesc targetDesc{};
+  targetDesc.width = 8;
+  targetDesc.height = 8;
+  targetDesc.renderTarget = true;
+  rcp<Texture> target = ctx.makeTexture(targetDesc);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = target.get();
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  auto from = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  rcp<Buffer> row = scene.buffer(32);
+
+  RenderPassDesc passDesc{};
+  passDesc.colorAttachments[0].view = view.get();
+  passDesc.colorCount = 1;
+  auto pass = ctx.beginRenderPass(passDesc);
+  REQUIRE(pass != nullptr);
+
+  const uint8_t texels[4 * 4] = {};
+  TextureDataDesc data{};
+  data.data = texels;
+  data.dataSize = sizeof(texels);
+  data.width = 2;
+  data.height = 2;
+  REQUIRE(from->upload(data));
+  CHECK(scene.copy({from.get()}, {8, 1, 1}, row.get()).empty());
+  // An upload after the copy follows it out of the pass.
+  REQUIRE(from->upload(data));
+  // One of what the pass draws to would run ahead of the pass.
+  CHECK(refusedFor(
+      scene.copy({target.get()}, {8, 1, 1}, row.get()),
+      "while a pass that uses it is open"));
+  // A buffer made inside the pass is copied into after its make.
+  rcp<Buffer> late = scene.buffer(32);
+  CHECK(scene.copy({from.get()}, {8, 1, 1}, late.get()).empty());
+  pass->finish();
+
+  const std::vector<CommandType> commands = commandsOf(scene.ctx.stream());
+  std::vector<size_t> uploads, copies, makes;
+  size_t begin = 0;
+  for (size_t at = 0; at < commands.size(); ++at)
+  {
+    if (commands[at] == CommandType::textureUpload)
+      uploads.push_back(at);
+    else if (commands[at] == CommandType::copyTextureToBuffer)
+      copies.push_back(at);
+    else if (commands[at] == CommandType::makeBuffer)
+      makes.push_back(at);
+    else if (commands[at] == CommandType::beginRenderPass)
+      begin = at;
+  }
+  REQUIRE(uploads.size() == 2);
+  REQUIRE(copies.size() == 2);
+  REQUIRE(makes.size() == 2);
+  CHECK(uploads[0] < copies[0]);
+  CHECK(copies[0] < uploads[1]);
+  CHECK(makes[1] < copies[1]);
+  CHECK(copies[1] < begin);
+  CHECK(uploads[1] < begin);
+}
+
+TEST_CASE(
+    "a recorded copy to a buffer compares in its portable form",
+    "[ore][cmd]")
+{
+  auto silverOf = [](uint32_t rowsPerImage) {
+    OreCommandBuffer stream;
+    CopyTextureToBufferCmd copy{};
+    copy.source = 1;
+    copy.destination = 2;
+    copy.size[0] = 4;
+    copy.size[1] = 4;
+    copy.size[2] = 2;
+    copy.bytesPerRow = 256;
+    copy.rowsPerImage = rowsPerImage;
+    stream.append(CommandType::copyTextureToBuffer, copy);
+    std::vector<uint8_t> silver;
+    serializeSilver(stream, silver);
+    return silver;
+  };
+  CHECK(silverMatch(silverOf(4), silverOf(4)));
+  CHECK(!silverMatch(silverOf(4), silverOf(5)));
+}
+
+TEST_CASE(
+    "a frame held for a build holds its readback with its passes",
+    "[ore]")
+{
+  ReadingBack scene;
+  Context& rec = scene.ctx;
+  auto from = textureOf(
+      rec,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  rcp<Buffer> computed = scene.buffer(64, BufferUsage::storage);
+  rcp<Buffer> back = scene.buffer(256);
+  CHECK(scene.copy({from.get()}, {8, 1, 1}, back.get()).empty());
+  std::string error;
+  CHECK(rec.copyBufferToBuffer(computed.get(), 0, back.get(), 32, 64, &error));
+  CHECK(error.empty());
+
+  for (bool held : {true, false})
+  {
+    ReadingBack into;
+    OreResident table;
+    replayOreStream(into.ctx, scene.ctx.stream(), table, nullptr, {}, {}, held);
+    const std::vector<CommandType> commands = commandsOf(into.ctx.stream());
+    for (CommandType copy :
+         {CommandType::copyTextureToBuffer, CommandType::copyBuffer})
+    {
+      CHECK(
+          std::count(commands.begin(), commands.end(), copy) == (held ? 0 : 1));
+    }
+  }
+  // An unclaimed read fails when its recording lets it go.
+  CHECK(carriesPassOutput(CommandType::readBuffer));
 }

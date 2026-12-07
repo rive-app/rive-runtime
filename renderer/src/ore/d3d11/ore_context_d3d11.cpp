@@ -525,6 +525,9 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
       bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
       bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
       break;
+    case BufferUsage::readback:
+      // refusesBuffer turned it away.
+      break;
   }
   if (buffer->hasUsage(BufferUsage::indirect))
     bd.MiscFlags |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;

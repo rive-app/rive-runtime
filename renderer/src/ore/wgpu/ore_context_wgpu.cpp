@@ -388,7 +388,11 @@ static wgpu::ShaderModule compileWGSLShader(
 // Context lifecycle
 // ============================================================================
 
-ContextWGPU::~ContextWGPU() {}
+ContextWGPU::~ContextWGPU()
+{
+  for (const WaitingRead& waiting : m_wgpuWaitingReads)
+    waiting.read->fail();
+}
 
 std::unique_ptr<ContextWGPU> ContextWGPU::Make(
     wgpu::Device device,
@@ -435,6 +439,9 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   f.textureCopy = !compatibilityMode &&
                   backendType != wgpu::BackendType::OpenGLES;
   f.textureCopyPastLevelEdge = f.textureCopy;
+  f.bufferReadback = true;
+  // Compatibility mode reads back only the formats its device renders to.
+  f.textureReadback = f.textureCopy;
   f.multisampledTextureRead = true;
 #if defined(__EMSCRIPTEN__) && !defined(RIVE_WAGYU)
   // A browser's WebGPU validates each draw's ranges and bounds what it
@@ -489,6 +496,15 @@ void ContextWGPU::beginFrame(const FrameDescriptor& desc)
       *static_cast<wgpu::CommandEncoder*>(desc.externalCommandBuffer));
   ++m_frameSerial;
   m_wgpuPassOpen = false;
+  // A host submits one Ore frame before it opens the next.
+  earlierFramesSubmitted();
+}
+
+void ContextWGPU::earlierFramesSubmitted()
+{
+  for (const WaitingRead& waiting : m_wgpuWaitingReads)
+    wgpuMapForRead(waiting);
+  m_wgpuWaitingReads.clear();
 }
 
 void ContextWGPU::waitForGPU() {} // WGPU submit is synchronous for Dawn.
@@ -533,6 +549,10 @@ rcp<Buffer> ContextWGPU::makeBuffer(const BufferDesc& desc)
       break;
     case BufferUsage::storage:
     case BufferUsage::indirect:
+      usage |= wgpu::BufferUsage::CopySrc;
+      break;
+    case BufferUsage::readback:
+      usage |= wgpu::BufferUsage::MapRead;
       break;
   }
   // From the whole set, whichever usage the desc names first.
@@ -679,6 +699,149 @@ bool ContextWGPU::copyTextureImpl(
   // Their later uploads of the frame have to queue behind this.
   fromTexture->m_wgpuCopyFrame = m_frameSerial;
   toTexture->m_wgpuCopyFrame = m_frameSerial;
+  return true;
+}
+
+bool ContextWGPU::copyTextureToBufferImpl(
+    const TextureCopySide& source,
+    const TextureCopySize& size,
+    Buffer* destination,
+    const TextureBufferLayout& layout,
+    std::string* outError)
+{
+  auto* fromTexture = static_cast<TextureWGPU*>(source.texture);
+  auto* toBuffer = static_cast<BufferWGPU*>(destination);
+  // A wrapped canvas or target may lack the usage a copy needs.
+  if (fromTexture->m_wgpuOreContext != this || toBuffer->m_ctx != this)
+  {
+    *outError = "GPUTexture.copyToBuffer: only a texture and a buffer made "
+                "here can be copied";
+    return false;
+  }
+  if (m_wgpuPassOpen)
+  {
+    *outError = "GPUTexture.copyToBuffer: a texture cannot be copied while a "
+                "pass is open";
+    return false;
+  }
+  wgpu::TexelCopyTextureInfo from{};
+  from.texture = fromTexture->m_wgpuTexture;
+  from.mipLevel = source.mipLevel;
+  from.origin = {source.x, source.y, source.z};
+  wgpu::TexelCopyBufferInfo to{};
+  to.buffer = toBuffer->current();
+  to.layout.offset = layout.offset;
+  to.layout.bytesPerRow = layout.bytesPerRow != 0 ? layout.bytesPerRow
+                                                  : wgpu::kCopyStrideUndefined;
+  to.layout.rowsPerImage = layout.rowsPerImage != 0
+                               ? layout.rowsPerImage
+                               : wgpu::kCopyStrideUndefined;
+  const wgpu::Extent3D extent{size.width, size.height, size.depthOrArrayLayers};
+  // With no frame open the host has submitted the last one, so an encoder of
+  // our own lands after it.
+  const bool inFrame = m_wgpuCommandEncoder != nullptr;
+  wgpu::CommandEncoder encoder = inFrame ? m_wgpuCommandEncoder
+                                         : m_wgpuDevice.CreateCommandEncoder();
+  encoder.CopyTextureToBuffer(&from, &to, &extent);
+  if (!inFrame)
+  {
+    wgpu::CommandBuffer commands = encoder.Finish();
+    m_wgpuQueue.Submit(1, &commands);
+    return true;
+  }
+  // Its later uploads of the frame have to queue behind this.
+  fromTexture->m_wgpuCopyFrame = m_frameSerial;
+  return true;
+}
+
+bool ContextWGPU::copyBufferImpl(
+    Buffer* source,
+    uint32_t sourceOffset,
+    Buffer* destination,
+    uint32_t destinationOffset,
+    uint32_t size,
+    std::string* outError)
+{
+  auto* from = static_cast<BufferWGPU*>(source);
+  auto* to = static_cast<BufferWGPU*>(destination);
+  if (from->m_ctx != this || to->m_ctx != this)
+  {
+    *outError = "GPUBuffer.copyTo: only a buffer made here can be copied";
+    return false;
+  }
+  // The encoder takes no copy beside an open pass, and one here would run
+  // ahead of a pass still recording.
+  if (m_wgpuPassOpen || hasOpenPasses())
+  {
+    *outError = "GPUBuffer.copyTo: a buffer cannot be copied while a pass is "
+                "open";
+    return false;
+  }
+  // With no frame open the host has submitted the last one, so an encoder of
+  // our own lands after it.
+  const bool inFrame = m_wgpuCommandEncoder != nullptr;
+  wgpu::CommandEncoder encoder = inFrame ? m_wgpuCommandEncoder
+                                         : m_wgpuDevice.CreateCommandEncoder();
+  encoder.CopyBufferToBuffer(
+      from->current(),
+      sourceOffset,
+      to->current(),
+      destinationOffset,
+      size);
+  if (!inFrame)
+  {
+    wgpu::CommandBuffer commands = encoder.Finish();
+    m_wgpuQueue.Submit(1, &commands);
+  }
+  return true;
+}
+
+void ContextWGPU::wgpuMapForRead(const WaitingRead& waiting)
+{
+  waiting.buffer.MapAsync(
+      wgpu::MapMode::Read,
+      waiting.offset,
+      waiting.size,
+      wgpu::CallbackMode::AllowSpontaneous,
+      [waiting](wgpu::MapAsyncStatus status, wgpu::StringView) {
+        if (status != wgpu::MapAsyncStatus::Success)
+        {
+          waiting.read->fail();
+          return;
+        }
+        const uint8_t* bytes = static_cast<const uint8_t*>(
+            waiting.buffer.GetConstMappedRange(waiting.offset, waiting.size));
+        std::vector<uint8_t> copy;
+        if (bytes != nullptr)
+          copy.assign(bytes, bytes + waiting.size);
+        // Unmapped before the read settles, as whoever takes it may copy
+        // into the buffer at once.
+        waiting.buffer.Unmap();
+        if (bytes != nullptr)
+          waiting.read->finish(std::move(copy));
+        else
+          waiting.read->fail();
+      });
+}
+
+bool ContextWGPU::readBufferImpl(
+    Buffer* buffer,
+    uint32_t offset,
+    uint32_t size,
+    const rcp<BufferRead>& read,
+    std::string* outError)
+{
+  auto* from = static_cast<BufferWGPU*>(buffer);
+  if (from->m_ctx != this)
+  {
+    *outError = "GPUBuffer.read: only a buffer made here can be read";
+    return false;
+  }
+  WaitingRead waiting{from->current(), offset, size, read};
+  if (m_wgpuCommandEncoder != nullptr)
+    m_wgpuWaitingReads.push_back(std::move(waiting));
+  else
+    wgpuMapForRead(waiting);
   return true;
 }
 

@@ -232,6 +232,7 @@ public:
   {
     m_2d = ResourceTable{};
     m_ore = ore::cmd::OreResident{};
+    m_oreReplayed = false;
     m_pipelinesSeen = 0;
 #ifdef RIVE_SESSION_LAYER_MASK
     m_layerMaskCompositor = nullptr;
@@ -270,6 +271,15 @@ private:
       uint32_t pipelinesMade)
   {
     m_stats = ReplayStats{};
+    // A host submits a frame before it replays the next. Asking a sink for
+    // its Ore context makes one, so only where Ore has replayed.
+    if (m_oreReplayed)
+    {
+      if (ore::Context* ore = sink.oreContext())
+      {
+        ore->earlierFramesSubmitted();
+      }
+    }
     // Every run holds together: one can sample or draw over what another wrote.
     bool holdPasses = false;
     ore::Context* builds = nullptr;
@@ -417,6 +427,7 @@ private:
             "the declared ReplayCaps\n");
         assert(false && "replay device does not match declared caps");
       }
+      m_oreReplayed = true;
       sink.beginOreFrame();
       realOre->setRenderTarget(early ? nullptr : sink.targetRenderTarget());
       ore::cmd::replayOreStream(
@@ -691,6 +702,7 @@ private:
 
   ResourceTable m_2d;          // resident 2D resources
   ore::cmd::OreResident m_ore; // resident Ore resources
+  bool m_oreReplayed = false;
   ReplayStats m_stats;
   // The session's make count at the last replay.
   uint32_t m_pipelinesSeen = 0;

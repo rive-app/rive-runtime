@@ -213,6 +213,41 @@ inline void serializeSilver(
         }
         break;
       }
+      case CommandType::copyBuffer:
+      {
+        auto cmd = reader.read<CopyBufferCmd>();
+        writer.writeVarUint(cmd.source);
+        writer.writeVarUint(cmd.destination);
+        writer.writeVarUint(cmd.sourceOffset);
+        writer.writeVarUint(cmd.destinationOffset);
+        writer.writeVarUint(cmd.size);
+        break;
+      }
+      case CommandType::copyTextureToBuffer:
+      {
+        auto cmd = reader.read<CopyTextureToBufferCmd>();
+        writer.writeVarUint(cmd.source);
+        writer.writeVarUint(cmd.destination);
+        writer.writeVarUint(cmd.mip);
+        for (int axis = 0; axis < 3; ++axis)
+        {
+          writer.writeVarUint(cmd.origin[axis]);
+          writer.writeVarUint(cmd.size[axis]);
+        }
+        writer.writeVarUint(cmd.offset);
+        writer.writeVarUint(cmd.bytesPerRow);
+        writer.writeVarUint(cmd.rowsPerImage);
+        break;
+      }
+      case CommandType::readBuffer:
+      {
+        // The ticket is an index among one frame's real resources.
+        auto cmd = reader.read<ReadBufferCmd>();
+        writer.writeVarUint(cmd.buffer);
+        writer.writeVarUint(cmd.offset);
+        writer.writeVarUint(cmd.size);
+        break;
+      }
       case CommandType::destroyResource:
       {
         auto cmd = reader.read<DestroyResourcePOD>();
@@ -498,6 +533,35 @@ inline bool silverMatch(
           {
             return false;
           }
+        }
+        break;
+      case CommandType::copyBuffer:
+        // Two buffers, an offset in each and a size.
+        for (int field = 0; field < 5; ++field)
+        {
+          if (!varMatch("copyBuffer", a, b))
+          {
+            return false;
+          }
+        }
+        break;
+      case CommandType::copyTextureToBuffer:
+        // A texture, a buffer, a mip, an origin and a size for each of
+        // three axes, then the buffer's offset and its two strides.
+        for (int field = 0; field < 12; ++field)
+        {
+          if (!varMatch("copyTextureToBuffer", a, b))
+          {
+            return false;
+          }
+        }
+        break;
+      case CommandType::readBuffer:
+        if (!varMatch("readBuffer.buffer", a, b) ||
+            !varMatch("readBuffer.offset", a, b) ||
+            !varMatch("readBuffer.size", a, b))
+        {
+          return false;
         }
         break;
       default:

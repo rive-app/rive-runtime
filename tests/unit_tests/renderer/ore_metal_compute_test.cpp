@@ -726,6 +726,493 @@ void computeIntoStorage(
   ctx.setDeferredRecording(false);
 }
 
+// The frames of a test that reads back, on the device or through a recorder.
+struct ReadbackFrames
+{
+  TestingWindow* window;
+  RenderContext* renderContext;
+  ore_gm::OreGMContext oreGM;
+  Context& ctx;
+  ore::cmd::DeferredOreContext recorder;
+  ore::cmd::OreResident replayed;
+  const bool recorded;
+
+  ReadbackFrames(TestingWindow* window, bool recorded)
+      : window(window)
+      , renderContext(window->renderContext())
+      , ctx(deviceOf(window, oreGM))
+      , recorder(&ctx)
+      , recorded(recorded)
+  {}
+
+  static Context& deviceOf(TestingWindow* window, ore_gm::OreGMContext& oreGM)
+  {
+    window->resize(kSize, kSize);
+    REQUIRE(oreGM.ensureContext(window->renderContext()));
+    return *window->renderContext()->getOreContext();
+  }
+
+  Context& make() { return recorded ? static_cast<Context&>(recorder) : ctx; }
+  void begin() { beginOreFrame(window, oreGM, renderContext); }
+
+  // Hands the device what the recorder holds, where there is one.
+  void replay()
+  {
+    if (!recorded)
+      return;
+    ore::cmd::replayOreStream(
+        ctx,
+        recorder.stream(),
+        replayed,
+        [&](ore::cmd::ResourceHandle h) {
+          return recorder.realResources()[h & ore::cmd::kRealResourceMask]
+              .get();
+        });
+    recorder.resetFrame();
+  }
+  void endFrame()
+  {
+    replay();
+    INFO("frame: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    oreGM.endFrame(renderContext);
+    window->endFrame();
+  }
+  // The bytes of `read` once frames enough have gone by.
+  std::vector<uint8_t> bytesOf(BufferRead& read)
+  {
+    for (int frame = 0;
+         frame < 600 && read.state() == BufferRead::State::pending;
+         ++frame)
+    {
+      begin();
+      endFrame();
+    }
+    REQUIRE(read.state() == BufferRead::State::done);
+    return read.take();
+  }
+  // The window must not go with frames still on the GPU.
+  void drain()
+  {
+    begin();
+    replay();
+    oreGM.endFrame(renderContext);
+    std::vector<uint8_t> pixels;
+    window->endFrame(&pixels);
+  }
+};
+
+// A dispatch's output comes back through a readback buffer, on the device or
+// through a recorder, then what an update and a copy between storage buffers
+// leave with no frame open. Where the device reads nothing back it says so.
+void readBuffersBack(TestingWindow* window, bool recorded)
+{
+  ReadbackFrames frames(window, recorded);
+  Context& ctx = frames.ctx;
+  if (lacksCompute(ctx))
+    return;
+  std::string error;
+  BufferDesc backDesc{};
+  backDesc.usage = BufferUsage::readback;
+  backDesc.size = kBytes;
+  if (!ctx.features().bufferReadback)
+  {
+    CHECK(ctx.makeBuffer(backDesc) == nullptr);
+    CHECK(ctx.lastError().find("reads no buffers back") != std::string::npos);
+    rcp<Buffer> from = makeBuffer(ctx, BufferUsage::storage, nullptr, kBytes);
+    rcp<Buffer> to = makeBuffer(ctx, BufferUsage::storage, nullptr, kBytes);
+    CHECK_FALSE(
+        ctx.copyBufferToBuffer(from.get(), 0, to.get(), 0, kBytes, &error));
+    CHECK(
+        error.find("does not copy or read back buffers") != std::string::npos);
+    return;
+  }
+
+  Context& make = frames.make();
+
+  const Shader shader = bakedShader(make);
+  rcp<BindGroupLayout> computeLayout;
+  rcp<ComputePipeline> computePipeline = computePipelineFor(
+      make,
+      shader.computeModule(),
+      shader.compute,
+      computeLayout);
+  uint32_t values[kCount];
+  for (uint32_t i = 0; i < kCount; ++i)
+    values[i] = i;
+  const uint32_t scale = 3;
+  rcp<Buffer> params = makeBuffer(
+      make,
+      BufferUsage::uniform,
+      &scale,
+      sizeof(scale));
+  rcp<Buffer> input = makeBuffer(make, BufferUsage::storage, values, kBytes);
+  rcp<Buffer> output = makeBuffer(make, BufferUsage::storage, nullptr, kBytes);
+  rcp<Buffer> middle = makeBuffer(make, BufferUsage::storage, nullptr, kBytes);
+  rcp<Buffer> back = make.makeBuffer(backDesc);
+  REQUIRE(back != nullptr);
+  const BindGroupDesc::UBOEntry uniforms[] = {{0, params.get(), 0, 0}};
+  const BindGroupDesc::StorageEntry computeStorage[] = {
+      {1, input.get(), 0, 0},
+      {2, output.get(), 0, 0}};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = computeLayout.get();
+  groupDesc.ubos = uniforms;
+  groupDesc.uboCount = 1;
+  groupDesc.storageBuffers = computeStorage;
+  groupDesc.storageBufferCount = 2;
+  rcp<BindGroup> group = make.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << make.lastError());
+  REQUIRE(group != nullptr);
+
+  auto wordsOf = [&](BufferRead& read) {
+    const std::vector<uint8_t> bytes = frames.bytesOf(read);
+    std::vector<uint32_t> words(bytes.size() / sizeof(uint32_t));
+    memcpy(words.data(), bytes.data(), bytes.size());
+    return words;
+  };
+  auto copy =
+      [&](Buffer* from, uint32_t at, Buffer* to, uint32_t toAt, uint32_t size) {
+        error.clear();
+        make.copyBufferToBuffer(from, at, to, toAt, size, &error);
+        return error;
+      };
+
+  frames.begin();
+  ctx.clearLastError();
+  auto compute = make.beginComputePass({}, &error);
+  INFO("beginComputePass: " << error);
+  REQUIRE(compute != nullptr);
+  compute->setPipeline(computePipeline.get());
+  compute->setBindGroup(0, group.get());
+  compute->dispatchWorkgroups(kCount / 8);
+  // A device cannot encode a copy beside the pass, and a recorder keeps one
+  // from running ahead of a pass that binds its buffer.
+  CHECK(
+      copy(output.get(), 0, back.get(), 0, kBytes)
+          .find(
+              recorded ? "while a pass that binds it is open"
+                       : "while a pass is open") != std::string::npos);
+  compute->finish();
+  ctx.clearLastError();
+  CHECK(copy(output.get(), 0, back.get(), 0, kBytes).empty());
+  auto whole = make_rcp<BufferRead>();
+  CHECK(make.readBuffer(back.get(), 0, kBytes, whole, &error));
+  CHECK(
+      copy(output.get(), 0, back.get(), 0, kBytes).find("has not settled") !=
+      std::string::npos);
+  make.clearLastError();
+  frames.endFrame();
+  const std::vector<uint32_t> computed = wordsOf(*whole);
+  REQUIRE(computed.size() == kCount);
+  for (uint32_t i = 0; i < kCount; ++i)
+  {
+    INFO("word " << i);
+    CHECK(computed[i] == i * 3 + 1);
+  }
+
+  // With no frame open. A recorder's commands reach the device in the next.
+  const uint32_t patch[2] = {70, 71};
+  output->update(patch, sizeof(patch), 8 * sizeof(uint32_t));
+  CHECK(copy(output.get(), 32, middle.get(), 16, 8).empty());
+  CHECK(copy(middle.get(), 16, back.get(), 40, 8).empty());
+  auto range = make_rcp<BufferRead>();
+  CHECK(make.readBuffer(back.get(), 40, 8, range, &error));
+  CHECK(wordsOf(*range) == std::vector<uint32_t>{70, 71});
+
+  // A read outlives its buffer.
+  backDesc.size = 16;
+  rcp<Buffer> brief = make.makeBuffer(backDesc);
+  REQUIRE(brief != nullptr);
+  frames.begin();
+  CHECK(copy(output.get(), 16, brief.get(), 8, 8).empty());
+  auto orphan = make_rcp<BufferRead>();
+  CHECK(make.readBuffer(brief.get(), 8, 8, orphan, &error));
+  brief = nullptr;
+  frames.endFrame();
+  CHECK(wordsOf(*orphan) == std::vector<uint32_t>{13, 16});
+  frames.drain();
+}
+
+// Texel (x, y) of layer or slice z, in a texture's first byte.
+constexpr uint8_t readbackTexel(uint32_t x, uint32_t y, uint32_t z)
+{
+  return static_cast<uint8_t>(1 + x + 8 * y + 64 * z);
+}
+
+// Texels come back through a readback buffer as WebGPU lays them out: an
+// array's layers that end their buffer, a row packed tight, and a volume's
+// slices with rows farther apart than Metal takes in one copy, and what was
+// uploaded to a render target. Then what an upload after a copy left, with no
+// frame open.
+void readTexturesBack(TestingWindow* window, bool recorded)
+{
+  ReadbackFrames frames(window, recorded);
+  Context& ctx = frames.ctx;
+  std::string error;
+  if (!ctx.features().textureReadback)
+  {
+    CHECK_FALSE(ctx.copyTextureToBuffer({}, {1, 1, 1}, nullptr, {}, &error));
+    CHECK(error.find("does not copy textures to buffers") != std::string::npos);
+    return;
+  }
+  Context& make = frames.make();
+
+  auto upload = [&](ore::Texture* texture, uint32_t z, bool blank) {
+    const uint32_t texelBytes = textureFormatBytesPerTexel(texture->format());
+    const uint32_t width = texture->width();
+    const uint32_t height = texture->height();
+    std::vector<uint8_t> texels(width * height * texelBytes, blank ? 0 : 255);
+    for (uint32_t i = 0; !blank && i < width * height; ++i)
+      texels[i * texelBytes] = readbackTexel(i % width, i / width, z);
+    TextureDataDesc data{};
+    data.data = texels.data();
+    data.dataSize = static_cast<uint32_t>(texels.size());
+    data.bytesPerRow = width * texelBytes;
+    data.rowsPerImage = height;
+    data.width = width;
+    data.height = height;
+    data.depth = 1;
+    if (texture->type() == TextureType::texture3D)
+      data.z = z;
+    else
+      data.layer = z;
+    INFO("upload: " << error);
+    REQUIRE(texture->upload(data, &error));
+  };
+  auto filled = [&](TextureType type,
+                    TextureFormat format,
+                    uint32_t width,
+                    uint32_t height,
+                    uint32_t layers = 2) {
+    TextureDesc desc{};
+    desc.type = type;
+    desc.format = format;
+    desc.width = width;
+    desc.height = height;
+    desc.depthOrArrayLayers = layers;
+    // Metal keeps a render target where the CPU cannot write it.
+    desc.renderTarget = layers == 1;
+    rcp<ore::Texture> texture = make.makeTexture(desc);
+    INFO("makeTexture: " << make.lastError());
+    REQUIRE(texture != nullptr);
+    for (uint32_t z = 0; z < layers; ++z)
+      upload(texture.get(), z, false);
+    return texture;
+  };
+  auto backOf = [&](uint32_t size) {
+    BufferDesc desc{};
+    desc.usage = BufferUsage::readback;
+    desc.size = size;
+    rcp<Buffer> buffer = make.makeBuffer(desc);
+    INFO("makeBuffer: " << make.lastError());
+    REQUIRE(buffer != nullptr);
+    return buffer;
+  };
+  auto copy = [&](const TextureCopySide& from,
+                  const TextureCopySize& size,
+                  Buffer* to,
+                  const TextureBufferLayout& layout) {
+    error.clear();
+    make.copyTextureToBuffer(from, size, to, layout, &error);
+    return error;
+  };
+  auto read = [&](Buffer* buffer) {
+    auto all = make_rcp<BufferRead>();
+    INFO("readBuffer: " << error);
+    REQUIRE(make.readBuffer(buffer, 0, buffer->size(), all, &error));
+    return all;
+  };
+  // Whether the read holds the box of `from` as `layout` places it.
+  auto holds = [&](BufferRead& read,
+                   const TextureCopySide& from,
+                   const TextureCopySize& size,
+                   const TextureBufferLayout& layout) {
+    const std::vector<uint8_t> bytes = frames.bytesOf(read);
+    const uint32_t texelBytes = textureFormatBytesPerTexel(
+        from.texture->format());
+    for (uint32_t z = 0; z < size.depthOrArrayLayers; ++z)
+    {
+      for (uint32_t y = 0; y < size.height; ++y)
+      {
+        for (uint32_t x = 0; x < size.width; ++x)
+        {
+          const size_t at = layout.offset +
+                            size_t(layout.bytesPerRow) *
+                                (layout.rowsPerImage * z + y) +
+                            x * texelBytes;
+          if (at >= bytes.size() ||
+              bytes[at] != readbackTexel(from.x + x, from.y + y, from.z + z))
+          {
+            UNSCOPED_INFO("texel " << x << ", " << y << ", " << z);
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  };
+
+  frames.begin();
+  ctx.clearLastError();
+  rcp<ore::Texture> stack = filled(
+      TextureType::array2D,
+      TextureFormat::rgba8unorm,
+      8,
+      4);
+  rcp<ore::Texture> volume = filled(
+      TextureType::texture3D,
+      TextureFormat::r8unorm,
+      4,
+      4);
+  const TextureCopySide wholeStack{stack.get()};
+  const TextureBufferLayout apart{8, 256, 6};
+  rcp<Buffer> layers = backOf(8 + 256 * 6 + 256 * 3 + 8 * 4);
+  CHECK(copy(wholeStack, {8, 4, 2}, layers.get(), apart).empty());
+  const TextureCopySide inside{stack.get(), 0, 2, 1, 1};
+  rcp<Buffer> row = backOf(16);
+  CHECK(copy(inside, {4, 1, 1}, row.get(), {}).empty());
+  // The copies took what the texture held then.
+  upload(stack.get(), 1, true);
+  const TextureCopySide wholeVolume{volume.get()};
+  const TextureBufferLayout wide{0, 2304, 4};
+  rcp<Buffer> slices = backOf(2304 * 4 + 2304 * 3 + 4);
+  CHECK(copy(wholeVolume, {4, 4, 2}, slices.get(), wide).empty());
+  rcp<ore::Texture> target = filled(
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      64,
+      64,
+      1);
+  const TextureCopySide wholeTarget{target.get()};
+  const TextureBufferLayout padded{0, 256, 0};
+  rcp<Buffer> uploaded = backOf(256 * 64);
+  CHECK(copy(wholeTarget, {64, 64, 1}, uploaded.get(), padded).empty());
+  auto layersRead = read(layers.get());
+  auto rowRead = read(row.get());
+  auto slicesRead = read(slices.get());
+  auto uploadedRead = read(uploaded.get());
+  CHECK(
+      copy(inside, {4, 1, 1}, row.get(), {}).find("has not settled") !=
+      std::string::npos);
+  make.clearLastError();
+  frames.endFrame();
+  CHECK(holds(*layersRead, wholeStack, {8, 4, 2}, apart));
+  CHECK(holds(*rowRead, inside, {4, 1, 1}, {}));
+  CHECK(holds(*slicesRead, wholeVolume, {4, 4, 2}, wide));
+  CHECK(holds(*uploadedRead, wholeTarget, {64, 64, 1}, padded));
+
+  // With no frame open. A recorder's commands reach the device in the next.
+  rcp<Buffer> blanked = backOf(256 + 4 * 4);
+  CHECK(copy(inside, {4, 2, 1}, blanked.get(), {0, 256, 0}).empty());
+  const std::vector<uint8_t> after = frames.bytesOf(*read(blanked.get()));
+  REQUIRE(after.size() == 256 + 16);
+  CHECK(after[0] == 0);
+  CHECK(after[256 + 12] == 0);
+  CHECK(holds(*read(row.get()), inside, {4, 1, 1}, {}));
+  frames.drain();
+}
+
+void readBuffersBackAtOnce(TestingWindow* window)
+{
+  readBuffersBack(window, false);
+}
+void readBuffersBackRecorded(TestingWindow* window)
+{
+  readBuffersBack(window, true);
+}
+// A texture nothing wrote reads back as zeros, as in WebGPU, where one of its
+// size held other texels a moment before.
+void readUnwrittenTextures(TestingWindow* window)
+{
+  ReadbackFrames frames(window, false);
+  Context& ctx = frames.ctx;
+  if (!ctx.features().textureReadback)
+    return;
+  std::string error;
+  for (uint32_t round = 0; round < 8; ++round)
+  {
+    const uint32_t side = 64u << (round % 2);
+    TextureDesc desc{};
+    desc.width = side;
+    desc.height = side;
+    desc.renderTarget = round % 4 >= 2;
+    desc.numMipmaps = round >= 4 ? 2 : 1;
+    {
+      frames.begin();
+      rcp<ore::Texture> old = ctx.makeTexture(desc);
+      REQUIRE(old != nullptr);
+      const std::vector<uint8_t> texels(side * side * 4, 0xAB);
+      TextureDataDesc data{};
+      data.data = texels.data();
+      data.dataSize = static_cast<uint32_t>(texels.size());
+      data.bytesPerRow = side * 4;
+      data.rowsPerImage = side;
+      data.width = side;
+      data.height = side;
+      data.depth = 1;
+      INFO("upload: " << error);
+      REQUIRE(old->upload(data, &error));
+      frames.endFrame();
+    }
+    // The old texture's memory is free once its frames are done.
+    for (int frame = 0; frame < 4; ++frame)
+    {
+      frames.begin();
+      frames.endFrame();
+    }
+    frames.begin();
+    rcp<ore::Texture> fresh = ctx.makeTexture(desc);
+    REQUIRE(fresh != nullptr);
+    BufferDesc backDesc{};
+    backDesc.usage = BufferUsage::readback;
+    backDesc.size = side * side * 4;
+    rcp<Buffer> back = ctx.makeBuffer(backDesc);
+    REQUIRE(back != nullptr);
+    // With two mips the second is the one read, after an upload to the
+    // first.
+    const uint32_t mip = desc.numMipmaps - 1;
+    const uint32_t size = side >> mip;
+    if (mip != 0)
+    {
+      const std::vector<uint8_t> texels(side * side * 4, 0xCD);
+      TextureDataDesc data{};
+      data.data = texels.data();
+      data.dataSize = static_cast<uint32_t>(texels.size());
+      data.bytesPerRow = side * 4;
+      data.rowsPerImage = side;
+      data.width = side;
+      data.height = side;
+      data.depth = 1;
+      REQUIRE(fresh->upload(data, &error));
+    }
+    const bool copied = ctx.copyTextureToBuffer(
+        {fresh.get(), mip},
+        {size, size, 1},
+        back.get(),
+        {0, std::max(256u, size * 4), 0},
+        &error);
+    INFO("copyTextureToBuffer: " << error);
+    REQUIRE(copied);
+    auto read = make_rcp<BufferRead>();
+    REQUIRE(ctx.readBuffer(back.get(), 0, back->size(), read, &error));
+    frames.endFrame();
+    const std::vector<uint8_t> bytes = frames.bytesOf(*read);
+    INFO("round " << round);
+    CHECK(std::count(bytes.begin(), bytes.end(), 0) == ptrdiff_t(bytes.size()));
+  }
+  frames.drain();
+}
+
+void readTexturesBackAtOnce(TestingWindow* window)
+{
+  readTexturesBack(window, false);
+}
+void readTexturesBackRecorded(TestingWindow* window)
+{
+  readTexturesBack(window, true);
+}
+
 // A storage buffer made without data is drawn before anything writes it.
 void freshStorageReadsZero(TestingWindow* window)
 {
@@ -3639,6 +4126,26 @@ TEST_CASE("ore metal copies texels between textures", "[ore]")
   ore_test::runOnBackends(kMetal, copyTexturesRecorded);
 }
 
+TEST_CASE("ore metal reads buffers back", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, readBuffersBackAtOnce) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, readBuffersBackRecorded);
+}
+
+TEST_CASE("ore metal reads textures back", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, readTexturesBackAtOnce) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, readTexturesBackRecorded);
+}
+
+TEST_CASE("ore metal reads zeros from a texture nothing wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, readUnwrittenTextures) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, computeReadsTextures) == 0)
@@ -3777,6 +4284,26 @@ TEST_CASE("ore vulkan copies texels between textures", "[ore]")
   if (ore_test::runOnBackends(kVulkan, copyTexturesAtOnce) == 0)
     WARN("Vulkan is not available headless; skipping");
   ore_test::runOnBackends(kVulkan, copyTexturesRecorded);
+}
+
+TEST_CASE("ore vulkan reads buffers back", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, readBuffersBackAtOnce) == 0)
+    WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, readBuffersBackRecorded);
+}
+
+TEST_CASE("ore vulkan reads textures back", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, readTexturesBackAtOnce) == 0)
+    WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, readTexturesBackRecorded);
+}
+
+TEST_CASE("ore vulkan reads zeros from a texture nothing wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, readUnwrittenTextures) == 0)
+    WARN("Vulkan is not available headless; skipping");
 }
 
 TEST_CASE("ore vulkan compute reads textures a pass drew", "[ore]")
@@ -3921,6 +4448,26 @@ TEST_CASE("ore d3d11 copies texels between textures", "[ore]")
   ore_test::runOnBackends(kD3D11, copyTexturesRecorded);
 }
 
+TEST_CASE("ore d3d11 reads buffers back", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, readBuffersBackAtOnce) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, readBuffersBackRecorded);
+}
+
+TEST_CASE("ore d3d11 reads textures back", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, readTexturesBackAtOnce) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, readTexturesBackRecorded);
+}
+
+TEST_CASE("ore d3d11 reads zeros from a texture nothing wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, readUnwrittenTextures) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, computeReadsTextures) == 0)
@@ -4059,6 +4606,26 @@ TEST_CASE("ore d3d12 copies texels between textures", "[ore]")
   if (ore_test::runOnBackends(kD3D12, copyTexturesAtOnce) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
   ore_test::runOnBackends(kD3D12, copyTexturesRecorded);
+}
+
+TEST_CASE("ore d3d12 reads buffers back", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, readBuffersBackAtOnce) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, readBuffersBackRecorded);
+}
+
+TEST_CASE("ore d3d12 reads textures back", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, readTexturesBackAtOnce) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, readTexturesBackRecorded);
+}
+
+TEST_CASE("ore d3d12 reads zeros from a texture nothing wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, readUnwrittenTextures) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
 }
 
 TEST_CASE("ore d3d12 compute reads textures a pass drew", "[ore]")

@@ -384,6 +384,57 @@ inline void recordCopyTexture(
   cb.append(CommandType::copyTexture, cmd);
 }
 
+inline void recordCopyBuffer(
+    OreCommandBuffer& cb,
+    ResourceHandle source,
+    uint32_t sourceOffset,
+    ResourceHandle destination,
+    uint32_t destinationOffset,
+    uint32_t size)
+{
+  cb.append(
+      CommandType::copyBuffer,
+      CopyBufferCmd{
+          source,
+          destination,
+          sourceOffset,
+          destinationOffset,
+          size});
+}
+
+inline void recordReadBuffer(
+    OreCommandBuffer& cb,
+    ResourceHandle buffer,
+    ResourceHandle ticket,
+    uint32_t offset,
+    uint32_t size)
+{
+  cb.append(
+      CommandType::readBuffer,
+      ReadBufferCmd{buffer, ticket, offset, size});
+}
+
+inline void recordCopyTextureToBuffer(
+    OreCommandBuffer& cb,
+    ResourceHandle source,
+    ResourceHandle destination,
+    const TextureCopySide& from,
+    const TextureCopySize& size,
+    const TextureBufferLayout& layout)
+{
+  cb.append(
+      CommandType::copyTextureToBuffer,
+      CopyTextureToBufferCmd{
+          source,
+          destination,
+          from.mipLevel,
+          {from.x, from.y, from.z},
+          {size.width, size.height, size.depthOrArrayLayers},
+          layout.offset,
+          layout.bytesPerRow,
+          layout.rowsPerImage});
+}
+
 inline void recordWrapCanvasView(
     OreCommandBuffer& cb,
     ResourceHandle id,

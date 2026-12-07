@@ -404,7 +404,12 @@ void SceneBody::frame(SceneFrame& finished)
 ore::ReplayCaps SplicedScene::capsOf(DeferredFactory& host)
 {
   ore::Context* gpu = host.ore();
-  return gpu != nullptr ? ore::ReplayCaps::from(*gpu) : ore::ReplayCaps();
+  ore::ReplayCaps caps = gpu != nullptr ? ore::ReplayCaps::from(*gpu)
+                                        : ore::ReplayCaps();
+  // A read's bytes have no way back across the splice.
+  caps.features.bufferReadback = false;
+  caps.features.textureReadback = false;
+  return caps;
 }
 
 SceneBody::Target SplicedScene::targetOf(DeferredFactory& host)

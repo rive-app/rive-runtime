@@ -347,6 +347,36 @@ bool textureCopyPassesLevelEdge(
     const TextureCopySide& destination,
     const TextureCopySize& size);
 
+// WebGPU's rules for copying bytes between two buffers, with our usages in
+// place of its copy flags: out of a storage or an indirect buffer, into one
+// of those or a readback buffer whose read is not pending.
+bool validateBufferCopy(
+    const Buffer* source,
+    uint32_t sourceOffset,
+    const Buffer* destination,
+    uint32_t destinationOffset,
+    uint32_t size,
+    std::string* outError);
+
+// WebGPU's rules for copying a box of texels into a buffer, of the formats and
+// buffers Ore takes: an uncompressed color texture of one sample into a
+// readback buffer with no read pending.
+bool validateTextureToBufferCopy(
+    const TextureCopySide& source,
+    const TextureCopySize& size,
+    const Buffer* destination,
+    const TextureBufferLayout& layout,
+    std::string* outError);
+
+// WebGPU's rules for mapping a range to read: a readback buffer with no read
+// pending, an offset on a multiple of 8 and a size on a multiple of 4. An
+// empty range is refused as well.
+bool validateBufferRead(
+    const Buffer* buffer,
+    uint32_t offset,
+    uint32_t size,
+    std::string* outError);
+
 // Every backend's `makeBindGroup` runs this before touching native objects,
 // so a group Dawn refuses, or a UBO shorter than its block, fails everywhere.
 // `float32Filterable` is the device's feature, false where it is not known.

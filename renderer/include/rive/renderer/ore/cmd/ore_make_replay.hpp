@@ -791,6 +791,57 @@ inline bool replayOreLifecycle(
       }
       return true;
     }
+    case CommandType::copyBuffer:
+    {
+      auto cmd = reader.read<CopyBufferCmd>();
+      auto* source = static_cast<Buffer*>(resolve(cmd.source, OreKind::buffer));
+      auto* destination = static_cast<Buffer*>(
+          resolve(cmd.destination, OreKind::buffer));
+      if (source != nullptr && destination != nullptr)
+      {
+        ctx.copyBufferToBuffer(
+            source,
+            cmd.sourceOffset,
+            destination,
+            cmd.destinationOffset,
+            cmd.size);
+      }
+      return true;
+    }
+    case CommandType::copyTextureToBuffer:
+    {
+      auto cmd = reader.read<CopyTextureToBufferCmd>();
+      auto* source = static_cast<Texture*>(
+          resolve(cmd.source, OreKind::texture));
+      auto* destination = static_cast<Buffer*>(
+          resolve(cmd.destination, OreKind::buffer));
+      if (source != nullptr && destination != nullptr)
+      {
+        ctx.copyTextureToBuffer(
+            {source, cmd.mip, cmd.origin[0], cmd.origin[1], cmd.origin[2]},
+            {cmd.size[0], cmd.size[1], cmd.size[2]},
+            destination,
+            {cmd.offset, cmd.bytesPerRow, cmd.rowsPerImage});
+      }
+      return true;
+    }
+    case CommandType::readBuffer:
+    {
+      auto cmd = reader.read<ReadBufferCmd>();
+      auto* buffer = static_cast<Buffer*>(resolve(cmd.buffer, OreKind::buffer));
+      auto* ticket = static_cast<BufferReadTicket*>(
+          resolve(cmd.ticket, OreKind::none));
+      if (ticket != nullptr && ticket->read()->claim() &&
+          (buffer == nullptr || !ctx.readBuffer(
+                                    buffer,
+                                    cmd.offset,
+                                    cmd.size,
+                                    ref_rcp(ticket->read()))))
+      {
+        ticket->read()->fail();
+      }
+      return true;
+    }
     case CommandType::wrapCanvasView:
     {
       // The consumer performs the real wrap reserved at record time.

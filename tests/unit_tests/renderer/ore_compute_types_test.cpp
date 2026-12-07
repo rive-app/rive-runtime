@@ -2352,3 +2352,377 @@ TEST_CASE(
                         "pipeline cs_main",
                         "indirect with cs_main mine second 1"});
 }
+
+namespace
+{
+// A device that copies buffers and reads them back, each named in its list,
+// and answers a read at once with bytes of `answer`.
+class ReadbackTarget : public ComputeTarget
+{
+public:
+  ReadbackTarget() { m_features.bufferReadback = true; }
+
+  bool copyBufferImpl(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size,
+      std::string*) override
+  {
+    calls.push_back(
+        "copy buffer " + std::to_string(source->size()) + "@" +
+        std::to_string(sourceOffset) + " to " +
+        std::to_string(destination->size()) + "@" +
+        std::to_string(destinationOffset) + " of " + std::to_string(size));
+    return true;
+  }
+  bool readBufferImpl(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      const rcp<BufferRead>& read,
+      std::string*) override
+  {
+    calls.push_back(
+        "read " + std::to_string(buffer->size()) + "@" +
+        std::to_string(offset) + " of " + std::to_string(size));
+    const std::vector<uint8_t> bytes(size, answer);
+    read->finish(bytes.data(), size);
+    return true;
+  }
+
+  uint8_t answer = 9;
+};
+
+// RecordedCompute with a spare storage buffer and a readback one of 64 bytes.
+struct RecordedReadback : RecordedCompute
+{
+  rcp<Buffer> spare;
+  rcp<Buffer> back;
+
+  RecordedReadback()
+  {
+    // A device not yet known reads nothing back.
+    ReplayCaps caps = ctx.caps();
+    caps.featuresKnown = true;
+    caps.features.computeShaders = true;
+    caps.features.storageBuffers = true;
+    caps.features.indirectDraw = true;
+    caps.features.bufferReadback = true;
+    caps.features.maxComputeWorkgroupsPerDimension = 65535;
+    ctx.bindCaps(caps);
+    BufferDesc bufferDesc;
+    bufferDesc.usage = BufferUsage::storage;
+    bufferDesc.size = 64;
+    spare = ctx.makeBuffer(bufferDesc);
+    bufferDesc.usage = BufferUsage::readback;
+    back = ctx.makeBuffer(bufferDesc);
+    REQUIRE(back != nullptr);
+  }
+
+  // Why the copy is refused, empty when it is recorded.
+  std::string copy(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size)
+  {
+    std::string error;
+    const bool copied = ctx.copyBufferToBuffer(
+        source,
+        sourceOffset,
+        destination,
+        destinationOffset,
+        size,
+        &error);
+    CHECK(copied == error.empty());
+    return error;
+  }
+
+  std::string read(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      rcp<BufferRead> into = make_rcp<BufferRead>())
+  {
+    std::string error;
+    const bool asked = ctx.readBuffer(buffer, offset, size, into, &error);
+    CHECK(asked == error.empty());
+    return error;
+  }
+
+  // As a session replays: the frame's real resources resolve its tickets.
+  Calls replayWithReads(ComputeTarget& target)
+  {
+    ore::cmd::OreResident table;
+    const ore::cmd::OreCommandBuffer& stream = ctx.stream();
+    const auto& reals = ctx.realResources();
+    ore::cmd::replayOreStream(
+        target,
+        stream.commandBytes(),
+        stream.blobBytes(),
+        table,
+        [&](ore::cmd::ResourceHandle h) -> rive::gpu::GPUResource* {
+          return reals[h & ore::cmd::kRealResourceMask].get();
+        });
+    return target.calls;
+  }
+};
+} // namespace
+
+TEST_CASE("a buffer copy keeps WebGPU's rules", "[ore][compute]")
+{
+  RecordedReadback scene;
+  Buffer* storage = scene.storage.get();
+  Buffer* spare = scene.spare.get();
+  Buffer* back = scene.back.get();
+
+  CHECK(scene.copy(storage, 0, spare, 0, 64).empty());
+  CHECK(scene.copy(storage, 960, back, 0, 64).empty());
+  // An empty copy is recorded as nothing.
+  const size_t copies = scene.recorded(Command::copyBuffer);
+  CHECK(scene.copy(storage, 1024, back, 64, 0).empty());
+  CHECK(scene.recorded(Command::copyBuffer) == copies);
+
+  CHECK(contains(scene.copy(storage, 0, storage, 64, 16), "to itself"));
+  CHECK(contains(
+      scene.copy(scene.uniform.get(), 0, back, 0, 16),
+      "only a storage or an indirect buffer can be copied from"));
+  CHECK(contains(
+      scene.copy(back, 0, spare, 0, 16),
+      "only a storage or an indirect buffer can be copied from"));
+  CHECK(contains(
+      scene.copy(storage, 0, scene.uniform.get(), 0, 16),
+      "can be copied into"));
+  // A host checks an indirect buffer's draws against what updates wrote.
+  BufferDesc argsDesc;
+  argsDesc.usage = BufferUsage::indirect;
+  argsDesc.size = 16;
+  rcp<Buffer> args = scene.ctx.makeBuffer(argsDesc);
+  REQUIRE(args != nullptr);
+  CHECK(contains(
+      scene.copy(storage, 0, args.get(), 0, 16),
+      "only when it is a storage buffer too"));
+  CHECK(scene.copy(args.get(), 0, spare, 0, 16).empty());
+  argsDesc.extraUsage = bufferUsageBit(BufferUsage::storage);
+  rcp<Buffer> written = scene.ctx.makeBuffer(argsDesc);
+  REQUIRE(written != nullptr);
+  CHECK(scene.copy(storage, 0, written.get(), 0, 16).empty());
+  CHECK(contains(scene.copy(storage, 2, back, 0, 16), "multiples of 4"));
+  CHECK(contains(scene.copy(storage, 0, back, 2, 16), "multiples of 4"));
+  CHECK(contains(scene.copy(storage, 0, back, 0, 18), "multiples of 4"));
+  CHECK(contains(
+      scene.copy(storage, 1020, back, 0, 8),
+      "reach past the source's 1024 bytes"));
+  CHECK(contains(
+      scene.copy(storage, 0, back, 60, 8),
+      "reach past the destination's 64 bytes"));
+  CHECK(contains(
+      scene.copy(storage, 0xfffffffc, back, 0, 8),
+      "reach past the source"));
+  CHECK(contains(scene.copy(nullptr, 0, back, 0, 8), "null"));
+}
+
+TEST_CASE(
+    "a readback buffer is made empty, where the device reads back",
+    "[ore][compute]")
+{
+  ore::cmd::DeferredOreContext unknown(nullptr);
+  const uint32_t word = 7;
+  BufferDesc desc;
+  desc.usage = BufferUsage::readback;
+  desc.size = 16;
+  desc.data = &word;
+  CHECK(unknown.makeBuffer(desc) == nullptr);
+  CHECK(contains(unknown.lastError(), "a readback buffer takes no data"));
+  desc.data = nullptr;
+  desc.extraUsage = bufferUsageBit(BufferUsage::storage);
+  CHECK(unknown.makeBuffer(desc) == nullptr);
+  desc.extraUsage = 0;
+  // Replay could not tell a script that a device not yet known dropped it.
+  CHECK(unknown.makeBuffer(desc) == nullptr);
+  CHECK(contains(unknown.lastError(), "before the device is known"));
+  desc.usage = BufferUsage::storage;
+  rcp<Buffer> early = unknown.makeBuffer(desc);
+  rcp<Buffer> other = unknown.makeBuffer(desc);
+  std::string unknownError;
+  CHECK_FALSE(unknown.copyBufferToBuffer(
+      early.get(),
+      0,
+      other.get(),
+      0,
+      16,
+      &unknownError));
+  CHECK(contains(unknownError, "before the device is known"));
+  desc.usage = BufferUsage::readback;
+
+  ReplayCaps caps;
+  caps.featuresKnown = true;
+  caps.features.storageBuffers = true;
+  ore::cmd::DeferredOreContext without(caps);
+  CHECK(without.makeBuffer(desc) == nullptr);
+  CHECK(contains(without.lastError(), "reads no buffers back"));
+  desc.usage = BufferUsage::storage;
+  rcp<Buffer> first = without.makeBuffer(desc);
+  rcp<Buffer> second = without.makeBuffer(desc);
+  std::string error;
+  CHECK_FALSE(
+      without.copyBufferToBuffer(first.get(), 0, second.get(), 0, 16, &error));
+  CHECK(contains(error, "does not copy or read back buffers"));
+
+  caps.features.bufferReadback = true;
+  ore::cmd::DeferredOreContext with(caps);
+  desc.usage = BufferUsage::readback;
+  CHECK(with.makeBuffer(desc) != nullptr);
+}
+
+TEST_CASE(
+    "a readback buffer is read a range at a time and takes no copy until "
+    "its read is taken",
+    "[ore][compute]")
+{
+  RecordedReadback scene;
+  Buffer* storage = scene.storage.get();
+  Buffer* back = scene.back.get();
+
+  CHECK(contains(scene.read(storage, 0, 16), "only a readback buffer"));
+  CHECK(contains(scene.read(back, 4, 16), "multiple of 8"));
+  CHECK(contains(scene.read(back, 0, 6), "multiple of 4"));
+  CHECK(contains(scene.read(back, 56, 16), "reach past the buffer's 64"));
+  CHECK(contains(scene.read(nullptr, 0, 16), "null"));
+  CHECK(contains(scene.read(back, 64, 0), "the range is empty"));
+  CHECK(scene.recorded(Command::readBuffer) == 0);
+
+  CHECK(scene.copy(storage, 0, back, 8, 16).empty());
+  auto read = make_rcp<BufferRead>();
+  CHECK(scene.read(back, 8, 16, read).empty());
+  CHECK(contains(scene.copy(storage, 0, back, 0, 16), "has not settled"));
+  CHECK(contains(scene.read(back, 0, 16), "has not settled"));
+
+  ReadbackTarget target;
+  CHECK(
+      scene.replayWithReads(target) ==
+      Calls{"copy buffer 1024@0 to 64@8 of 16", "read 64@8 of 16"});
+  // Done on the device is not yet taken by who asked.
+  REQUIRE(read->state() == BufferRead::State::done);
+  CHECK(contains(scene.copy(storage, 0, back, 0, 16), "has not settled"));
+  CHECK(read->take() == std::vector<uint8_t>(16, 9));
+  CHECK(scene.copy(storage, 0, back, 0, 16).empty());
+  CHECK(scene.read(back, 0, 16).empty());
+}
+
+// A nested script cannot see the passes open around it, so its copy between
+// buffers of its own must not depend on them.
+TEST_CASE(
+    "a buffer copy and a read run ahead of the open passes that leave their "
+    "buffers be",
+    "[ore][compute]")
+{
+  RecordedReadback scene;
+  auto read = make_rcp<BufferRead>();
+
+  auto draw = scene.ctx.beginRenderPass(RenderPassDesc{});
+  draw->draw(3);
+  auto compute = scene.dispatching(4);
+  // What the open pass binds would be copied ahead of its dispatch.
+  CHECK(contains(
+      scene.copy(scene.storage.get(), 0, scene.back.get(), 0, 16),
+      "while a pass that binds it is open"));
+  CHECK(contains(
+      scene.copy(scene.spare.get(), 0, scene.storage.get(), 0, 16),
+      "while a pass that binds it is open"));
+  CHECK(scene.copy(scene.spare.get(), 0, scene.back.get(), 0, 16).empty());
+  CHECK(scene.read(scene.back.get(), 0, 16, read).empty());
+  // A buffer made inside the pass is copied after its make.
+  BufferDesc lateDesc;
+  lateDesc.usage = BufferUsage::storage;
+  lateDesc.size = 32;
+  rcp<Buffer> late = scene.ctx.makeBuffer(lateDesc);
+  CHECK(scene.copy(scene.spare.get(), 0, late.get(), 0, 16).empty());
+  compute->finish();
+  draw->finish();
+
+  const Commands moved = {Command::copyBuffer, Command::readBuffer};
+  CHECK(
+      scene.passCommands(moved) ==
+      Commands{Command::copyBuffer, Command::readBuffer, Command::copyBuffer} +
+          kDispatching +
+          Commands{
+              Command::finish,
+              Command::beginRenderPass,
+              Command::draw,
+              Command::finish});
+
+  ReadbackTarget target;
+  CHECK(
+      scene.replayWithReads(target) ==
+      Calls{
+          "copy buffer 64@0 to 64@0 of 16",
+          "read 64@0 of 16",
+          "copy buffer 64@0 to 32@0 of 16"} +
+          kDispatched4 + Calls{"render"});
+  CHECK(read->state() == BufferRead::State::done);
+}
+
+TEST_CASE("a frame replayed twice reads a buffer once", "[ore][compute]")
+{
+  RecordedReadback scene;
+  auto read = make_rcp<BufferRead>();
+  REQUIRE(scene.copy(scene.storage.get(), 0, scene.back.get(), 0, 16).empty());
+  REQUIRE(scene.read(scene.back.get(), 0, 16, read).empty());
+
+  ReadbackTarget first;
+  first.answer = 1;
+  scene.replayWithReads(first);
+  ReadbackTarget second;
+  second.answer = 2;
+  CHECK(
+      scene.replayWithReads(second) ==
+      Calls{"copy buffer 1024@0 to 64@0 of 16"});
+  CHECK(read->take() == std::vector<uint8_t>(16, 1));
+}
+
+TEST_CASE(
+    "a read fails when its frame goes unreplayed or its device refuses",
+    "[ore][compute]")
+{
+  RecordedReadback scene;
+  auto dropped = make_rcp<BufferRead>();
+  REQUIRE(scene.read(scene.back.get(), 0, 16, dropped).empty());
+  CHECK(dropped->state() == BufferRead::State::pending);
+  scene.ctx.resetFrame();
+  CHECK(dropped->state() == BufferRead::State::failed);
+  CHECK(dropped->take().empty());
+
+  // A device that reads nothing back, met only at replay.
+  RecordedReadback late;
+  auto refused = make_rcp<BufferRead>();
+  REQUIRE(late.read(late.back.get(), 0, 16, refused).empty());
+  ComputeTarget without;
+  CHECK(late.replayWithReads(without).empty());
+  CHECK(refused->state() == BufferRead::State::failed);
+  CHECK(contains(without.lastError(), "does not copy or read back buffers"));
+}
+
+TEST_CASE(
+    "a recorded buffer copy and read compare in portable form",
+    "[ore][cmd]")
+{
+  auto silverOf = [](uint32_t offset, ore::cmd::ResourceHandle ticket) {
+    ore::cmd::OreCommandBuffer stream;
+    stream.append(
+        Command::copyBuffer,
+        ore::cmd::CopyBufferCmd{1, 2, 0, offset, 16});
+    stream.append(
+        Command::readBuffer,
+        ore::cmd::ReadBufferCmd{2, ticket, offset, 16});
+    std::vector<uint8_t> silver;
+    ore::cmd::serializeSilver(stream, silver);
+    return silver;
+  };
+  // The ticket is a place among one frame's real resources.
+  CHECK(ore::cmd::silverMatch(silverOf(8, 0), silverOf(8, 5)));
+  CHECK(!ore::cmd::silverMatch(silverOf(8, 0), silverOf(16, 0)));
+}

@@ -135,6 +135,26 @@ public:
       const TextureCopySide& destination,
       const TextureCopySize& size,
       std::string* outError) override;
+  bool copyTextureToBufferImpl(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      Buffer* destination,
+      const TextureBufferLayout& layout,
+      std::string* outError) override;
+  bool copyBufferImpl(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size,
+      std::string* outError) override;
+  bool readBufferImpl(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      const rcp<BufferRead>& read,
+      std::string* outError) override;
+  void earlierFramesSubmitted() override;
   std::unique_ptr<ComputePass> beginComputePass(
       const ComputePassDesc& desc,
       std::string* outError = nullptr) override;
@@ -193,12 +213,31 @@ private:
 
   struct VkPendingStorageCopy
   {
-    rcp<Buffer> staging;
+    rcp<Buffer> source;
     rcp<Buffer> buffer;
+    uint32_t sourceOffset;
     uint32_t offset;
     uint32_t size;
   };
   std::vector<VkPendingStorageCopy> m_vkPendingStorageCopies;
+  // How many of them a texture's copy to a buffer has had encoded ahead of
+  // it.
+  size_t m_vkStorageCopiesEncoded = 0;
+  void vkEncodeStorageCopies(size_t end);
+
+  // A read settles once the frame that holds the copies before it is done.
+  struct VkWaitingRead
+  {
+    rcp<Buffer> buffer;
+    uint32_t offset;
+    uint32_t size;
+    rcp<BufferRead> read;
+    // kVkNoFrame until a frame takes what was queued with none open.
+    uint64_t frame;
+  };
+  static constexpr uint64_t kVkNoFrame = UINT64_MAX;
+  std::vector<VkWaitingRead> m_vkWaitingReads;
+  void vkSettleReads();
   // A render or compute pass is begun and not finished. Vulkan nests none.
   bool m_vkPassOpen = false;
 
@@ -273,6 +312,13 @@ private:
   };
   std::vector<VkPendingImageTransition> m_vkPendingInitialTransitions;
   void vkFlushPendingInitialTransitions();
+  // WebGPU's zeros for the images nothing has written, whose recycled memory
+  // holds another image's texels. Leaves each whole in TRANSFER_DST_OPTIMAL
+  // with its queued layout change still to run.
+  void vkZeroNewImages();
+  void vkZeroNewImage(Texture* texture);
+  // Whether the uploads queued ahead of every queued copy write all of it.
+  bool vkQueuedUploadsFill(const Texture* texture) const;
   // Textures borrowed from Rive, weak; each unregisters on destruction.
   std::vector<TextureVulkan*> m_vkRiveWrapped;
   void vkSyncRiveTextures();
@@ -320,6 +366,11 @@ private:
     VkImageCopy region;
     // How many queued uploads were written ahead of it.
     size_t uploadsBefore;
+    // Set in place of `destination` and `region` for a copy to a buffer,
+    // with how many queued buffer copies were written ahead of it.
+    rcp<Buffer> buffer;
+    VkBufferImageCopy toBuffer;
+    size_t storageCopiesBefore;
   };
   std::vector<VkPendingTextureCopy> m_vkPendingTextureCopies;
   void vkEncodeTextureCopy(const VkPendingTextureCopy& copy);

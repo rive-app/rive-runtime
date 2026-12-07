@@ -432,6 +432,8 @@ public:
   /// The same for a file loading on a lane of its own, settled with a
   /// FileDecodeWire status.
   uint32_t watchApartFile(uint32_t file);
+  /// Settled once `settled` answers true, with the value it leaves.
+  uint32_t watchSettling(std::function<bool(double&)> settled);
   /// The artboard lanes the module holds, each flushed when the module's
   /// outermost call returns: by then every artboard it advanced has its
   /// time, so one frame of the lane covers them all.
@@ -1167,6 +1169,8 @@ private:
     uint32_t stream = 0;
     // The handle of a file still loading on a lane of its own.
     uint32_t apartFile = 0;
+    // Asked at each poll in place of the others when set.
+    std::function<bool(double&)> settled;
   };
   void flushArtboardLanes();
   /// Stops what a wait no one will settle still runs or holds.

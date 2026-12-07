@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "970236cfb9510aad"
+#define RIVE_BINDINGS_V1_CONTRACT "66f0fb314213270d"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -86,6 +86,20 @@ typedef struct rive_gpu_texture_copy_v1
     uint32_t height;
     uint32_t depthOrArrayLayers;
 } rive_gpu_texture_copy_v1;
+
+typedef struct rive_gpu_texture_buffer_copy_v1
+{
+    uint32_t mipLevel;
+    uint32_t x;
+    uint32_t y;
+    uint32_t z;
+    uint32_t width;
+    uint32_t height;
+    uint32_t depthOrArrayLayers;
+    uint32_t bufferOffset;
+    uint32_t bytesPerRow;
+    uint32_t rowsPerImage;
+} rive_gpu_texture_buffer_copy_v1;
 
 typedef struct rive_gpu_sampler_desc_v1
 {
@@ -805,6 +819,12 @@ RIVE_BINDING_IMPORT("rive_gpu_v1", "compute_pass_dispatch_indirect")
 void rive_gpu_compute_pass_dispatch_indirect(uint32_t pass, uint32_t buffer, uint32_t offset);
 RIVE_BINDING_IMPORT("rive_gpu_v1", "texture_copy")
 void rive_gpu_texture_copy(uint32_t source, uint32_t destination, const rive_gpu_texture_copy_v1* region, uint32_t regionByteCount);
+RIVE_BINDING_IMPORT("rive_gpu_v1", "texture_copy_to_buffer")
+void rive_gpu_texture_copy_to_buffer(uint32_t source, uint32_t destination, const rive_gpu_texture_buffer_copy_v1* region, uint32_t regionByteCount);
+RIVE_BINDING_IMPORT("rive_gpu_v1", "buffer_copy")
+void rive_gpu_buffer_copy(uint32_t source, uint32_t sourceOffset, uint32_t destination, uint32_t destinationOffset, uint32_t size);
+RIVE_BINDING_IMPORT("rive_gpu_v1", "buffer_read")
+uint32_t rive_gpu_buffer_read(uint32_t buffer, uint32_t offset, uint32_t size);
 
 // rive_mat4_v1
 RIVE_BINDING_IMPORT("rive_mat4_v1", "multiply")

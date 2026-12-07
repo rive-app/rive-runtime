@@ -431,7 +431,7 @@ inline bool bindsBuildingPipeline(
 
 // Replays the single ordered stream. Flagged ids resolve via real; id reuse
 // is safe because destroys are consumed in stream order. holdPasses skips
-// every pass, and every copy, which can read what a pass drew.
+// every pass, and every copy and read, which can hand on what a pass wrote.
 inline void replayOreStream(
     Context& ctx,
     Span<const uint8_t> commands,
@@ -457,7 +457,7 @@ inline void replayOreStream(
   CommandType type;
   while (reader.next(type))
   {
-    if (holdPasses && (isPassCommand(type) || type == CommandType::copyTexture))
+    if (holdPasses && (isPassCommand(type) || carriesPassOutput(type)))
     {
       skipOreCommand(type, reader);
       continue;

@@ -426,6 +426,8 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.storageTextures = true;
   f.textureCopy = true;
   f.textureCopyPastLevelEdge = true;
+  f.bufferReadback = true;
+  f.textureReadback = true;
   f.perTargetBlend = true;
   f.perTargetWriteMask = true;
   f.textureViewSampling = true;
@@ -1344,6 +1346,28 @@ rcp<Buffer> ContextMetal::makeBuffer(const BufferDesc& desc)
   return mtlMakeBuffer(desc);
 }
 
+id<MTLCommandBuffer> ContextMetal::copyCommands(
+    const char* refusal, std::string* outError)
+{
+  // An encoder takes no blit beside it, and a pass still recording into the
+  // frame's own stream cannot be replayed ahead of one.
+  if (m_openEncoders != 0 || (hasOpenPasses() && !m_pendingFrame.empty()))
+  {
+    *outError = refusal;
+    return nil;
+  }
+  // The passes recorded for the frame's end run ahead of a later copy.
+  if (m_mtlCommandBuffer != nil)
+    replayPendingFrame();
+  // Between frames the copy still queues behind the passes already committed.
+  id<MTLCommandBuffer> commands = m_mtlCommandBuffer != nil
+                                      ? m_mtlCommandBuffer
+                                      : [m_mtlQueue commandBuffer];
+  if (commands == nil)
+    *outError = "Metal made no command buffer for the copy";
+  return commands;
+}
+
 bool ContextMetal::copyTextureImpl(
     const TextureCopySide& source,
     const TextureCopySide& destination,
@@ -1359,25 +1383,16 @@ bool ContextMetal::copyTextureImpl(
     *outError = "GPUTexture.copyTo: only a texture made here can be copied";
     return false;
   }
-  // An encoder takes no blit beside it, and a pass still recording into the
-  // frame's own stream cannot be replayed ahead of one.
-  if (m_openEncoders != 0 || (hasOpenPasses() && !m_pendingFrame.empty()))
-  {
-    *outError = "GPUTexture.copyTo: a texture cannot be copied while a pass "
-                "is open";
+  id<MTLCommandBuffer> commands = copyCommands(
+      "GPUTexture.copyTo: a texture cannot be copied while a pass "
+      "is open",
+      outError);
+  if (commands == nil)
     return false;
-  }
-  // The passes recorded for the frame's end run ahead of a later copy.
-  if (m_mtlCommandBuffer != nil)
-    replayPendingFrame();
   id<MTLTexture> from = fromTexture->mtlTexture();
   id<MTLTexture> to = toTexture->mtlTexture();
   const bool fromVolume = source.texture->type() == TextureType::texture3D;
   const bool toVolume = destination.texture->type() == TextureType::texture3D;
-  // Between frames the copy still queues behind the passes already committed.
-  id<MTLCommandBuffer> commands = m_mtlCommandBuffer != nil
-                                      ? m_mtlCommandBuffer
-                                      : [m_mtlQueue commandBuffer];
   id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
   // One at a time: z is a slice on one side and may be a depth on the other.
   for (uint32_t i = 0; i < size.depthOrArrayLayers; ++i)
@@ -1407,6 +1422,154 @@ bool ContextMetal::copyTextureImpl(
     copied->m_mtlCopied = true;
     copied->m_mtlCopyFrame = inFrame ? m_currentSerial : 0;
   }
+  return true;
+}
+
+bool ContextMetal::copyTextureToBufferImpl(
+    const TextureCopySide& source,
+    const TextureCopySize& size,
+    Buffer* destination,
+    const TextureBufferLayout& layout,
+    std::string* outError)
+{
+  auto* fromTexture = static_cast<TextureMetal*>(source.texture);
+  auto* to = static_cast<BufferMetal*>(destination);
+  // A wrapped canvas or target may be one Metal only presents.
+  if (fromTexture->m_mtlOreContext != this || to->m_ctx != this)
+  {
+    *outError = "GPUTexture.copyToBuffer: only a texture and a buffer made "
+                "here can be copied";
+    return false;
+  }
+  id<MTLCommandBuffer> commands = copyCommands(
+      "GPUTexture.copyToBuffer: a texture cannot be copied while a "
+      "pass is open",
+      outError);
+  if (commands == nil)
+    return false;
+  id<MTLTexture> from = fromTexture->mtlTexture();
+  id<MTLBuffer> bytes = to->current();
+  const bool volume = source.texture->type() == TextureType::texture3D;
+  const uint32_t texelBytes = textureFormatBytesPerTexel(
+      source.texture->format());
+  const NSUInteger rowBytes = NSUInteger(size.width) * texelBytes;
+  const NSUInteger stride = layout.bytesPerRow != 0 ? layout.bytesPerRow
+                                                    : rowBytes;
+  // Metal takes no stride past its widest texture's row.
+  const NSUInteger widestRow = NSUInteger(volume ? 2048 : 16384) * texelBytes;
+  id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+  for (uint32_t i = 0; i < size.depthOrArrayLayers; ++i)
+  {
+    const NSUInteger image = layout.offset +
+                             NSUInteger(i) * stride * layout.rowsPerImage;
+    // Metal wants room for whole rows, so one that ends the buffer goes
+    // alone at its own width.
+    uint32_t together = size.height;
+    if (stride > widestRow)
+      together = 0;
+    else if (image + stride * size.height > bytes.length)
+      together = size.height - 1;
+    for (uint32_t row = 0; row < size.height;)
+    {
+      const uint32_t rows = row < together ? together : 1;
+      [blit copyFromTexture:from
+                       sourceSlice:volume ? 0 : source.z + i
+                       sourceLevel:source.mipLevel
+                      sourceOrigin:MTLOriginMake(
+                                       source.x,
+                                       source.y + row,
+                                       volume ? source.z + i : 0)
+                        sourceSize:MTLSizeMake(size.width, rows, 1)
+                          toBuffer:bytes
+                 destinationOffset:image + row * stride
+            destinationBytesPerRow:rows > 1 ? stride : rowBytes
+          destinationBytesPerImage:0];
+      row += rows;
+    }
+  }
+  [blit endEncoding];
+  const bool inFrame = commands == m_mtlCommandBuffer;
+  if (!inFrame)
+    [commands commit];
+  // Its later uploads queue behind this, as after a copy between textures.
+  fromTexture->m_mtlCopied = true;
+  fromTexture->m_mtlCopyFrame = inFrame ? m_currentSerial : 0;
+  return true;
+}
+
+bool ContextMetal::copyBufferImpl(
+    Buffer* source,
+    uint32_t sourceOffset,
+    Buffer* destination,
+    uint32_t destinationOffset,
+    uint32_t size,
+    std::string* outError)
+{
+  auto* from = static_cast<BufferMetal*>(source);
+  auto* to = static_cast<BufferMetal*>(destination);
+  if (from->m_ctx != this || to->m_ctx != this)
+  {
+    *outError = "GPUBuffer.copyTo: only a buffer made here can be copied";
+    return false;
+  }
+  id<MTLCommandBuffer> commands = copyCommands(
+      "GPUBuffer.copyTo: a buffer cannot be copied while a pass is "
+      "open",
+      outError);
+  if (commands == nil)
+    return false;
+  id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+  [blit copyFromBuffer:from->current()
+           sourceOffset:sourceOffset
+               toBuffer:to->current()
+      destinationOffset:destinationOffset
+                   size:size];
+  [blit endEncoding];
+  if (commands != m_mtlCommandBuffer)
+    [commands commit];
+  return true;
+}
+
+bool ContextMetal::readBufferImpl(
+    Buffer* buffer,
+    uint32_t offset,
+    uint32_t size,
+    const rcp<BufferRead>& read,
+    std::string* outError)
+{
+  auto* from = static_cast<BufferMetal*>(buffer);
+  if (from->m_ctx != this)
+  {
+    *outError = "GPUBuffer.read: only a buffer made here can be read";
+    return false;
+  }
+  // The frame's buffer completes after every copy written so far, and so
+  // does one committed now behind them.
+  id<MTLCommandBuffer> commands = m_mtlCommandBuffer != nil
+                                      ? m_mtlCommandBuffer
+                                      : [m_mtlQueue commandBuffer];
+  id<MTLBuffer> bytes = from->current();
+  // A command buffer let go uncommitted runs no handler.
+  struct FailsDropped
+  {
+    explicit FailsDropped(rcp<BufferRead> read) : read(std::move(read)) {}
+    ~FailsDropped() { read->fail(); }
+    rcp<BufferRead> read;
+  };
+  auto held = std::make_shared<FailsDropped>(read);
+  [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
+    if (done.status == MTLCommandBufferStatusCompleted)
+    {
+      held->read->finish(
+          static_cast<const uint8_t*>(bytes.contents) + offset, size);
+    }
+    else
+    {
+      held->read->fail();
+    }
+  }];
+  if (commands != m_mtlCommandBuffer)
+    [commands commit];
   return true;
 }
 

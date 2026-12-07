@@ -108,9 +108,11 @@ public:
   F(CmdBindVertexBuffers)                                                      \
   F(CmdBlitImage)                                                              \
   F(CmdClearColorImage)                                                        \
+  F(CmdClearDepthStencilImage)                                                 \
   F(CmdCopyBuffer)                                                             \
   F(CmdCopyBufferToImage)                                                      \
   F(CmdCopyImage)                                                              \
+  F(CmdCopyImageToBuffer)                                                      \
   F(CmdDispatch)                                                               \
   F(CmdDispatchIndirect)                                                       \
   F(CmdDraw)                                                                   \

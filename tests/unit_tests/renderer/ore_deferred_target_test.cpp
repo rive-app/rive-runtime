@@ -95,15 +95,30 @@ public:
   {}
 };
 
-// Records what the replayer tells the host about its target each frame.
+class CountingOre : public DeferredOreContext
+{
+public:
+  using DeferredOreContext::DeferredOreContext;
+  int submitted = 0;
+  void earlierFramesSubmitted() override { ++submitted; }
+};
+
+// Records what the replayer tells the host about its target each frame, and
+// its Ore context about the frames before.
 class PreserveSink : public deferred_test::TestSink
 {
 public:
   std::vector<bool> preserved;
   bool hasOre = true;
   uint32_t screenWidth = 64;
+  int asked = 0;
+  int submitted() const { return m_ore.submitted; }
   void setTargetPreserved(bool value) override { preserved.push_back(value); }
-  Context* oreContext() override { return hasOre ? &m_ore : nullptr; }
+  Context* oreContext() override
+  {
+    ++asked;
+    return hasOre ? &m_ore : nullptr;
+  }
   gpu::RenderTarget* targetRenderTarget() override
   {
     m_screen = std::make_unique<SizedTarget>(screenWidth, 64);
@@ -111,7 +126,7 @@ public:
   }
 
 private:
-  DeferredOreContext m_ore{nullptr};
+  CountingOre m_ore{nullptr};
   std::unique_ptr<SizedTarget> m_screen;
 };
 } // namespace
@@ -288,6 +303,37 @@ TEST_CASE(
   replayer.replayFrame(frame, sink);
 
   CHECK(sink.preserved == std::vector<bool>{false});
+}
+
+TEST_CASE(
+    "a replayed frame tells Ore the frames before it were submitted",
+    "[ore][cmd][target]")
+{
+  rive::cmd::DeferredSession session(ReplayCaps{});
+  auto& ctx = session.oreContext();
+  ctx.setTarget(target(64, 64));
+  auto view = ctx.targetView();
+  PreserveSink sink;
+  rive::cmd::DeferredReplayer replayer;
+
+  // Asking a sink for its Ore context makes one, so a host that has
+  // replayed no Ore is left alone.
+  session.resetFrame();
+  replayer.replayFrame(rive::cmd::snapshotFrame(session), sink);
+  CHECK(sink.asked == 0);
+
+  REQUIRE(drawInto(ctx, view.get()));
+  replayer.replayFrame(rive::cmd::snapshotFrame(session), sink);
+  CHECK(sink.submitted() == 0);
+
+  // A frame with no Ore content still says so.
+  session.resetFrame();
+  replayer.replayFrame(rive::cmd::snapshotFrame(session), sink);
+  CHECK(sink.submitted() == 1);
+
+  replayer.reset();
+  replayer.replayFrame(rive::cmd::snapshotFrame(session), sink);
+  CHECK(sink.submitted() == 1);
 }
 
 TEST_CASE("the target view cannot be sampled", "[ore][cmd][target]")

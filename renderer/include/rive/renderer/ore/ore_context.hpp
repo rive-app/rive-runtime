@@ -160,7 +160,11 @@ public:
     }
     else if (
         !validateTextureCopy(source, destination, size, &error) ||
-        refusesTextureCopy(source.texture, destination.texture, &error))
+        refusesTextureCopy(
+            "GPUTexture.copyTo",
+            source.texture,
+            destination.texture,
+            &error))
     {
     }
     else if (
@@ -177,10 +181,113 @@ public:
     {
       return true;
     }
-    setLastError("%s", error.c_str());
-    if (outError != nullptr)
-      *outError = error;
-    return false;
+    return reportRefusal(error, outError);
+  }
+
+  // Copies a box of texels into a readback buffer as they are, row after
+  // row, where features().textureReadback. Checked here, so a backend only
+  // copies. False with the reason reported when it is refused.
+  bool copyTextureToBuffer(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      Buffer* destination,
+      const TextureBufferLayout& layout,
+      std::string* outError = nullptr)
+  {
+    std::string error;
+    if (!featuresKnown() || !features().textureReadback)
+    {
+      error = featuresKnown() ? kNoTextureReadback : kReadbackUnknown;
+    }
+    else if (
+        !validateTextureToBufferCopy(
+            source,
+            size,
+            destination,
+            layout,
+            &error) ||
+        refusesTextureCopy(
+            "GPUTexture.copyToBuffer",
+            source.texture,
+            nullptr,
+            &error))
+    {
+    }
+    else if (
+        size.width == 0 || size.height == 0 || size.depthOrArrayLayers == 0 ||
+        copyTextureToBufferImpl(source, size, destination, layout, &error))
+    {
+      return true;
+    }
+    return reportRefusal(error, outError);
+  }
+
+  // Copies bytes from one buffer to another, where features().bufferReadback.
+  // Checked here, so a backend only copies. False with the reason reported
+  // when it is refused.
+  bool copyBufferToBuffer(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size,
+      std::string* outError = nullptr)
+  {
+    std::string error;
+    if (!readsBuffersBack())
+    {
+      error = noReadback();
+    }
+    else if (
+        !validateBufferCopy(
+            source,
+            sourceOffset,
+            destination,
+            destinationOffset,
+            size,
+            &error) ||
+        refusesBufferCopy(source, destination, &error))
+    {
+    }
+    else if (
+        size == 0 || copyBufferImpl(
+                         source,
+                         sourceOffset,
+                         destination,
+                         destinationOffset,
+                         size,
+                         &error))
+    {
+      return true;
+    }
+    return reportRefusal(error, outError);
+  }
+
+  // Hands `read` the bytes a readback buffer holds once every copy written
+  // before this has run, where features().bufferReadback. The buffer takes
+  // no copy from here until the read is taken. False with the reason
+  // reported when it is refused, and `read` is then left untouched.
+  bool readBuffer(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      rcp<BufferRead> read,
+      std::string* outError = nullptr)
+  {
+    std::string error;
+    if (!readsBuffersBack())
+    {
+      error = noReadback();
+    }
+    else if (!validateBufferRead(buffer, offset, size, &error))
+    {
+    }
+    else if (readBufferImpl(buffer, offset, size, read, &error))
+    {
+      buffer->m_read = std::move(read);
+      return true;
+    }
+    return reportRefusal(error, outError);
   }
 
   // Where open `pass` reads arguments a shader may have written once they
@@ -211,6 +318,45 @@ public:
     return false;
   }
 
+  // Receives a copy validateBufferCopy accepted, of at least four bytes.
+  virtual bool copyBufferImpl(
+      Buffer* /*source*/,
+      uint32_t /*sourceOffset*/,
+      Buffer* /*destination*/,
+      uint32_t /*destinationOffset*/,
+      uint32_t /*size*/,
+      std::string* outError)
+  {
+    *outError = kNoBufferReadback;
+    return false;
+  }
+
+  // Receives a copy validateTextureToBufferCopy accepted, of at least one
+  // texel.
+  virtual bool copyTextureToBufferImpl(
+      const TextureCopySide& /*source*/,
+      const TextureCopySize& /*size*/,
+      Buffer* /*destination*/,
+      const TextureBufferLayout& /*layout*/,
+      std::string* outError)
+  {
+    *outError = kNoTextureReadback;
+    return false;
+  }
+
+  // Receives a read validateBufferRead accepted, of at least four bytes.
+  // Finishes or fails `read` later, on any thread.
+  virtual bool readBufferImpl(
+      Buffer* /*buffer*/,
+      uint32_t /*offset*/,
+      uint32_t /*size*/,
+      const rcp<BufferRead>& /*read*/,
+      std::string* outError)
+  {
+    *outError = kNoBufferReadback;
+    return false;
+  }
+
   // Receives a desc validateComputePipelineDesc accepted.
   virtual rcp<ComputePipeline> makeComputePipelineImpl(
       const ComputePipelineDesc& /*desc*/,
@@ -231,6 +377,10 @@ public:
 
   virtual void beginFrame(const FrameDescriptor&) = 0;
   virtual void endFrame() = 0;
+
+  // A host calls this once every frame encoded so far has been submitted,
+  // as a frame with no Ore content opens no Ore frame to learn it from.
+  virtual void earlierFramesSubmitted() {}
 
   // Block until the most recent endFrame() submission completes on the
   // GPU. Call this before destroying Ore resources (textures, views,
@@ -547,6 +697,16 @@ public:
       size_t offset,
       cmd::ResourceHandle handle)
   {
+    hoistBuffersAheadOfOpenPass(stream, offset, handle, cmd::kInvalidHandle);
+  }
+
+  // The same for a command that names two buffers, or one and no `other`.
+  void hoistBuffersAheadOfOpenPass(
+      cmd::OreCommandBuffer& stream,
+      size_t offset,
+      cmd::ResourceHandle handle,
+      cmd::ResourceHandle other)
+  {
     for (size_t i = m_openPasses.size(); i-- > 0;)
     {
       OpenPass& open = m_openPasses[i];
@@ -554,10 +714,14 @@ public:
       {
         continue;
       }
-      // With its buffer made inside the pass, the copy takes what a nested
+      // With a buffer made inside the pass, the copy takes what a nested
       // pass would: every command there but the pass's own, in order. The
       // passes around take the copy ahead as this one finishes.
-      open.beginOffset = stream.makesBuffer(open.beginOffset, offset, handle)
+      const bool
+          madeInside = stream.makesBuffer(open.beginOffset, offset, handle) ||
+                       (other != cmd::kInvalidHandle &&
+                        stream.makesBuffer(open.beginOffset, offset, other));
+      open.beginOffset = madeInside
                              ? stream.hoistNestedPass(open.beginOffset, offset)
                              : open.beginOffset + stream.moveTailAhead(
                                                       open.beginOffset,
@@ -570,22 +734,33 @@ public:
   // one: moves what `stream` recorded at `offset` ahead of the innermost
   // pass open there, with the makes of the two textures and the uploads to
   // them recorded since that pass began.
+  // A copy into `buffer` made inside that pass takes what a nested pass
+  // would, as a storage copy does.
   void hoistAheadOfOpenPass(
       cmd::OreCommandBuffer& stream,
       size_t offset,
       cmd::ResourceHandle first,
-      cmd::ResourceHandle second)
+      cmd::ResourceHandle second,
+      cmd::ResourceHandle buffer = cmd::kInvalidHandle)
   {
     for (size_t i = m_openPasses.size(); i-- > 0;)
     {
       OpenPass& open = m_openPasses[i];
       if (open.stream == &stream)
       {
-        open.beginOffset = stream.hoistWithTextures(
-            open.beginOffset,
-            offset,
-            first,
-            second);
+        const bool nested = buffer != cmd::kInvalidHandle &&
+                            stream.makesBuffer(
+                                open.beginOffset,
+                                offset,
+                                buffer);
+        open.beginOffset = nested ? stream.hoistNestedPass(
+                                        open.beginOffset,
+                                        offset)
+                                  : stream.hoistWithTextures(
+                                        open.beginOffset,
+                                        offset,
+                                        first,
+                                        second);
         return;
       }
     }
@@ -695,16 +870,49 @@ public:
   // texture: the copy runs ahead of the open passes, out of order for one
   // that draws to or reads what it copies.
   bool refusesTextureCopy(
+      const char* call,
       const Texture* source,
       const Texture* destination,
       std::string* outError)
   {
     for (const OpenPass& open : m_openPasses)
     {
-      if (open.uses(source) || open.uses(destination))
+      if (open.uses(source) ||
+          (destination != nullptr && open.uses(destination)))
       {
-        *outError = "GPUTexture.copyTo: a texture cannot be copied while a "
-                    "pass that uses it is open";
+        *outError = std::string(call) + ": a texture cannot be copied while "
+                                        "a pass that uses it is open";
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // A device not yet known reads none back, as replay could not tell the
+  // script of a copy it dropped.
+  bool readsBuffersBack() const
+  {
+    return featuresKnown() && features().bufferReadback;
+  }
+  const char* noReadback() const
+  {
+    return featuresKnown() ? kNoBufferReadback : kReadbackUnknown;
+  }
+
+  // True, with the reason in `outError`, while an open pass binds either
+  // buffer: the copy runs ahead of the open passes, out of order for one
+  // that reads or writes what it copies.
+  bool refusesBufferCopy(
+      const Buffer* source,
+      const Buffer* destination,
+      std::string* outError)
+  {
+    for (const OpenPass& open : m_openPasses)
+    {
+      if (open.binds(source) || open.binds(destination))
+      {
+        *outError = "GPUBuffer.copyTo: a buffer cannot be copied while a "
+                    "pass that binds it is open";
         return true;
       }
     }
@@ -795,6 +1003,23 @@ protected:
   static constexpr const char*
       kNoTextureCopy = "GPUTexture.copyTo: this backend does not copy "
                        "textures";
+  static constexpr const char*
+      kNoBufferReadback = "this backend does not copy or read back buffers";
+  static constexpr const char*
+      kNoTextureReadback = "GPUTexture.copyToBuffer: this backend does not "
+                           "copy textures to buffers";
+  static constexpr const char*
+      kReadbackUnknown = "no buffer is copied or read back before the device "
+                         "is known";
+
+  // False, with `error` left as the last error and in `outError`.
+  bool reportRefusal(const std::string& error, std::string* outError)
+  {
+    setLastError("%s", error.c_str());
+    if (outError != nullptr)
+      *outError = error;
+    return false;
+  }
 
   // True, with the last error set, for a buffer this device cannot make.
   bool refusesBuffer(const BufferDesc& desc)
@@ -808,6 +1033,11 @@ protected:
     // Direct3D 11 makes no smaller one, and no draw's arguments fit.
     else if ((usages & indirect) != 0 && desc.size < 16)
       problem = "an indirect buffer holds at least 16 bytes";
+    else if (desc.usage == BufferUsage::readback && desc.data != nullptr)
+      problem = "a readback buffer takes no data";
+    else if (desc.usage == BufferUsage::readback && !readsBuffersBack())
+      problem = featuresKnown() ? "this device reads no buffers back"
+                                : kReadbackUnknown;
     else if (!featuresKnown())
       return false; // A recorder's device says so at replay.
     else if ((usages & storage) != 0 && !features().storageBuffers)

@@ -119,6 +119,18 @@ PODS = [
         u32('height'),
         u32('depthOrArrayLayers'),
     ]),
+    pod('gpu_texture_buffer_copy', [
+        u32('mipLevel'),
+        u32('x'),
+        u32('y'),
+        u32('z'),
+        u32('width'),
+        u32('height'),
+        u32('depthOrArrayLayers'),
+        u32('bufferOffset'),
+        u32('bytesPerRow'),
+        u32('rowsPerImage'),
+    ]),
     pod('gpu_sampler_desc', [
         u32('minFilter'),
         u32('magFilter'),
@@ -1128,6 +1140,25 @@ NAMESPACES = [
             handle('destination'),
             podref('gpu_texture_copy', 'region'),
         ]),
+        # A box of texels copied as they are from a texture level into a
+        # readback buffer, between passes.
+        op('texture_copy_to_buffer', [
+            handle('source'),
+            handle('destination'),
+            podref('gpu_texture_buffer_copy', 'region'),
+        ]),
+        # Bytes copied from one buffer to another, between passes.
+        op('buffer_copy', [
+            handle('source'),
+            u32('sourceOffset'),
+            handle('destination'),
+            u32('destinationOffset'),
+            u32('size'),
+        ]),
+        # A readback buffer's bytes as a blob: a token host_lane_wake settles
+        # with the blob id, a Create code, or -1 when the device did not read.
+        op('buffer_read', [handle('buffer'), u32('offset'), u32('size')],
+           ret='u32'),
     ]),
     # Column major 4x4 products the interpreter lanes would otherwise run
     # op by op; out may alias an input.

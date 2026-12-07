@@ -42,6 +42,8 @@ enum class BufferUsage : uint8_t
   upload,
   storage,
   indirect,
+  // Only copies write it and only readBuffer reads it.
+  readback,
 };
 
 // One bit per usage, for a buffer used in more than one way.
@@ -506,6 +508,15 @@ struct TextureCopySize
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t depthOrArrayLayers = 1;
+};
+
+// Where a texture's texels land in a buffer. As in WebGPU, a zero
+// bytesPerRow suits one row of one image and a zero rowsPerImage one image.
+struct TextureBufferLayout
+{
+  uint32_t offset = 0;
+  uint32_t bytesPerRow = 0;
+  uint32_t rowsPerImage = 0;
 };
 
 // Zero bytesPerRow, rowsPerImage, width, height and depth mean tight rows,
@@ -983,6 +994,10 @@ struct Features
   // A compressed copy may take in blocks that reach past one level's texels
   // and not the other's. GL counts one box of texels for both.
   bool textureCopyPastLevelEdge = false;
+  // copyBufferToBuffer, readBuffer and BufferUsage::readback.
+  bool bufferReadback = false;
+  // copyTextureToBuffer.
+  bool textureReadback = false;
   bool perTargetBlend = false;
   bool perTargetWriteMask = false;
   bool textureViewSampling = false;

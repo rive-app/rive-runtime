@@ -719,6 +719,7 @@ rcp<Buffer> ContextGL::makeBuffer(const BufferDesc& desc)
     case BufferUsage::upload:
     case BufferUsage::storage:
     case BufferUsage::indirect:
+    case BufferUsage::readback:
       RIVE_UNREACHABLE();
       break;
   }

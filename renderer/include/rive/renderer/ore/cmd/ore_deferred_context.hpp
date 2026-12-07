@@ -407,6 +407,77 @@ public:
     return true;
   }
 
+  bool copyTextureToBufferImpl(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      Buffer* destination,
+      const TextureBufferLayout& layout,
+      std::string* outError) override
+  {
+    // A view's stand in for a canvas or a target names no texture of ours.
+    auto* recorded = rive::lite_rtti_cast<DeferredTexture*>(source.texture);
+    if ((recorded != nullptr && !recorded->recordsInto(&m_render)) ||
+        !recordsHere(destination))
+    {
+      *outError = "GPUTexture.copyToBuffer: only a texture and a buffer made "
+                  "here can be copied";
+      return false;
+    }
+    const ResourceHandle from = handleFor(source.texture);
+    const ResourceHandle to = handleFor(destination);
+    const size_t begin = m_render.commandBytes().size();
+    recordCopyTextureToBuffer(m_render, from, to, source, size, layout);
+    hoistAheadOfOpenPass(m_render, begin, from, kInvalidHandle, to);
+    noteCopiedTextures(from, from);
+    return true;
+  }
+
+  bool copyBufferImpl(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size,
+      std::string* outError) override
+  {
+    if (!recordsHere(source) || !recordsHere(destination))
+    {
+      *outError = "GPUBuffer.copyTo: only a buffer made here can be copied";
+      return false;
+    }
+    const ResourceHandle from = handleFor(source);
+    const ResourceHandle to = handleFor(destination);
+    const size_t begin = m_render.commandBytes().size();
+    recordCopyBuffer(m_render, from, sourceOffset, to, destinationOffset, size);
+    hoistBuffersAheadOfOpenPass(m_render, begin, from, to);
+    return true;
+  }
+
+  bool readBufferImpl(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      const rcp<BufferRead>& read,
+      std::string* outError) override
+  {
+    if (!recordsHere(buffer))
+    {
+      *outError = "GPUBuffer.read: only a buffer made here can be read";
+      return false;
+    }
+    const ResourceHandle handle = handleFor(buffer);
+    const rcp<BufferReadTicket> ticket = make_rcp<BufferReadTicket>(read);
+    const size_t begin = m_render.commandBytes().size();
+    recordReadBuffer(
+        m_render,
+        handle,
+        realHandleFor(ticket.get()),
+        offset,
+        size);
+    hoistAheadOfOpenPass(m_render, begin, handle);
+    return true;
+  }
+
   // The canvases one Ore run reads and writes. A run ends when no pass is left
   // open, so a nested pass counts toward its outer one.
   struct SegmentDeps
@@ -1005,6 +1076,12 @@ private:
         WrapCanvasViewMode::targetView);
     m_targetWrapped = true;
     m_segmentDeps.pinned = true;
+  }
+
+  bool recordsHere(Buffer* buffer)
+  {
+    auto* recorded = rive::lite_rtti_cast<DeferredBuffer*>(buffer);
+    return recorded != nullptr && recorded->recordsInto(&m_render);
   }
 
   // Resolves a flagged real id to its retained real object.

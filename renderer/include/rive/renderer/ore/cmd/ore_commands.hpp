@@ -62,6 +62,9 @@ enum class CommandType : uint32_t
 
   // Between passes: stream order places it after the draws it copies from.
   copyTexture,
+  copyBuffer,
+  readBuffer,
+  copyTextureToBuffer,
 };
 
 // Precedes each make descriptor; the consumer stores the real resource at
@@ -303,6 +306,42 @@ static_assert(
     sizeof(CopyTextureCmd) == 13 * sizeof(uint32_t),
     "wire POD must be pointer-free and padding-free");
 
+// Bytes copied between two buffers.
+struct CopyBufferCmd
+{
+  ResourceHandle source;
+  ResourceHandle destination;
+  uint32_t sourceOffset;
+  uint32_t destinationOffset;
+  uint32_t size;
+};
+
+// A buffer's bytes handed to the read that `ticket`, a BufferReadTicket
+// among the frame's real resources, holds.
+struct ReadBufferCmd
+{
+  ResourceHandle buffer;
+  ResourceHandle ticket;
+  uint32_t offset;
+  uint32_t size;
+};
+
+// A box of texels copied from a texture level into a buffer.
+struct CopyTextureToBufferCmd
+{
+  ResourceHandle source;
+  ResourceHandle destination;
+  uint32_t mip;
+  uint32_t origin[3];
+  uint32_t size[3];
+  uint32_t offset;
+  uint32_t bytesPerRow;
+  uint32_t rowsPerImage;
+};
+static_assert(
+    sizeof(CopyTextureToBufferCmd) == 12 * sizeof(uint32_t),
+    "wire POD must be pointer-free and padding-free");
+
 // Intentionally no union node type; readers switch on CommandType and memcpy
 // the POD, avoiding the union's worst case padding.
 
@@ -341,7 +380,10 @@ static_assert(
   X(makeComputePipeline, MakeResourcePOD, ComputePipelineDescPOD)              \
   X(drawIndirect, DrawIndirectCmd, void)                                       \
   X(dispatchWorkgroupsIndirect, DispatchIndirectCmd, void)                     \
-  X(copyTexture, CopyTextureCmd, void)
+  X(copyTexture, CopyTextureCmd, void)                                         \
+  X(copyBuffer, CopyBufferCmd, void)                                           \
+  X(readBuffer, ReadBufferCmd, void)                                           \
+  X(copyTextureToBuffer, CopyTextureToBufferCmd, void)
 
 namespace detail
 {
@@ -381,6 +423,13 @@ constexpr bool mintsResource(CommandType c)
 #undef RIVE_ORE_CMD_MINTS_CASE
   }
   return false;
+}
+
+// Hands on what a pass wrote, so a frame that holds its passes holds these.
+constexpr bool carriesPassOutput(CommandType c)
+{
+  return c == CommandType::copyTexture || c == CommandType::copyBuffer ||
+         c == CommandType::copyTextureToBuffer || c == CommandType::readBuffer;
 }
 
 // Pass level, as opposed to the resource lifecycle interleaved with them.

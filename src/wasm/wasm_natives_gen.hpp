@@ -63,6 +63,20 @@ typedef struct rive_gpu_texture_copy_v1
     uint32_t depthOrArrayLayers;
 } rive_gpu_texture_copy_v1;
 
+typedef struct rive_gpu_texture_buffer_copy_v1
+{
+    uint32_t mipLevel;
+    uint32_t x;
+    uint32_t y;
+    uint32_t z;
+    uint32_t width;
+    uint32_t height;
+    uint32_t depthOrArrayLayers;
+    uint32_t bufferOffset;
+    uint32_t bytesPerRow;
+    uint32_t rowsPerImage;
+} rive_gpu_texture_buffer_copy_v1;
+
 typedef struct rive_gpu_sampler_desc_v1
 {
     uint32_t minFilter;
@@ -495,6 +509,9 @@ void gpuComputePassDispatchImpl(WasmScriptingVM* vm, uint32_t pass, uint32_t x, 
 void gpuPassDrawIndirectImpl(WasmScriptingVM* vm, uint32_t pass, uint32_t buffer, uint32_t offset, uint32_t indexed);
 void gpuComputePassDispatchIndirectImpl(WasmScriptingVM* vm, uint32_t pass, uint32_t buffer, uint32_t offset);
 void gpuTextureCopyImpl(WasmScriptingVM* vm, uint32_t source, uint32_t destination, const rive_gpu_texture_copy_v1* region, uint32_t regionByteCount);
+void gpuTextureCopyToBufferImpl(WasmScriptingVM* vm, uint32_t source, uint32_t destination, const rive_gpu_texture_buffer_copy_v1* region, uint32_t regionByteCount);
+void gpuBufferCopyImpl(WasmScriptingVM* vm, uint32_t source, uint32_t sourceOffset, uint32_t destination, uint32_t destinationOffset, uint32_t size);
+uint32_t gpuBufferReadImpl(WasmScriptingVM* vm, uint32_t buffer, uint32_t offset, uint32_t size);
 void mat4MultiplyImpl(WasmScriptingVM* vm, uint8_t* out, uint32_t outBytes, const uint8_t* a, uint32_t aBytes, const uint8_t* b, uint32_t bBytes);
 uint32_t mat4InvertImpl(WasmScriptingVM* vm, uint8_t* out, uint32_t outBytes, const uint8_t* src, uint32_t srcBytes);
 uint32_t bufferNewImpl(WasmScriptingVM* vm, uint32_t bufferType, uint32_t flags, uint32_t sizeInBytes);
@@ -2215,6 +2232,21 @@ void gpuTextureCopy(wasm_exec_env_t env, uint32_t source, uint32_t destination, 
     WasmScriptingVM* vm = vmFromEnv(env);
     gpuTextureCopyImpl(vm, source, destination, region, regionByteCount);
 }
+void gpuTextureCopyToBuffer(wasm_exec_env_t env, uint32_t source, uint32_t destination, const rive_gpu_texture_buffer_copy_v1* region, uint32_t regionByteCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    gpuTextureCopyToBufferImpl(vm, source, destination, region, regionByteCount);
+}
+void gpuBufferCopy(wasm_exec_env_t env, uint32_t source, uint32_t sourceOffset, uint32_t destination, uint32_t destinationOffset, uint32_t size)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    gpuBufferCopyImpl(vm, source, sourceOffset, destination, destinationOffset, size);
+}
+uint32_t gpuBufferRead(wasm_exec_env_t env, uint32_t buffer, uint32_t offset, uint32_t size)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return gpuBufferReadImpl(vm, buffer, offset, size);
+}
 void mat4Multiply(wasm_exec_env_t env, uint8_t* out, uint32_t outBytes, const uint8_t* a, uint32_t aBytes, const uint8_t* b, uint32_t bBytes)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -3372,6 +3404,9 @@ NativeSymbol kGpuNatives[] = {
     {"pass_draw_indirect", (void*)gpuPassDrawIndirect, "(iiii)", (void*)&wasm_runtime_rive_leaf_native},
     {"compute_pass_dispatch_indirect", (void*)gpuComputePassDispatchIndirect, "(iii)", (void*)&wasm_runtime_rive_leaf_native},
     {"texture_copy", (void*)gpuTextureCopy, "(ii*~)", nullptr},
+    {"texture_copy_to_buffer", (void*)gpuTextureCopyToBuffer, "(ii*~)", nullptr},
+    {"buffer_copy", (void*)gpuBufferCopy, "(iiiii)", nullptr},
+    {"buffer_read", (void*)gpuBufferRead, "(iii)i", nullptr},
 };
 
 NativeSymbol kMat4Natives[] = {

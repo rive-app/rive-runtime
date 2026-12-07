@@ -249,6 +249,9 @@ ContextVulkan::~ContextVulkan()
   if (m_vk->device == VK_NULL_HANDLE)
     return;
 
+  for (const VkWaitingRead& waiting : m_vkWaitingReads)
+    waiting.read->fail();
+
   // Wait for any in-flight GPU work before tearing down resources. Use
   // QueueWaitIdle to also cover the external-CB path where the host owns
   // the frame fence and may have submitted work Ore doesn't track.
@@ -409,6 +412,8 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   f.multisampledTextureRead = true;
   f.textureCopy = true;
   f.textureCopyPastLevelEdge = true;
+  f.bufferReadback = true;
+  f.textureReadback = true;
   // Both or neither: where they are on, a fragment shader may write a storage
   // buffer and a stage may bind WebGPU's eight.
   bool storage = enabled.fragmentStoresAndAtomics &&
@@ -599,10 +604,25 @@ static void pipelineStageAndAccessForLayout(
   }
 }
 
+void ContextVulkan::vkZeroNewImages()
+{
+  // A new image waits here for its first layout.
+  for (const auto& pt : m_vkPendingInitialTransitions)
+  {
+    auto* vkTex = lite_rtti_cast<TextureVulkan*>(pt.texture.get());
+    if (vkTex != nullptr && vkTex->m_vkLayout == VK_IMAGE_LAYOUT_UNDEFINED &&
+        vkTex->m_vmaAllocation != VK_NULL_HANDLE && !vkQueuedUploadsFill(vkTex))
+    {
+      vkZeroNewImage(vkTex);
+    }
+  }
+}
+
 void ContextVulkan::vkFlushPendingInitialTransitions()
 {
   if (m_vkPendingInitialTransitions.empty())
     return;
+  vkZeroNewImages();
 
   std::vector<VkImageMemoryBarrier> barriers;
   barriers.reserve(m_vkPendingInitialTransitions.size());
@@ -661,6 +681,134 @@ void ContextVulkan::vkFlushPendingInitialTransitions()
   m_vkPendingInitialTransitions.clear();
 }
 
+static uint32_t mipSize(uint32_t size, uint32_t mip)
+{
+  return std::max(1u, size >> mip);
+}
+
+bool ContextVulkan::vkQueuedUploadsFill(const Texture* texture) const
+{
+  const bool volume = texture->type() == TextureType::texture3D;
+  const uint32_t mips = std::max(1u, texture->numMipmaps());
+  const uint32_t layers = texture->arrayLayers();
+  // A copy queued earlier reads the image before the uploads after it.
+  const size_t end = m_vkPendingTextureCopies.empty()
+                         ? m_vkPendingTextureUploads.size()
+                         : m_vkPendingTextureCopies.front().uploadsBefore;
+  std::vector<bool> whole(size_t(mips) * layers, false);
+  size_t filled = 0;
+  for (size_t i = 0; i < end; ++i)
+  {
+    const VkPendingTextureUpload& upload = m_vkPendingTextureUploads[i];
+    const VkBufferImageCopy& region = upload.region;
+    const uint32_t mip = region.imageSubresource.mipLevel;
+    const uint32_t layer = region.imageSubresource.baseArrayLayer;
+    if (upload.texture.get() != texture || mip >= mips || layer >= layers ||
+        region.imageOffset.x != 0 || region.imageOffset.y != 0 ||
+        region.imageOffset.z != 0 ||
+        region.imageExtent.width != mipSize(texture->width(), mip) ||
+        region.imageExtent.height != mipSize(texture->height(), mip) ||
+        region.imageExtent.depth !=
+            (volume ? mipSize(texture->depthOrArrayLayers(), mip) : 1))
+    {
+      continue;
+    }
+    const size_t at = size_t(layer) * mips + mip;
+    filled += whole[at] ? 0 : 1;
+    whole[at] = true;
+  }
+  return filled == whole.size();
+}
+
+void ContextVulkan::vkZeroNewImage(Texture* texture)
+{
+  auto* image = static_cast<TextureVulkan*>(texture);
+  const VkImageSubresourceRange all{
+      aspectsOf(image->format()),
+      0,
+      VK_REMAINING_MIP_LEVELS,
+      0,
+      VK_REMAINING_ARRAY_LAYERS};
+  VkImageMemoryBarrier barrier{};
+  barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+  barrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.image = image->m_vkImage;
+  barrier.subresourceRange = all;
+  m_vk->CmdPipelineBarrier(
+      m_vkCommandBuffer,
+      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      0,
+      0,
+      nullptr,
+      0,
+      nullptr,
+      1,
+      &barrier);
+  image->m_vkLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  if (all.aspectMask != VK_IMAGE_ASPECT_COLOR_BIT)
+  {
+    const VkClearDepthStencilValue zero{};
+    m_vk->CmdClearDepthStencilImage(
+        m_vkCommandBuffer,
+        image->m_vkImage,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        &zero,
+        1,
+        &all);
+    return;
+  }
+  if (textureFormatBytesPerTexel(image->format()) != 0)
+  {
+    const VkClearColorValue zero{};
+    m_vk->CmdClearColorImage(
+        m_vkCommandBuffer,
+        image->m_vkImage,
+        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        &zero,
+        1,
+        &all);
+    return;
+  }
+  // No clear takes a compressed image, so blocks of zeros are copied in. At
+  // most 16 bytes a block of at least 4 by 4 texels.
+  const bool volume = image->type() == TextureType::texture3D;
+  BufferDesc zerosDesc;
+  zerosDesc.usage = BufferUsage::upload;
+  zerosDesc.size = (image->width() + 3) / 4 * ((image->height() + 3) / 4) * 16 *
+                   (volume ? image->depthOrArrayLayers() : 1);
+  rcp<Buffer> zeros = makeBuffer(zerosDesc);
+  if (zeros == nullptr)
+    return;
+  std::vector<VkBufferImageCopy> regions;
+  const uint32_t layers = image->arrayLayers();
+  for (uint32_t mip = 0; mip < std::max(1u, image->numMipmaps()); ++mip)
+  {
+    VkBufferImageCopy region{};
+    region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 0, 1};
+    region.imageExtent = {
+        mipSize(image->width(), mip),
+        mipSize(image->height(), mip),
+        volume ? mipSize(image->depthOrArrayLayers(), mip) : 1};
+    for (uint32_t layer = 0; layer < layers; ++layer)
+    {
+      region.imageSubresource.baseArrayLayer = layer;
+      regions.push_back(region);
+    }
+  }
+  m_vk->CmdCopyBufferToImage(
+      m_vkCommandBuffer,
+      static_cast<BufferVulkan*>(zeros.get())->current(),
+      image->m_vkImage,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      static_cast<uint32_t>(regions.size()),
+      regions.data());
+}
+
 static bool spansMeet(int32_t a, uint32_t aSize, int32_t b, uint32_t bSize)
 {
   return a < b + static_cast<int32_t>(bSize) &&
@@ -704,6 +852,9 @@ void ContextVulkan::vkFlushPendingTextureUploads()
     return;
   // Caller contract: only invoked with a host-owned recording CB.
   assert(m_vkCmdBufRecording && m_vkCommandBuffer != VK_NULL_HANDLE);
+  // Unless the uploads below write all of it. The layout changes queued
+  // stay for after them, as a pass's attachment has to end in its own.
+  vkZeroNewImages();
   size_t first = 0;
   for (const VkPendingTextureCopy& copy : m_vkPendingTextureCopies)
   {
@@ -864,33 +1015,36 @@ void ContextVulkan::vkEncodeTextureUploads(size_t first, size_t end)
 
 void ContextVulkan::vkEncodeTextureCopy(const VkPendingTextureCopy& copy)
 {
+  // A copy to a buffer has the one image.
+  const bool toBuffer = copy.buffer != nullptr;
+  const uint32_t imageCount = toBuffer ? 1 : 2;
   TextureVulkan* textures[] = {
       static_cast<TextureVulkan*>(copy.source.get()),
       static_cast<TextureVulkan*>(copy.destination.get())};
   const VkImageSubresourceLayers* sides[] = {
-      &copy.region.srcSubresource,
+      toBuffer ? &copy.toBuffer.imageSubresource : &copy.region.srcSubresource,
       &copy.region.dstSubresource};
   const VkImageLayout copyLayouts[] = {
       VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL};
   // One never used has no layout to come back to.
-  for (TextureVulkan* texture : textures)
+  for (uint32_t i = 0; i < imageCount; ++i)
   {
     vkQueueTransitionToLayout(
-        texture,
+        textures[i],
         {sides[0]->aspectMask,
          0,
          VK_REMAINING_MIP_LEVELS,
          0,
          VK_REMAINING_ARRAY_LAYERS},
-        texture->vkRest());
+        textures[i]->vkRest());
   }
   vkFlushPendingInitialTransitions();
 
   // Only the copied ranges move, since one texture may be both sides.
   VkImageMemoryBarrier barriers[2] = {};
   VkPipelineStageFlags restStages = 0;
-  for (int i = 0; i < 2; ++i)
+  for (uint32_t i = 0; i < imageCount; ++i)
   {
     VkPipelineStageFlags stages;
     VkImageMemoryBarrier& b = barriers[i];
@@ -922,16 +1076,34 @@ void ContextVulkan::vkEncodeTextureCopy(const VkPendingTextureCopy& copy)
       nullptr,
       0,
       nullptr,
-      2,
+      imageCount,
       barriers);
-  m_vk->CmdCopyImage(
-      m_vkCommandBuffer,
-      textures[0]->m_vkImage,
-      copyLayouts[0],
-      textures[1]->m_vkImage,
-      copyLayouts[1],
-      1,
-      &copy.region);
+  if (toBuffer)
+  {
+    // The buffer copies written before this one may fill the same bytes.
+    vkEncodeStorageCopies(copy.storageCopiesBefore);
+    m_vk->CmdCopyImageToBuffer(
+        m_vkCommandBuffer,
+        textures[0]->m_vkImage,
+        copyLayouts[0],
+        static_cast<BufferVulkan*>(copy.buffer.get())->current(),
+        1,
+        &copy.toBuffer);
+    vkBarrierAfter(
+        VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_ACCESS_TRANSFER_WRITE_BIT);
+  }
+  else
+  {
+    m_vk->CmdCopyImage(
+        m_vkCommandBuffer,
+        textures[0]->m_vkImage,
+        copyLayouts[0],
+        textures[1]->m_vkImage,
+        copyLayouts[1],
+        1,
+        &copy.region);
+  }
   for (VkImageMemoryBarrier& b : barriers)
   {
     std::swap(b.srcAccessMask, b.dstAccessMask);
@@ -946,7 +1118,7 @@ void ContextVulkan::vkEncodeTextureCopy(const VkPendingTextureCopy& copy)
       nullptr,
       0,
       nullptr,
-      2,
+      imageCount,
       barriers);
 }
 
@@ -1025,21 +1197,167 @@ bool ContextVulkan::copyTextureImpl(
         destination.mipLevel,
         region.dstSubresource.baseArrayLayer + i);
   }
-  m_vkPendingTextureCopies.push_back(
-      {ref_rcp(source.texture),
-       ref_rcp(destination.texture),
-       region,
-       m_vkPendingTextureUploads.size()});
+  VkPendingTextureCopy copy{};
+  copy.source = ref_rcp(source.texture);
+  copy.destination = ref_rcp(destination.texture);
+  copy.region = region;
+  copy.uploadsBefore = m_vkPendingTextureUploads.size();
+  m_vkPendingTextureCopies.push_back(std::move(copy));
   if (m_vkCmdBufRecording)
     vkFlushPendingTextureUploads();
   return true;
 }
+
+bool ContextVulkan::copyTextureToBufferImpl(
+    const TextureCopySide& source,
+    const TextureCopySize& size,
+    Buffer* destination,
+    const TextureBufferLayout& layout,
+    std::string* outError)
+{
+  auto* from = static_cast<TextureVulkan*>(source.texture);
+  // A borrowed image may lack the transfer usage, and its owner tracks its
+  // layout.
+  if (from->m_vkOreContext != this || from->m_vmaAllocation == VK_NULL_HANDLE ||
+      static_cast<BufferVulkan*>(destination)->m_context != this)
+  {
+    *outError = "GPUTexture.copyToBuffer: only a texture and a buffer made "
+                "here can be copied";
+    return false;
+  }
+  if (m_vkPassOpen)
+  {
+    *outError = "GPUTexture.copyToBuffer: a texture cannot be copied while a "
+                "pass is open";
+    return false;
+  }
+  const bool volume = from->type() == TextureType::texture3D;
+  VkPendingTextureCopy copy{};
+  copy.source = ref_rcp(source.texture);
+  copy.buffer = ref_rcp(destination);
+  copy.uploadsBefore = m_vkPendingTextureUploads.size();
+  copy.storageCopiesBefore = m_vkPendingStorageCopies.size();
+  // Vulkan counts a row in texels, and zeros are tight as in WebGPU.
+  copy.toBuffer.bufferOffset = layout.offset;
+  copy.toBuffer.bufferRowLength = layout.bytesPerRow /
+                                  textureFormatBytesPerTexel(from->format());
+  copy.toBuffer.bufferImageHeight = layout.rowsPerImage;
+  placeCopySide(
+      source,
+      VK_IMAGE_ASPECT_COLOR_BIT,
+      volume,
+      size.depthOrArrayLayers,
+      &copy.toBuffer.imageSubresource,
+      &copy.toBuffer.imageOffset);
+  copy.toBuffer.imageExtent = {
+      size.width,
+      size.height,
+      volume ? size.depthOrArrayLayers : 1};
+  m_vkPendingTextureCopies.push_back(std::move(copy));
+  if (m_vkCmdBufRecording)
+    vkFlushPendingTextureUploads();
+  return true;
+}
+
+bool ContextVulkan::copyBufferImpl(
+    Buffer* source,
+    uint32_t sourceOffset,
+    Buffer* destination,
+    uint32_t destinationOffset,
+    uint32_t size,
+    std::string* outError)
+{
+  if (static_cast<BufferVulkan*>(source)->m_context != this ||
+      static_cast<BufferVulkan*>(destination)->m_context != this)
+  {
+    *outError = "GPUBuffer.copyTo: only a buffer made here can be copied";
+    return false;
+  }
+  // A copy here would land inside the open pass, or ahead of one still
+  // recording.
+  if (m_vkPassOpen || hasOpenPasses())
+  {
+    *outError = "GPUBuffer.copyTo: a buffer cannot be copied while a pass is "
+                "open";
+    return false;
+  }
+  m_vkPendingStorageCopies.push_back(
+      {ref_rcp(source),
+       ref_rcp(destination),
+       sourceOffset,
+       destinationOffset,
+       size});
+  if (m_vkCmdBufRecording)
+    vkFlushPendingStorageCopies();
+  return true;
+}
+
+bool ContextVulkan::readBufferImpl(
+    Buffer* buffer,
+    uint32_t offset,
+    uint32_t size,
+    const rcp<BufferRead>& read,
+    std::string* outError)
+{
+  if (static_cast<BufferVulkan*>(buffer)->m_context != this)
+  {
+    *outError = "GPUBuffer.read: only a buffer made here can be read";
+    return false;
+  }
+  // With nothing queued, the last frame begun holds every copy before this.
+  const bool framed = m_vkCmdBufRecording ||
+                      (m_vkPendingStorageCopies.empty() &&
+                       m_vkPendingTextureCopies.empty());
+  m_vkWaitingReads.push_back(
+      {ref_rcp(buffer),
+       offset,
+       size,
+       read,
+       framed ? m_manager->currentFrameNumber() : kVkNoFrame});
+  return true;
+}
+
+void ContextVulkan::vkSettleReads()
+{
+  const uint64_t safe = m_manager->safeFrameNumber();
+  size_t kept = 0;
+  for (VkWaitingRead& waiting : m_vkWaitingReads)
+  {
+    if (waiting.frame == kVkNoFrame || waiting.frame > safe)
+    {
+      // Moved onto itself when nothing ahead of it has settled.
+      if (&m_vkWaitingReads[kept] != &waiting)
+        m_vkWaitingReads[kept] = std::move(waiting);
+      ++kept;
+      continue;
+    }
+    auto* from = static_cast<BufferVulkan*>(waiting.buffer.get());
+    vmaInvalidateAllocation(
+        m_vk->allocator(),
+        from->m_vmaAllocation,
+        waiting.offset,
+        waiting.size);
+    waiting.read->finish(
+        static_cast<const uint8_t*>(from->m_vkMappedPtr) + waiting.offset,
+        waiting.size);
+  }
+  m_vkWaitingReads.resize(kept);
+}
+
+void ContextVulkan::earlierFramesSubmitted() { vkSettleReads(); }
 
 void ContextVulkan::beginFrame(const FrameDescriptor& desc)
 {
   assert(desc.externalCommandBuffer != VK_NULL_HANDLE);
 
   m_manager->advanceFrameNumber(desc.currentFrameNumber, desc.safeFrameNumber);
+  vkSettleReads();
+  // This frame takes the copies queued with none open.
+  for (VkWaitingRead& waiting : m_vkWaitingReads)
+  {
+    if (waiting.frame == kVkNoFrame)
+      waiting.frame = desc.currentFrameNumber;
+  }
 
   m_vk->ResetDescriptorPool(m_vk->device, m_vkDescriptorPool, 0);
 
@@ -1426,18 +1744,19 @@ rcp<Buffer> ContextVulkan::makeBuffer(const BufferDesc& desc)
       break;
     case BufferUsage::storage:
     case BufferUsage::indirect:
+    case BufferUsage::readback:
       usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
       break;
   }
   // From the whole set, whichever usage the desc names first.
   if (buffer->hasUsage(BufferUsage::storage))
     usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-  // An indirect dispatch copies its counts out, to bound them.
   if (buffer->hasUsage(BufferUsage::indirect))
-  {
-    usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-             VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-  }
+    usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+  // copyBufferToBuffer reads either, and an indirect dispatch copies its
+  // counts out to bound them.
+  if (buffer->gpuOwned())
+    usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
   // Remembered so the buffer can allocate matching backings when it orphans
   // on an update after bind. See BufferVulkan::acquireFreshBacking.
@@ -1450,7 +1769,9 @@ rcp<Buffer> ContextVulkan::makeBuffer(const BufferDesc& desc)
 
   // Host visible and persistently mapped so CPU writes go direct, no staging.
   VmaAllocationCreateInfo allocCI{};
-  allocCI.usage = VMA_MEMORY_USAGE_CPU_TO_GPU;
+  allocCI.usage = desc.usage == BufferUsage::readback
+                      ? VMA_MEMORY_USAGE_GPU_TO_CPU
+                      : VMA_MEMORY_USAGE_CPU_TO_GPU;
   allocCI.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
   VmaAllocationInfo allocInfo{};
@@ -1473,6 +1794,12 @@ rcp<Buffer> ContextVulkan::makeBuffer(const BufferDesc& desc)
     // A shader may read it before anything writes it, and Metal's is zeroed.
     memset(buffer->m_vkMappedPtr, 0, desc.size);
   }
+  // The memory may not be coherent.
+  vmaFlushAllocation(
+      m_vk->allocator(),
+      buffer->m_vmaAllocation,
+      0,
+      VK_WHOLE_SIZE);
 
   // Seed the backing pool with this first allocation, mirrored above. The
   // pool stays at one backing unless the buffer is updated after being bound.
@@ -1509,23 +1836,24 @@ void ContextVulkan::writeStorageBuffer(
     return;
   }
   m_vkPendingStorageCopies.push_back(
-      {std::move(staging), ref_rcp(buffer), offset, size});
+      {std::move(staging), ref_rcp(buffer), 0, offset, size});
   if (m_vkCmdBufRecording)
     vkFlushPendingStorageCopies();
 }
 
-void ContextVulkan::vkFlushPendingStorageCopies()
+void ContextVulkan::vkEncodeStorageCopies(size_t end)
 {
-  if (m_vkPendingStorageCopies.empty())
-    return;
-  for (const VkPendingStorageCopy& copy : m_vkPendingStorageCopies)
+  for (; m_vkStorageCopiesEncoded < end; ++m_vkStorageCopiesEncoded)
   {
+    const VkPendingStorageCopy&
+        copy = m_vkPendingStorageCopies[m_vkStorageCopiesEncoded];
     VkBufferCopy region{};
+    region.srcOffset = copy.sourceOffset;
     region.dstOffset = copy.offset;
     region.size = copy.size;
     m_vk->CmdCopyBuffer(
         m_vkCommandBuffer,
-        static_cast<BufferVulkan*>(copy.staging.get())->current(),
+        static_cast<BufferVulkan*>(copy.source.get())->current(),
         static_cast<BufferVulkan*>(copy.buffer.get())->current(),
         1,
         &region);
@@ -1534,9 +1862,15 @@ void ContextVulkan::vkFlushPendingStorageCopies()
         VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_ACCESS_TRANSFER_WRITE_BIT);
   }
+}
+
+void ContextVulkan::vkFlushPendingStorageCopies()
+{
+  vkEncodeStorageCopies(m_vkPendingStorageCopies.size());
   // Dropping the staging buffers leaves them to the purgatory, which keeps
   // them until the frame that copies from them is done.
   m_vkPendingStorageCopies.clear();
+  m_vkStorageCopiesEncoded = 0;
 }
 
 void ContextVulkan::vkBarrierAfter(
