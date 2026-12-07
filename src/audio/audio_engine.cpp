@@ -16,6 +16,7 @@
 #include "rive/wasm/wasm_shared_layout_gen.hpp"
 #include <emscripten/atomic.h>
 #include <emscripten/em_js.h>
+#include <emscripten/emscripten.h>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -38,16 +39,22 @@ EM_JS(void, rivePageAudioRing, (void* ring, uint32_t frames, double rate), {
 
 namespace
 {
-// The ring's frames, a power of two.
-constexpr uint32_t kRingFrames = 4096;
+// The ring's frames, a power of two: what the largest block an output takes
+// at once may need of the engine.
+constexpr uint32_t kRingFrames = 16384;
 constexpr uint32_t kBlockFrames = 128;
+// With no output, a thread this late renders from now, not all it missed,
+// and it wakes this often for the few blocks due: nobody hears them late.
+constexpr double kLateMs = 100;
+constexpr double kIdleMs = 20;
 
 // Never freed: the page's audio thread reads it for as long as it runs.
 struct PageRing
 {
   std::atomic<uint32_t> read{0};
   std::atomic<uint32_t> written{0};
-  // How far past read the engine renders, which the runner sets per output.
+  // How far past read the engine renders, which the runner sets per output
+  // and its mixer raises to what a block takes. 0 with no output.
   std::atomic<uint32_t> ahead{0};
   float samples[kRingFrames * 2];
 };
@@ -60,6 +67,7 @@ static_assert(offsetof(PageRing, samples) == layout::kPageRingSamples * 4);
 struct PagePump
 {
   ma_engine* engine;
+  double blockMs;
   // Held while a block renders, so a stop waits out at most one.
   std::mutex rendering;
   bool stopped = false;
@@ -72,31 +80,61 @@ void pumpPage(std::shared_ptr<PagePump> pump)
 {
   PageRing& ring = *s_pageRing;
   float block[kBlockFrames * 2];
+  // When the next block is due while no output paces them.
+  double due = 0;
   for (;;)
   {
     uint32_t read = ring.read;
+    // Until the page takes a block, or long enough to see a stop.
+    double patienceMs = 50;
     {
       std::lock_guard<std::mutex> lock(pump->rendering);
       if (pump->stopped)
       {
         return;
       }
+      // Never so far that a block would overwrite one not yet read.
+      uint32_t ahead = std::min<uint32_t>(
+          ring.ahead,
+          kRingFrames - kBlockFrames);
       uint32_t written = ring.written;
-      if (written - read < ring.ahead)
+      bool render = written - read < ahead;
+      if (ahead == 0)
+      {
+        // No output: the engine plays on to nowhere, as into a device.
+        double now = emscripten_get_now();
+        if (due == 0 || now - due > kLateMs)
+        {
+          due = now;
+        }
+        render = now >= due;
+        patienceMs = kIdleMs;
+        due += render ? pump->blockMs : 0;
+      }
+      else
+      {
+        due = 0;
+      }
+      if (render)
       {
         ma_uint64 got = 0;
         ma_engine_read_pcm_frames(pump->engine, block, kBlockFrames, &got);
-        std::fill(block + got * 2, block + kBlockFrames * 2, 0.0f);
-        for (uint32_t i = 0; i < kBlockFrames * 2; i++)
+        if (ahead != 0)
         {
-          ring.samples[(written * 2 + i) & (kRingFrames * 2 - 1)] = block[i];
+          std::fill(block + got * 2, block + kBlockFrames * 2, 0.0f);
+          for (uint32_t i = 0; i < kBlockFrames * 2; i++)
+          {
+            ring.samples[(written * 2 + i) & (kRingFrames * 2 - 1)] = block[i];
+          }
+          ring.written = written + kBlockFrames;
         }
-        ring.written = written + kBlockFrames;
         continue;
       }
     }
-    // Until the page takes a block, or long enough to see a stop.
-    emscripten_atomic_wait_u32(&ring.read, read, 50 * 1000 * 1000);
+    emscripten_atomic_wait_u32(
+        &ring.read,
+        read,
+        static_cast<int64_t>(patienceMs * 1000 * 1000));
   }
 }
 
@@ -111,9 +149,11 @@ void playThroughPage(ma_engine* engine)
   {
     s_pageRing = new PageRing();
   }
-  rivePageAudioRing(s_pageRing, kRingFrames, ma_engine_get_sample_rate(engine));
+  uint32_t rate = ma_engine_get_sample_rate(engine);
+  rivePageAudioRing(s_pageRing, kRingFrames, rate);
   s_pagePump = std::make_shared<PagePump>();
   s_pagePump->engine = engine;
+  s_pagePump->blockMs = kBlockFrames * 1000.0 / rate;
   // Never joined: with every pool thread busy it starts only once this
   // thread returns to its event loop, which a join would then wait on.
   std::thread(pumpPage, s_pagePump).detach();

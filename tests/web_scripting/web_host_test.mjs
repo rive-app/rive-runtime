@@ -22,16 +22,25 @@ import {
 import {
     importMemory,
     installRiveScripting,
+    kRemoteAnswered,
+    kRemoteRefusal,
+    kRemoteTextBytes,
+    kRemoteWords,
 } from '../../src/wasm/web/rive_script_runner.mjs';
 import {
     kHoldBlocks,
     kHoldEnded,
     kHoldEnding,
     kHoldStarting,
+    kHoldToken,
     kHoldWords,
+    kLaneFirstToken,
+    kLaneIdle,
     kPageRingAhead,
+    kPageRingRead,
     kPageRingSamples,
     kPageRingWritten,
+    kTableLanes,
 } from '../../src/wasm/web/rive_shared_layout.mjs';
 import { readFileSync } from 'fs';
 import { installNrdpMock } from './nrdp_mock.mjs';
@@ -608,51 +617,97 @@ const processorModule = moduleOf(
     const frames = 64;
     const words = new Int32Array(heap, at, kPageRingSamples);
     const samples = new Float32Array(heap, at + kPageRingSamples * 4, frames * 2);
+    // The counts pass 2^31 on the way, half a day into a 48 kHz engine: frame
+    // n of the test is n + 1.
+    const base = 0x7ffffff0;
     for (let i = 0; i < frames; i++) {
-        samples[i * 2] = i + 1;
-        samples[i * 2 + 1] = -(i + 1);
+        const slot = (base + i) % frames;
+        samples[slot * 2] = i + 1;
+        samples[slot * 2 + 1] = -(i + 1);
     }
-    const render = () => {
+    const read = () => (words[kPageRingRead] - base) >>> 0;
+    const write = (count) => {
+        words[kPageRingWritten] = (base + count) | 0;
+    };
+    const render = (block = 4) => {
         const out = [];
-        mixer.render(4, 0, (block) => out.push(...block));
+        mixer.render(block, 0, (mixed) => out.push(...mixed));
         return out;
     };
+    words[kPageRingRead] = base | 0;
+    words[kPageRingAhead] = 16;
     mixer.receive({ kind: 'ring', at, frames, step: 1 });
-    words[1] = 3;
+    write(3);
     assert.deepEqual(render(), []);
-    assert.equal(words[0], 0);
-    words[1] = 8;
+    assert.equal(read(), 0);
+    // An engine yet to start is only late: it keeps no more ahead for that.
+    assert.equal(words[kPageRingAhead], 16);
+    write(8);
+    // The engine's thread waits on the count read, and wakes as a block goes.
+    const woken = Atomics.waitAsync(words, kPageRingRead, words[kPageRingRead], 1000).value;
     assert.deepEqual(render(), [1, -1, 2, -2, 3, -3, 4, -4]);
-    assert.equal(words[0], 4);
-    // An output at twice the engine's rate plays each frame and the one between.
+    assert.equal(read(), 4);
+    assert.equal(await woken, 'ok');
+    // An output at twice the engine's rate plays each frame and the one
+    // between, so its last takes a frame past those it reads.
     mixer.receive({ kind: 'ring', at, frames, step: 0.5 });
+    write(6);
+    assert.deepEqual(render(), []);
+    assert.equal(words[kPageRingAhead], 16);
+    write(8);
     assert.deepEqual(render(), [5, -5, 5.5, -5.5, 6, -6, 6.5, -6.5]);
-    assert.equal(words[0], 6);
+    assert.equal(read(), 6);
     // One at half of it plays every other frame, and waits for them all.
     mixer.receive({ kind: 'ring', at, frames, step: 2 });
     assert.deepEqual(render(), []);
-    assert.equal(words[0], 6);
-    words[1] = 16;
+    assert.equal(read(), 6);
+    write(16);
     assert.deepEqual(render(), [7, -7, 9, -9, 11, -11, 13, -13]);
-    assert.equal(words[0], 14);
+    assert.equal(read(), 14);
     // One at a third of it takes more frames than it reads, and waits for those.
     mixer.receive({ kind: 'ring', at, frames, step: 3 });
-    words[1] = 14 + 11;
+    write(14 + 11);
     assert.deepEqual(render(), []);
-    words[1] = 14 + 12;
+    write(14 + 12);
     assert.deepEqual(render(), [15, -15, 18, -18, 21, -21, 24, -24]);
-    assert.equal(words[0], 26);
+    assert.equal(read(), 26);
     // A block that ends part way into a frame starts the next one there.
     mixer.receive({ kind: 'ring', at, frames, step: 0.375 });
-    words[1] = 32;
+    write(40);
     assert.deepEqual(render(), [27, -27, 27.375, -27.375, 27.75, -27.75, 28.125, -28.125]);
-    assert.equal(words[0], 27);
+    assert.equal(read(), 27);
     assert.deepEqual(render(), [28.5, -28.5, 28.875, -28.875, 29.25, -29.25, 29.625, -29.625]);
-    assert.equal(words[0], 29);
+    assert.equal(read(), 29);
+    // A ring told of again starts on a frame, whatever part the last block left.
+    assert.equal(render().length, 8);
+    assert.equal(read(), 30);
+    mixer.receive({ kind: 'ring', at, frames, step: 1 });
+    assert.deepEqual(render(), [31, -31, 32, -32, 33, -33, 34, -34]);
+    assert.equal(read(), 34);
+    // A ring that runs dry once it played has its engine keep a block more
+    // ahead each time, up to half the ring, and wakes it.
+    assert.equal(words[kPageRingAhead], 16);
+    const dry = Atomics.waitAsync(words, kPageRingRead, words[kPageRingRead], 1000).value;
+    assert.deepEqual(render(8), []);
+    assert.equal(words[kPageRingAhead], 24);
+    assert.equal(await dry, 'ok');
+    assert.deepEqual(render(8), []);
+    assert.deepEqual(render(8), []);
+    assert.equal(words[kPageRingAhead], 32);
+    // A block that takes more than the engine keeps ahead has it keep that,
+    // played or not: not once the runner's 0 says this output lost the ring.
+    mixer.receive({ kind: 'ring', at, frames, step: 1 });
+    words[kPageRingAhead] = 8;
+    assert.deepEqual(render(24), []);
+    assert.equal(words[kPageRingAhead], 24);
+    words[kPageRingAhead] = 0;
+    assert.deepEqual(render(32), []);
+    assert.equal(words[kPageRingAhead], 0);
+    assert.equal(read(), 34);
     Atomics.store(holds, kHoldEnding, 1);
     assert.deepEqual(render(), []);
     assert.equal(holds[kHoldEnded], 1);
-    assert.equal(words[0], 29);
+    assert.equal(read(), 34);
 }
 
 // A block past the hard limit drops its processor, and a limit of 0 is none.
@@ -1033,8 +1088,6 @@ const kFailed = 3;
 // A page plays a file in a Worker of its own on a node over the Worker's heap,
 // and tells a thread that took a node's end from one the file left stuck.
 {
-    const kAnswered = 0;
-    const kRefusal = 3;
     const settled = () => sleep(kProcessorInitMs + 600);
     const ask = (runner, child) => {
         const posted = [];
@@ -1042,14 +1095,15 @@ const kFailed = 3;
             memory: {},
             table: 1024,
             counter: new SharedArrayBuffer(kHoldWords * 4),
-            state: new SharedArrayBuffer(256),
+            state: new SharedArrayBuffer(kRemoteWords * 4 + kRemoteTextBytes),
             port: { onmessage: null, postMessage: (message) => posted.push(message), close() {} },
         };
         const end = runner['audioForChild'](request, child);
         const state = new Int32Array(request.state);
-        assert.equal(state[kAnswered], 1);
-        const length = state[kRefusal];
-        const refusal = new TextDecoder().decode(new Uint8Array(request.state, 16, length));
+        assert.equal(state[kRemoteAnswered], 1);
+        const refusal = new TextDecoder().decode(
+            new Uint8Array(request.state, kRemoteWords * 4, state[kRemoteRefusal])
+        );
         return { end, posted, refusal, holds: new Int32Array(request.counter) };
     };
     const ran = (output) => Atomics.store(output.holds, kHoldBlocks, 3);
@@ -1066,7 +1120,9 @@ const kFailed = 3;
     await until(() => nodes.length === 4, 1000);
     assert.equal(first.refusal, '');
     assert.deepEqual(first.posted, [{ kind: 'ready' }]);
-    assert.deepEqual(nodes.map((node) => node.options.processorOptions.heap), [0, 7, 8, 9]);
+    // Each heap by a name no other instance on the page gives one.
+    const heaps = nodes.map((node) => node.options.processorOptions.heap);
+    assert.deepEqual(heaps.slice(1), [7, 8, 9].map((child) => `${heaps[0]}:${child}`));
     ran(first);
     Atomics.store(first.holds, kHoldEnded, 1);
     first.end();
@@ -1099,6 +1155,7 @@ const kFailed = 3;
     const [good, stuck, starting] = [ask(own, 1), ask(own, 2), ask(own, 3)];
     await until(() => nodes.length === 7, 1000);
     assert.equal(made.length, 3);
+    assert.ok(!nodes[4].options.processorOptions.heap.startsWith(heaps[0]));
     good.end();
     ran(stuck);
     stuck.end();
@@ -1121,33 +1178,147 @@ const kFailed = 3;
     nodes.length = 0;
     const hosts = new PageContext();
     const page = audioRunner(hosts).runner;
+    const asks = [];
+    const answer = (message) => page['audioForChild'](message['riveAudio'], 5);
     const worker = installRiveScripting({
-        riveScenePage: { post: (message) => page['audioForChild'](message['riveAudio'], 5) },
+        riveScenePage: {
+            post: (message) => {
+                asks.push(message);
+                answer(message);
+            },
+        },
     });
     const memory = { buffer: new SharedArrayBuffer(1 << 16) };
     assert.equal(worker['audioEngineRate'](memory), 48000);
-    // What an engine before it left in the ring is dropped, and it renders a
-    // quarter of the ring ahead.
+    // What an engine before it left in the ring is dropped, and it renders
+    // 1024 frames ahead.
     const words = new Int32Array(memory.buffer, 4096, kPageRingSamples);
     words[kPageRingWritten] = 40;
     worker['audioEngineRing'](4096, 64, 24000);
     await until(() => nodes[0]?.posted.length === 1, 1000);
     assert.equal(nodes[0].options.processorOptions.memory, memory);
     assert.deepEqual(nodes[0].posted[0], { kind: 'ring', at: 4096, frames: 64, rate: 24000, step: 0.5 });
-    assert.deepEqual([...words], [40, 40, 16]);
+    assert.deepEqual([...words], [40, 40, 1024]);
     worker['audioEngineRing'](0, 0, 0);
     await until(() => nodes[0].posted.length === 2, 1000);
     assert.deepEqual(nodes[0].posted[1], { kind: 'ring', at: 0 });
-    // An engine faster than the output renders that much further ahead, up
-    // to half the ring.
-    for (const [rate, ahead] of [[72000, 24], [144000, 32]]) {
+    // An engine faster than the output renders that much further ahead.
+    for (const [rate, ahead] of [[72000, 1536], [144000, 3072]]) {
         worker['audioEngineRing'](4096, 64, rate);
         assert.equal(words[kPageRingAhead], ahead);
     }
-    worker['audioEngineRing'](0, 0, 0);
-    // Its watch ends once it sees the context closed.
+    // Once its output closes the engine plays on to nowhere and asks again:
+    // at once, which a page still on that context refuses, then a second on.
     hosts.close();
     await until(() => worker['audioState']()['context'] === 'none', 1000);
+    assert.equal(words[kPageRingAhead], 0);
+    await until(() => asks.length === 2, 1000);
+    const fresh = new PageContext();
+    page['audioContext'] = fresh;
+    const handed = Date.now();
+    await until(() => worker['audioState']()['context'] === 'running', 3000);
+    assert.ok(Date.now() - handed < 2000);
+    assert.equal(asks.length, 3);
+    assert.equal(words[kPageRingAhead], 3072);
+    await until(() => nodes.at(-1).posted.length === 1, 1000);
+    assert.equal(nodes.at(-1).posted[0].kind, 'ring');
+    // An output that got ready ends a row of refusals: the next one is asked
+    // again a second on, not two.
+    fresh.close();
+    await until(() => asks.length === 4, 1000);
+    const third = new PageContext();
+    page['audioContext'] = third;
+    const closed = Date.now();
+    await until(() => worker['audioState']()['context'] === 'running', 3000);
+    assert.ok(Date.now() - closed < 1900);
+    worker['audioEngineRing'](0, 0, 0);
+
+    // A page too busy to answer in time leaves an engine no output. Its
+    // answer, late, serves the next sound without another ask.
+    const held = [];
+    const late = installRiveScripting({
+        riveScenePage: { post: (message) => held.push(message) },
+    });
+    const asked = Date.now();
+    assert.equal(late['audioEngineRate'](memory), -1);
+    assert.ok(Date.now() - asked >= 1900);
+    answer(held[0]);
+    assert.equal(late['audioEngineRate'](memory), 48000);
+    assert.equal(held.length, 1);
+    // Their watches end once they see the context closed.
+    third.close();
+    await until(() => worker['audioState']()['context'] === 'none', 1000);
+    await until(() => late['audioState']()['context'] === 'none', 1000);
+}
+
+// An output the page grants and then cannot make is asked for again as after
+// a refusal: a second later, then twice as long.
+{
+    nodes.length = 0;
+    const hosts = new PageContext();
+    hosts.audioWorklet = {
+        addModule: async () => {
+            throw new Error('blocked');
+        },
+    };
+    const page = audioRunner(hosts).runner;
+    let asks = 0;
+    const worker = installRiveScripting({
+        riveScenePage: {
+            post: (message) => {
+                asks++;
+                page['audioForChild'](message['riveAudio'], 5);
+            },
+        },
+    });
+    const memory = { buffer: new SharedArrayBuffer(1 << 16) };
+    assert.equal(worker['audioEngineRate'](memory), 48000);
+    worker['audioEngineRing'](4096, 64, 48000);
+    await sleep(500);
+    assert.equal(asks, 1);
+    await sleep(2100);
+    assert.equal(asks, 2);
+    worker['audioEngineRing'](0, 0, 0);
+}
+
+// A context made for a file closes a moment after its output ends, and the
+// Worker frees its lane then. A stall its watch called waits for that ruling.
+{
+    nodes.length = 0;
+    const made = [];
+    globalThis.AudioContext = class extends PageContext {
+        constructor() {
+            super();
+            made.push(this);
+        }
+    };
+    const page = audioRunner(undefined).runner;
+    const asks = [];
+    const worker = installRiveScripting({
+        riveScenePage: {
+            post: (message) => {
+                asks.push(message['riveAudio']);
+                page['audioForChild'](message['riveAudio'], 5);
+            },
+        },
+    });
+    const memory = { buffer: new SharedArrayBuffer(1 << 16) };
+    assert.equal(worker['audioEngineRate'](memory), 48000);
+    // As the thread that mixed the file left its lane word and token.
+    const lane = new Int32Array(memory.buffer, kTableLanes, 1);
+    lane[0] = kLaneIdle;
+    new Int32Array(asks[0]['counter'])[kHoldToken] = kLaneFirstToken;
+    const words = new Int32Array(memory.buffer, 4096, kPageRingSamples);
+    worker['audioEngineRing'](4096, 64, 48000);
+    // No block in a second is a stall to the Worker's watch.
+    await until(() => words[kPageRingAhead] === 0, 2000);
+    await sleep(1000);
+    assert.equal(asks.length, 1);
+    await until(() => lane[0] === 0, 2 * kProcessorInitMs + 3000);
+    assert.equal(made[0].state, 'closed');
+    worker['audioEngineRing'](0, 0, 0);
+    made.forEach((context) => context.close());
+    globalThis.AudioContext = PageContext;
 }
 
 // NRDP has no statechange event, so its output notices a closed context by

@@ -5,6 +5,7 @@
 //                          [--no-isolation] [--runner-context]
 //                          [--carried-worklet] [--record] [--playing]
 //                          [--refusal] [--gaps] [--press <line>]
+//                          [--settle <ms>] [--quantum <frames>]
 //                          [--offline <blocks>] [--hash <blocks>]
 //                          [--hard-blocks <n>] [--job-threads <n>]
 //                          [--parallel-parts <n>] [--expect <line>]...
@@ -24,13 +25,12 @@
 // --playing says the host plays, which a tools build's audio engine waits for.
 // --refusal logs why the page refuses real time audio, once it does. --gaps
 // leaves silent blocks out of the hash, and --press presses the artboard's
-// corner once a line with that text shows.
-import { spawn } from 'child_process';
-import { createServer } from 'http';
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
-import { basename, dirname, extname, join, resolve } from 'path';
+// corner once a line with that text shows. --settle runs the page that long
+// past its lines, then logs "page refusal" and why audio is refused, or none.
+// --quantum asks the page's context for blocks of that many frames.
+import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { runPage } from './browser_page.mjs';
 
 const [outDir, rivPath, ...rest] = process.argv.slice(2);
 const valueOf = (flag) => rest.find((arg, i) => rest[i - 1] === flag);
@@ -44,14 +44,13 @@ const playing = rest.includes('--playing');
 const refusal = rest.includes('--refusal');
 const gaps = rest.includes('--gaps');
 const press = valueOf('--press');
+const settleMs = Number(valueOf('--settle') ?? 0);
+const quantum = valueOf('--quantum');
 const offline = Number(valueOf('--offline') ?? 0);
 const hash = Number(valueOf('--hash') ?? 0);
 const hardBlocks = valueOf('--hard-blocks');
 const jobThreads = valueOf('--job-threads');
 const parallelParts = valueOf('--parallel-parts');
-const chrome =
-    process.env.CHROME ??
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const here = dirname(fileURLToPath(import.meta.url));
 const webDir = resolve(here, '../../src/wasm/web');
 const sources = {
@@ -77,7 +76,9 @@ const lines = [];
 const print = (text) => { lines.push(text); console.log('PAGE ' + text); };
 console.warn = (text) => print('warning: ' + text);
 // At harness_audio's rate, and started by a click as a page's audio is.
-const context = ${runnerContext} ? undefined : new AudioContext({ sampleRate: 48000 });
+const context = ${runnerContext}
+    ? undefined
+    : new AudioContext({ sampleRate: 48000, renderSizeHint: ${quantum ?? "'default'"} });
 document.querySelector('button').onclick = () => context?.resume();
 const Module = await createHarness({
     print,
@@ -187,6 +188,12 @@ for (let turn = 0; turn < 1000; turn++) {
         }
     }
 }
+for (const until = performance.now() + ${settleMs}; performance.now() < until; ) {
+    await frame();
+}
+if (${settleMs} > 0) {
+    print('page refusal ' + (Module.riveScripting.audioRefusal() ?? 'none'));
+}
 print('page audio ' + JSON.stringify(Module.riveScripting.audioState()));
 print('page nodes made ' + nodes.made + ' ended ' + nodes.ended);
 print('page parallel ' + JSON.stringify(Module.riveScripting.parallelState()));
@@ -194,135 +201,22 @@ Module._harness_release();
 console.log('PAGE DONE');
 </script>`;
 
-const types = {
-    '.html': 'text/html',
-    '.js': 'text/javascript',
-    '.mjs': 'text/javascript',
-    '.wasm': 'application/wasm',
-    '.riv': 'application/octet-stream',
-};
-const server = createServer((request, response) => {
-    const name = basename(new URL(request.url, 'http://x').pathname) || 'index.html';
-    let body;
-    try {
-        body =
-            name === 'index.html'
-                ? page
-                : readFileSync(sources[name] ?? join(resolve(outDir), name));
-    } catch {
-        response.writeHead(404).end();
-        return;
-    }
-    const headers = { 'Content-Type': types[extname(name)] ?? 'application/octet-stream' };
-    // Shared memory, so pthreads and the worklet, needs cross origin isolation.
-    if (isolated) {
-        headers['Cross-Origin-Opener-Policy'] = 'same-origin';
-        headers['Cross-Origin-Embedder-Policy'] = 'require-corp';
-    }
-    response.writeHead(200, headers);
-    response.end(body);
-});
-await new Promise((done) => server.listen(0, '127.0.0.1', done));
-const url = `http://127.0.0.1:${server.address().port}/index.html`;
-
-const lines = [];
-let settle;
-// True once the page is done, false if the browser goes first.
-const done = new Promise((resolve) => {
-    settle = resolve;
-    setTimeout(() => settle(false), 60000).unref();
-});
-let warn;
-const warned = new Promise((resolve) => (warn = resolve));
-// One console message from the page: its own lines, and any error.
-const take = (text, error = false) => {
-    if (!text.startsWith('PAGE ')) {
-        if (error) {
-            lines.push(text);
+// Chrome plays without a gesture; playwright clicks the page's button as a
+// user would, only after the runner's context began without one.
+const { finished, lines } = await runPage({
+    page,
+    sources,
+    outDir,
+    browserName,
+    isolated,
+    chromeFlags: ['--autoplay-policy=no-user-gesture-required'],
+    opened: async (tab, logged) => {
+        if (runnerContext) {
+            await logged('warning: ');
         }
-        return;
-    }
-    const line = text.slice(5);
-    if (line === 'DONE') {
-        settle(true);
-    }
-    if (line.startsWith('warning: ')) {
-        warn();
-    }
-    lines.push(line);
-};
-
-// Chrome's own binary, with its console on stderr. Returns how to close it.
-function openChrome() {
-    const profile = mkdtempSync(join(tmpdir(), 'rive-audio-chrome-'));
-    const browser = spawn(chrome, [
-        '--headless=new',
-        '--autoplay-policy=no-user-gesture-required',
-        '--enable-logging=stderr',
-        '--v=0',
-        '--no-first-run',
-        `--user-data-dir=${profile}`,
-        url,
-    ]);
-    const exited = new Promise((resolve) => browser.on('exit', resolve));
-    browser.on('close', () => settle(false));
-    let pending = '';
-    browser.stderr.on('data', (chunk) => {
-        pending += chunk.toString();
-        const parts = pending.split('\n');
-        pending = parts.pop();
-        for (const part of parts) {
-            if (part.includes('CONSOLE')) {
-                // A message of several lines closes its quote on its last.
-                const open = part.indexOf('"');
-                const close = part.lastIndexOf('"');
-                take(part.slice(open + 1, close > open ? close : undefined), part.includes('rror'));
-            }
-        }
-    });
-    return async () => {
-        browser.kill();
-        await exited;
-        // Chrome's helpers can still write the profile after it exits; a
-        // leftover temporary folder is harmless.
-        try {
-            rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
-        } catch {}
-    };
-}
-
-// Firefox or WebKit through playwright, which clicks the page's button as a
-// user would. Returns how to close it.
-async function openPlaywright() {
-    const engines = await import('playwright-core');
-    const engine = { firefox: engines.firefox, webkit: engines.webkit }[browserName];
-    if (engine === undefined) {
-        throw new Error(`no browser ${browserName}`);
-    }
-    const browser = await engine.launch();
-    browser.on('disconnected', () => settle(false));
-    const tab = await browser.newPage();
-    tab.on('console', (message) => take(message.text(), message.type() === 'error'));
-    tab.on('pageerror', (error) => lines.push(`page error: ${error.message}`));
-    await tab.goto(url);
-    if (runnerContext) {
-        // A gesture only after the runner's context began without one.
-        await Promise.race([warned, done]);
-    }
-    await tab.click('button');
-    return () => browser.close();
-}
-
-let close = async () => {};
-try {
-    close = browserName === 'chrome' ? openChrome() : await openPlaywright();
-} catch (error) {
-    lines.push(String(error.message ?? error));
-    settle(false);
-}
-const finished = await done;
-await close();
-server.close();
+        await tab.click('button');
+    },
+});
 
 const missing = expected.filter((want) => !lines.some((line) => line.includes(want)));
 // A thread past the pool starts only once the page yields.

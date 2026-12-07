@@ -306,17 +306,33 @@ pool again.
 
 A Worker has no `AudioContext`, so a file in one plays through its page. Its
 instance asks the page, over the Worker's own message channel, for an output,
-and waits for the answer, which says the context's rate or why there is none.
-The page's runner (`audioForChild`) adds a worklet node over the Worker's heap
-on the host's `riveScripting.audioContext`, or on a context it makes for that
-file alone, and relays the node's port. The file's audio processors run on
-that node as a page's do on its own. Its audio engine, with scripts or
-without, opens no device: a thread of the Worker renders it a few blocks ahead
-into a ring in the Worker's heap, and the same node plays the ring, a whole
-block or none. Should a later context run at another rate than the engine
-took from the first, the node interpolates between the ring's frames, and the
-runner has the engine render further ahead for a slower output: up to half the
-ring, so an engine more than 16 times faster than its output is not heard.
+and waits up to two seconds for the answer, which says the context's rate or
+why there is none. The page's runner (`audioForChild`) adds a worklet node
+over the Worker's heap on the host's `riveScripting.audioContext`, or on a
+context it makes for that file alone, and relays the node's port. The file's
+audio processors run on that node as a page's do on its own. Its audio engine,
+with scripts or without, opens no device: a thread of the Worker renders it
+1024 frames ahead into a ring in the Worker's heap, and the same node plays
+the ring, a whole block or none. Should a later context run at another rate
+than the engine took from the first, the node interpolates between the ring's
+frames, and the runner has the engine render further ahead for a slower
+output. An output whose block takes more of the engine than that has it
+render a block ahead, up to the ring: one that takes over 16256 of the
+engine's frames at once is not heard. A device that takes several blocks at
+once runs the ring dry, and each time the engine renders a block further
+ahead from then on, up to half the ring.
+
+A page that gives no answer in those two seconds, or refuses, leaves the file
+without an output: a sound it plays then is dropped, and the next sound or
+processor start asks again. A page that never answered is asked at most every
+ten seconds. One that refused, or whose output failed before its node ran, is
+asked a second later, then twice as long after each such answer in a row, up
+to those ten seconds. An engine that had an output and lost it asks by itself
+on the same terms: at once when its context closed or the page took the
+output away, and three seconds after its own watch called the audio thread
+stalled, once the page has ruled on whether the file stuck it. Until it has
+an output it plays on to nowhere at its own rate, as into a device, so what
+sounded meanwhile is over rather than late.
 
 The page ends the node when it ends the Worker, since a worklet would mix on
 over a heap nothing runs. It first sets a word the two share, so the audio

@@ -102,8 +102,8 @@ export function utf16Text(buffer, ptr, byteLength) {
     return text;
 }
 
-// Each thread's lane word and lock token, per table of each heap it mixes over,
-// 0 the page's own. Past the lane words a lane pins through the slot's count.
+// Each thread's lane word and lock token, per table of each heap it mixes
+// over, by its page's name for the heap. Past them a lane pins by slot count.
 const laneClaims = new Map();
 const kOverflowToken = kLaneFirstToken + kLaneCount;
 

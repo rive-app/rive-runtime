@@ -1,5 +1,5 @@
-// What browser_lane.mjs and browser_lane_rive_native.mjs share: one page
-// served cross origin isolated beside the files it asks for, opened in a real
+// What browser_lane.mjs, browser_lane_rive_native.mjs and browser_audio.mjs
+// share: one page served beside the files it asks for, opened in a real
 // browser, and the lines it logged.
 //
 // The browser is chrome, run from the binary CHROME names or else the macOS
@@ -11,10 +11,18 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, extname, join, resolve } from 'node:path';
 
-// Serves page at index.html, then each name in sources from its path and any
-// other from outDir. The page logs its lines as 'PAGE <line>' and ends with
-// 'PAGE DONE'. Returns those lines and whether it got that far.
-export async function runPage({ page, sources, outDir, browserName }) {
+// Serves page at index.html, each name in sources from its path and any other
+// from outDir. Returns its 'PAGE <line>' lines and whether 'PAGE DONE' came.
+export async function runPage({
+    page,
+    sources,
+    outDir,
+    browserName,
+    isolated = true,
+    chromeFlags = [],
+    // Runs on a playwright tab once it loaded, with what waits for a line.
+    opened = async () => {},
+}) {
     const chrome =
         process.env.CHROME ??
         '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -37,13 +45,14 @@ export async function runPage({ page, sources, outDir, browserName }) {
             response.writeHead(404).end();
             return;
         }
-        // Shared memory, so pthreads and the rings, needs cross origin isolation,
-        // in the Worker's own response too.
-        response.writeHead(200, {
-            'Content-Type': types[extname(name)] ?? 'application/octet-stream',
-            'Cross-Origin-Opener-Policy': 'same-origin',
-            'Cross-Origin-Embedder-Policy': 'require-corp',
-        });
+        const headers = { 'Content-Type': types[extname(name)] ?? 'application/octet-stream' };
+        // Shared memory, so pthreads, the rings and the worklet, needs cross
+        // origin isolation, in a Worker's own response too.
+        if (isolated) {
+            headers['Cross-Origin-Opener-Policy'] = 'same-origin';
+            headers['Cross-Origin-Embedder-Policy'] = 'require-corp';
+        }
+        response.writeHead(200, headers);
         response.end(body);
     });
     await new Promise((done) => server.listen(0, '127.0.0.1', done));
@@ -56,6 +65,12 @@ export async function runPage({ page, sources, outDir, browserName }) {
         settle = resolve;
         setTimeout(() => settle(false), 90000).unref();
     });
+    // Settles once the page logged a line that starts so, or is done.
+    const waits = [];
+    const logged = (start) =>
+        lines.some((line) => line.startsWith(start))
+            ? Promise.resolve()
+            : Promise.race([done, new Promise((resolve) => waits.push({ start, resolve }))]);
     // One console message from the page: its own lines, and any error.
     const take = (text, error = false) => {
         if (!text.startsWith('PAGE ')) {
@@ -68,6 +83,11 @@ export async function runPage({ page, sources, outDir, browserName }) {
         if (line === 'DONE') {
             settle(true);
         }
+        for (const wait of waits) {
+            if (line.startsWith(wait.start)) {
+                wait.resolve();
+            }
+        }
         lines.push(line);
     };
 
@@ -76,6 +96,7 @@ export async function runPage({ page, sources, outDir, browserName }) {
         const profile = mkdtempSync(join(tmpdir(), 'rive-lane-chrome-'));
         const browser = spawn(chrome, [
             '--headless=new',
+            ...chromeFlags,
             '--enable-logging=stderr',
             '--v=0',
             '--no-first-run',
@@ -91,6 +112,7 @@ export async function runPage({ page, sources, outDir, browserName }) {
             pending = parts.pop();
             for (const part of parts) {
                 if (part.includes('CONSOLE')) {
+                    // A message of several lines closes its quote on its last.
                     const open = part.indexOf('"');
                     const close = part.lastIndexOf('"');
                     take(part.slice(open + 1, close > open ? close : undefined), part.includes('rror'));
@@ -120,6 +142,7 @@ export async function runPage({ page, sources, outDir, browserName }) {
         tab.on('console', (message) => take(message.text(), message.type() === 'error'));
         tab.on('pageerror', (error) => lines.push(`page error: ${error.message}`));
         await tab.goto(url);
+        await opened(tab, logged);
         return () => browser.close();
     }
 

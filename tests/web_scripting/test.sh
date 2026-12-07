@@ -22,7 +22,7 @@ guarded() {
 }
 
 # The audio worklet's shared memory protocol, on a heap laid out by hand.
-node shared_lane_test.mjs
+guarded node shared_lane_test.mjs
 # The page side of the lanes and of real time audio, without librive.
 guarded node web_host_test.mjs
 # The browser audio runner when a browser exits early or cannot start.
@@ -755,11 +755,18 @@ for BROWSER in "${BROWSERS[@]}"; do
     WORKER=(--record $STEADY --hash 16 --press "$HEARD"
         --expect "lane isolation process" --expect "lane stopped yes"
         --expect "page nodes made 1 ended 1")
-    page $PAGE fixture/lane_audio.riv "${WORKER[@]}" --expect "$HEARD $SAME_SAMPLES"
+    # The page rules on the ended node's thread a moment later: not stuck.
+    page $PAGE fixture/lane_audio.riv "${WORKER[@]}" --expect "$HEARD $SAME_SAMPLES" \
+        --settle 2500 --expect "page refusal none"
     # Its audio engine renders into a ring that node plays: tone.wav's first
     # 16 blocks, whatever silence a late engine left between them.
     TONE="$HEARD sums 7.66 1.24 hash c4f52007"
     page $PAGE fixture/lane_sound.riv --playing --gaps "${WORKER[@]}" --expect "$TONE"
+    # A context that takes 2048 frames at once, where a browser gives one,
+    # hears it too: the engine renders that far ahead.
+    LARGE="worklet rendered 1 blocks"
+    page $PAGE fixture/lane_sound.riv --playing --record $STEADY --quantum 2048 --hash 1 \
+        --press "$LARGE" --expect "$LARGE" --expect "lane stopped yes"
     # The same tone from a file without scripts, whose state machine fires it:
     # event.riv, baked by name from fixture/event.
     page $PAGE fixture/lane_event.riv --playing --gaps "${WORKER[@]}" --expect "$TONE"

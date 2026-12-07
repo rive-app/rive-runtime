@@ -30,9 +30,17 @@ fi
 FAILED=()
 NAMES=("$@")
 if [[ ${#NAMES[@]} -eq 0 ]]; then
+    # One that carries another's .riv, by a link, bakes after them all.
+    CARRIERS=()
     for SOURCE in "$HERE"/*/main.as; do
-        NAMES+=("$(basename "$(dirname "$SOURCE")")")
+        NAME="$(basename "$(dirname "$SOURCE")")"
+        if [[ -n "$(find "$HERE/$NAME" -lname '../*.riv')" ]]; then
+            CARRIERS+=("$NAME")
+        else
+            NAMES+=("$NAME")
+        fi
     done
+    NAMES+=("${CARRIERS[@]}")
 fi
 bake() {
     if [[ -e "$HERE/$NAME/signed" ]]; then

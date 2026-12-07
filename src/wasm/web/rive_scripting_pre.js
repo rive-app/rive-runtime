@@ -5974,8 +5974,8 @@ function utf16Text(buffer, ptr, byteLength) {
     return text;
 }
 
-// Each thread's lane word and lock token, per table of each heap it mixes over,
-// 0 the page's own. Past the lane words a lane pins through the slot's count.
+// Each thread's lane word and lock token, per table of each heap it mixes
+// over, by its page's name for the heap. Past them a lane pins by slot count.
 const laneClaims = new Map();
 const kOverflowToken = kLaneFirstToken + kLaneCount;
 
@@ -6731,6 +6731,8 @@ function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
     let ringBlock = new Float32Array(0);
     // How far past the frame read the next output frame falls.
     let ringPhase = 0;
+    // Whether a block of the ring played since the runner told of it.
+    let ringPlayed = false;
     const mixRing = (frames, into) => {
         const buffer = heap();
         if (buffer !== ringBuffer) {
@@ -6746,8 +6748,21 @@ function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
         const step = ring.step;
         const taken = Math.floor(ringPhase + frames * step);
         const needed = step === 1 ? frames : Math.floor(ringPhase + (frames - 1) * step) + 2;
+        const wanted = Math.max(needed, taken);
         // A whole block or none: a late engine costs silence, not a torn block.
-        if (held < Math.max(needed, taken)) {
+        if (held < wanted) {
+            // The engine keeps what a block takes ahead, and a block more
+            // each time it ran dry mid play: a device takes several at once.
+            const ahead = Atomics.load(ringWords, words + kPageRingAhead);
+            const more = Math.max(
+                wanted,
+                ringPlayed ? Math.min(ahead + wanted, ring.frames / 2) : 0
+            );
+            // 0 is the runner's: this output is no longer its.
+            if (ahead !== 0 && ahead < more) {
+                Atomics.compareExchange(ringWords, words + kPageRingAhead, ahead, more);
+                Atomics.notify(ringWords, words + kPageRingRead);
+            }
             return;
         }
         if (ringBlock.length !== frames * 2) {
@@ -6769,6 +6784,7 @@ function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
             }
         }
         ringPhase += frames * step - taken;
+        ringPlayed = true;
         into(ringBlock, 2, 0);
         Atomics.store(ringWords, words + kPageRingRead, (read + taken) | 0);
         // Its engine renders on once there is room.
@@ -6865,6 +6881,7 @@ function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
                         ? null
                         : { at: message.at, frames: message.frames, step: message.step };
                 ringPhase = 0;
+                ringPlayed = false;
                 return;
             }
             const moduleId = message.moduleId;
@@ -7890,6 +7907,15 @@ function liftStart(bytes) {
 const kMemoryImport = ['rive_parallel_v1', 'memory'];
 const kSharedTryPages = 32768;
 
+// What a file in a Worker and its page share of its ask for an output: these
+// words, then the text of a refusal.
+const kRemoteAnswered = 0;
+const kRemoteRate = 1;
+const kRemoteState = 2;
+const kRemoteRefusal = 3;
+const kRemoteWords = 4;
+const kRemoteTextBytes = 240;
+
 function importMemory(bytes) {
     const all = sectionsOf(bytes);
     const memory = all.find((section) => section.id === 5);
@@ -8731,6 +8757,9 @@ function installRiveScripting(Module) {
         };
     }
 
+    // Names this instance's heap to a worklet, and with a Worker's id added
+    // that Worker's: another instance on the page may mix on the same context.
+    const kHeapKey = Math.random().toString(36).slice(2);
     // The worklets run uncompiled, so keys that cross to them are quoted. A
     // node runs this instance's processors, or those of a file in a Worker.
     const ownHeap = (holds) => ({
@@ -8738,7 +8767,7 @@ function installRiveScripting(Module) {
         'table': sharedTable(),
         'counter': holds.buffer,
     });
-    const workletOptions = (heap) => ({
+    const workletOptions = (heap, key) => ({
         'numberOfInputs': 0,
         'numberOfOutputs': 1,
         'outputChannelCount': [2],
@@ -8746,7 +8775,7 @@ function installRiveScripting(Module) {
             'memory': heap['memory'],
             'table': heap['table'],
             'counter': heap['counter'],
-            'heap': heap['heap'] ?? 0,
+            'heap': key,
         },
     });
 
@@ -8924,6 +8953,13 @@ function installRiveScripting(Module) {
         };
     }
 
+    // Leaves the mix, and tells its thread the page gave up on it.
+    function endNode(node) {
+        node.port.onmessage = null;
+        node.port.postMessage({ 'kind': 'end' });
+        node.disconnect();
+    }
+
     function browserOutput(early = false) {
         const context = runner['audioContext'] ?? (early ? new AudioContext() : ownContext());
         const queue = audioQueue();
@@ -8943,9 +8979,7 @@ function installRiveScripting(Module) {
         output.stalled = (text) => {
             watch?.stop();
             if (node !== null) {
-                node.port.onmessage = null;
-                node.port.postMessage({ 'kind': 'end' });
-                node.disconnect();
+                endNode(node);
             }
             failOwners(text);
             dropOutput(output, text, false);
@@ -8974,7 +9008,7 @@ function installRiveScripting(Module) {
                 node = new AudioWorkletNode(
                     context,
                     kProcessorNode,
-                    workletOptions(ownHeap(holds.words))
+                    workletOptions(ownHeap(holds.words), kHeapKey)
                 );
                 node.port.onmessage = (event) => audioEvent(event.data);
                 node.connect(context.destination);
@@ -8994,18 +9028,21 @@ function installRiveScripting(Module) {
     }
 
     // A file in a Worker of its own has no AudioContext: its page plays it on
-    // a node of the page's over the Worker's heap. What the two share of it:
-    const kRemoteAnswered = 0;
-    const kRemoteRate = 1;
-    const kRemoteState = 2;
-    const kRemoteRefusal = 3;
-    const kRemoteWords = 4;
-    const kRemoteTextBytes = 240;
+    // a node of the page's over the Worker's heap.
     const kRemoteStates = ['suspended', 'running', 'closed'];
     // How long a Worker waits for its page, which answers between its own
-    // tasks, and how long before it asks a page that refused once more.
+    // tasks, and how long before it asks a page that never answered again.
     const kRemoteAskMs = 2000;
     const kRemoteRetryMs = 10000;
+    // A refusal costs no wait, so that page is asked again this soon, then
+    // twice as long after each refusal in a row, up to kRemoteRetryMs.
+    const kRemoteSeekMs = 1000;
+    // How often a ring without an output looks: a little past that, so a
+    // refusal that old is asked again.
+    const kRingSeekMs = kRemoteSeekMs + kStallCheckMs;
+    // What an engine renders ahead of its output, 21 ms at 48 kHz, since its
+    // thread wakes when the system lets it.
+    const kRingAheadFrames = 1024;
     // A thread told to end marks it within a start's allowance, unless a file
     // stuck it.
     const kEndedMs = kStartStallChecks * kStallCheckMs;
@@ -9013,6 +9050,25 @@ function installRiveScripting(Module) {
     // What rive_scene_extern.js gives a Worker's instance to reach its page.
     const scenePage = () => Module['riveScenePage'];
     let remote = null;
+    let refusedWait = kRemoteSeekMs;
+    // Why the last output failed before it was ready, and until when that
+    // stands for the page's answer.
+    let failed = { text: '', until: 0 };
+
+    function backOff() {
+        const wait = refusedWait;
+        refusedWait = Math.min(kRemoteRetryMs, wait * 2);
+        return wait;
+    }
+
+    // The page ends the node it made for request, now or when it answers late.
+    function endRemote(request) {
+        request.port.postMessage({ 'kind': 'end' });
+        request.port.close();
+        if (remote === request) {
+            remote = null;
+        }
+    }
 
     // Asks the page for an output and waits for its answer. A page that
     // refused, or never answered, is asked again, but not at every call.
@@ -9021,12 +9077,9 @@ function installRiveScripting(Module) {
             remote !== null &&
             (Atomics.load(remote.state, kRemoteAnswered) === 0 ||
                 Atomics.load(remote.state, kRemoteRefusal) !== 0) &&
-            Date.now() - remote.asked > kRemoteRetryMs
+            Date.now() - remote.asked > remote.again
         ) {
-            // A page that answers it late ends the node it made for it.
-            remote.port.postMessage({ 'kind': 'end' });
-            remote.port.close();
-            remote = null;
+            endRemote(remote);
         }
         if (remote === null) {
             const state = new Int32Array(
@@ -9034,7 +9087,7 @@ function installRiveScripting(Module) {
             );
             const holds = newHolds();
             const channel = new MessageChannel();
-            remote = { state, holds, port: channel.port1, asked: 0 };
+            remote = { state, holds, port: channel.port1, asked: 0, again: kRemoteRetryMs };
             scenePage()['post'](
                 {
                     'riveAudio': {
@@ -9047,11 +9100,17 @@ function installRiveScripting(Module) {
             );
             Atomics.wait(state, kRemoteAnswered, 0, kRemoteAskMs);
             remote.asked = Date.now();
+            if (Atomics.load(state, kRemoteRefusal) !== 0) {
+                remote.again = backOff();
+            }
         }
         return remote;
     }
 
     function remoteRefusal() {
+        if (Date.now() < failed.until) {
+            return failed.text;
+        }
         const { state } = remoteAudio();
         if (Atomics.load(state, kRemoteAnswered) === 0) {
             return 'real time audio got no answer from its page';
@@ -9066,7 +9125,8 @@ function installRiveScripting(Module) {
     }
 
     function remoteOutput() {
-        const { state, holds, port } = remoteAudio();
+        const request = remoteAudio();
+        const { state, holds, port } = request;
         // The page's context, as far as this side reads it.
         const context = {
             get state() {
@@ -9079,23 +9139,46 @@ function installRiveScripting(Module) {
         const queue = audioQueue();
         const output = audioOutputOf(context, queue);
         let watch = null;
-        // The next start asks the page for a new one.
-        const end = (text) => {
-            watch.stop();
-            port.postMessage({ 'kind': 'end' });
-            port.close();
-            remote = null;
+        let ready = false;
+        // Its thread is surely gone once its context closed, which one made
+        // for the file does a moment after its end: looked for a few times.
+        let looks = 4;
+        const freeLane = () => {
             if (context.state === 'closed') {
                 releaseLane(holds);
+            } else if (looks-- > 0) {
+                setTimeout(freeLane, kEndedMs);
+            }
+        };
+        // The next start asks the page for a new one, and an engine's ring
+        // after seek.
+        const end = (text, seek = 0) => {
+            watch.stop();
+            endRemote(request);
+            freeLane();
+            // One that never got ready is as good as refused.
+            if (!ready) {
+                failed = { text, until: Date.now() + backOff() };
             }
             failOwners(text);
             dropOutput(output, text, false);
-            seekRingOutput();
+            seekRingOutput(seek);
         };
-        watch = watchBlocks(context, holds, Infinity, kBrowserStallChecks, end);
+        // The page rules on a stall kEndedMs after the end: a file that stuck
+        // its thread gets no other output, so its ring asks after that.
+        watch = watchBlocks(
+            context,
+            holds,
+            Infinity,
+            kBrowserStallChecks,
+            (text) => end(text, 2 * kEndedMs),
+            end
+        );
         port.onmessage = (event) => {
             const kind = event.data['kind'];
             if (kind === 'ready') {
+                ready = true;
+                refusedWait = kRemoteSeekMs;
                 watch.ready();
                 queue.open((message) => port.postMessage(message));
             } else if (kind === 'unavailable') {
@@ -9119,25 +9202,30 @@ function installRiveScripting(Module) {
             return;
         }
         const step = ring['rate'] / output.context.sampleRate;
-        const words = new Int32Array(audio.memory.buffer, ring['at'], kPageRingAhead + 1);
+        const words = ringWords();
         // What an engine or output before this one left unplayed is dropped.
         Atomics.store(words, kPageRingRead, Atomics.load(words, kPageRingWritten));
-        // A quarter of the ring, 21 ms at 48 kHz, since the engine's thread
-        // wakes when the system lets it: more for an output that takes more.
-        Atomics.store(
-            words,
-            kPageRingAhead,
-            Math.min(ring['frames'] / 2, Math.ceil((ring['frames'] / 4) * Math.max(1, step)))
-        );
-        Atomics.notify(words, kPageRingRead);
+        // More for an output that takes more; its mixer raises it to a block.
+        setRingAhead(words, Math.ceil(kRingAheadFrames * Math.max(1, step)));
         output.post({ ...ring, 'step': step });
     }
 
-    // An engine has no start to ask again with, so its ring asks until a page
-    // that lost or refused its output gives it one.
-    function seekRingOutput() {
-        if (audio.ring !== null) {
-            setTimeout(startRingOutput, kRemoteRetryMs);
+    const ringWords = () =>
+        new Int32Array(audio.memory.buffer, audio.ring['at'], kPageRingAhead + 1);
+
+    function setRingAhead(words, frames) {
+        Atomics.store(words, kPageRingAhead, frames);
+        Atomics.notify(words, kPageRingRead);
+    }
+
+    // An engine has no start to ask again with, so its ring asks after wait.
+    // Until its page gives it an output it plays on to nowhere, as a device.
+    let seeking = 0;
+    function seekRingOutput(wait) {
+        clearTimeout(seeking);
+        if (audio.output === null && audio.ring !== null) {
+            setRingAhead(ringWords(), 0);
+            seeking = setTimeout(startRingOutput, wait);
         }
     }
 
@@ -9148,7 +9236,7 @@ function installRiveScripting(Module) {
         if (audioRefusal() === null) {
             audioOutput();
         } else {
-            seekRingOutput();
+            seekRingOutput(kRingSeekMs);
         }
     }
 
@@ -9245,12 +9333,13 @@ function installRiveScripting(Module) {
             Atomics.store(holds, kHoldEnding, 1);
             outputs.delete(unavailable);
             tell();
-            context.removeEventListener('statechange', tell);
+            // One made for the file tells it of its close, which frees a lane.
+            if (given !== undefined) {
+                context.removeEventListener('statechange', tell);
+            }
             port.close();
             if (node !== null) {
-                node.port.onmessage = null;
-                node.port.postMessage({ 'kind': 'end' });
-                node.disconnect();
+                endNode(node);
                 node = null;
             }
             // Its arguments alone, so the Worker's heap is not kept meanwhile.
@@ -9272,7 +9361,7 @@ function installRiveScripting(Module) {
                 node = new AudioWorkletNode(
                     context,
                     kProcessorNode,
-                    workletOptions({ ...request, 'heap': child })
+                    workletOptions(request, `${kHeapKey}:${child}`)
                 );
                 node.port.onmessage = (event) => port.postMessage(event.data);
                 node.connect(context.destination);
@@ -9336,7 +9425,7 @@ function installRiveScripting(Module) {
             const node = new AudioWorkletNode(
                 context,
                 kProcessorNode,
-                workletOptions(ownHeap(holds))
+                workletOptions(ownHeap(holds), kHeapKey)
             );
             node.connect(context.destination);
             ready = true;
@@ -9788,7 +9877,7 @@ function installRiveScripting(Module) {
         if (audio.output !== null) {
             postRing(audio.output);
         }
-        startRingOutput();
+        seekRingOutput(0);
     };
     // For hosts and tests: where the real time output stands.
     runner['audioState'] = () => ({

@@ -279,8 +279,8 @@ function utf16Text(buffer, ptr, byteLength) {
     return text;
 }
 
-// Each thread's lane word and lock token, per table of each heap it mixes over,
-// 0 the page's own. Past the lane words a lane pins through the slot's count.
+// Each thread's lane word and lock token, per table of each heap it mixes
+// over, by its page's name for the heap. Past them a lane pins by slot count.
 const laneClaims = new Map();
 const kOverflowToken = kLaneFirstToken + kLaneCount;
 
@@ -1036,6 +1036,8 @@ function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
     let ringBlock = new Float32Array(0);
     // How far past the frame read the next output frame falls.
     let ringPhase = 0;
+    // Whether a block of the ring played since the runner told of it.
+    let ringPlayed = false;
     const mixRing = (frames, into) => {
         const buffer = heap();
         if (buffer !== ringBuffer) {
@@ -1051,8 +1053,21 @@ function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
         const step = ring.step;
         const taken = Math.floor(ringPhase + frames * step);
         const needed = step === 1 ? frames : Math.floor(ringPhase + (frames - 1) * step) + 2;
+        const wanted = Math.max(needed, taken);
         // A whole block or none: a late engine costs silence, not a torn block.
-        if (held < Math.max(needed, taken)) {
+        if (held < wanted) {
+            // The engine keeps what a block takes ahead, and a block more
+            // each time it ran dry mid play: a device takes several at once.
+            const ahead = Atomics.load(ringWords, words + kPageRingAhead);
+            const more = Math.max(
+                wanted,
+                ringPlayed ? Math.min(ahead + wanted, ring.frames / 2) : 0
+            );
+            // 0 is the runner's: this output is no longer its.
+            if (ahead !== 0 && ahead < more) {
+                Atomics.compareExchange(ringWords, words + kPageRingAhead, ahead, more);
+                Atomics.notify(ringWords, words + kPageRingRead);
+            }
             return;
         }
         if (ringBlock.length !== frames * 2) {
@@ -1074,6 +1089,7 @@ function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
             }
         }
         ringPhase += frames * step - taken;
+        ringPlayed = true;
         into(ringBlock, 2, 0);
         Atomics.store(ringWords, words + kPageRingRead, (read + taken) | 0);
         // Its engine renders on once there is room.
@@ -1170,6 +1186,7 @@ function createProcessorMixer(heap, table, post, holds, heapKey = 0) {
                         ? null
                         : { at: message.at, frames: message.frames, step: message.step };
                 ringPhase = 0;
+                ringPlayed = false;
                 return;
             }
             const moduleId = message.moduleId;
