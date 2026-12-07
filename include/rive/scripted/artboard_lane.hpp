@@ -54,6 +54,9 @@ struct ArtboardLaneOptions
   /// A process of its own, where the build and the platform have one; a
   /// thread otherwise.
   bool process = false;
+  /// With process, nothing rather than a thread where the process cannot
+  /// start, for a file its host must not run in its own process.
+  bool processOnly = false;
   /// How long the lane may stay inside one frame before its host stops it.
   /// Zero for never. Loading is not timed: a host that gives up on it lets
   /// go of the lane.

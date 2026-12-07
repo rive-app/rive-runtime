@@ -43,10 +43,12 @@ ArtboardLane* DeferredFactory::makeArtboardLane(
   }
 #endif
 #ifdef RIVE_THREADED_SCENE
-  return new ThreadedScene(*this, std::move(file), options);
-#else
-  return nullptr;
+  if (!(options.process && options.processOnly))
+  {
+    return new ThreadedScene(*this, std::move(file), options);
+  }
 #endif
+  return nullptr;
 }
 
 // ---- the scene's own side --------------------------------------------------
