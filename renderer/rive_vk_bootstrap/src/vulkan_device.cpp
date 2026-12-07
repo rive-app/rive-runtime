@@ -111,6 +111,7 @@ VulkanDevice::VulkanDevice(
 
   m_physicalDevice = findResult->physicalDevice;
   m_name = findResult->deviceName;
+  m_deviceType = findResult->deviceType;
   m_driverVersion = findResult->driverVersion;
 
   DEFINE_AND_LOAD_INSTANCE_FUNC_OR_RETURN(

@@ -29,6 +29,8 @@ public:
     VkImageUsageFlags imageUsageFlags = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     uint64_t initialFrameNumber = 0;
     uint32_t preferredImageCount = 2;
+    // The size where the surface leaves it to the swapchain, as Wayland does.
+    VkExtent2D extentIfSurfaceHasNone = {};
 
     // If true, use the first entry of formatPreferences without querying the
     // surface's supported formats, and ignore the rest. Only set this when the

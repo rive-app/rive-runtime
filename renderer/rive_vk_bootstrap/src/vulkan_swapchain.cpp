@@ -9,6 +9,8 @@
 #include "vulkan_error_handling.hpp"
 #include "vulkan_library.hpp"
 
+#include <algorithm>
+
 namespace rive_vkb
 {
 std::unique_ptr<VulkanSwapchain> VulkanSwapchain::Create(
@@ -109,6 +111,20 @@ VulkanSwapchain::VulkanSwapchain(
                          ? VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR
                          : surfaceCaps.currentTransform;
 
+  VkExtent2D extent = surfaceCaps.currentExtent;
+  if (extent.width == UINT32_MAX)
+  {
+    extent = {
+        std::clamp(
+            opts.extentIfSurfaceHasNone.width,
+            surfaceCaps.minImageExtent.width,
+            surfaceCaps.maxImageExtent.width),
+        std::clamp(
+            opts.extentIfSurfaceHasNone.height,
+            surfaceCaps.minImageExtent.height,
+            surfaceCaps.maxImageExtent.height)};
+  }
+
   VkSwapchainCreateInfoKHR swapchainCreateInfo = {
       .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
       .surface = surface,
@@ -117,7 +133,7 @@ VulkanSwapchain::VulkanSwapchain(
           surfaceCaps.minImageCount),
       .imageFormat = surfaceFormat->format,
       .imageColorSpace = surfaceFormat->colorSpace,
-      .imageExtent = surfaceCaps.currentExtent,
+      .imageExtent = extent,
       .imageArrayLayers = 1,
       .imageUsage = opts.imageUsageFlags,
       .preTransform = preTransform,
@@ -126,8 +142,8 @@ VulkanSwapchain::VulkanSwapchain(
       .clipped = true,
   };
 
-  m_width = surfaceCaps.currentExtent.width;
-  m_height = surfaceCaps.currentExtent.height;
+  m_width = extent.width;
+  m_height = extent.height;
 
   DEFINE_AND_LOAD_INSTANCE_FUNC_OR_RETURN(vkCreateSwapchainKHR, instance);
 

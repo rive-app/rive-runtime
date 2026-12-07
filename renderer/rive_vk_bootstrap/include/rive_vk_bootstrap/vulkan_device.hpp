@@ -81,6 +81,8 @@ public:
 
   const std::string& name() const { return m_name; }
 
+  VkPhysicalDeviceType deviceType() const { return m_deviceType; }
+
   const DriverVersion& driverVersion() const { return m_driverVersion; }
 
 private:
@@ -132,6 +134,7 @@ private:
 
   std::vector<VkQueueFamilyProperties> m_queueFamilyProperties;
   std::string m_name;
+  VkPhysicalDeviceType m_deviceType = VK_PHYSICAL_DEVICE_TYPE_OTHER;
   DriverVersion m_driverVersion;
 
   VkPhysicalDevice m_physicalDevice = VK_NULL_HANDLE;
