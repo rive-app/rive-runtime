@@ -128,11 +128,11 @@ TEST_CASE(
   CHECK(engine->playingSoundCount() == 1);
 
   // The module knows the listener's owner but does not tell the host, so the
-  // sound has no owner and outlives its artboard and file.
+  // sound has no owner: it outlives its artboard but not its file's scripts.
   listener = nullptr;
   CHECK(engine->playingSoundCount() == 1);
   file = nullptr;
-  CHECK(engine->playingSoundCount() == 1);
+  CHECK(engine->playingSoundCount() == 0);
 }
 
 // Decoder plays from the handler of a promise the host settles. Held outcomes
@@ -159,7 +159,29 @@ TEST_CASE(
   decoder = nullptr;
   CHECK(engine->playingSoundCount() == 1);
   file = nullptr;
-  CHECK(engine->playingSoundCount() == 1);
+  CHECK(engine->playingSoundCount() == 0);
+}
+
+// Leaver plays twice from its dispose hook, which runs with no caller.
+TEST_CASE(
+    "A wasm dispose hook's sound stops when its file goes",
+    "[audio][wasm]")
+{
+  rcp<AudioEngine> engine = AudioEngine::MakeAndStore(2, 44100);
+
+  auto file = ReadRiveFile("assets/animascript_audio_owner.riv");
+  REQUIRE(file->wasmScriptingVM() != nullptr);
+  file->wasmScriptingVM()->isPlaying(true);
+
+  auto leaver = file->artboardNamed("Leaver");
+  REQUIRE(leaver != nullptr);
+  leaver->advance(1.0f / 60.0f);
+  REQUIRE(engine->playingSoundCount() == 0);
+
+  leaver = nullptr;
+  REQUIRE(engine->playingSoundCount() == 2);
+  file = nullptr;
+  CHECK(engine->playingSoundCount() == 0);
 }
 
 // Tuner plays from the setter of its level input, which the host sets outside

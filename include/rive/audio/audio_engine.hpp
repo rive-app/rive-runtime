@@ -67,18 +67,21 @@ public:
   float timeInSeconds();
 
   ~AudioEngine();
+  /// A sound no artboard owns is stopped by stopStartedBy(starter) instead.
   rcp<AudioSound> play(
       rcp<AudioSource> source,
       uint64_t startTime,
       uint64_t endTime,
       uint64_t soundStartTime,
-      Artboard* artboard = nullptr);
+      Artboard* artboard = nullptr,
+      const void* starter = nullptr);
   rcp<AudioSound> playSeconds(
       rcp<AudioSource> source,
       float startTime,
       uint64_t endTime,
       uint64_t soundStartTime,
-      Artboard* artboard = nullptr);
+      Artboard* artboard = nullptr,
+      const void* starter = nullptr);
 
   static rcp<AudioEngine> RuntimeEngine(bool makeWhenNecessary = true);
   static void ReleaseRuntimeEngine();
@@ -107,6 +110,7 @@ public:
   void start();
   void stop();
   void stop(Artboard* artboard);
+  void stopStartedBy(const void* starter);
 
 #ifdef TESTING
   size_t playingSoundCount();
@@ -123,7 +127,9 @@ private:
       uint64_t duration,
       uint64_t endTime,
       uint64_t soundStartTime,
-      Artboard* artboard = nullptr);
+      Artboard* artboard,
+      const void* starter);
+  template <typename Matches> void stopMatching(Matches matches);
 
   void soundCompleted(rcp<AudioSound> sound);
   /// Mixes node into the output, through the level monitor when there is

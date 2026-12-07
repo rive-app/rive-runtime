@@ -11935,7 +11935,7 @@ uint32_t audioPlaySeconds(
   }
   return audioPlaySound(
       vm,
-      engine->playSeconds(host->source, seconds, 0, 0, audioOwner(vm)));
+      engine->playSeconds(host->source, seconds, 0, 0, audioOwner(vm), vm));
 }
 
 uint32_t audioPlayFrames(
@@ -11957,7 +11957,7 @@ uint32_t audioPlayFrames(
   }
   return audioPlaySound(
       vm,
-      engine->play(host->source, startTime, 0, 0, audioOwner(vm)));
+      engine->play(host->source, startTime, 0, 0, audioOwner(vm), vm));
 }
 #endif
 
@@ -14412,6 +14412,12 @@ WasmScriptingVM::~WasmScriptingVM()
     slot.object = nullptr;
     deleteHostObject(this, tag, object);
   }
+#ifdef WITH_RIVE_AUDIO
+  if (auto engine = AudioEngine::RuntimeEngine(false))
+  {
+    engine->stopStartedBy(this);
+  }
+#endif
 #if RIVE_AUDIO_STREAMS()
   for (HostAudioStream* stream : m_audioStreams)
   {

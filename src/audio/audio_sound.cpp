@@ -9,7 +9,8 @@ using namespace rive;
 AudioSound::AudioSound(
     AudioEngine* engine,
     rcp<AudioSource> source,
-    Artboard* artboard)
+    Artboard* artboard,
+    const void* starter)
     : m_decoder({})
     , m_buffer({})
     , m_sound({})
@@ -17,6 +18,7 @@ AudioSound::AudioSound(
     , m_isDisposed(false)
     , m_engine(engine)
     , m_artboard(artboard)
+    , m_starter(starter)
 {}
 
 void AudioSound::dispose()

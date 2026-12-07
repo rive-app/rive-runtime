@@ -8,6 +8,7 @@
 #include "rive/audio/audio_sound.hpp"
 #include <cstdio>
 #include <memory>
+#include <vector>
 #include "rive/simple_array.hpp"
 #include "rive/file.hpp"
 #include "rive_file_reader.hpp"
@@ -174,9 +175,112 @@ return function(source) return Audio.play(source) end,
 }
 
 #ifdef WITH_RIVE_TOOLS
+// Called outside any hook, so the sound has no owner artboard.
+static rcp<AudioSound> playUnowned(lua_State* L, rcp<AudioSource> source)
+{
+  lua_pushvalue(L, -1);
+  lua_newrive<ScriptedAudioSource>(L)->source(source);
+  REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
+  auto* sound = lua_torive<ScriptedAudioSound>(L, -1);
+  REQUIRE(sound != nullptr);
+  rcp<AudioSound> kept = sound->sound;
+  lua_pop(L, 1);
+  return kept;
+}
+
+TEST_CASE(
+    "A scheduled sound with no owner never plays once its VM closes",
+    "[audio]")
+{
+  rcp<AudioEngine> engine = AudioEngine::MakeAndStore(2, 44100);
+  ScriptingTest test(R"(
+return function(source)
+  Audio.playInFrame(source, 22050)
+  return Audio.playInTime(source, 0.5)
+end
+)");
+  test.vm()->context()->isPlaying(true);
+  playUnowned(test.state(), loadSource("assets/audio/what.wav"));
+  REQUIRE(engine->playingSoundCount() == 2);
+
+  test.vm()->closeLuaState();
+  CHECK(engine->playingSoundCount() == 0);
+  for (int block = 0; block < 8; block++)
+  {
+    CHECK_FALSE(kept_sound::heard(engine.get()));
+  }
+}
+
+// Another VM keeps the sound and plays it after the VM that started it closes.
+TEST_CASE(
+    "A sound with no owner can't be restarted once its VM closes",
+    "[audio]")
+{
+  rcp<AudioEngine> engine = AudioEngine::MakeAndStore(2, 44100);
+  const char* play = "return function(source) return Audio.play(source) end";
+  ScriptingTest starter(play);
+  ScriptingTest bystander(play);
+  ScriptingTest keeper(R"(
+return function(sound)
+  sound:play()
+  sound:resume()
+  return sound:completed()
+end
+)");
+  starter.vm()->context()->isPlaying(true);
+  bystander.vm()->context()->isPlaying(true);
+  auto source = loadSource("assets/audio/what.wav");
+  rcp<AudioSound> sound = playUnowned(starter.state(), source);
+  playUnowned(bystander.state(), source);
+  REQUIRE(engine->playingSoundCount() == 2);
+
+  starter.vm()->closeLuaState();
+  REQUIRE(engine->playingSoundCount() == 1);
+  lua_State* L = keeper.state();
+  lua_newrive<ScriptedAudioSound>(L)->sound = sound;
+  REQUIRE(lua_pcall(L, 1, 1, 0) == LUA_OK);
+  CHECK(lua_toboolean(L, -1));
+  lua_pop(L, 1);
+  CHECK(engine->playingSoundCount() == 1);
+
+  bystander.vm()->closeLuaState();
+  CHECK(engine->playingSoundCount() == 0);
+  CHECK_FALSE(kept_sound::heard(engine.get()));
+}
+
+// Once the next play purges them, nothing but their handles holds them.
+TEST_CASE(
+    "Finished sounds with no owner are let go while their VM lives",
+    "[audio]")
+{
+  rcp<AudioEngine> engine = AudioEngine::MakeAndStore(2, 44100);
+  ScriptingTest test("return function(source) return Audio.play(source) end");
+  test.vm()->context()->isPlaying(true);
+  auto source = loadSource("assets/audio/what.wav");
+  std::vector<rcp<AudioSound>> sounds;
+  for (int i = 0; i < 20; i++)
+  {
+    sounds.push_back(playUnowned(test.state(), source));
+  }
+  REQUIRE(engine->playingSoundCount() == 20);
+  // what.wav is 0.22 s; three blocks of 4096 frames pass its end.
+  for (int block = 0; block < 3; block++)
+  {
+    kept_sound::heard(engine.get());
+  }
+  CHECK(engine->playingSoundCount() == 0);
+
+  lua_gc(test.state(), LUA_GCCOLLECT, 0);
+  playUnowned(test.state(), source);
+  for (auto& sound : sounds)
+  {
+    CHECK(sound->unique());
+  }
+}
+
 // luau_listener_sound.riv (source: assets/rml/luau_listener_sound/): Setter
 // sets score in its second advance, which runs Listener's listener at once.
-// Its sound has no owner, as on the wasm backend.
+// Its sound has no owner, as on the wasm backend, so it stops with the scripts.
 TEST_CASE("A Luau listener's sound has no owner", "[audio]")
 {
   rcp<AudioEngine> engine = AudioEngine::MakeAndStore(2, 44100);
@@ -204,7 +308,7 @@ TEST_CASE("A Luau listener's sound has no owner", "[audio]")
   listener = nullptr;
   CHECK(engine->playingSoundCount() == 1);
   file = nullptr;
-  CHECK(engine->playingSoundCount() == 1);
+  CHECK(engine->playingSoundCount() == 0);
 }
 
 // Relay's listener makes an instance of Player and advances it, then plays.
@@ -235,10 +339,12 @@ TEST_CASE("A hook a Luau listener runs owns its sounds", "[audio]")
   setter = nullptr;
   CHECK(engine->playingSoundCount() == 5);
 
-  // The file's VM holds both instances until the file goes.
+  // The VM holds both instances until the file goes; its stop spares theirs.
   relay = nullptr;
+  engine->stopStartedBy(file->scriptingVM()->state());
+  CHECK(engine->playingSoundCount() == 4);
   file = nullptr;
-  CHECK(engine->playingSoundCount() == 1);
+  CHECK(engine->playingSoundCount() == 0);
 }
 
 // luau_listener_owner.riv (source: assets/rml/luau_listener_owner/): Host
@@ -264,9 +370,11 @@ static void playAfterOwnerCollected(bool nested)
   host->advance(1.0f / 60.0f);
   CHECK(engine->playingSoundCount() == 1);
 
-  // A listener's sound has no owner, so nothing stops it.
+  // A listener's sound has no owner, so only the file's scripts stop it.
   host = nullptr;
   CHECK(engine->playingSoundCount() == 1);
+  file = nullptr;
+  CHECK(engine->playingSoundCount() == 0);
 }
 
 TEST_CASE(
@@ -328,7 +436,7 @@ TEST_CASE("A promise handler another script settles has no owner", "[audio]")
   waiter = nullptr;
   CHECK(engine->playingSoundCount() == 5);
   file = nullptr;
-  CHECK(engine->playingSoundCount() == 5);
+  CHECK(engine->playingSoundCount() == 0);
 }
 
 // Hatcher's handler, run by Spawner's hook, makes and advances an instance
@@ -351,10 +459,12 @@ TEST_CASE("A hook a promise handler runs owns its sounds", "[audio]")
   spawner = nullptr;
   CHECK(engine->playingSoundCount() == 4);
 
-  // The file's VM holds both instances until the file goes.
+  // The VM holds both instances until the file goes; its stop spares theirs.
   hatcher = nullptr;
+  engine->stopStartedBy(file->scriptingVM()->state());
+  CHECK(engine->playingSoundCount() == 3);
   file = nullptr;
-  CHECK(engine->playingSoundCount() == 1);
+  CHECK(engine->playingSoundCount() == 0);
 }
 
 // Fumbler's handler plays and throws inside Thrower's hook, which then plays:
@@ -376,7 +486,7 @@ TEST_CASE("A hook owns its sounds after a promise handler throws", "[audio]")
   CHECK(engine->playingSoundCount() == 1);
   fumbler = nullptr;
   file = nullptr;
-  CHECK(engine->playingSoundCount() == 1);
+  CHECK(engine->playingSoundCount() == 0);
 }
 
 // Keeper settles its own promises in its own hook. The executor runs as
@@ -394,7 +504,7 @@ TEST_CASE("A promise handler a script settles itself has no owner", "[audio]")
   keeper = nullptr;
   CHECK(engine->playingSoundCount() == 2);
   file = nullptr;
-  CHECK(engine->playingSoundCount() == 2);
+  CHECK(engine->playingSoundCount() == 0);
 }
 
 // Starter's async function plays before its await, as Starter's own call, and
@@ -417,7 +527,7 @@ TEST_CASE("An async function owns its sounds until it awaits", "[audio]")
   CHECK(engine->playingSoundCount() == 1);
   resolver = nullptr;
   file = nullptr;
-  CHECK(engine->playingSoundCount() == 1);
+  CHECK(engine->playingSoundCount() == 0);
 }
 #endif
 #endif

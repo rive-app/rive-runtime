@@ -129,7 +129,11 @@ public:
   bool completed() const;
 
 private:
-  AudioSound(AudioEngine* engine, rcp<AudioSource> source, Artboard* artboard);
+  AudioSound(
+      AudioEngine* engine,
+      rcp<AudioSource> source,
+      Artboard* artboard,
+      const void* starter);
   ma_end_clipped_decoder* clippedDecoder() { return &m_decoder; }
   ma_audio_buffer* buffer() { return &m_buffer; }
   ma_sound* sound() { return &m_sound; }
@@ -147,6 +151,7 @@ private:
   rcp<AudioSound> m_prevPlaying;
   AudioEngine* m_engine;
   Artboard* m_artboard;
+  const void* m_starter;
 };
 } // namespace rive
 

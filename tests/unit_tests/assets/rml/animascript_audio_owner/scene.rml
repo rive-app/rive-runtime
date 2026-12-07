@@ -6,7 +6,8 @@
      Setter and Listener share the Game view model: Setter sets score from its
      own advance and Listener plays the sound when it changes. Decoder plays
      the sound once the host has decoded it into a blob. Tuner plays the
-     sound from the setter of its level input. -->
+     sound from the setter of its level input. Leaver plays the sound twice
+     from its dispose hook. -->
 <Artboard width="100" height="100" name="Main" id="0:2">
     <ScriptedDrawable scriptAssetId="0:80" name="Player" id="0:12"/>
 </Artboard>
@@ -27,6 +28,9 @@
 <Artboard width="100" height="100" name="Tuner" id="0:56">
     <ScriptedDrawable scriptAssetId="0:85" name="Tuner" id="0:57"/>
 </Artboard>
+<Artboard width="100" height="100" name="Leaver" id="0:58">
+    <ScriptedDrawable scriptAssetId="0:86" name="Leaver" id="0:59"/>
+</Artboard>
 <ViewModel defaultInstanceId="0:62" name="Game" id="0:60">
     <ViewModelPropertyNumber name="score" id="0:61"/>
     <ViewModelInstance exports="true" name="Start" id="0:62">
@@ -40,4 +44,5 @@
 <ScriptAsset file="listener.as" name="listener" id="0:83"/>
 <ScriptAsset file="decoder.as" name="decoder" id="0:84"/>
 <ScriptAsset file="tuner.as" name="tuner" id="0:85"/>
+<ScriptAsset file="leaver.as" name="leaver" id="0:86"/>
 </Rive>

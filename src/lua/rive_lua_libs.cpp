@@ -12,6 +12,9 @@
 #ifdef WITH_RIVE_SCRIPTNET
 #include "rive/scriptnet/net.hpp"
 #endif
+#ifdef WITH_RIVE_AUDIO
+#include "rive/audio/audio_engine.hpp"
+#endif
 #include "lualib.h"
 #include <stdio.h>
 #include <unordered_set>
@@ -310,6 +313,13 @@ void ScriptingVM::closeLuaState()
   // Lua userdatas (ScriptedContext, ref tables) that lua_close has already
   // freed in earlier sweep iterations.
   detachScriptedObjects();
+#ifdef WITH_RIVE_AUDIO
+  // No script runs from here on, so none can start another.
+  if (auto engine = AudioEngine::RuntimeEngine(false))
+  {
+    engine->stopStartedBy(m_state);
+  }
+#endif
 
   lua_State* state = m_state;
   m_state = nullptr;

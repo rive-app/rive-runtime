@@ -486,7 +486,8 @@ rcp<AudioSound> AudioEngine::internalPlaySound(
     uint64_t duration,
     uint64_t endTime,
     uint64_t soundStartTime,
-    Artboard* artboard)
+    Artboard* artboard,
+    const void* starter)
 {
   std::unique_lock<std::mutex> lock(m_mutex);
   // We have to dispose completed sounds out of the completed callback. So we
@@ -497,8 +498,11 @@ rcp<AudioSound> AudioEngine::internalPlaySound(
   }
   m_completedSounds.clear();
 
-  rcp<AudioSound> audioSound = rcp<AudioSound>(
-      new AudioSound(this, source, artboard));
+  rcp<AudioSound> audioSound = rcp<AudioSound>(new AudioSound(
+      this,
+      source,
+      artboard,
+      artboard == nullptr ? starter : nullptr));
   if (source->isBuffered())
   {
     rive::Span<float> samples = source->bufferedSamples();
@@ -619,7 +623,8 @@ rcp<AudioSound> AudioEngine::playSeconds(
     float startTime,
     uint64_t endTime,
     uint64_t soundStartTime,
-    Artboard* artboard)
+    Artboard* artboard,
+    const void* starter)
 {
 
   if (endTime != 0 && startTime >= (float)endTime)
@@ -632,7 +637,8 @@ rcp<AudioSound> AudioEngine::playSeconds(
       (int)(soundStartTime + endTime - startTime),
       endTime,
       soundStartTime,
-      artboard);
+      artboard,
+      starter);
   if (audioSound == nullptr)
   {
     return nullptr;
@@ -651,7 +657,8 @@ rcp<AudioSound> AudioEngine::play(
     uint64_t startTime,
     uint64_t endTime,
     uint64_t soundStartTime,
-    Artboard* artboard)
+    Artboard* artboard,
+    const void* starter)
 {
   if (endTime != 0 && startTime >= endTime)
   {
@@ -663,7 +670,8 @@ rcp<AudioSound> AudioEngine::play(
       soundStartTime + endTime - startTime,
       endTime,
       soundStartTime,
-      artboard);
+      artboard,
+      starter);
 
   if (audioSound == nullptr)
   {
@@ -695,16 +703,17 @@ rcp<AudioSound> AudioEngine::playingSoundsHead() { return m_playingSoundsHead; }
 
 #endif
 
-void AudioEngine::stop(Artboard* artboard)
+template <typename Matches> void AudioEngine::stopMatching(Matches matches)
 {
   std::vector<rcp<AudioSound>> stopped;
   {
     std::unique_lock<std::mutex> lock(m_mutex);
+    // Scheduled sounds are in this list from their play on.
     auto sound = m_playingSoundsHead;
     while (sound != nullptr)
     {
       auto next = sound->m_nextPlaying;
-      if (sound->m_artboard == artboard || artboard == nullptr)
+      if (matches(sound.get()))
       {
         stopped.push_back(sound);
         unlinkSound(sound);
@@ -713,7 +722,7 @@ void AudioEngine::stop(Artboard* artboard)
     }
     for (auto it = m_completedSounds.begin(); it != m_completedSounds.end();)
     {
-      if ((*it)->m_artboard == artboard || artboard == nullptr)
+      if (matches(it->get()))
       {
         stopped.push_back(*it);
         it = m_completedSounds.erase(it);
@@ -729,6 +738,20 @@ void AudioEngine::stop(Artboard* artboard)
   {
     sound->dispose();
   }
+}
+
+void AudioEngine::stop(Artboard* artboard)
+{
+  stopMatching([artboard](const AudioSound* sound) {
+    return artboard == nullptr || sound->m_artboard == artboard;
+  });
+}
+
+void AudioEngine::stopStartedBy(const void* starter)
+{
+  stopMatching([starter](const AudioSound* sound) {
+    return sound->m_starter == starter;
+  });
 }
 
 AudioEngine::~AudioEngine()

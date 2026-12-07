@@ -76,7 +76,8 @@ int ScriptedAudioSource::play(
       startTime,
       0,
       0,
-      callerArtboard(L));
+      callerArtboard(L),
+      lua_mainthread(L));
   return initializeSound(L, audioSound);
 }
 
@@ -107,8 +108,13 @@ int ScriptedAudioSource::playFrame(
   {
     startTime += engine->timeInFrames();
   }
-  rcp<AudioSound>
-      audioSound = engine->play(source(), startTime, 0, 0, callerArtboard(L));
+  rcp<AudioSound> audioSound = engine->play(
+      source(),
+      startTime,
+      0,
+      0,
+      callerArtboard(L),
+      lua_mainthread(L));
   return initializeSound(L, audioSound);
 }
 int ScriptedAudioSource::playFrame(lua_State* L, AudioEngine* engine)
