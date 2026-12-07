@@ -502,6 +502,10 @@ bool hasDotSegment(const std::string& path)
 struct CloudSession
 {
   std::string token;
+  // The last token a hello gave this player, kept after it expires or is
+  // dropped: the next hello sends it as `known_token`, so the engine knows
+  // the player without opening its data. A new player's session has none.
+  std::string knownToken;
   uint64_t tokenGeneration = 0;
   // What a script's POST /v1/hello is answered with: the engine's hello
   // answer without its token.
@@ -1720,6 +1724,7 @@ public:
       return;
     }
     session.token = std::move(token);
+    session.knownToken = session.token;
     session.tokenGeneration++;
     followHome(cloudId, clouds.at(cloudId), members);
     session.displayName = jsonMember(members, "display_name");
@@ -2083,6 +2088,7 @@ static bool driveHello(Net& net, CloudEndpointId cloudId, CloudWait wait)
   std::string address;
   std::string wantedName;
   std::string credential;
+  std::string knownToken;
   uint64_t epoch;
   uint64_t ticket = 0;
   {
@@ -2106,6 +2112,7 @@ static bool driveHello(Net& net, CloudEndpointId cloudId, CloudWait wait)
     session.helloName = wantedName;
     credential = session.credential;
     session.helloCredential = credential;
+    knownToken = session.knownToken;
     cloud = state->endpoint;
     address = session.address;
     epoch = session.epoch;
@@ -2152,6 +2159,7 @@ static bool driveHello(Net& net, CloudEndpointId cloudId, CloudWait wait)
        challenge,
        wantedName,
        credential,
+       knownToken,
        installId = cloud.installId](
           bool ok,
           std::string jwk,
@@ -2184,6 +2192,12 @@ static bool driveHello(Net& net, CloudEndpointId cloudId, CloudWait wait)
         if (!plainString("\"" + installId + "\"").empty())
         {
           body += ",\"install_id\":\"" + installId + "\"";
+        }
+        // Not with a credential, which may make the device another player.
+        // A token is base64url and dots, nothing a JSON string escapes.
+        if (credential.empty() && !knownToken.empty())
+        {
+          body += ",\"known_token\":\"" + knownToken + "\"";
         }
         if (!wantedName.empty())
         {

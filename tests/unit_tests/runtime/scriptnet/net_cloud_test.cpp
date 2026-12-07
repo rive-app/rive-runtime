@@ -510,6 +510,11 @@ TEST_CASE(
   CHECK_FALSE(result->settled);
   CHECK(host.sent().url == std::string(kBase) + "/hello");
   CHECK(host.signedMessages.back() == "rive-hello-v1\nv1.next");
+  // It proves the player with the token it had, so the engine need not open
+  // the player's data to answer it.
+  CHECK(
+      text(host.sent()).find(",\"known_token\":\"tok.A_1\"") !=
+      std::string::npos);
   host.answer(200, "{\"token\":\"tok.B\",\"player_id\":\"p_one\"}");
   CHECK(header(host.sent(), "authorization") == "Bearer tok.B");
   CHECK(text(host.sent()) == "{\"value\":2}");
