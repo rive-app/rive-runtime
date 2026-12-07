@@ -192,6 +192,33 @@ static GLenum oreFormatToGLType(TextureFormat fmt)
 //     RIVE_UNREACHABLE();
 // }
 
+void glAttachTextureLayer(
+    unsigned int framebuffer,
+    unsigned int attachment,
+    TextureType type,
+    unsigned int texture,
+    uint32_t mipLevel,
+    uint32_t layer)
+{
+  if (type == TextureType::array2D || type == TextureType::texture3D)
+  {
+    glFramebufferTextureLayer(
+        framebuffer,
+        attachment,
+        texture,
+        mipLevel,
+        layer);
+    return;
+  }
+  glFramebufferTexture2D(
+      framebuffer,
+      attachment,
+      type == TextureType::cube ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + layer
+                                : GL_TEXTURE_2D,
+      texture,
+      mipLevel);
+}
+
 // Block-compressed format detection.
 static bool isCompressedFormat(TextureFormat fmt)
 {

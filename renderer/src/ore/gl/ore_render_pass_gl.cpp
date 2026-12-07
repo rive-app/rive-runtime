@@ -851,12 +851,13 @@ void RenderPassGL::finish()
       glReadBuffer(GL_COLOR_ATTACHMENT0 + r.colorIndex);
 
       glBindFramebuffer(GL_DRAW_FRAMEBUFFER, resolveFBO);
-      glFramebufferTexture2D(
+      glAttachTextureLayer(
           GL_DRAW_FRAMEBUFFER,
           GL_COLOR_ATTACHMENT0,
-          r.resolveTarget,
+          r.resolveType,
           r.resolveTex,
-          0);
+          r.resolveMipLevel,
+          r.resolveLayer);
 
       glBlitFramebuffer(
           0,

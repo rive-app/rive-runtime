@@ -36,6 +36,16 @@ private:
   rcp<TextureGL> m_resolved;
 };
 
+// Attaches one mip of one layer, face or slice to the bound framebuffer, by
+// the call its kind of texture takes.
+void glAttachTextureLayer(
+    unsigned int framebuffer, // GLenum
+    unsigned int attachment,  // GLenum
+    TextureType type,
+    unsigned int texture,
+    uint32_t mipLevel,
+    uint32_t layer);
+
 class TextureViewGL : public LITE_RTTI_OVERRIDE(TextureView, TextureViewGL)
 {
 public:

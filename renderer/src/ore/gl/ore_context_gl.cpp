@@ -1536,34 +1536,15 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
             texGL->m_glRenderbuffer);
         pass->m_glMultisampled.push_back({ref_rcp(texGL), attachment});
       }
-      else if (texGL->type() == TextureType::cube)
+      else
       {
-        glFramebufferTexture2D(
+        glAttachTextureLayer(
             GL_FRAMEBUFFER,
             attachment,
-            GL_TEXTURE_CUBE_MAP_POSITIVE_X + ca.view->baseLayer(),
-            texGL->m_glTexture,
-            ca.view->baseMipLevel());
-      }
-      else if (
-          texGL->type() == TextureType::array2D ||
-          texGL->type() == TextureType::texture3D)
-      {
-        glFramebufferTextureLayer(
-            GL_FRAMEBUFFER,
-            attachment,
+            texGL->type(),
             texGL->m_glTexture,
             ca.view->baseMipLevel(),
             ca.view->baseLayer());
-      }
-      else
-      {
-        glFramebufferTexture2D(
-            GL_FRAMEBUFFER,
-            attachment,
-            GL_TEXTURE_2D,
-            texGL->m_glTexture,
-            ca.view->baseMipLevel());
       }
 
       // Record resolve target for MSAA blit in finish().
@@ -1575,7 +1556,9 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
         auto& r = pass->m_glResolves[pass->m_glResolveCount++];
         r.colorIndex = i;
         r.resolveTex = resolveTexGL->m_glTexture;
-        r.resolveTarget = resolveTexGL->m_glTarget;
+        r.resolveType = resolveTexGL->type();
+        r.resolveMipLevel = ca.resolveTarget->baseMipLevel();
+        r.resolveLayer = ca.resolveTarget->baseLayer();
         r.width = texGL->width();
         r.height = texGL->height();
       }
@@ -1625,12 +1608,13 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
     }
     else
     {
-      glFramebufferTexture2D(
+      glAttachTextureLayer(
           GL_FRAMEBUFFER,
           depthAttachment,
-          GL_TEXTURE_2D,
+          depthTexGL->type(),
           depthTexGL->m_glTexture,
-          desc.depthStencil.view->baseMipLevel());
+          desc.depthStencil.view->baseMipLevel(),
+          desc.depthStencil.view->baseLayer());
     }
   }
   // What finish() has to hand back with the scratch FBO, so the next

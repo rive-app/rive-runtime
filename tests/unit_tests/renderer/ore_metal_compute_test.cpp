@@ -3250,6 +3250,323 @@ void clampDepthAndFilterFloats(TestingWindow* window)
       filters ? kDrawn : kCleared);
 }
 
+// A pass tests depth against the one layer or face its view picks, and that
+// layer keeps what the pass left when another has been attached since. A
+// copy out of each by its index then says which layer it was. It needs no
+// compute, so it runs on GL too.
+void drawAgainstDepthLayers(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 17);
+  const std::string cover = shader.physical("vs_cover");
+  const std::string green = shader.physical("fs_green");
+  PipelineDesc pipelineDesc{};
+  pipelineDesc.vertexModule = shader.moduleFor("vs_cover");
+  pipelineDesc.fragmentModule = shader.moduleFor("fs_green");
+  pipelineDesc.vertexEntryPoint = cover.c_str();
+  pipelineDesc.fragmentEntryPoint = green.c_str();
+  pipelineDesc.colorTargets[0].format = TextureFormat::rgba8unorm;
+  pipelineDesc.colorCount = 1;
+  pipelineDesc.depthStencil.format = TextureFormat::depth32float;
+  pipelineDesc.depthStencil.depthCompare = CompareFunction::less;
+  std::string error;
+  rcp<Pipeline> nearer = ctx.makePipeline(pipelineDesc, &error);
+  INFO("makePipeline: " << error);
+  REQUIRE(nearer != nullptr);
+
+  auto depthOf = [&](TextureType type, uint32_t layers) {
+    TextureDesc desc{};
+    desc.width = kSize;
+    desc.height = kSize;
+    desc.depthOrArrayLayers = layers;
+    desc.format = TextureFormat::depth32float;
+    desc.type = type;
+    desc.renderTarget = true;
+    ctx.clearLastError();
+    rcp<ore::Texture> texture = ctx.makeTexture(desc);
+    INFO("makeTexture: " << ctx.lastError());
+    REQUIRE(texture != nullptr);
+    return texture;
+  };
+  auto viewOf = [&](ore::Texture* texture, uint32_t layer) {
+    TextureViewDesc desc{};
+    desc.texture = texture;
+    desc.baseLayer = layer;
+    rcp<TextureView> view = ctx.makeTextureView(desc);
+    INFO("makeTextureView: " << ctx.lastError());
+    REQUIRE(view != nullptr);
+    return view;
+  };
+  // Two layers or faces of each kind, the first not layer zero for the cube.
+  struct Kind
+  {
+    TextureType type;
+    uint32_t layers;
+    uint32_t first;
+  };
+  const Kind kinds[] = {
+      {TextureType::array2D, 2, 0},
+      {TextureType::cube, 6, 2}};
+  const bool copies = ctx.features().textureCopy;
+  rcp<ore::Texture> textures[std::size(kinds)];
+  rcp<TextureView> views[std::size(kinds)][2];
+  rcp<ore::Texture> copied[std::size(kinds)][2];
+  rcp<TextureView> copiedViews[std::size(kinds)][2];
+  for (size_t kind = 0; kind < std::size(kinds); ++kind)
+  {
+    textures[kind] = depthOf(kinds[kind].type, kinds[kind].layers);
+    for (uint32_t layer = 0; layer < 2; ++layer)
+    {
+      views[kind][layer] = viewOf(
+          textures[kind].get(),
+          kinds[kind].first + layer);
+      copied[kind][layer] = depthOf(TextureType::texture2D, 1);
+      copiedViews[kind][layer] = viewOf(copied[kind][layer].get(), 0);
+    }
+  }
+
+  // Each kind takes five strips. Its second layer cleared to the near plane,
+  // where nothing is nearer. Its first, left at the far plane by the pass
+  // before. Its second again, loaded. Then a copy of its second and one of
+  // its first.
+  constexpr uint32_t kStrips = 5;
+  constexpr uint32_t kStrip = kSize / (kStrips * std::size(kinds));
+  beginOreFrame(window, oreGM, renderContext);
+  ctx.clearLastError();
+  RenderPassDesc passDesc = clearInto(target.get());
+  for (uint32_t kind = 0; kind < std::size(kinds); ++kind)
+  {
+    passDesc.depthStencil.view = views[kind][0].get();
+    passDesc.depthStencil.depthLoadOp = LoadOp::clear;
+    passDesc.depthStencil.depthClearValue = 1.f;
+    auto pass = ctx.beginRenderPass(passDesc);
+    REQUIRE(pass != nullptr);
+    pass->finish();
+    passDesc.colorAttachments[0].loadOp = LoadOp::load;
+    for (uint32_t strip = 0; strip < (copies ? kStrips : 3); ++strip)
+    {
+      if (strip == 3)
+      {
+        for (uint32_t layer = 0; layer < 2; ++layer)
+        {
+          const TextureCopySide
+              from{textures[kind].get(), 0, 0, 0, kinds[kind].first + layer};
+          const TextureCopySide to{copied[kind][layer].get()};
+          const bool made = ctx.copyTextureToTexture(
+              from,
+              to,
+              {kSize, kSize, 1},
+              &error);
+          INFO("copyTextureToTexture: " << error);
+          CHECK(made);
+        }
+      }
+      const uint32_t layer = strip == 1 || strip == 4 ? 0 : 1;
+      passDesc.depthStencil.view = strip < 3 ? views[kind][layer].get()
+                                             : copiedViews[kind][layer].get();
+      passDesc.depthStencil.depthLoadOp = strip == 0 ? LoadOp::clear
+                                                     : LoadOp::load;
+      passDesc.depthStencil.depthClearValue = 0.f;
+      pass = ctx.beginRenderPass(passDesc);
+      REQUIRE(pass != nullptr);
+      pass->setViewport(0, 0, kSize, kSize);
+      pass->setScissorRect((kind * kStrips + strip) * kStrip, 0, kStrip, kSize);
+      pass->setPipeline(nearer.get());
+      pass->draw(3);
+      pass->finish();
+    }
+  }
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  // GL shares its state with the renderer that draws the canvas next.
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  const uint8_t kDrawn[3] = {0, 255, 0};
+  const uint8_t kCleared[3] = {0, 0, 0};
+  for (uint32_t kind = 0; kind < std::size(kinds); ++kind)
+  {
+    for (uint32_t strip = 0; strip < kStrips; ++strip)
+    {
+      INFO("kind " << kind << " strip " << strip);
+      const bool drawn = strip == 1 || (strip == 4 && copies);
+      expectPixel(
+          px,
+          static_cast<int>((kind * kStrips + strip) * kStrip + kStrip / 2),
+          kSize / 2,
+          drawn ? kDrawn : kCleared);
+    }
+  }
+}
+
+// A multisampled pass resolves into the mip, layer or face its resolve view
+// picks, each read back by a copy or a view that names it. It needs no
+// compute, so it runs on GL too.
+void resolveIntoLayers(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  // Without copies only the mip is read, through a view.
+  const bool copies = ctx.features().textureCopy;
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 16);
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_layers"),
+      shader.physical("fs_layers"),
+      layout);
+
+  constexpr uint32_t kTexels = 4;
+  auto textureOf = [&](TextureType type,
+                       uint32_t size,
+                       uint32_t layers,
+                       uint32_t mips,
+                       uint32_t samples) {
+    TextureDesc desc{};
+    desc.width = size;
+    desc.height = size;
+    desc.depthOrArrayLayers = layers;
+    desc.format = TextureFormat::rgba8unorm;
+    desc.type = type;
+    desc.numMipmaps = mips;
+    desc.sampleCount = samples;
+    desc.renderTarget = true;
+    ctx.clearLastError();
+    rcp<ore::Texture> texture = ctx.makeTexture(desc);
+    INFO("makeTexture: " << ctx.lastError());
+    REQUIRE(texture != nullptr);
+    return texture;
+  };
+  auto viewOf = [&](ore::Texture* texture, uint32_t mip, uint32_t layer) {
+    TextureViewDesc desc{};
+    desc.texture = texture;
+    desc.baseMipLevel = mip;
+    desc.baseLayer = layer;
+    rcp<TextureView> view = ctx.makeTextureView(desc);
+    INFO("makeTextureView: " << ctx.lastError());
+    REQUIRE(view != nullptr);
+    return view;
+  };
+  rcp<ore::Texture>
+      several = textureOf(TextureType::texture2D, kTexels, 1, 1, 4);
+  rcp<TextureView> severalView = viewOf(several.get(), 0, 0);
+  rcp<ore::Texture>
+      leveled = textureOf(TextureType::texture2D, kTexels * 2, 1, 2, 1);
+  rcp<ore::Texture> stack = textureOf(TextureType::array2D, kTexels, 2, 1, 1);
+  rcp<ore::Texture> cube = textureOf(TextureType::cube, kTexels, 6, 1, 1);
+  rcp<ore::Texture> layer = textureOf(TextureType::texture2D, kTexels, 1, 1, 1);
+  rcp<ore::Texture> flat = textureOf(TextureType::texture2D, kTexels, 1, 1, 1);
+  // The colors the fixture looks for in its lower, upper and face textures.
+  struct Resolve
+  {
+    rcp<TextureView> into;
+    ClearColor color;
+  };
+  const Resolve resolves[] = {
+      {viewOf(stack.get(), 0, 1), {10 / 255.f, 20 / 255.f, 30 / 255.f, 1.f}},
+      {viewOf(leveled.get(), 1, 0), {40 / 255.f, 50 / 255.f, 60 / 255.f, 1.f}},
+      {viewOf(cube.get(), 0, 3), {70 / 255.f, 80 / 255.f, 90 / 255.f, 1.f}}};
+
+  rcp<TextureView> lower = viewOf(layer.get(), 0, 0);
+  rcp<TextureView> face = viewOf(flat.get(), 0, 0);
+  rcp<Sampler> pointed = ctx.makeSampler(SamplerDesc{});
+  REQUIRE(pointed != nullptr);
+  const BindGroupDesc::TexEntry textures[] = {
+      {0, lower.get()},
+      {1, resolves[1].into.get()},
+      {2, face.get()}};
+  const BindGroupDesc::SampEntry sampler = {3, pointed.get()};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = layout.get();
+  groupDesc.textures = textures;
+  groupDesc.textureCount = 3;
+  groupDesc.samplers = &sampler;
+  groupDesc.samplerCount = 1;
+  ctx.clearLastError();
+  rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(group != nullptr);
+
+  beginOreFrame(window, oreGM, renderContext);
+  ctx.clearLastError();
+  for (const Resolve& resolve : resolves)
+  {
+    RenderPassDesc passDesc = clearInto(severalView.get());
+    passDesc.colorAttachments[0].resolveTarget = resolve.into.get();
+    passDesc.colorAttachments[0].clearColor = resolve.color;
+    auto pass = ctx.beginRenderPass(passDesc);
+    REQUIRE(pass != nullptr);
+    pass->finish();
+  }
+  if (copies)
+  {
+    std::string error;
+    const bool layerCopied = ctx.copyTextureToTexture(
+        {stack.get(), 0, 0, 0, 1},
+        {layer.get()},
+        {kTexels, kTexels, 1},
+        &error);
+    INFO("copy of the layer: " << error);
+    CHECK(layerCopied);
+    const bool faceCopied = ctx.copyTextureToTexture(
+        {cube.get(), 0, 0, 0, 3},
+        {flat.get()},
+        {kTexels, kTexels, 1},
+        &error);
+    INFO("copy of the face: " << error);
+    CHECK(faceCopied);
+  }
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(draw.get());
+  pass->setBindGroup(0, group.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  // GL shares its state with the renderer that draws the canvas next.
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  static const char* const kChecks[] = {
+      "a layer of an array",
+      "the second mip, loaded",
+      "the second mip, sampled",
+      "a face of a cube"};
+  const uint8_t kRight[3] = {0, 255, 0};
+  for (int strip = 0; strip < static_cast<int>(std::size(kChecks)); ++strip)
+  {
+    if (!copies && (strip == 0 || strip == 3))
+      continue;
+    INFO("strip " << strip << ": " << kChecks[strip]);
+    expectPixel(px, strip * 2, kSize / 2, kRight);
+  }
+}
+
 // One sample, and a view of every mip.
 rcp<TextureView> integerTexture(
     Context& ctx,
@@ -4520,6 +4837,13 @@ TEST_CASE("ore metal leaves depth unclipped and filters 32 bit floats", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal attaches the layer a view picks", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, drawAgainstDepthLayers) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, resolveIntoLayers);
+}
+
 TEST_CASE("ore metal draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, sampleVolume) == 0)
@@ -4689,6 +5013,13 @@ TEST_CASE(
     WARN("Vulkan is not available headless; skipping");
 }
 
+TEST_CASE("ore vulkan attaches the layer a view picks", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, drawAgainstDepthLayers) == 0)
+    WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, resolveIntoLayers);
+}
+
 TEST_CASE("ore vulkan draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, sampleVolume) == 0)
@@ -4854,6 +5185,13 @@ TEST_CASE("ore d3d11 leaves depth unclipped and filters 32 bit floats", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, clampDepthAndFilterFloats) == 0)
     WARN("Direct3D 11 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d11 attaches the layer a view picks", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, drawAgainstDepthLayers) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, resolveIntoLayers);
 }
 
 TEST_CASE("ore d3d11 draws every slice of a 3d texture", "[ore]")
@@ -5023,6 +5361,13 @@ TEST_CASE("ore d3d12 leaves depth unclipped and filters 32 bit floats", "[ore]")
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 attaches the layer a view picks", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, drawAgainstDepthLayers) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, resolveIntoLayers);
+}
+
 TEST_CASE("ore d3d12 draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, sampleVolume) == 0)
@@ -5074,6 +5419,14 @@ TEST_CASE(
           ore_test::kGLBackends,
           clampDepthAndFilterFloats) == 0)
     WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl attaches the layer a view picks", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, drawAgainstDepthLayers) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
+  ore_test::runOnBackends(ore_test::kGLBackends, resolveIntoLayers);
 }
 
 TEST_CASE("ore gl draws every slice of a 3d texture", "[ore][gl]")

@@ -61,9 +61,11 @@ public:
 
   struct GLResolveEntry
   {
-    unsigned int colorIndex = 0;    // attachment index
-    unsigned int resolveTarget = 0; // GLenum (e.g. GL_TEXTURE_2D)
-    unsigned int resolveTex = 0;    // GLuint
+    unsigned int colorIndex = 0; // attachment index
+    unsigned int resolveTex = 0; // GLuint
+    TextureType resolveType = TextureType::texture2D;
+    uint32_t resolveMipLevel = 0;
+    uint32_t resolveLayer = 0;
     uint32_t width = 0;
     uint32_t height = 0;
   };
