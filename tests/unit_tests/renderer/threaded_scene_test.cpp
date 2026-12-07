@@ -190,6 +190,52 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a host can tell how many of a threaded scene's frames it has taken",
+    "[deferred][splice][thread]")
+{
+  auto bytes = read("assets/off_road_car.riv");
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  LogSink sink;
+  cmd::DeferredReplayer replayer;
+
+  std::atomic<bool> stall{true};
+  ArtboardLane::Options options;
+  options.beforeFrame = [&](File&) {
+    while (stall.load())
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+  };
+  cmd::ThreadedScene scene(host, bytes, options);
+  auto game = scene.open(0);
+  untilLoaded(scene);
+  CHECK(scene.frames() == 0);
+
+  // A frame asked for and still on its way is none taken.
+  frame(scene, game, *renderer, std::chrono::milliseconds(2));
+  CHECK_FALSE(scene.current());
+  CHECK(scene.frames() == 0);
+  replay(host, replayer, sink);
+
+  stall = false;
+  frame(scene, game, *renderer);
+  REQUIRE(scene.current());
+  const uint64_t taken = scene.frames();
+  CHECK(taken >= 1);
+  replay(host, replayer, sink);
+
+  // An answer to input alone is no frame.
+  scene.pointer(game, ArtboardLane::Pointer::down, Vec2D(5, 5));
+  scene.awaitAnswers(kPlenty);
+  CHECK(scene.frames() == taken);
+
+  frame(scene, game, *renderer);
+  REQUIRE(scene.current());
+  CHECK(scene.frames() == taken + 1);
+}
+
+TEST_CASE(
     "a threaded scene that is slow does not hold the host's frame",
     "[deferred][splice][thread]")
 {

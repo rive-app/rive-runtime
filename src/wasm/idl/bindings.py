@@ -1524,6 +1524,9 @@ NAMESPACES = [
         # Milliseconds the lane has been inside the frame it is on, 0
         # between frames.
         op('lane_busy_ms', [handle('lane')], ret='f64'),
+        # How many of the lane's frames the host has taken, 0 for the main
+        # lane.
+        op('lane_frames', [handle('lane')], ret='f64'),
         op('lane_stop_after_ms', [handle('lane')], ret='f64'),
         op('lane_set_stop_after_ms', [handle('lane'), f64('ms')]),
         # How long a draw of one of the lane's artboards waits for the frame

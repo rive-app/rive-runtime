@@ -154,6 +154,7 @@ public:
   ImportResult importResult() const override;
   bool stoppable() const override;
   std::chrono::milliseconds busyFor() const override;
+  uint64_t frames() const override { return m_frameCount; }
   std::chrono::milliseconds stopAfter() const override { return m_limit; }
   void stopAfter(std::chrono::milliseconds limit) override;
   const std::vector<Artboard>& artboards() const override;

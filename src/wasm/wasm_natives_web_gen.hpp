@@ -1940,6 +1940,11 @@ double rive_web_file_lane_busy_ms(uint32_t vmHandle, uint32_t lane)
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     return fileLaneBusyMsImpl(vm, lane);
 }
+double rive_web_file_lane_frames(uint32_t vmHandle, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return fileLaneFramesImpl(vm, lane);
+}
 double rive_web_file_lane_stop_after_ms(uint32_t vmHandle, uint32_t lane)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -2640,6 +2645,7 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_file_lane_isolation,
     (void*)rive_web_file_lane_stoppable,
     (void*)rive_web_file_lane_busy_ms,
+    (void*)rive_web_file_lane_frames,
     (void*)rive_web_file_lane_stop_after_ms,
     (void*)rive_web_file_lane_set_stop_after_ms,
     (void*)rive_web_file_lane_patience_ms,

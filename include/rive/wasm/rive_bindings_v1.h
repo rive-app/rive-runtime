@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "66f0fb314213270d"
+#define RIVE_BINDINGS_V1_CONTRACT "518844b4e4e64f03"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -1041,6 +1041,8 @@ RIVE_BINDING_IMPORT("rive_file_v1", "lane_stoppable")
 uint32_t rive_file_lane_stoppable(uint32_t lane);
 RIVE_BINDING_IMPORT("rive_file_v1", "lane_busy_ms")
 double rive_file_lane_busy_ms(uint32_t lane);
+RIVE_BINDING_IMPORT("rive_file_v1", "lane_frames")
+double rive_file_lane_frames(uint32_t lane);
 RIVE_BINDING_IMPORT("rive_file_v1", "lane_stop_after_ms")
 double rive_file_lane_stop_after_ms(uint32_t lane);
 RIVE_BINDING_IMPORT("rive_file_v1", "lane_set_stop_after_ms")

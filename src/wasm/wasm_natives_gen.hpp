@@ -645,6 +645,7 @@ uint32_t fileLaneImpl(WasmScriptingVM* vm, uint32_t file);
 uint32_t fileLaneIsolationImpl(WasmScriptingVM* vm, uint32_t lane);
 uint32_t fileLaneStoppableImpl(WasmScriptingVM* vm, uint32_t lane);
 double fileLaneBusyMsImpl(WasmScriptingVM* vm, uint32_t lane);
+double fileLaneFramesImpl(WasmScriptingVM* vm, uint32_t lane);
 double fileLaneStopAfterMsImpl(WasmScriptingVM* vm, uint32_t lane);
 void fileLaneSetStopAfterMsImpl(WasmScriptingVM* vm, uint32_t lane, double ms);
 double fileLanePatienceMsImpl(WasmScriptingVM* vm, uint32_t lane);
@@ -2833,6 +2834,11 @@ double fileLaneBusyMs(wasm_exec_env_t env, uint32_t lane)
     WasmScriptingVM* vm = vmFromEnv(env);
     return fileLaneBusyMsImpl(vm, lane);
 }
+double fileLaneFrames(wasm_exec_env_t env, uint32_t lane)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return fileLaneFramesImpl(vm, lane);
+}
 double fileLaneStopAfterMs(wasm_exec_env_t env, uint32_t lane)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -3579,6 +3585,7 @@ NativeSymbol kFileNatives[] = {
     {"lane_isolation", (void*)fileLaneIsolation, "(i)i", nullptr},
     {"lane_stoppable", (void*)fileLaneStoppable, "(i)i", nullptr},
     {"lane_busy_ms", (void*)fileLaneBusyMs, "(i)F", nullptr},
+    {"lane_frames", (void*)fileLaneFrames, "(i)F", nullptr},
     {"lane_stop_after_ms", (void*)fileLaneStopAfterMs, "(i)F", nullptr},
     {"lane_set_stop_after_ms", (void*)fileLaneSetStopAfterMs, "(iF)", nullptr},
     {"lane_patience_ms", (void*)fileLanePatienceMs, "(i)F", nullptr},

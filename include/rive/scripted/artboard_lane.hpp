@@ -270,6 +270,9 @@ public:
   /// How long the lane has been inside the frame it is on, zero between
   /// frames. One that looks stuck is one where this keeps growing.
   virtual std::chrono::milliseconds busyFor() const = 0;
+  /// How many of the lane's frames the host has taken. What a frame made
+  /// reaches the host only when it is taken.
+  virtual uint64_t frames() const = 0;
   virtual std::chrono::milliseconds stopAfter() const = 0;
   /// Counts from now for what the lane is inside.
   virtual void stopAfter(std::chrono::milliseconds limit) = 0;

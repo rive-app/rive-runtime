@@ -11146,6 +11146,12 @@ double fileLaneBusyMsImpl(WasmScriptingVM* vm, uint32_t lane)
   return host != nullptr ? (double)host->lane->busyFor().count() : 0;
 }
 
+double fileLaneFramesImpl(WasmScriptingVM* vm, uint32_t lane)
+{
+  auto host = resolveArtboardLane(vm, lane);
+  return host != nullptr ? (double)host->lane->frames() : 0;
+}
+
 double fileLaneStopAfterMsImpl(WasmScriptingVM* vm, uint32_t lane)
 {
   auto host = resolveArtboardLane(vm, lane);
