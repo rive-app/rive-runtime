@@ -218,6 +218,7 @@ thread_local WasmScriptingVM* s_booting = nullptr;
 std::atomic<bool> s_requireBounds{false}, s_requireAot{false},
     s_bootQuickTier{false};
 thread_local WasmScriptingVM::BootHook s_bootHook;
+thread_local bool s_startModules = true;
 
 } // namespace
 
@@ -15499,6 +15500,8 @@ void WasmScriptingVM::setBootHook(BootHook hook)
   s_bootHook = std::move(hook);
 }
 
+void WasmScriptingVM::startModules(bool on) { s_startModules = on; }
+bool WasmScriptingVM::startsModules() { return s_startModules; }
 void WasmScriptingVM::requireBounds(bool on) { s_requireBounds.store(on); }
 void WasmScriptingVM::requireAot(bool on) { s_requireAot.store(on); }
 void WasmScriptingVM::bootQuickTier(bool on) { s_bootQuickTier.store(on); }

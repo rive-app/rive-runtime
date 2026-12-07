@@ -207,6 +207,10 @@ static std::unique_ptr<WasmScriptingVM> startModule(
 #ifdef __EMSCRIPTEN__
   return BrowserScriptingVM::make(module->module(), factory);
 #else
+  if (!WasmScriptingVM::startsModules())
+  {
+    return nullptr;
+  }
   std::string error;
   auto vm = WasmScriptingVM::make(module->module(), factory, error);
   if (vm == nullptr && !error.empty())

@@ -906,6 +906,10 @@ public:
   using BootHook = std::function<
       void(WasmScriptingVM& vm, Span<const uint8_t> module)>;
   static void setBootHook(BootHook hook);
+  /// While off, modules made on the calling thread do not start, for a host
+  /// that imports a file only to check it and plays it elsewhere.
+  static void startModules(bool on);
+  static bool startsModules();
 
   /// Modules started after the call must carry fuel, the one bound a host
   /// can count on, as an editor needs.
