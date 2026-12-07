@@ -212,6 +212,7 @@ std::unique_ptr<ProcessScene> ProcessScene::start(
   load.pod(capsOf(host));
   load.pod(targetOf(host));
   load.pod(options.displayScale);
+  load.pod(static_cast<uint8_t>(host.decodesLaneImages()));
   load.text(options.note);
 #ifdef WITH_RIVE_SCRIPTNET
   // What its own policy starts from. This process checks each request again.
@@ -423,6 +424,7 @@ void ProcessScene::pump(bool frames)
     receive(at);
     return true;
   });
+  tellSizes();
   // Behind a frame that waits to be taken: an answer is one the child no
   // longer owes, and a request or a line is taken now, since no frame orders
   // it and lines kept would only grow.
@@ -799,6 +801,7 @@ void SceneChildRun::load()
 {
   ore::ReplayCaps caps;
   SceneBody::Target target{0, 0};
+  bool sizesFollow = false;
   std::vector<uint8_t> file;
   bool sent = false;
   takeMessages(m_incoming, [&](const uint8_t* at) {
@@ -810,6 +813,7 @@ void SceneChildRun::load()
     caps = reader.pod<ore::ReplayCaps>();
     target = reader.pod<SceneBody::Target>();
     m_options.displayScale = reader.pod<float>();
+    sizesFollow = reader.pod<uint8_t>() != 0;
     m_options.note = reader.text();
 #ifdef WITH_RIVE_SCRIPTNET
     scriptnet::setLimits(takeLimits(reader));
@@ -830,6 +834,7 @@ void SceneChildRun::load()
       std::make_shared<ScriptCallControl>(),
       caps,
       target,
+      sizesFollow,
       [this](bool error, const std::string& text) { log(error, text); });
   file = std::vector<uint8_t>();
   fit(m_incoming);

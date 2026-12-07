@@ -305,7 +305,8 @@ struct DecodeImagePOD
   uint32_t byteCount;
   uint32_t width;
   uint32_t height;
-  uint32_t pad;
+  // The frame's foreign image to keep instead of decoding the bytes, or 0.
+  RenderHandle adopted;
 };
 static_assert(
     sizeof(DecodeImagePOD) == 8 * sizeof(uint32_t),

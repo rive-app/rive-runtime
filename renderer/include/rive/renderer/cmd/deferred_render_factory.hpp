@@ -15,6 +15,7 @@
 #include "rive/renderer/cmd/scene_child.hpp"
 #include <cassert>
 #include <cstdio>
+#include <unordered_map>
 #include <vector>
 #ifdef RIVE_DECODERS
 #include "rive/decoders/bitmap_decoder.hpp"
@@ -331,13 +332,41 @@ public:
             static_cast<uint32_t>(bytes.size()),
             static_cast<uint32_t>(w),
             static_cast<uint32_t>(h)});
-    return make_rcp<DeferredRenderImage>(
+    auto image = make_rcp<DeferredRenderImage>(
         a.id,
         a.generation,
-        w,
-        h,
+        m_awaitsImageSizes ? 0 : w,
+        m_awaitsImageSizes ? 0 : h,
         &m_buffer,
         &m_imageIds);
+    if (m_awaitsImageSizes)
+    {
+      m_unsized[a.id] = image;
+    }
+    return image;
+  }
+
+  // Whether this recorder decodes a spliced stream's images itself and late,
+  // as a web session does its own. That stream's recorder waits for the sizes.
+  virtual bool decodesLaneImages() const { return false; }
+
+  // Decoded images read no size until imageSized gives them one, for a
+  // recorder whose host decodes them in its own time.
+  void awaitImageSizes() { m_awaitsImageSizes = true; }
+  void imageSized(RenderHandle id, uint32_t width, uint32_t height)
+  {
+    auto found = m_unsized.find(id);
+    if (found == m_unsized.end())
+    {
+      return;
+    }
+    rcp<DeferredRenderImage> image = std::move(found->second);
+    m_unsized.erase(found);
+    // With no other holder nobody is left to tell.
+    if (!image->unique())
+    {
+      image->sized(static_cast<int>(width), static_cast<int>(height));
+    }
   }
 
 protected:
@@ -373,6 +402,9 @@ protected:
   // own registry; it stays null when a DeferredFactory is used without a
   // session, in which case only decoded images are resolvable.
   ForeignImageRegistry* m_canvasRegistry = nullptr;
+  bool m_awaitsImageSizes = false;
+  // Held so an id still waiting for its size is not given to another image.
+  std::unordered_map<RenderHandle, rcp<DeferredRenderImage>> m_unsized;
 
 private:
   // colors[count] (ColorInt) and stops[count] (float), each its own blob.

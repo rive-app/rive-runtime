@@ -58,11 +58,16 @@ static rcp<File> importScene(
     std::shared_ptr<ScriptCallControl> control,
     DeferredSession& recorder,
     const SceneBody::Target& target,
+    bool sizesFollow,
     ImportResult& result)
 {
   ArtboardLane::ownThread(std::move(control));
   recorder.oreContext().setTarget(target);
   recorder.commandBuffer().bindRecordingThread();
+  if (sizesFollow)
+  {
+    recorder.awaitImageSizes();
+  }
   if (options.import)
   {
     return options.import(bytes, &recorder, &result, {options.note, log});
@@ -76,6 +81,7 @@ SceneBody::SceneBody(
     std::shared_ptr<ScriptCallControl> control,
     const ore::ReplayCaps& caps,
     const Target& target,
+    bool sizesFollow,
     LaneLog log)
     : m_options(options)
     , m_log(std::move(log))
@@ -87,6 +93,7 @@ SceneBody::SceneBody(
           std::move(control),
           m_recorder,
           target,
+          sizesFollow,
           m_importResult))
     , m_target(target)
 {
@@ -215,6 +222,12 @@ void SceneBody::take(const uint8_t* message)
     case Kind::scale:
       m_file->displayScale(reader.pod<float>());
       return;
+    case Kind::sized:
+    {
+      auto sized = reader.pod<SplicedStream::Sized>();
+      m_recorder.imageSized(sized.id, sized.width, sized.height);
+      return;
+    }
     default:
       break;
   }
@@ -577,6 +590,16 @@ Writer SplicedScene::say(Kind kind)
   sendWrites();
   m_said = m_turn + 1;
   return Writer(m_outbox, kind);
+}
+
+void SplicedScene::tellSizes()
+{
+  for (const SplicedStream::Sized& sized : m_stream.takeSized())
+  {
+    Writer message = say(Kind::sized);
+    message.pod(sized);
+    message.finish();
+  }
 }
 
 Writer SplicedScene::say(Kind kind, Instance instance)
@@ -1242,6 +1265,7 @@ void ThreadedScene::run(Shared& shared, std::vector<uint8_t> bytes)
       shared.control,
       shared.caps,
       shared.target,
+      false,
       [&shared](bool error, const std::string& text) {
         std::lock_guard<std::mutex> lock(shared.mutex);
         // Stopped, or its host is gone: nothing more is told.

@@ -148,6 +148,17 @@ public:
   // were left out.
   bool lostContent() const { return m_lostContent; }
 
+  // An image of the other recorder's, by its id there, and its size.
+  struct Sized
+  {
+    RenderHandle id;
+    uint32_t width;
+    uint32_t height;
+  };
+  // Those the host has decoded since the last call. It decodes them in its
+  // own time where decodesLaneImages, and their recorder waits to hear.
+  std::vector<Sized> takeSized();
+
 private:
   static constexpr size_t kKinds = 6;
   struct Mapped
@@ -218,6 +229,13 @@ private:
   // The host's GPU resources for the stream's, by the stream's ids.
   ore::cmd::OreResident m_ore;
 #endif
+  // Images the host is still decoding, by the other recorder's id.
+  struct Decoding
+  {
+    RenderHandle id;
+    rcp<RenderImage> image;
+  };
+  std::vector<Decoding> m_decoding;
   bool m_lostContent = false;
   bool m_drew = false;
   uint32_t m_drewFrame = 0;

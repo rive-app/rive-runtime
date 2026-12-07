@@ -21,6 +21,8 @@ enum class Kind : uint8_t
   load,
   playing,
   scale,
+  // The size of an image of the lane's, once its host has decoded it.
+  sized,
   // How a request its file made came out, for a child, which has no
   // network of its own.
   fetched,

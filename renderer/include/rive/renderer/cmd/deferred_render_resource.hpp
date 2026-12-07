@@ -621,6 +621,16 @@ public:
     m_Width = width;
     m_Height = height;
   }
+
+  // What it reads once its host has decoded it.
+  void sized(int width, int height)
+  {
+    m_Width = width;
+    m_Height = height;
+#ifdef __EMSCRIPTEN__
+    decodedAsync();
+#endif
+  }
 };
 
 inline void DeferredRenderPaint::modulatedImage(

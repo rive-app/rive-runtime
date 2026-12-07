@@ -315,6 +315,17 @@ void replayRenderCommands(
       case RenderCmd::decodeImage:
       {
         auto c = reader.read<DecodeImagePOD>();
+        if (c.adopted != 0)
+        {
+          images.set(
+              c.id,
+              ref_rcp(
+                  hooks.canvasImage
+                      ? hooks.canvasImage(c.adopted & kCanvasHandleMask)
+                      : nullptr),
+              c.generation);
+          break;
+        }
         images.set(
             c.id,
             factory->decodeImage(reader.blobAt(c.blobOffset, c.byteCount)),

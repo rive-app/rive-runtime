@@ -276,6 +276,24 @@ void SplicedStream::freeDying()
   m_dying.clear();
 }
 
+std::vector<SplicedStream::Sized> SplicedStream::takeSized()
+{
+  std::vector<Sized> sized;
+  for (size_t i = m_decoding.size(); i-- > 0;)
+  {
+    const RenderImage& image = *m_decoding[i].image;
+    if (image.width() > 0)
+    {
+      sized.push_back(
+          {m_decoding[i].id,
+           static_cast<uint32_t>(image.width()),
+           static_cast<uint32_t>(image.height())});
+      m_decoding.erase(m_decoding.begin() + i);
+    }
+  }
+  return sized;
+}
+
 void SplicedStream::release()
 {
   for (size_t kind = 0; kind < kKinds; kind++)
@@ -299,6 +317,7 @@ void SplicedStream::release()
 #endif
   m_frameCanvases.clear();
   m_canvases.clear();
+  m_decoding.clear();
 }
 
 void SplicedStream::transcode(const SplicedFrame::View& frame)
@@ -483,6 +502,19 @@ void SplicedStream::transcode(const SplicedFrame::View& frame)
         if (made.id == kNone)
         {
           break;
+        }
+        // Only this splice names an image for the replay to keep.
+        c.adopted = 0;
+        rcp<RenderImage> image;
+        if (m_host.decodesLaneImages())
+        {
+          image = m_host.decodeImage(reader.blobAt(c.blobOffset, c.byteCount));
+        }
+        if (image != nullptr)
+        {
+          c.adopted = m_host.canvasRegistry()->imageDrawId(image.get());
+          c.byteCount = 0;
+          m_decoding.push_back({c.id, std::move(image)});
         }
         c.id = made.id;
         c.generation = made.generation;

@@ -87,15 +87,9 @@ public:
   }
   virtual void endCanvasContent() {}
 
-  // The image a paint samples, uploaded where a backend's images upload
-  // lazily. Null means not ready this frame and leaves that paint unimaged.
+  // The image a paint samples or a GPU view wraps, uploaded where a backend's
+  // images upload lazily. Null means not ready this frame.
   virtual RenderImage* prepForeignImage(RenderImage* image) { return image; }
-  // The image a GPU view wraps, null skipping that view's make. Nothing makes
-  // it again, so a backend whose images arrive late answers a texture at once.
-  virtual RenderImage* prepViewImage(RenderImage* image)
-  {
-    return prepForeignImage(image);
-  }
 };
 
 // Immutable snapshot of one recorded frame so the producer can record the next
@@ -450,12 +444,14 @@ private:
             if (imageId & kCanvasHandleFlag)
             {
               RenderImage* foreign = canvasImage(imageId & kCanvasHandleMask);
-              return foreign != nullptr ? sink.prepViewImage(foreign) : nullptr;
+              return foreign != nullptr ? sink.prepForeignImage(foreign)
+                                        : nullptr;
             }
             // Resident 2D image, created by the hoisted create pass
             // or an earlier frame.
             RenderImage* resident = m_2d.images.get(imageId);
-            return resident != nullptr ? sink.prepViewImage(resident) : nullptr;
+            return resident != nullptr ? sink.prepForeignImage(resident)
+                                       : nullptr;
           },
           holdPasses);
       realOre->setRenderTarget(nullptr);

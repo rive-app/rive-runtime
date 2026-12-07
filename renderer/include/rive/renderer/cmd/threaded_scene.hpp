@@ -73,14 +73,15 @@ public:
 
   // Imports bytes. options outlives the body. caps are those of the device
   // its host replays on, and target what the host draws to, zero wide while
-  // hidden: its scripts decide how to draw their GPU work by it. log is
-  // what options.import logs through.
+  // hidden: its scripts decide how to draw their GPU work by it. log is what
+  // options.import logs through. sizesFollow: its images wait for their sizes.
   SceneBody(
       const std::vector<uint8_t>& bytes,
       const ArtboardLaneOptions& options,
       std::shared_ptr<ScriptCallControl> control,
       const ore::ReplayCaps& caps,
       const Target& target,
+      bool sizesFollow,
       LaneLog log);
 
   State state() const { return m_state; }
@@ -245,6 +246,8 @@ protected:
 
   // A message for the lane's next frame.
   scene_wire::Writer say(scene_wire::Kind kind);
+  // Tells the lane the sizes of its images the host has now decoded.
+  void tellSizes();
 
   // False once the host's frame holds the scene's draws: its next frame
   // then waits for the host's next (see SplicedStream::drawn).
