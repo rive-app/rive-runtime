@@ -4074,7 +4074,7 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushImageRectDraw(
   }
 
   m_ctx->m_imageRectInstanceData.emplace_back(
-      draw->paintMatrix(),
+      draw->viewMatrix(),
       draw->modulatedColor(),
       draw->clipRectInverseMatrix(),
       draw->clipID(),

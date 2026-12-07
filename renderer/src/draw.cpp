@@ -705,7 +705,7 @@ static uint32_t processPieces(
 
 Draw::Draw(
     IAABB pixelBounds,
-    const Mat2D& paintMatrix,
+    const Mat2D& viewMatrix,
     const Mat2D* imageMatrix,
     BlendMode blendMode,
     float additiveness,
@@ -715,8 +715,8 @@ Draw::Draw(
     : m_imageTextureRef(imageTexture.release())
     , m_imageSampler(imageSampler)
     , m_pixelBounds(pixelBounds)
-    , m_paintMatrix(paintMatrix)
-    , m_imageMatrix((imageMatrix != nullptr) ? *imageMatrix : paintMatrix)
+    , m_viewMatrix(viewMatrix)
+    , m_imageMatrix((imageMatrix != nullptr) ? *imageMatrix : viewMatrix)
     , m_blendMode(blendMode)
     , m_additiveness(math::clamp(additiveness, 0.f, 1.f))
     , m_type(type)
@@ -841,7 +841,7 @@ bool PathDraw::strokeTessellatesEmpty(
 }
 
 IAABB PathDraw::calculatePixelBounds(
-    const Mat2D& paintMatrix,
+    const Mat2D& viewMatrix,
     const RiveRenderPath* path,
     const RiveRenderPaint* paint,
     uint8_t inkbleed)
@@ -867,7 +867,7 @@ IAABB PathDraw::calculatePixelBounds(
     }
   }
   return path->calculatePixelBounds(
-      paintMatrix,
+      viewMatrix,
       stroke,
       paint->getFeather(),
       paint->getType() != gpu::PaintType::clipUpdate ? inkbleed : uint8_t(0));
@@ -875,7 +875,7 @@ IAABB PathDraw::calculatePixelBounds(
 
 DrawUniquePtr PathDraw::Make(
     RenderContext* context,
-    const Mat2D& paintMatrix,
+    const Mat2D& viewMatrix,
     const Mat2D* imageMatrix,
     rcp<const RiveRenderPath> path,
     FillRule fillRule,
@@ -889,7 +889,7 @@ DrawUniquePtr PathDraw::Make(
   assert(paint != nullptr);
   assert(!tessellatesEmpty(path.get(), paint));
 
-  const float matrixMaxScale = paintMatrix.findMaxScale();
+  const float matrixMaxScale = viewMatrix.findMaxScale();
   if (matrixMaxScale == 0)
   {
     // The matrix is degenerate in float, even if transformCollapses() didn't
@@ -920,7 +920,7 @@ DrawUniquePtr PathDraw::Make(
   {
     // We weren't given pre-computed bounds, so calculate them.
     pixelBounds = calculatePixelBounds(
-        paintMatrix,
+        viewMatrix,
         path.get(),
         paint,
         coverageType == CoverageType::inkbleed
@@ -966,7 +966,7 @@ DrawUniquePtr PathDraw::Make(
     // FIXME! Implement interior triangulation for feathers.
     auto& triController = context->triangulationController();
     const size_t triVerbCount = path->getRawPath().verbs().count();
-    const float triArea = gpu::find_transformed_area(localBounds, paintMatrix);
+    const float triArea = gpu::find_transformed_area(localBounds, viewMatrix);
     if (triController.isEligible(triArea, triVerbCount))
     {
       triangulator = path->cachedTriangulator();
@@ -986,7 +986,7 @@ DrawUniquePtr PathDraw::Make(
 
   auto draw = PathDrawUniquePtr(context->make<PathDraw>(
       pixelBounds,
-      paintMatrix,
+      viewMatrix,
       imageMatrix,
       std::move(path),
       fillRule,
@@ -1015,7 +1015,7 @@ DrawUniquePtr PathDraw::Make(
 
 PathDraw::PathDraw(
     IAABB pixelBounds,
-    const Mat2D& paintMatrix,
+    const Mat2D& viewMatrix,
     const Mat2D* imageMatrix,
     rcp<const RiveRenderPath> path,
     FillRule initialFillRule,
@@ -1026,7 +1026,7 @@ PathDraw::PathDraw(
     const RenderContext::FrameDescriptor& frameDesc)
     : Draw(
           pixelBounds,
-          paintMatrix,
+          viewMatrix,
           imageMatrix,
           paint->getBlendMode(),
           paint->getAdditiveness(),
@@ -1136,7 +1136,7 @@ PathDraw::PathDraw(
   {
     // Clockwise paths need to be reversed when the matrix is left-handed,
     // so that the intended forward triangles remain clockwise.
-    if (m_paintMatrix.determinant() < 0)
+    if (m_viewMatrix.determinant() < 0)
     {
       m_contourDirections = (usesDepthStencil() ||
                              m_coverageType == CoverageType::featherAtlas)
@@ -1157,7 +1157,7 @@ PathDraw::PathDraw(
   {
     // atomic and rasterOrdering fills need reverse AND forward triangles.
     if (m_pathFillRule == FillRule::clockwise &&
-        !m_pathRef->isClockwiseDominant(m_paintMatrix))
+        !m_pathRef->isClockwiseDominant(m_viewMatrix))
     {
       // For clockwiseFill, this is also our opportunity to logically
       // reverse the winding of the path, if it is predominantly
@@ -1183,7 +1183,7 @@ PathDraw::PathDraw(
       // dominant triangle winding area is always clockwise. This
       // maximizes pixel throughput since we will draw counterclockwise
       // triangles twice and clockwise only once.
-      m_contourDirections = m_pathRef->isClockwiseDominant(m_paintMatrix)
+      m_contourDirections = m_pathRef->isClockwiseDominant(m_viewMatrix)
                                 ? gpu::ContourDirections::forward
                                 : gpu::ContourDirections::reverse;
     }
@@ -1200,7 +1200,7 @@ PathDraw::PathDraw(
   assert(
       !usesDepthStencil() ||
       !gpu::ContourDirectionsAreDoubleSided(m_contourDirections));
-  if (m_paintMatrix.determinant() < 0)
+  if (m_viewMatrix.determinant() < 0)
   {
     m_tessFlags |= TESS_FLAG_NEGATIVE_DETERMINANT;
   }
@@ -1467,7 +1467,7 @@ void PathDraw::initForMidpointFan(
 
   if (isStrokeOrFeather())
   {
-    m_strokeMatrixMaxScale = m_paintMatrix.findMaxScale();
+    m_strokeMatrixMaxScale = m_viewMatrix.findMaxScale();
 
     float r_ = 0;
     if (m_featherRadius != 0)
@@ -1590,7 +1590,7 @@ void PathDraw::initForMidpointFan(
   // We measure rotations on both curves and round joins.
   size_t rotationIdx = 0;
   bool roundJoinStroked = isStroke() && m_strokeJoin == StrokeJoin::round;
-  wangs_formula::VectorXform vectorXform(m_paintMatrix);
+  wangs_formula::VectorXform vectorXform(m_viewMatrix);
 
   RenderContext::CubicBatch& cubicBatch = context->cubicBatch();
   cubicBatch.resize(cubicCount, maxCurves, isStroke());
@@ -2036,8 +2036,8 @@ void PathDraw::initForInteriorTriangulation(
 
   // The triangulator's mesh is transform- and fill-rule-independent (so it
   // can be cached); the fill rule and winding are fed per draw.
-  float matrixDeterminant = m_paintMatrix[0] * m_paintMatrix[3] -
-                            m_paintMatrix[2] * m_paintMatrix[1];
+  float matrixDeterminant = m_viewMatrix[0] * m_viewMatrix[3] -
+                            m_viewMatrix[2] * m_viewMatrix[1];
   m_triangulatorReverseTriangles = matrixDeterminant < 0;
   m_triangulatorNegateWinding = (matrixDeterminant < 0) !=
                                 static_cast<bool>(
@@ -2760,7 +2760,7 @@ void PathDraw::pushMidpointFanTessellationData(
     Vec2D midpoint;
     if (!isStroke())
     {
-      midpoint = usesDepthStencil() ? m_paintMatrix * contour.midpoint
+      midpoint = usesDepthStencil() ? m_viewMatrix * contour.midpoint
                                     : contour.midpoint;
     }
     else if (usesDepthStencil())
@@ -3129,7 +3129,7 @@ void PathDraw::iterateOuterCubics(RenderContext::TessellationWriter* tessWriter)
   Vec2D chops[kMaxCurveSubdivisions * 3 + 1];
   const RawPath& rawPath = m_pathRef->getRawPath();
   assert(!rawPath.empty());
-  wangs_formula::VectorXform vectorXform(m_paintMatrix);
+  wangs_formula::VectorXform vectorXform(m_viewMatrix);
   size_t patchCount = 0;
   size_t contourCount = 0;
   size_t contourFirstPatchIdx = 0;

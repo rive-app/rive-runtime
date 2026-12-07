@@ -47,7 +47,7 @@ public:
 
   Draw(
       IAABB pixelBounds,
-      const Mat2D& paintMatrix,
+      const Mat2D& viewMatrix,
       const Mat2D* imageMatrix,
       BlendMode,
       float additiveness,
@@ -63,7 +63,7 @@ public:
   {
     return m_clippingPixelBounds;
   }
-  const Mat2D& paintMatrix() const { return m_paintMatrix; }
+  const Mat2D& viewMatrix() const { return m_viewMatrix; }
   const Mat2D& imageMatrix() const { return m_imageMatrix; }
   BlendMode blendMode() const { return m_blendMode; }
   float additiveness() const { return m_additiveness; }
@@ -216,7 +216,10 @@ protected:
   Texture* const m_imageTextureRef;
   const ImageSampler m_imageSampler;
   const IAABB m_pixelBounds;
-  const Mat2D m_paintMatrix;
+  // Transforms this draw's geometry to screen space. Usually the renderer's
+  // matrix at draw time, but may include a local transform (image rects,
+  // mesh instances), or be the matrix a clip was recorded with.
+  const Mat2D m_viewMatrix;
   const Mat2D m_imageMatrix;
   const BlendMode m_blendMode;
   const float m_additiveness;
@@ -274,7 +277,7 @@ public:
   // path is large enough.
   static DrawUniquePtr Make(
       RenderContext*,
-      const Mat2D& paintMatrix,
+      const Mat2D& viewMatrix,
       const Mat2D* imageMatrix,
       rcp<const RiveRenderPath>,
       FillRule,
@@ -302,7 +305,7 @@ public:
 
   // The pixels a draw of `path` with `paint` can touch, before any clipping.
   static IAABB calculatePixelBounds(
-      const Mat2D& paintMatrix,
+      const Mat2D& viewMatrix,
       const RiveRenderPath* path,
       const RiveRenderPaint* paint,
       uint8_t inkbleed = 0); // 0xff => 1/2px.
@@ -342,7 +345,7 @@ public:
 
   PathDraw(
       IAABB pixelBounds,
-      const Mat2D& paintMatrix,
+      const Mat2D& viewMatrix,
       const Mat2D* imageMatrix,
       rcp<const RiveRenderPath>,
       FillRule,

@@ -1321,7 +1321,7 @@ PathData::PathData(
     const RenderTarget* renderTarget)
 {
   // First & second uint32x4s.
-  write_matrix(m_matrix, draw.paintMatrix());
+  write_matrix(m_matrix, draw.viewMatrix());
   m_params = pathParams.params;
   m_shaderPaintValue = math::bit_cast<uint32_t>(pathParams.paint);
 
@@ -1364,7 +1364,7 @@ PathData::PathData(
           draw.simplePaintValue().colorRampLocation,
           gradTextureLayout,
           draw.inverseGradientTransform(),
-          draw.paintMatrix(),
+          draw.viewMatrix(),
           renderTarget,
           platformFeatures,
           paintMatrix,
