@@ -194,7 +194,8 @@ thread_local ScriptedObject* ScriptedObject::s_reader = nullptr;
 
 bool ScriptedObject::scriptAdvance(float elapsedSeconds)
 {
-  if (!advances() || m_vm == nullptr || !m_vm->valid())
+  if (m_vm == nullptr || !m_vm->valid() ||
+      (!advances() && !m_vm->advancesEveryObject()))
   {
     return false;
   }

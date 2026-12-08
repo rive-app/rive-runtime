@@ -56,6 +56,7 @@ namespace scriptnet
 {
 struct HttpResponse;
 struct NetError;
+class Socket;
 } // namespace scriptnet
 
 /// A debugger's view of a module baked with rasc's line probes. Everything
@@ -413,6 +414,17 @@ public:
   uint32_t blobFetchBody(uint32_t token);
   void unwaitFetchBody(uint32_t token);
   void cancelFetchBody(uint32_t token);
+  /// rive_socket_v1: 0 when this VM may not open `url`.
+  uint32_t openSocket(const std::string& url);
+  /// Null unless it is one of this VM's.
+  scriptnet::Socket* socket(uint32_t id) const;
+  /// Closes and forgets it.
+  void closeSocket(uint32_t id, uint32_t code);
+  /// Whether the VM counts as holding a socket when it has none.
+  void holdSockets(bool on);
+  /// Runs the objects of each of this thread's VMs that holds a socket, as
+  /// only their advance reads it. Once per poll.
+  static void wakeSocketHolders();
   /// scriptnet listener callback: more of a streamed body arrived, or it
   /// ended or failed.
   void fetchBodyChanged(uint32_t token);
@@ -423,13 +435,13 @@ public:
   static void deliverAllHeldOutcomes();
   /// True while work this VM started still needs a poll to reach the module:
   /// a decode or fetch out, held outcomes, a main lane wait, an unfinished
-  /// job, a worker due a step, a processor starting, or an audio stream to
-  /// top up.
+  /// job, a worker due a step, a processor starting, an audio stream to
+  /// top up, or a socket.
   bool hasPendingAsyncWork() const;
   /// hasPendingAsyncWork() for the VMs this thread's polls reach: those
-  /// holding outcomes, and those whose lanes, main waits or streams started
-  /// here. For a host that polls the thread as a whole, like the editor,
-  /// rather than through artboards. Fetches and native decodes are
+  /// holding outcomes, and those whose lanes, main waits, streams or sockets
+  /// started here. For a host that polls the thread as a whole, like the
+  /// editor, rather than through artboards. Fetches and native decodes are
   /// rive_hasPendingAsyncWork()'s.
   static bool hasPendingAsyncWorkOnThread();
 
@@ -537,6 +549,8 @@ public:
       override;
   bool callAdvance(ScriptedObject* object, int selfRef, float elapsedSeconds)
       override;
+  /// rive/cloud's rooms run from the advance.
+  bool advancesEveryObject() const override { return m_socketsHeld; }
   void callUpdate(ScriptedObject* object, int selfRef) override;
   void callTrigger(ScriptedObject* object, int selfRef, const char* name)
       override;
@@ -1219,6 +1233,13 @@ private:
   /// cancel everything it started.
   std::unordered_map<uint32_t, uint32_t> m_pendingFetches;
   uint64_t m_netOwnerId = 0;
+  /// The sockets the module has yet to close.
+  std::unordered_map<uint32_t, std::shared_ptr<scriptnet::Socket>> m_sockets;
+  uint32_t m_lastSocket = 0;
+  bool m_socketsHeld = false;
+  bool hasLiveSocket() const;
+  /// All of them, as the script leaves.
+  void closeSockets();
   /// A streamed body the module has yet to read to its end.
   struct FetchBody
   {
@@ -1291,9 +1312,11 @@ private:
 #if RIVE_ONE_THREAD()
   VMPollList* m_laneList = nullptr;
   VMPollList* m_holdingList = nullptr;
+  VMPollList* m_socketList = nullptr;
 #else
   std::shared_ptr<VMPollList> m_laneList;
   std::shared_ptr<VMPollList> m_holdingList;
+  std::shared_ptr<VMPollList> m_socketList;
 #endif
   uint64_t m_sharedOwner = 0;
   std::vector<uint32_t> m_readHolds;

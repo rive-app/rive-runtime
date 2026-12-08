@@ -288,6 +288,7 @@ do
             'src/text/font_hb_apple.mm',
             -- Gated inside on WITH_RIVE_SCRIPTNET.
             'src/scriptnet/net_provider_apple.mm',
+            'src/scriptnet/socket_apple.mm',
         })
     end
     filter({})

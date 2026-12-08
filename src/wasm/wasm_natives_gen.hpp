@@ -633,6 +633,15 @@ uint32_t netBodyTakeImpl(WasmScriptingVM* vm, uint32_t token, uint8_t* out, uint
 uint32_t netBodyBlobImpl(WasmScriptingVM* vm, uint32_t token);
 void netBodyUnwaitImpl(WasmScriptingVM* vm, uint32_t token);
 void netBodyCancelImpl(WasmScriptingVM* vm, uint32_t token);
+uint32_t socketOpenImpl(WasmScriptingVM* vm, const char* url, uint32_t urlLength);
+uint32_t socketStateImpl(WasmScriptingVM* vm, uint32_t socket);
+uint32_t socketCloseCodeImpl(WasmScriptingVM* vm, uint32_t socket);
+uint32_t socketBufferedImpl(WasmScriptingVM* vm, uint32_t socket);
+void socketSendImpl(WasmScriptingVM* vm, uint32_t socket, const uint8_t* bytes, uint32_t byteCount);
+uint32_t socketNextLengthImpl(WasmScriptingVM* vm, uint32_t socket);
+uint32_t socketTakeImpl(WasmScriptingVM* vm, uint32_t socket, uint8_t* out, uint32_t outByteCount);
+void socketCloseImpl(WasmScriptingVM* vm, uint32_t socket, uint32_t code);
+void socketHoldImpl(WasmScriptingVM* vm, uint32_t on);
 uint32_t fileDecodeImpl(WasmScriptingVM* vm, const uint8_t* bytes, uint32_t byteCount, uint32_t* statusOut, uint32_t statusCount);
 uint32_t fileDecodeBlobImpl(WasmScriptingVM* vm, uint32_t blob, uint32_t* statusOut, uint32_t statusCount);
 void fileReleaseImpl(WasmScriptingVM* vm, uint32_t file);
@@ -2779,6 +2788,52 @@ void netBodyCancel(wasm_exec_env_t env, uint32_t token)
     WasmScriptingVM* vm = vmFromEnv(env);
     netBodyCancelImpl(vm, token);
 }
+uint32_t socketOpen(wasm_exec_env_t env, const char* url, uint32_t urlLength)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg urlUtf8(vm, url, urlLength);
+    return socketOpenImpl(vm, urlUtf8.data(), urlUtf8.size());
+}
+uint32_t socketState(wasm_exec_env_t env, uint32_t socket)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return socketStateImpl(vm, socket);
+}
+uint32_t socketCloseCode(wasm_exec_env_t env, uint32_t socket)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return socketCloseCodeImpl(vm, socket);
+}
+uint32_t socketBuffered(wasm_exec_env_t env, uint32_t socket)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return socketBufferedImpl(vm, socket);
+}
+void socketSend(wasm_exec_env_t env, uint32_t socket, const uint8_t* bytes, uint32_t byteCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    socketSendImpl(vm, socket, bytes, byteCount);
+}
+uint32_t socketNextLength(wasm_exec_env_t env, uint32_t socket)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return socketNextLengthImpl(vm, socket);
+}
+uint32_t socketTake(wasm_exec_env_t env, uint32_t socket, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return socketTakeImpl(vm, socket, out, outByteCount);
+}
+void socketClose(wasm_exec_env_t env, uint32_t socket, uint32_t code)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    socketCloseImpl(vm, socket, code);
+}
+void socketHold(wasm_exec_env_t env, uint32_t on)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    socketHoldImpl(vm, on);
+}
 uint32_t fileDecode(wasm_exec_env_t env, const uint8_t* bytes, uint32_t byteCount, uint32_t* statusOut, uint32_t statusCount)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -3650,6 +3705,18 @@ NativeSymbol kNetNatives[] = {
     {"body_cancel", (void*)netBodyCancel, "(i)", nullptr},
 };
 
+NativeSymbol kSocketNatives[] = {
+    {"open", (void*)socketOpen, "(*~)i", nullptr},
+    {"state", (void*)socketState, "(i)i", nullptr},
+    {"close_code", (void*)socketCloseCode, "(i)i", nullptr},
+    {"buffered", (void*)socketBuffered, "(i)i", nullptr},
+    {"send", (void*)socketSend, "(i*~)", nullptr},
+    {"next_length", (void*)socketNextLength, "(i)i", nullptr},
+    {"take", (void*)socketTake, "(i*~)i", nullptr},
+    {"close", (void*)socketClose, "(ii)", nullptr},
+    {"hold", (void*)socketHold, "(i)", nullptr},
+};
+
 NativeSymbol kFileNatives[] = {
     {"decode", (void*)fileDecode, "(*~*~)i", nullptr},
     {"decode_blob", (void*)fileDecodeBlob, "(i*~)i", nullptr},
@@ -3831,6 +3898,10 @@ inline bool registerRiveBindingNatives()
                "rive_net_v1",
                kNetNatives,
                sizeof(kNetNatives) / sizeof(NativeSymbol)) &&
+           wasm_runtime_register_natives(
+               "rive_socket_v1",
+               kSocketNatives,
+               sizeof(kSocketNatives) / sizeof(NativeSymbol)) &&
            wasm_runtime_register_natives(
                "rive_file_v1",
                kFileNatives,

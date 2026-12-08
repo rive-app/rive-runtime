@@ -188,6 +188,10 @@ struct CloudEndpoint
 /// machine, for local development. A hostile or mistaken answer can
 /// otherwise send the player's token anywhere.
 bool cloudAddressAllowed(const std::string& baseUrl, const std::string& url);
+/// Whether a script's socket may open `url` through endpoint `cloud`: ws: or
+/// wss: on an origin cloudAddressAllowed admits for the endpoint's address
+/// once read as http: or https:.
+bool cloudSocketAllowed(uint64_t cloud, const std::string& url);
 /// Requests made for the last endpoint and not yet sent fail as Aborted.
 /// False, with why in `error`, for an endpoint no request may go to: an
 /// address that is not a plain http: or https: URL (no query, fragment or

@@ -420,6 +420,7 @@ uint32_t rive_pollAsyncWork(uint32_t maxCallbacks)
   {
     WasmJobs::runQueuedInline();
     WasmScriptingVM::deliverAllLaneOutput();
+    WasmScriptingVM::wakeSocketHolders();
   }
   WasmScriptingVM::deliverAllHeldOutcomes();
 #endif

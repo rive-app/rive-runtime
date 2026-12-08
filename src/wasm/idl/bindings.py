@@ -1487,6 +1487,25 @@ NAMESPACES = [
         op('body_unwait', [u32('token')]),
         op('body_cancel', [u32('token')]),
     ]),
+    # std/rive/socket.as: a WebSocket the module polls, for rive/cloud's
+    # rooms. open answers a socket, or 0 when the host has none or may not
+    # open the address; state and close_code are socket.as's. next_length is
+    # 0xFFFFFFFF without a message to take, and take needs a buffer it fits.
+    ns('rive_socket_v1', 'socket', [
+        op('open', [string('url', 'urlLength')], ret='u32'),
+        op('state', [u32('socket')], ret='u32'),
+        op('close_code', [u32('socket')], ret='u32'),
+        op('buffered', [u32('socket')], ret='u32'),
+        op('send', [u32('socket'), buf('uint8_t', 'bytes', 'byteCount')]),
+        op('next_length', [u32('socket')], ret='u32'),
+        op('take', [u32('socket'),
+                    mutbuf('uint8_t', 'out', 'outByteCount',
+                           written='size')], ret='u32'),
+        # Closes and forgets it.
+        op('close', [u32('socket'), u32('code')]),
+        # Whether the host keeps the module advancing with no socket too.
+        op('hold', [u32('on')]),
+    ]),
     # context:decodeFile and what it returns: decoded files and their
     # bindable artboards are host objects behind handles. The bindable ops
     # and host_bindable need no networking; decode answers unavailable

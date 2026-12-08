@@ -112,6 +112,7 @@
 #include "rive/viewmodel/viewmodel_instance_artboard.hpp"
 #ifdef WITH_RIVE_SCRIPTNET
 #include "rive/scriptnet/net.hpp"
+#include "rive/scriptnet/socket.hpp"
 #endif
 
 #ifdef __EMSCRIPTEN__
@@ -295,10 +296,13 @@ namespace
 // Never destroyed, so they need no static constructor or destructor.
 [[clang::no_destroy]] VMPollList s_holdingList;
 [[clang::no_destroy]] VMPollList s_laneList;
+[[clang::no_destroy]] VMPollList s_socketList;
 VMPollList* const s_holdingVMs = &s_holdingList;
 VMPollList* const s_laneVMs = &s_laneList;
+VMPollList* const s_socketVMs = &s_socketList;
 const VMPollList::Ref& holdingVMs() { return s_holdingVMs; }
 const VMPollList::Ref& laneVMs() { return s_laneVMs; }
+const VMPollList::Ref& socketVMs() { return s_socketVMs; }
 #else
 struct ThreadPollLists
 {
@@ -309,6 +313,8 @@ struct ThreadPollLists
   std::shared_ptr<VMPollList> holding = std::make_shared<VMPollList>(mutex);
   // The VMs with lanes started on this thread, so a poll reaches their output.
   std::shared_ptr<VMPollList> lanes = std::make_shared<VMPollList>(mutex);
+  // The VMs with sockets opened on this thread, so a poll wakes them.
+  std::shared_ptr<VMPollList> sockets = std::make_shared<VMPollList>(mutex);
 };
 // Built on first use: at namespace scope Windows builds a thread_local as
 // each thread attaches, which can come before the heap exists.
@@ -319,6 +325,7 @@ ThreadPollLists& threadPollLists()
 }
 const VMPollList::Ref& holdingVMs() { return threadPollLists().holding; }
 const VMPollList::Ref& laneVMs() { return threadPollLists().lanes; }
+const VMPollList::Ref& socketVMs() { return threadPollLists().sockets; }
 #endif
 constexpr size_t kLaneResultBytesPerPoll = 8u << 20;
 
@@ -352,6 +359,18 @@ struct rive::WasmScriptingVMNatives
 #endif
   static std::unordered_map<std::string, int64_t>& consoleTimers(
       WasmScriptingVM* vm);
+  /// The Cloud endpoint `vm`'s rive-cloud: calls and sockets go through: its
+  /// file's own, or, for a file a script decoded, that of the file that
+  /// decoded it; 0 for the host's.
+  static uint64_t cloudEndpoint(const WasmScriptingVM* vm)
+  {
+    uint64_t cloud = 0;
+    for (; vm != nullptr && cloud == 0; vm = vm->m_decodedBy)
+    {
+      cloud = vm->m_file != nullptr ? vm->m_file->cloudEndpoint() : 0;
+    }
+    return cloud;
+  }
 #ifdef WITH_RIVE_TOOLS
   static bool& warnedSampledOpenCanvas(WasmScriptingVM* vm)
   {
@@ -11783,6 +11802,113 @@ void dataArtboardSetImpl(
   value->asset(host != nullptr ? host->artboard : nullptr);
 }
 
+// --- rive_socket_v1: a WebSocket -------------------------------------------
+
+#ifdef WITH_RIVE_SCRIPTNET
+static scriptnet::Socket* resolveSocket(WasmScriptingVM* vm, uint32_t socket)
+{
+  return vm != nullptr ? vm->socket(socket) : nullptr;
+}
+
+uint32_t socketOpenImpl(
+    WasmScriptingVM* vm,
+    const char* url,
+    uint32_t urlLength)
+{
+  return vm != nullptr ? vm->openSocket(std::string(url, urlLength)) : 0;
+}
+
+uint32_t socketStateImpl(WasmScriptingVM* vm, uint32_t socket)
+{
+  scriptnet::Socket* found = resolveSocket(vm, socket);
+  if (found == nullptr)
+  {
+    return (uint32_t)scriptnet::SocketState::closed;
+  }
+  return (uint32_t)found->inbox().stateSeen();
+}
+
+uint32_t socketCloseCodeImpl(WasmScriptingVM* vm, uint32_t socket)
+{
+  scriptnet::Socket* found = resolveSocket(vm, socket);
+  return found != nullptr ? found->inbox().closeCode()
+                          : scriptnet::kSocketCloseNormal;
+}
+
+uint32_t socketBufferedImpl(WasmScriptingVM* vm, uint32_t socket)
+{
+  scriptnet::Socket* found = resolveSocket(vm, socket);
+  return found != nullptr ? (uint32_t)found->buffered() : 0;
+}
+
+void socketSendImpl(
+    WasmScriptingVM* vm,
+    uint32_t socket,
+    const uint8_t* bytes,
+    uint32_t byteCount)
+{
+  scriptnet::Socket* found = resolveSocket(vm, socket);
+  if (found == nullptr)
+  {
+    return;
+  }
+  // The transport's copies are outside the script's memory budget.
+  if (found->buffered() + (size_t)byteCount > scriptnet::kSocketMaxUnsentBytes)
+  {
+    found->inbox().closed(scriptnet::kSocketCloseTooBig);
+    found->close(scriptnet::kSocketCloseNormal);
+    return;
+  }
+  found->send(bytes, byteCount);
+}
+
+uint32_t socketNextLengthImpl(WasmScriptingVM* vm, uint32_t socket)
+{
+  scriptnet::Socket* found = resolveSocket(vm, socket);
+  return found != nullptr ? found->inbox().nextLength() : UINT32_MAX;
+}
+
+uint32_t socketTakeImpl(
+    WasmScriptingVM* vm,
+    uint32_t socket,
+    uint8_t* out,
+    uint32_t outByteCount)
+{
+  scriptnet::Socket* found = resolveSocket(vm, socket);
+  return found != nullptr ? found->inbox().take(out, outByteCount) : 0;
+}
+
+void socketCloseImpl(WasmScriptingVM* vm, uint32_t socket, uint32_t code)
+{
+  if (vm != nullptr)
+  {
+    vm->closeSocket(socket, code);
+  }
+}
+
+void socketHoldImpl(WasmScriptingVM* vm, uint32_t on)
+{
+  if (vm != nullptr)
+  {
+    vm->holdSockets(on != 0);
+  }
+}
+#else
+// A host built without script networking opens none.
+uint32_t socketOpenImpl(WasmScriptingVM*, const char*, uint32_t) { return 0; }
+uint32_t socketStateImpl(WasmScriptingVM*, uint32_t) { return 2; }
+uint32_t socketCloseCodeImpl(WasmScriptingVM*, uint32_t) { return 1000; }
+uint32_t socketBufferedImpl(WasmScriptingVM*, uint32_t) { return 0; }
+void socketSendImpl(WasmScriptingVM*, uint32_t, const uint8_t*, uint32_t) {}
+uint32_t socketNextLengthImpl(WasmScriptingVM*, uint32_t) { return UINT32_MAX; }
+uint32_t socketTakeImpl(WasmScriptingVM*, uint32_t, uint8_t*, uint32_t)
+{
+  return 0;
+}
+void socketCloseImpl(WasmScriptingVM*, uint32_t, uint32_t) {}
+void socketHoldImpl(WasmScriptingVM*, uint32_t) {}
+#endif
+
 // --- rive_net_v1: fetch() --------------------------------------------------
 
 uint32_t netFetchImpl(
@@ -14309,6 +14435,8 @@ WasmScriptingVM::~WasmScriptingVM()
   // First, so no poll reaches it while it goes.
   VMPollList::leave(m_laneList, this);
   VMPollList::leave(m_holdingList, this);
+  VMPollList::leave(m_socketList, this);
+  closeSockets();
   if (m_stallWatched)
   {
     StallWatch& watch = stallWatch();
@@ -14758,19 +14886,11 @@ bool WasmScriptingVM::startFetch(Span<const uint8_t> wire, uint32_t token)
   {
     m_netOwnerId = WorkPool::nextOwnerId();
   }
-  // A file a script decoded reaches the cloud as the file that decoded it
-  // does, not the host's endpoint.
-  scriptnet::CloudEndpointId cloud = 0;
-  for (const WasmScriptingVM* vm = this; vm != nullptr && cloud == 0;
-       vm = vm->m_decodedBy)
-  {
-    cloud = vm->m_file != nullptr ? vm->m_file->cloudEndpoint() : 0;
-  }
   m_pendingFetches[token] = scriptnet::fetch(
       m_netOwnerId,
       std::move(request),
       make_rcp<WasmFetchListener>(this, token, m_fetchStreamBody),
-      cloud);
+      WasmScriptingVMNatives::cloudEndpoint(this));
   return true;
 #else
   (void)wire;
@@ -14786,6 +14906,7 @@ void WasmScriptingVM::allowFetch(bool allowed)
   {
     return;
   }
+  closeSockets();
   auto pending = std::move(m_pendingFetches);
   m_pendingFetches.clear();
   for (const auto& entry : pending)
@@ -14813,6 +14934,106 @@ void WasmScriptingVM::allowFetch(bool allowed)
 #endif
     failFetchBody(token, "disabled: fetch() isn't available here");
   }
+}
+
+#ifdef WITH_RIVE_SCRIPTNET
+// More than any script needs at once.
+constexpr size_t kMaxSockets = 16;
+
+uint32_t WasmScriptingVM::openSocket(const std::string& url)
+{
+  // A file on an artboard lane runs on threads no poll of its own reaches.
+  if (!m_fetchAllowed || onArtboardLane() || m_sockets.size() >= kMaxSockets ||
+      !scriptnet::hasProvider() ||
+      !scriptnet::cloudSocketAllowed(
+          WasmScriptingVMNatives::cloudEndpoint(this),
+          url))
+  {
+    return 0;
+  }
+  std::unique_ptr<scriptnet::Socket> socket = scriptnet::openSocket(url);
+  if (socket == nullptr)
+  {
+    return 0;
+  }
+  VMPollList::join(m_socketList, socketVMs(), this);
+  m_sockets[++m_lastSocket] = std::move(socket);
+  return m_lastSocket;
+}
+
+scriptnet::Socket* WasmScriptingVM::socket(uint32_t id) const
+{
+  auto found = m_sockets.find(id);
+  return found != m_sockets.end() ? found->second.get() : nullptr;
+}
+
+void WasmScriptingVM::closeSocket(uint32_t id, uint32_t code)
+{
+  auto found = m_sockets.find(id);
+  if (found == m_sockets.end())
+  {
+    return;
+  }
+  found->second->close(
+      code >= 3000 && code <= 4999 ? (uint16_t)code
+                                   : scriptnet::kSocketCloseNormal);
+  m_sockets.erase(found);
+  if (m_sockets.empty() && !m_socketsHeld)
+  {
+    VMPollList::leave(m_socketList, this);
+  }
+}
+
+void WasmScriptingVM::holdSockets(bool on)
+{
+  m_socketsHeld = on && m_fetchAllowed && !onArtboardLane();
+  if (m_socketsHeld)
+  {
+    VMPollList::join(m_socketList, socketVMs(), this);
+  }
+  else if (m_sockets.empty())
+  {
+    VMPollList::leave(m_socketList, this);
+  }
+}
+
+void WasmScriptingVM::closeSockets()
+{
+  holdSockets(false);
+  while (!m_sockets.empty())
+  {
+    closeSocket(m_sockets.begin()->first, scriptnet::kSocketCloseLeaving);
+  }
+}
+
+bool WasmScriptingVM::hasLiveSocket() const
+{
+  if (m_socketsHeld)
+  {
+    return true;
+  }
+  for (const auto& entry : m_sockets)
+  {
+    if (!entry.second->inbox().finished())
+    {
+      return true;
+    }
+  }
+  return false;
+}
+#else
+void WasmScriptingVM::closeSockets() {}
+bool WasmScriptingVM::hasLiveSocket() const { return false; }
+#endif
+
+void WasmScriptingVM::wakeSocketHolders()
+{
+  socketVMs()->deliver([](WasmScriptingVM* vm) {
+    if (vm->hasLiveSocket())
+    {
+      vm->asyncWorkDelivered();
+    }
+  });
 }
 
 void WasmScriptingVM::cancelFetch(uint32_t token)
@@ -15295,6 +15516,7 @@ void WasmScriptingVM::laneTierLines(std::vector<std::string>& lines) const
 void WasmScriptingVM::poison()
 {
   m_poisoned = true;
+  closeSockets();
   auto stopAll = [](auto* set) {
     if (set == nullptr)
     {
@@ -15797,7 +16019,8 @@ bool WasmScriptingVM::hasPendingAsyncWork() const
          !m_heldOutcomes.empty() || !m_mainWaits.empty() ||
          (m_jobs != nullptr && m_jobs->hasUnfinished()) ||
          (m_workers != nullptr && m_workers->due()) ||
-         (m_processors != nullptr && m_processors->starting()) || streaming();
+         (m_processors != nullptr && m_processors->starting()) || streaming() ||
+         hasLiveSocket();
 }
 
 bool WasmScriptingVM::streaming() const
@@ -15868,12 +16091,15 @@ bool WasmScriptingVM::hasPendingAsyncWorkOnThread()
       return true;
     }
   }
-  VMPollList::Lock lock(*laneVMs());
-  for (WasmScriptingVM* vm : laneVMs()->vms)
+  for (const VMPollList::Ref& list : {laneVMs(), socketVMs()})
   {
-    if (vm->hasPendingAsyncWork())
+    VMPollList::Lock lock(*list);
+    for (WasmScriptingVM* vm : list->vms)
     {
-      return true;
+      if (vm->hasPendingAsyncWork())
+      {
+        return true;
+      }
     }
   }
   return false;

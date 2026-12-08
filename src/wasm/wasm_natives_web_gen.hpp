@@ -1881,6 +1881,52 @@ void rive_web_net_body_cancel(uint32_t vmHandle, uint32_t token)
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     netBodyCancelImpl(vm, token);
 }
+uint32_t rive_web_socket_open(uint32_t vmHandle, const char* url, uint32_t urlLength)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg urlUtf8(vm, url, urlLength);
+    return socketOpenImpl(vm, urlUtf8.data(), urlUtf8.size());
+}
+uint32_t rive_web_socket_state(uint32_t vmHandle, uint32_t socket)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return socketStateImpl(vm, socket);
+}
+uint32_t rive_web_socket_close_code(uint32_t vmHandle, uint32_t socket)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return socketCloseCodeImpl(vm, socket);
+}
+uint32_t rive_web_socket_buffered(uint32_t vmHandle, uint32_t socket)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return socketBufferedImpl(vm, socket);
+}
+void rive_web_socket_send(uint32_t vmHandle, uint32_t socket, const uint8_t* bytes, uint32_t byteCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    socketSendImpl(vm, socket, bytes, byteCount);
+}
+uint32_t rive_web_socket_next_length(uint32_t vmHandle, uint32_t socket)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return socketNextLengthImpl(vm, socket);
+}
+uint32_t rive_web_socket_take(uint32_t vmHandle, uint32_t socket, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return socketTakeImpl(vm, socket, out, outByteCount);
+}
+void rive_web_socket_close(uint32_t vmHandle, uint32_t socket, uint32_t code)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    socketCloseImpl(vm, socket, code);
+}
+void rive_web_socket_hold(uint32_t vmHandle, uint32_t on)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    socketHoldImpl(vm, on);
+}
 uint32_t rive_web_file_decode(uint32_t vmHandle, const uint8_t* bytes, uint32_t byteCount, uint32_t* statusOut, uint32_t statusCount)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -2691,6 +2737,15 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_net_body_blob,
     (void*)rive_web_net_body_unwait,
     (void*)rive_web_net_body_cancel,
+    (void*)rive_web_socket_open,
+    (void*)rive_web_socket_state,
+    (void*)rive_web_socket_close_code,
+    (void*)rive_web_socket_buffered,
+    (void*)rive_web_socket_send,
+    (void*)rive_web_socket_next_length,
+    (void*)rive_web_socket_take,
+    (void*)rive_web_socket_close,
+    (void*)rive_web_socket_hold,
     (void*)rive_web_file_decode,
     (void*)rive_web_file_decode_blob,
     (void*)rive_web_file_release,

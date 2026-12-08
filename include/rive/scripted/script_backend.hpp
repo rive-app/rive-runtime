@@ -97,6 +97,9 @@ public:
       ScriptedObject* object,
       int selfRef,
       float elapsedSeconds) = 0;
+  /// Whether callAdvance() has work of the backend's own, so it runs for
+  /// objects that implement no advance too.
+  virtual bool advancesEveryObject() const { return false; }
   virtual void callUpdate(ScriptedObject* object, int selfRef) = 0;
   /// True when self[name] is a function. Backends that can't check say
   /// true, so callers keep treating the method as present.

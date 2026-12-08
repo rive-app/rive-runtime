@@ -2473,6 +2473,35 @@ bool cloudAddressAllowed(const std::string& baseUrl, const std::string& url)
          to.host[label - 1] == '.' && to.host.find('.') == label - 1;
 }
 
+bool cloudSocketAllowed(uint64_t cloud, const std::string& url)
+{
+  size_t host = url.compare(0, 6, "wss://") == 0  ? 6
+                : url.compare(0, 5, "ws://") == 0 ? 5
+                                                  : 0;
+  if (host == 0)
+  {
+    return false;
+  }
+  size_t end = url.find_first_of("/?#", host);
+  std::string origin = (host == 6 ? "https://" : "http://") +
+                       url.substr(
+                           host,
+                           end == std::string::npos ? std::string::npos
+                                                    : end - host);
+  std::string baseUrl;
+  {
+    Net& net = Net::instance();
+    std::lock_guard<std::mutex> lock(net.mutex);
+    const CloudState* state = net.cloudOf(cloud);
+    if (state == nullptr)
+    {
+      return false;
+    }
+    baseUrl = state->endpoint.baseUrl;
+  }
+  return cloudAddressAllowed(baseUrl, origin);
+}
+
 // Why no request may go to `endpoint`, or "" when one may. The namespace and
 // the address are spliced into every request URL, so neither may change its
 // shape; anything subtler is the host's choice, as http: and loopback are.

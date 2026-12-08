@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "f38ea5cbd94cb760"
+#define RIVE_BINDINGS_V1_CONTRACT "315d4f1c042f10ba"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -1016,6 +1016,26 @@ RIVE_BINDING_IMPORT("rive_net_v1", "body_unwait")
 void rive_net_body_unwait(uint32_t token);
 RIVE_BINDING_IMPORT("rive_net_v1", "body_cancel")
 void rive_net_body_cancel(uint32_t token);
+
+// rive_socket_v1
+RIVE_BINDING_IMPORT("rive_socket_v1", "open")
+uint32_t rive_socket_open(const char* url, uint32_t urlLength);
+RIVE_BINDING_IMPORT("rive_socket_v1", "state")
+uint32_t rive_socket_state(uint32_t socket);
+RIVE_BINDING_IMPORT("rive_socket_v1", "close_code")
+uint32_t rive_socket_close_code(uint32_t socket);
+RIVE_BINDING_IMPORT("rive_socket_v1", "buffered")
+uint32_t rive_socket_buffered(uint32_t socket);
+RIVE_BINDING_IMPORT("rive_socket_v1", "send")
+void rive_socket_send(uint32_t socket, const uint8_t* bytes, uint32_t byteCount);
+RIVE_BINDING_IMPORT("rive_socket_v1", "next_length")
+uint32_t rive_socket_next_length(uint32_t socket);
+RIVE_BINDING_IMPORT("rive_socket_v1", "take")
+uint32_t rive_socket_take(uint32_t socket, uint8_t* out, uint32_t outByteCount);
+RIVE_BINDING_IMPORT("rive_socket_v1", "close")
+void rive_socket_close(uint32_t socket, uint32_t code);
+RIVE_BINDING_IMPORT("rive_socket_v1", "hold")
+void rive_socket_hold(uint32_t on);
 
 // rive_file_v1
 RIVE_BINDING_IMPORT("rive_file_v1", "decode")
