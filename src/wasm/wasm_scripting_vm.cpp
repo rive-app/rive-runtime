@@ -503,6 +503,11 @@ struct WasmScriptingVM::WamrState
   wasm_module_t module = nullptr;
   wasm_module_inst_t instance = nullptr;
   wasm_exec_env_t execEnv = nullptr;
+#ifdef WITH_RIVE_TOOLS
+  // The runtime's lookup of an exported global miscounts imported ones in
+  // compiled code, so a module with any has none read.
+  bool importsGlobal = false;
+#endif
 
   // Export names reach callModule as literals, so the pointer is the key;
   // the owned copy lets debug builds catch a caller that reuses a buffer.
@@ -1184,6 +1189,29 @@ void WasmScriptingVM::raiseModuleError(const char* message)
   m_moduleErrorDetail = message;
   wasm_runtime_set_exception(m_state->instance, message);
 }
+
+#ifdef WITH_RIVE_TOOLS
+bool WasmScriptingVM::readModuleGlobal(
+    const char* name,
+    uint8_t* type,
+    uint8_t bytes[8])
+{
+  // By wasm_valkind_t.
+  static const uint8_t kTypes[] = {0x7f, 0x7e, 0x7d, 0x7c};
+  wasm_global_inst_t global;
+  if (m_state->instance == nullptr || m_state->importsGlobal ||
+      !wasm_runtime_get_export_global_inst(m_state->instance, name, &global) ||
+      global.kind > WASM_F64)
+  {
+    return false;
+  }
+  *type = kTypes[global.kind];
+  bool wide = global.kind == WASM_I64 || global.kind == WASM_F64;
+  memset(bytes, 0, 8);
+  memcpy(bytes, global.global_data, wide ? 8 : 4);
+  return true;
+}
+#endif
 #else
 // The browser backend overrides every seam; these complete the vtable.
 WasmScriptingVM::CallOutcome WasmScriptingVM::callModuleChecked(
@@ -16567,6 +16595,9 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
       m_unresolvedImports.push_back(
           std::string(import.module_name) + "." + import.name);
     }
+#ifdef WITH_RIVE_TOOLS
+    m_state->importsGlobal |= import.kind == WASM_IMPORT_EXPORT_KIND_GLOBAL;
+#endif
   }
   int32_t exportCount = wasm_runtime_get_export_count(m_state->module);
   for (int32_t i = 0; i < exportCount; i++)
@@ -16612,6 +16643,13 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
             vm->armDeadline();
             // A wait moves a metered module's fuel on with a call.
             vm->m_state->execEnv = env;
+#ifdef WITH_RIVE_TOOLS
+            // A debugger reads the module at a stop in its top level.
+            if (vm->m_debugHooks != nullptr)
+            {
+              WasmScriptingVMNatives::adoptBooting(env);
+            }
+#endif
           }
           else
           {

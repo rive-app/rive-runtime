@@ -870,6 +870,13 @@ public:
   /// The zero terminated string at appAddr, under the same contract.
   virtual const char* resolveModuleString(uint32_t appAddr);
 
+#if defined(WITH_RIVE_TOOLS) && !defined(__EMSCRIPTEN__)
+  /// A debugger's read of a global the module exports, which runs nothing
+  /// in the module: its value type as wasm encodes one, and its bytes.
+  /// False when the module exports no such global, or imports any global.
+  bool readModuleGlobal(const char* name, uint8_t* type, uint8_t bytes[8]);
+#endif
+
   /// Calls a module export with i32 args; returns the first result, or 0
   /// when the export is missing or the call traps.
   uint32_t callModule(const char* name, uint32_t argc, uint32_t* argv);
