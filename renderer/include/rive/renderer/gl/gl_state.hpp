@@ -23,10 +23,7 @@ enum class ScissorAction : bool
 class GLState : public RefCnt<GLState>
 {
 public:
-  GLState(const GLCapabilities& capabilities) : m_capabilities(capabilities)
-  {
-    invalidate();
-  }
+  GLState(const GLCapabilities& capabilities);
 
   const GLCapabilities& capabilities() const { return m_capabilities; }
 
