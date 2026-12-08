@@ -9,6 +9,7 @@ namespace ore_gm_shaders
 
 static constexpr uint32_t kShaderCount = 24;
 
+// clang-format off
 static const char* const kShaderNames[kShaderCount] = {
     "triangle",
     "depth",
@@ -36,7 +37,6 @@ static const char* const kShaderNames[kShaderCount] = {
     "multisampled_read",
 };
 
-// clang-format off
 static constexpr uint32_t kShaderOffsets[kShaderCount + 1] = {
     0, 5058, 10075, 17757, 29806, 37639, 44370, 50179,
     56322, 62131, 70356, 78889, 84570, 93155, 99836, 112042,

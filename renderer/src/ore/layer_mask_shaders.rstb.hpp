@@ -8,6 +8,7 @@ namespace layer_mask_shaders
 
 static constexpr uint32_t kShaderCount = 4;
 
+// clang-format off
 static const char* const kShaderNames[kShaderCount] = {
     "alpha",
     "invertedAlpha",
@@ -15,7 +16,6 @@ static const char* const kShaderNames[kShaderCount] = {
     "invertedLuminance",
 };
 
-// clang-format off
 static constexpr uint32_t kShaderOffsets[kShaderCount + 1] = {
     0, 7226, 14503, 22061, 29670,
 };

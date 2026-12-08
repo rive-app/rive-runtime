@@ -8,11 +8,11 @@ namespace draw_bounds_shaders
 
 static constexpr uint32_t kShaderCount = 1;
 
+// clang-format off
 static const char* const kShaderNames[kShaderCount] = {
     "bounds",
 };
 
-// clang-format off
 static constexpr uint32_t kShaderOffsets[kShaderCount + 1] = {
     0, 17513,
 };

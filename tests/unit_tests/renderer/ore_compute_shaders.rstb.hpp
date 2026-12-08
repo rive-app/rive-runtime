@@ -8,14 +8,29 @@ namespace ore_compute_shaders
 
 static constexpr uint32_t kShaderCount = 19;
 
+// clang-format off
 static const char* const kShaderNames[kShaderCount] = {
-    "compute",  "sized",  "crossed",    "life",     "switched",
-    "indirect", "bars",   "dispatched", "crowded",  "based",
-    "reads",    "traced", "volume",     "integers", "stored",
-    "ninth",    "layers", "clamped",    "texels",
+    "compute",
+    "sized",
+    "crossed",
+    "life",
+    "switched",
+    "indirect",
+    "bars",
+    "dispatched",
+    "crowded",
+    "based",
+    "reads",
+    "traced",
+    "volume",
+    "integers",
+    "stored",
+    "ninth",
+    "layers",
+    "clamped",
+    "texels",
 };
 
-// clang-format off
 static constexpr uint32_t kShaderOffsets[kShaderCount + 1] = {
     0, 9013, 21173, 28470, 43939, 52483, 57773, 71448,
     93809, 106844, 113188, 150420, 213012, 224013, 281905, 314401,
