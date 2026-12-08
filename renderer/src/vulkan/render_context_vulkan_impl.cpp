@@ -1348,6 +1348,16 @@ private:
   VkPipeline m_strokePipeline = VK_NULL_HANDLE;
 };
 
+// The 0800 driver reads zeros from the MSAA color in our manual resolve subpass
+// on the Adreno 710 and 722.
+static bool adreno_manual_msaa_resolve_draws_black(
+    const VkPhysicalDeviceProperties& props)
+{
+  return props.driverVersion >= VK_MAKE_API_VERSION(0, 0, 800, 0) &&
+         (strstr(props.deviceName, "Adreno (TM) 710") != nullptr ||
+          strstr(props.deviceName, "Adreno (TM) 722") != nullptr);
+}
+
 RenderContextVulkanImpl::RenderContextVulkanImpl(
     rcp<VulkanContext> vk,
     const ContextOptions& contextOptions)
@@ -1370,7 +1380,9 @@ RenderContextVulkanImpl::RenderContextVulkanImpl(
           // Early Xclipse drivers struggle with our manual msaa resolve, so we
           // always do automatic fullscreen resolves on that GPU family.
           .avoidManualMSAAResolves = m_vk->physicalDeviceProperties.vendorID ==
-                                     vkutil::vendors::Samsung,
+                                         vkutil::vendors::Samsung ||
+                                     adreno_manual_msaa_resolve_draws_black(
+                                         m_vk->physicalDeviceProperties),
           // Some Android drivers (some Android 12 and earlier Adreno drivers)
           // have issues with having both a self-dependency for dst reads and
           // resolve attachments. For now we just always manually resolve these
