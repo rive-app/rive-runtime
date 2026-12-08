@@ -1051,7 +1051,8 @@ PathDraw::PathDraw(
   assert(!m_pathRef->getRawPath().empty());
   assert(paint != nullptr);
 
-  if (paint->getIsOpaque() &&
+  if (paint->getIsOpaque() && modulatedOpacity >= 1.0f &&
+      colorAlpha(modulatedColor) == 0xff &&
       // Inkbleed strokes introduce coverage, which is no longer opaque.
       !(m_coverageType == CoverageType::inkbleed && paint->getIsStroked()))
   {
