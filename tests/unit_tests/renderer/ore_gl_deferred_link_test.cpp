@@ -63,6 +63,13 @@ struct StatusReads
   // Every program and shader made while hooked, oldest first.
   static inline std::vector<GLuint> programs;
   static inline std::vector<GLuint> shaders;
+  // Above zero while the renderer flushes, whose own programs go unhooked.
+  static inline int rendererFlushes = 0;
+  struct RendererFlush
+  {
+    RendererFlush() { ++rendererFlushes; }
+    ~RendererFlush() { --rendererFlushes; }
+  };
   static inline PFNGLGETPROGRAMIVPROC realProgramiv = nullptr;
   static inline PFNGLGETSHADERIVPROC realShaderiv = nullptr;
   static inline PFNGLCREATEPROGRAMPROC realCreateProgram = nullptr;
@@ -75,6 +82,8 @@ struct StatusReads
 
   static void GLAD_API_PTR programiv(GLuint p, GLenum name, GLint* out)
   {
+    if (rendererFlushes > 0)
+      return realProgramiv(p, name, out);
     link += name == GL_LINK_STATUS;
     if (answers(name) && falseLeft >= 0)
     {
@@ -91,6 +100,8 @@ struct StatusReads
   }
   static void GLAD_API_PTR shaderiv(GLuint s, GLenum name, GLint* out)
   {
+    if (rendererFlushes > 0)
+      return realShaderiv(s, name, out);
     compile += name == GL_COMPILE_STATUS;
     if (answers(name) && mode != Link::real)
       *out = done();
@@ -99,21 +110,29 @@ struct StatusReads
   }
   static GLuint GLAD_API_PTR createProgram()
   {
+    if (rendererFlushes > 0)
+      return realCreateProgram();
     programs.push_back(realCreateProgram());
     return programs.back();
   }
   static GLuint GLAD_API_PTR createShader(GLenum type)
   {
+    if (rendererFlushes > 0)
+      return realCreateShader(type);
     shaders.push_back(realCreateShader(type));
     return shaders.back();
   }
   static void GLAD_API_PTR deleteProgram(GLuint p)
   {
+    if (rendererFlushes > 0)
+      return realDeleteProgram(p);
     ++deletes;
     realDeleteProgram(p);
   }
   static void GLAD_API_PTR deleteShader(GLuint s)
   {
+    if (rendererFlushes > 0)
+      return realDeleteShader(s);
     ++deletes;
     realDeleteShader(s);
   }
@@ -598,8 +617,20 @@ struct HostSink : rive_tests::TestingWindowFrameSink
   void setTargetPreserved(bool value) override { preserved = value; }
   Renderer* beginScreenFrame(uint64_t id) override
   {
+    StatusReads::RendererFlush flush;
     return refuseScreen ? nullptr
                         : TestingWindowFrameSink::beginScreenFrame(id);
+  }
+  Renderer* beginCanvasContent(gpu::RenderCanvas* canvas, uint32_t clearColor)
+      override
+  {
+    StatusReads::RendererFlush flush;
+    return TestingWindowFrameSink::beginCanvasContent(canvas, clearColor);
+  }
+  void endCanvasContent() override
+  {
+    StatusReads::RendererFlush flush;
+    TestingWindowFrameSink::endCanvasContent();
   }
 };
 
