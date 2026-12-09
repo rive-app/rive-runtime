@@ -41,10 +41,11 @@ struct WriteSource
 class WriteAttribution
 {
 public:
-  static bool enabled() { return s_enabled.load(std::memory_order_relaxed); }
+  static bool enabled() { return s_users.load(std::memory_order_relaxed) > 0; }
+  // Counted, so one debugger letting go leaves it on for the others.
   static void enable(bool enabled)
   {
-    s_enabled.store(enabled, std::memory_order_relaxed);
+    s_users.fetch_add(enabled ? 1 : -1, std::memory_order_relaxed);
   }
   static const std::vector<WriteSource>& sources() { return s_sources; }
   // At a frame boundary, where no scope is open.
@@ -52,8 +53,8 @@ public:
 
 private:
   friend class WriteAttributionScope;
-  // A debugger sets it from its thread while others run their scenes.
-  static std::atomic<bool> s_enabled;
+  // A debugger counts itself from its thread while others run their scenes.
+  static std::atomic<int> s_users;
   static thread_local std::vector<WriteSource> s_sources;
 };
 

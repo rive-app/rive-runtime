@@ -871,10 +871,19 @@ public:
   virtual const char* resolveModuleString(uint32_t appAddr);
 
 #if defined(WITH_RIVE_TOOLS) && !defined(__EMSCRIPTEN__)
-  /// A debugger's read of a global the module exports, which runs nothing
-  /// in the module: its value type as wasm encodes one, and its bytes.
+  /// A debugger's read of a global the module exports, running none of it.
   /// False when the module exports no such global, or imports any global.
-  bool readModuleGlobal(const char* name, uint8_t* type, uint8_t bytes[8]);
+  bool readModuleGlobal(
+      const char* name,
+      uint8_t* type,
+      uint8_t bytes[8],
+      bool* isMutable);
+  /// A debugger's write of one, between two of the module's instructions.
+  /// False too for a global of another type, and for one that is not mutable.
+  bool writeModuleGlobal(
+      const char* name,
+      uint8_t type,
+      const uint8_t bytes[8]);
 #endif
 
   /// Calls a module export with i32 args; returns the first result, or 0

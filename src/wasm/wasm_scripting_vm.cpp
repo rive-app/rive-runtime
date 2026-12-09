@@ -1191,24 +1191,62 @@ void WasmScriptingVM::raiseModuleError(const char* message)
 }
 
 #ifdef WITH_RIVE_TOOLS
-bool WasmScriptingVM::readModuleGlobal(
+// The global a module with no imported one exports by that name, its value
+// type as wasm encodes one, and how many bytes hold it.
+static bool exportedGlobal(
+    wasm_module_inst_t instance,
     const char* name,
-    uint8_t* type,
-    uint8_t bytes[8])
+    wasm_global_inst_t& global,
+    uint8_t& type,
+    size_t& size)
 {
   // By wasm_valkind_t.
   static const uint8_t kTypes[] = {0x7f, 0x7e, 0x7d, 0x7c};
-  wasm_global_inst_t global;
-  if (m_state->instance == nullptr || m_state->importsGlobal ||
-      !wasm_runtime_get_export_global_inst(m_state->instance, name, &global) ||
+  if (instance == nullptr ||
+      !wasm_runtime_get_export_global_inst(instance, name, &global) ||
       global.kind > WASM_F64)
   {
     return false;
   }
-  *type = kTypes[global.kind];
-  bool wide = global.kind == WASM_I64 || global.kind == WASM_F64;
+  type = kTypes[global.kind];
+  size = global.kind == WASM_I64 || global.kind == WASM_F64 ? 8 : 4;
+  return true;
+}
+
+bool WasmScriptingVM::readModuleGlobal(
+    const char* name,
+    uint8_t* type,
+    uint8_t bytes[8],
+    bool* isMutable)
+{
+  wasm_global_inst_t global;
+  size_t size = 0;
+  if (m_state->importsGlobal ||
+      !exportedGlobal(m_state->instance, name, global, *type, size))
+  {
+    return false;
+  }
   memset(bytes, 0, 8);
-  memcpy(bytes, global.global_data, wide ? 8 : 4);
+  memcpy(bytes, global.global_data, size);
+  *isMutable = global.is_mutable;
+  return true;
+}
+
+bool WasmScriptingVM::writeModuleGlobal(
+    const char* name,
+    uint8_t type,
+    const uint8_t bytes[8])
+{
+  wasm_global_inst_t global;
+  uint8_t had = 0;
+  size_t size = 0;
+  if (m_state->importsGlobal ||
+      !exportedGlobal(m_state->instance, name, global, had, size) ||
+      had != type || !global.is_mutable)
+  {
+    return false;
+  }
+  memcpy(global.global_data, bytes, size);
   return true;
 }
 #endif
