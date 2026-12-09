@@ -189,15 +189,10 @@ do
     -- The quoted string define goes through buildoptions pre-escaped so both
     -- the gmake and ninja generators deliver the quotes to the compiler.
     if isArm32 then
-        -- NDK armv7 compiles thumb2 with NEON/VFP by default. Upstream's
-        -- thumb reloc does pointer arithmetic clang 18 makes a hard error.
-        -- The THUMBV7 string matters: the aot loader matches it against
-        -- wamrc's thumbv7 artifacts (bare THUMB defaults to thumbv4t).
-        defines({ 'BUILD_TARGET_THUMB_VFP' })
-        buildoptions({
-            '-DBUILD_TARGET=\\"THUMBV7\\"',
-            '-Wno-int-conversion',
-        })
+        -- Android armv7 is ARM mode with floats passed in integer registers,
+        -- which the VFP variants get wrong on every host call.
+        defines({ 'BUILD_TARGET_ARM' })
+        buildoptions({ '-DBUILD_TARGET=\\"ARMV7\\"' })
     elseif isUniversal then
         -- WAMR's config.h names the target per slice when nothing here does.
     elseif isArm64 then
@@ -218,7 +213,7 @@ do
     local invokeNative = isUniversal and 'wamr_universal_invoke.S'
         or archDir
             .. (
-                isArm32 and 'invokeNative_thumb_vfp.s'
+                isArm32 and 'invokeNative_arm.s'
                 or isArm64 and os.target() == 'windows' and not isNx
                     and 'invokeNative_mingw_aarch64_simd.s'
                 or isArm64 and 'invokeNative_aarch64_simd.s'
@@ -228,7 +223,7 @@ do
     local aotReloc = isUniversal and 'wamr_universal_reloc.c'
         or relocDir
             .. (
-                isArm32 and 'aot_reloc_thumb.c'
+                isArm32 and 'aot_reloc_arm.c'
                 or isArm64 and 'aot_reloc_aarch64.c'
                 or 'aot_reloc_x86_64.c'
             )
