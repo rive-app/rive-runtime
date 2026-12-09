@@ -20,6 +20,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/html5.h>
@@ -1717,6 +1718,32 @@ static void glKeepRow(
   }
 }
 
+// Reads rows back tight whatever packing the host left, then restores it.
+struct GLPackTight
+{
+  static constexpr GLenum kNames[] = {
+      GL_PACK_ALIGNMENT,
+      GL_PACK_ROW_LENGTH,
+      GL_PACK_SKIP_PIXELS,
+      GL_PACK_SKIP_ROWS,
+  };
+  static constexpr GLint kTight[] = {1, 0, 0, 0};
+  GLPackTight()
+  {
+    for (size_t i = 0; i < std::size(kNames); ++i)
+    {
+      glGetIntegerv(kNames[i], &m_host[i]);
+      glPixelStorei(kNames[i], kTight[i]);
+    }
+  }
+  ~GLPackTight()
+  {
+    for (size_t i = 0; i < std::size(kNames); ++i)
+      glPixelStorei(kNames[i], m_host[i]);
+  }
+  GLint m_host[std::size(kNames)] = {};
+};
+
 bool ContextGL::copyTextureToBufferImpl(
     const TextureCopySide& source,
     const TextureCopySize& size,
@@ -1775,6 +1802,7 @@ bool ContextGL::copyTextureToBufferImpl(
       GL_STREAM_READ);
   const uint64_t formatBit = 1ull << static_cast<uint32_t>(from->format());
   bool readable = (m_glReadableFormats & formatBit) != 0;
+  const GLPackTight packTight;
   for (uint32_t image = 0; image < size.depthOrArrayLayers; ++image)
   {
     glAttachTextureLayer(
@@ -1794,7 +1822,6 @@ bool ContextGL::copyTextureToBufferImpl(
       readable = true;
       m_glReadableFormats |= formatBit;
     }
-    // Rows here are whole words, so the host's packing to 4 adds nothing.
     glReadPixels(
         source.x,
         source.y,

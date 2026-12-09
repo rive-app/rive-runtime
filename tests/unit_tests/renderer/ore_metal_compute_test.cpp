@@ -729,6 +729,8 @@ void computeIntoStorage(
   ctx.setDeferredRecording(false);
 }
 
+#endif // ORE_TEST_COMPUTE
+
 // The frames of a test that reads back, on the device or through a recorder.
 struct ReadbackFrames
 {
@@ -810,6 +812,7 @@ struct ReadbackFrames
   }
 };
 
+#if defined(ORE_TEST_COMPUTE)
 // A dispatch's output comes back through a readback buffer, on the device or
 // through a recorder, then what an update and a copy between storage buffers
 // leave with no frame open. Where the device reads nothing back it says so.
@@ -941,6 +944,16 @@ void readBuffersBack(TestingWindow* window, bool recorded)
   CHECK(wordsOf(*orphan) == std::vector<uint32_t>{13, 16});
   frames.drain();
 }
+
+void readBuffersBackAtOnce(TestingWindow* window)
+{
+  readBuffersBack(window, false);
+}
+void readBuffersBackRecorded(TestingWindow* window)
+{
+  readBuffersBack(window, true);
+}
+#endif // ORE_TEST_COMPUTE
 
 // Texel (x, y) of layer or slice z, in a texture's first byte.
 constexpr uint8_t readbackTexel(uint32_t x, uint32_t y, uint32_t z)
@@ -1121,14 +1134,6 @@ void readTexturesBack(TestingWindow* window, bool recorded)
   frames.drain();
 }
 
-void readBuffersBackAtOnce(TestingWindow* window)
-{
-  readBuffersBack(window, false);
-}
-void readBuffersBackRecorded(TestingWindow* window)
-{
-  readBuffersBack(window, true);
-}
 // A texture nothing wrote reads back as zeros, as in WebGPU, where one of its
 // size held other texels a moment before.
 void readUnwrittenTextures(TestingWindow* window)
@@ -1349,6 +1354,75 @@ void readTexturesBackRecorded(TestingWindow* window)
   readTexturesBack(window, true);
 }
 
+#if defined(ORE_BACKEND_GL)
+// GL packs what it reads back as the host last asked: the texels still come
+// back tight, and the host's packing stands after.
+void readBackUnderHostPacking(TestingWindow* window)
+{
+  ReadbackFrames frames(window, false);
+  Context& ctx = frames.ctx;
+  if (!ctx.features().textureReadback)
+    return;
+  frames.begin();
+  TextureDesc desc{};
+  desc.width = 1;
+  desc.height = 2;
+  rcp<ore::Texture> texture = ctx.makeTexture(desc);
+  REQUIRE(texture != nullptr);
+  const std::vector<uint8_t> texels = {1, 2, 3, 4, 5, 6, 7, 8};
+  TextureDataDesc data{};
+  data.data = texels.data();
+  data.dataSize = static_cast<uint32_t>(texels.size());
+  data.bytesPerRow = 4;
+  data.rowsPerImage = 2;
+  data.width = 1;
+  data.height = 2;
+  data.depth = 1;
+  std::string error;
+  REQUIRE(texture->upload(data, &error));
+  BufferDesc backDesc{};
+  backDesc.usage = BufferUsage::readback;
+  backDesc.size = 256 + 4;
+  rcp<Buffer> back = ctx.makeBuffer(backDesc);
+  REQUIRE(back != nullptr);
+
+  const GLenum names[] = {
+      GL_PACK_ALIGNMENT,
+      GL_PACK_ROW_LENGTH,
+      GL_PACK_SKIP_PIXELS,
+      GL_PACK_SKIP_ROWS,
+  };
+  const GLint host[] = {8, 3, 1, 1};
+  for (size_t i = 0; i < std::size(names); ++i)
+    glPixelStorei(names[i], host[i]);
+  const bool copied = ctx.copyTextureToBuffer(
+      {texture.get()},
+      {1, 2, 1},
+      back.get(),
+      {0, 256, 0},
+      &error);
+  for (size_t i = 0; i < std::size(names); ++i)
+  {
+    GLint left = -1;
+    glGetIntegerv(names[i], &left);
+    CHECK(left == host[i]);
+    // As our renderer keeps them.
+    glPixelStorei(names[i], names[i] == GL_PACK_ALIGNMENT ? 4 : 0);
+  }
+  INFO("copyTextureToBuffer: " << error);
+  REQUIRE(copied);
+  auto read = make_rcp<BufferRead>();
+  REQUIRE(ctx.readBuffer(back.get(), 0, back->size(), read, &error));
+  frames.endFrame();
+  const std::vector<uint8_t> bytes = frames.bytesOf(*read);
+  REQUIRE(bytes.size() == 256 + 4);
+  CHECK(memcmp(&bytes[0], &texels[0], 4) == 0);
+  CHECK(memcmp(&bytes[256], &texels[4], 4) == 0);
+  frames.drain();
+}
+#endif
+
+#if defined(ORE_TEST_COMPUTE)
 // A storage buffer made without data is drawn before anything writes it.
 void freshStorageReadsZero(TestingWindow* window)
 {
@@ -6052,6 +6126,14 @@ TEST_CASE("ore gl reads textures back", "[ore][gl]")
 TEST_CASE("ore gl reads each format back as uploaded", "[ore][gl]")
 {
   ore_test::runOnBackends(ore_test::kGLBackends, readFormatsBack);
+}
+
+TEST_CASE("ore gl reads back tight under a host's packing", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          readBackUnderHostPacking) == 0)
+    WARN("no Ore GL backend available headless; skipping");
 }
 
 TEST_CASE("ore gl reads zeros from a texture nothing wrote", "[ore][gl]")
