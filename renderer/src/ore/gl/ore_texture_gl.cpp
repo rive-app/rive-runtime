@@ -240,6 +240,188 @@ static bool isCompressedFormat(TextureFormat fmt)
 
 #if defined(ORE_BACKEND_GL)
 
+// Steps through uploaded rows as told, zeros for tight, then as the host had.
+struct GLUnpackRows
+{
+  GLUnpackRows(GLint rowLength, GLint imageHeight)
+  {
+    glGetIntegerv(GL_UNPACK_ROW_LENGTH, &m_rowLength);
+    glGetIntegerv(GL_UNPACK_IMAGE_HEIGHT, &m_imageHeight);
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &m_alignment);
+    // GL starts each row on a multiple of this; ours sit bytesPerRow apart.
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, rowLength);
+    glPixelStorei(GL_UNPACK_IMAGE_HEIGHT, imageHeight);
+  }
+  ~GLUnpackRows()
+  {
+    glPixelStorei(GL_UNPACK_ROW_LENGTH, m_rowLength);
+    glPixelStorei(GL_UNPACK_IMAGE_HEIGHT, m_imageHeight);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, m_alignment);
+  }
+  GLint m_rowLength = 0, m_imageHeight = 0, m_alignment = 4;
+};
+
+// A volume's mip is filled as one, its slices together.
+static uint32_t filledPerMip(const TextureGL& texture)
+{
+  switch (texture.type())
+  {
+    case TextureType::cube:
+      return 6;
+    case TextureType::array2D:
+      return texture.depthOrArrayLayers();
+    case TextureType::texture2D:
+    case TextureType::texture3D:
+      break;
+  }
+  return 1;
+}
+
+static uint32_t mipDepth(const TextureGL& texture, uint32_t mip)
+{
+  return texture.type() == TextureType::texture3D
+             ? std::max(1u, texture.depthOrArrayLayers() >> mip)
+             : 1;
+}
+
+void TextureGL::glNothingFilled()
+{
+  m_glUnfilled.assign(std::max(1u, m_numMipmaps) * filledPerMip(*this), true);
+}
+
+void TextureGL::glMarkFilled(uint32_t mip, uint32_t layer)
+{
+  if (m_glUnfilled.empty() || mipDepth(*this, mip) > 1)
+    return;
+  if (type() == TextureType::texture3D)
+    layer = 0;
+  m_glUnfilled[mip * filledPerMip(*this) + layer] = false;
+}
+
+void TextureGL::glZeroAround(const TextureDataDesc& data)
+{
+  if (m_glUnfilled.empty())
+    return;
+  const bool volume = type() == TextureType::texture3D;
+  const bool whole = data.x == 0 && data.y == 0 &&
+                     uploadWidth(data) ==
+                         std::max(1u, m_width >> data.mipLevel) &&
+                     uploadHeight(data) ==
+                         std::max(1u, m_height >> data.mipLevel) &&
+                     (!volume ||
+                      (data.z == 0 &&
+                       data.depth == mipDepth(*this, data.mipLevel)));
+  const uint32_t layer = volume ? 0 : data.layer;
+  const size_t at = data.mipLevel * filledPerMip(*this) + layer;
+  if (!m_glUnfilled[at])
+    return;
+  m_glUnfilled[at] = false;
+  if (!whole)
+    glZero(data.mipLevel, layer);
+}
+
+void TextureGL::glZeroUnfilled()
+{
+  const uint32_t perMip = filledPerMip(*this);
+  for (size_t at = 0; at < m_glUnfilled.size(); ++at)
+  {
+    if (m_glUnfilled[at])
+      glZero(
+          static_cast<uint32_t>(at / perMip),
+          static_cast<uint32_t>(at % perMip));
+  }
+  m_glUnfilled.clear();
+}
+
+void TextureGL::glZero(uint32_t mip, uint32_t layer)
+{
+  const GLsizei width = std::max(1u, m_width >> mip);
+  const GLsizei height = std::max(1u, m_height >> mip);
+  const GLsizei depth = mipDepth(*this, mip);
+  const bool stacked = m_glTarget == GL_TEXTURE_3D ||
+                       m_glTarget == GL_TEXTURE_2D_ARRAY;
+  const GLenum face = m_glTarget == GL_TEXTURE_CUBE_MAP
+                          ? GL_TEXTURE_CUBE_MAP_POSITIVE_X + layer
+                          : m_glTarget;
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(m_glTarget, m_glTexture);
+  if (isCompressedFormat(m_format))
+  {
+    const uint32_t side = textureFormatBlockSide(m_format);
+    const GLsizei bytes = (width + side - 1) / side *
+                          ((height + side - 1) / side) *
+                          textureFormatBlockBytes(m_format) * depth;
+    const std::vector<uint8_t> zeros(bytes);
+    const GLenum internal = oreFormatToGLInternal(m_format);
+    if (stacked)
+    {
+      glCompressedTexSubImage3D(
+          m_glTarget,
+          mip,
+          0,
+          0,
+          layer,
+          width,
+          height,
+          depth,
+          internal,
+          bytes,
+          zeros.data());
+    }
+    else
+    {
+      glCompressedTexSubImage2D(
+          face,
+          mip,
+          0,
+          0,
+          width,
+          height,
+          internal,
+          bytes,
+          zeros.data());
+    }
+  }
+  else
+  {
+    const GLenum format = oreFormatToGLFormat(m_format);
+    const GLenum texel = oreFormatToGLType(m_format);
+    const std::vector<uint8_t> zeros(
+        size_t(width) * height * depth * textureFormatBytesPerTexel(m_format));
+    const GLUnpackRows rows(0, 0);
+    if (stacked)
+    {
+      glTexSubImage3D(
+          m_glTarget,
+          mip,
+          0,
+          0,
+          layer,
+          width,
+          height,
+          depth,
+          format,
+          texel,
+          zeros.data());
+    }
+    else
+    {
+      glTexSubImage2D(
+          face,
+          mip,
+          0,
+          0,
+          width,
+          height,
+          format,
+          texel,
+          zeros.data());
+    }
+  }
+  glBindTexture(m_glTarget, 0);
+}
+
 void TextureGL::uploadImpl(const TextureDataDesc& data)
 {
   assert(m_glTexture != 0);
@@ -250,6 +432,7 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
       "GLES3 cannot upload BGRA pixels — "
       "pre-swizzle to rgba8unorm or use a different format");
 
+  glZeroAround(data);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(m_glTarget, m_glTexture);
 
@@ -331,25 +514,12 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
   GLenum format = oreFormatToGLFormat(m_format);
   GLenum type = oreFormatToGLType(m_format);
 
-  GLint savedRowLength = 0, savedImageHeight = 0, savedAlignment = 4;
-  glGetIntegerv(GL_UNPACK_ROW_LENGTH, &savedRowLength);
-  glGetIntegerv(GL_UNPACK_IMAGE_HEIGHT, &savedImageHeight);
-  glGetIntegerv(GL_UNPACK_ALIGNMENT, &savedAlignment);
-  // GL starts each row on a multiple of this; ours sit bytesPerRow apart.
-  glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
   const uint32_t bpt = textureFormatBytesPerTexel(m_format);
-  if (data.bytesPerRow != 0 && bpt != 0 && (data.bytesPerRow % bpt) == 0)
-  {
-    glPixelStorei(
-        GL_UNPACK_ROW_LENGTH,
-        static_cast<GLint>(data.bytesPerRow / bpt));
-  }
-  if (data.rowsPerImage != 0)
-  {
-    glPixelStorei(
-        GL_UNPACK_IMAGE_HEIGHT,
-        static_cast<GLint>(data.rowsPerImage));
-  }
+  const bool apart = data.bytesPerRow != 0 && bpt != 0 &&
+                     (data.bytesPerRow % bpt) == 0;
+  const GLUnpackRows rows(
+      apart ? static_cast<GLint>(data.bytesPerRow / bpt) : 0,
+      static_cast<GLint>(data.rowsPerImage));
 
   if (m_glTarget == GL_TEXTURE_3D || m_glTarget == GL_TEXTURE_2D_ARRAY)
   {
@@ -392,10 +562,6 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
         type,
         data.data);
   }
-
-  glPixelStorei(GL_UNPACK_ROW_LENGTH, savedRowLength);
-  glPixelStorei(GL_UNPACK_IMAGE_HEIGHT, savedImageHeight);
-  glPixelStorei(GL_UNPACK_ALIGNMENT, savedAlignment);
 
   glBindTexture(m_glTarget, 0);
 }

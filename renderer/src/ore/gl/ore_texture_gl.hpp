@@ -1,6 +1,7 @@
 #pragma once
 #include "rive/renderer/ore/ore_texture.hpp"
 #include "rive/renderer/rive_render_image.hpp"
+#include <vector>
 
 namespace rive::ore
 {
@@ -17,6 +18,8 @@ public:
   // state. Expects the texture bound at `unit`.
   void setSampledLevels(uint32_t unit, uint32_t base, uint32_t max);
   unsigned int glTexture() const { return m_glTexture; }
+  // A clear or a whole upload fills it, so it needs no zeros.
+  void glMarkFilled(uint32_t mip, uint32_t layer);
 
 private:
   friend class ContextGL;
@@ -34,6 +37,14 @@ private:
   // GL ES 3.0 cannot bind a multisampled texture, so a shader that reads
   // this one reads this single sample copy, resolved as each pass finishes.
   rcp<TextureGL> m_resolved;
+  // Native GL makes a texture holding what its memory held. One flag per mip
+  // of each layer or face nothing has filled yet, empty once none is left.
+  std::vector<bool> m_glUnfilled;
+  void glNothingFilled();
+  // Zeros what an upload leaves of a mip nothing has filled.
+  void glZeroAround(const TextureDataDesc& data);
+  void glZero(uint32_t mip, uint32_t layer);
+  void glZeroUnfilled();
 };
 
 // Attaches one mip of one layer, face or slice to the bound framebuffer, by

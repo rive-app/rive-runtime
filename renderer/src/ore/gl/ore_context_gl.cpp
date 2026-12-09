@@ -23,6 +23,7 @@
 #include <string>
 #ifdef __EMSCRIPTEN__
 #include <emscripten/html5.h>
+#include <webgl/webgl2.h>
 #include <cstdio>
 #endif
 
@@ -201,6 +202,8 @@ static GLenum oreCompareFunctionToGL(CompareFunction fn)
 
 ContextGL::~ContextGL()
 {
+  for (const GLWaitingRead& waiting : m_glWaitingReads)
+    waiting.read->fail();
   // Every pass this context handed a scratch object to is finished by now:
   // a pass cannot outlive the context it validates against. The caller
   // still owes us a current GL context here, same as every other ore GL
@@ -382,6 +385,121 @@ static GLenum attachmentPoint(TextureFormat format)
   }
 }
 
+static void markFilled(TextureView* view)
+{
+  static_cast<TextureGL*>(view->texture())
+      ->glMarkFilled(view->baseMipLevel(), view->baseLayer());
+}
+
+static bool sameSize(const TextureView* a, const TextureView* b)
+{
+  return b == nullptr ||
+         (a->width() == b->width() && a->height() == b->height());
+}
+
+void ContextGL::glZeroNewTextures(const RenderPassDesc& desc, bool complete)
+{
+  if (m_glNewTextures.empty())
+    return;
+  const DepthStencilAttachment& depth = desc.depthStencil;
+  // A clear reaches only where every attachment does.
+  const TextureView* first = depth.view;
+  bool whole = complete;
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+  {
+    const TextureView* view = desc.colorAttachments[i].view;
+    if (view == nullptr)
+      continue;
+    whole = whole && sameSize(view, first);
+    first = view;
+  }
+  for (uint32_t i = 0; whole && i < desc.colorCount; ++i)
+  {
+    const ColorAttachment& color = desc.colorAttachments[i];
+    if (color.view != nullptr && color.loadOp == LoadOp::clear)
+      markFilled(color.view);
+  }
+  if (whole && depth.view != nullptr && depth.depthLoadOp == LoadOp::clear &&
+      (depth.stencilLoadOp == LoadOp::clear ||
+       attachmentPoint(depth.view->texture()->format()) == GL_DEPTH_ATTACHMENT))
+  {
+    markFilled(depth.view);
+  }
+  glZeroNewTextures();
+}
+
+static bool heldOnlyHere(const rcp<Texture>& texture)
+{
+  return texture->unique();
+}
+
+void ContextGL::glZeroNewTextures()
+{
+  for (const rcp<Texture>& texture : m_glNewTextures)
+  {
+    if (!heldOnlyHere(texture))
+      static_cast<TextureGL*>(texture.get())->glZeroUnfilled();
+  }
+  m_glNewTextures.clear();
+}
+
+void ContextGL::glZeroRenderbuffer(TextureGL* texture)
+{
+  // A texture can be made inside a pass, which keeps what it had set.
+  GLint draw = 0, stencilMask = 0, stencilBackMask = 0;
+  GLboolean colorMask[4], depthMask;
+  glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+  glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+  glGetIntegerv(GL_STENCIL_WRITEMASK, &stencilMask);
+  glGetIntegerv(GL_STENCIL_BACK_WRITEMASK, &stencilBackMask);
+  const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+  glDisable(GL_SCISSOR_TEST);
+
+  const GLenum point = attachmentPoint(texture->format());
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, scratchResolveFBO());
+  glFramebufferRenderbuffer(
+      GL_DRAW_FRAMEBUFFER,
+      point,
+      GL_RENDERBUFFER,
+      texture->m_glRenderbuffer);
+  if (point == GL_COLOR_ATTACHMENT0)
+  {
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    const GLuint none[4] = {};
+    const GLfloat clear[4] = {};
+    if (textureFormatIsUint(texture->format()))
+      glClearBufferuiv(GL_COLOR, 0, none);
+    else
+      glClearBufferfv(GL_COLOR, 0, clear);
+  }
+  else
+  {
+    // As resolveAttachment does for depth alone.
+    const GLenum none = GL_NONE, first = GL_COLOR_ATTACHMENT0;
+    glDrawBuffers(1, &none);
+    glDepthMask(GL_TRUE);
+    glStencilMask(~0u);
+    const GLfloat zero = 0;
+    if (point == GL_DEPTH_STENCIL_ATTACHMENT)
+      glClearBufferfi(GL_DEPTH_STENCIL, 0, zero, 0);
+    else
+      glClearBufferfv(GL_DEPTH, 0, &zero);
+    glDrawBuffers(1, &first);
+  }
+  glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, point, GL_RENDERBUFFER, 0);
+
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
+  glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+  glDepthMask(depthMask);
+  glStencilMaskSeparate(GL_FRONT, stencilMask);
+  glStencilMaskSeparate(GL_BACK, stencilBackMask);
+  if (scissor)
+  {
+    glEnable(GL_SCISSOR_TEST);
+  }
+}
+
 TextureGL* ContextGL::resolvedCopy(TextureGL* texture)
 {
   if (texture->m_resolved != nullptr)
@@ -422,6 +540,7 @@ TextureGL* ContextGL::resolvedCopy(TextureGL* texture)
       desc.width,
       desc.height);
   glDeleteFramebuffers(1, &source);
+  texture->m_resolved->m_glUnfilled.clear();
 
   glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
@@ -468,6 +587,9 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   f.depthBiasClamp = false; // GLES3 glPolygonOffset has no clamp param.
   f.anisotropicFiltering = false;
   f.texture3D = true;
+  // GL has no buffer to copy from, so only texels come back.
+  f.bufferReadback = true;
+  f.textureReadback = true;
   f.textureArrays = true;
   f.integerTextures = true;
   f.computeShaders = false;
@@ -618,6 +740,13 @@ void ContextGL::reapParkedBuilds()
 
 void ContextGL::beginFrame(const FrameDescriptor&)
 {
+  glSettleReads();
+  m_glNewTextures.erase(
+      std::remove_if(
+          m_glNewTextures.begin(),
+          m_glNewTextures.end(),
+          heldOnlyHere),
+      m_glNewTextures.end());
   // Save GL state that Ore will modify, so Rive's PLS renderer state is
   // preserved across an Ore render pass.
   glGetIntegerv(GL_CURRENT_PROGRAM, &m_savedState.program);
@@ -702,6 +831,12 @@ rcp<Buffer> ContextGL::makeBuffer(const BufferDesc& desc)
   if (refusesBuffer(desc))
     return nullptr;
   auto buffer = rcp<BufferGL>(new BufferGL(desc.size, desc.usage));
+  if (desc.usage == BufferUsage::readback)
+  {
+    buffer->m_glShadow.resize(desc.size);
+    buffer->m_glOreContext = this;
+    return buffer;
+  }
 
   glGenBuffers(1, &buffer->m_glBuffer);
 
@@ -863,6 +998,22 @@ rcp<Texture> ContextGL::makeTexture(const TextureDesc& desc)
     glBindTexture(texture->m_glTarget, 0);
   }
 
+#ifndef RIVE_WEBGL
+  // A browser zeroes a new texture itself.
+  if (texture->m_glRenderbuffer != 0)
+  {
+    glZeroRenderbuffer(texture.get());
+  }
+  else
+  {
+    texture->glNothingFilled();
+    // An open pass may read it at once.
+    if (m_scratchFBOLent)
+      texture->glZeroUnfilled();
+    else
+      m_glNewTextures.push_back(texture);
+  }
+#endif
   return texture;
 }
 
@@ -1417,6 +1568,7 @@ bool ContextGL::copyTextureImpl(
                 "is open";
     return false;
   }
+  glZeroNewTextures();
   // A compressed level's last block reaches past its texels, and the box is
   // counted in the source's.
   const GLsizei width = std::min(
@@ -1466,6 +1618,330 @@ bool ContextGL::copyTextureImpl(
   return true;
 }
 #endif
+
+static GLReadForm glReadForm(TextureFormat format)
+{
+  switch (format)
+  {
+    case TextureFormat::r8unorm:
+      return {GL_RGBA, GL_UNSIGNED_BYTE, 4, 1, 1, 1};
+    case TextureFormat::rg8unorm:
+      return {GL_RGBA, GL_UNSIGNED_BYTE, 4, 1, 2, 1};
+    case TextureFormat::rgba8unorm:
+      return {GL_RGBA, GL_UNSIGNED_BYTE, 4, 1, 4, 1};
+    case TextureFormat::bgra8unorm:
+      // Stored as rgba8.
+      return {GL_RGBA, GL_UNSIGNED_BYTE, 4, 1, 4, 1, false, true};
+    case TextureFormat::rgb10a2unorm:
+      return {GL_RGBA, GL_UNSIGNED_INT_2_10_10_10_REV, 4, 4, 1, 4};
+    case TextureFormat::r16float:
+      return {GL_RGBA, GL_FLOAT, 16, 4, 1, 2, true};
+    case TextureFormat::rg16float:
+      return {GL_RGBA, GL_FLOAT, 16, 4, 2, 2, true};
+    case TextureFormat::rgba16float:
+      return {GL_RGBA, GL_FLOAT, 16, 4, 4, 2, true};
+    case TextureFormat::r32float:
+      return {GL_RGBA, GL_FLOAT, 16, 4, 1, 4};
+    case TextureFormat::rg32float:
+      return {GL_RGBA, GL_FLOAT, 16, 4, 2, 4};
+    case TextureFormat::rgba32float:
+      return {GL_RGBA, GL_FLOAT, 16, 4, 4, 4};
+    case TextureFormat::r32uint:
+      return {GL_RGBA_INTEGER, GL_UNSIGNED_INT, 16, 4, 1, 4};
+    case TextureFormat::rg32uint:
+      return {GL_RGBA_INTEGER, GL_UNSIGNED_INT, 16, 4, 2, 4};
+    case TextureFormat::rgba8uint:
+      return {GL_RGBA_INTEGER, GL_UNSIGNED_INT, 16, 4, 4, 1};
+    default:
+      return {};
+  }
+}
+
+// Exact for a float that was a half, which is all GL hands back of one.
+static uint16_t halfOf(float value)
+{
+  uint32_t bits;
+  memcpy(&bits, &value, sizeof(bits));
+  const uint16_t sign = (bits >> 16) & 0x8000;
+  const uint32_t mantissa = bits & 0x7fffff;
+  const int32_t exponent = int32_t((bits >> 23) & 0xff) - 127 + 15;
+  uint32_t rest = 0;
+  if (exponent == 0xff - 127 + 15)
+    rest = 0x7c00 | (mantissa != 0 ? 0x200 | (mantissa >> 13) : 0);
+  else if (exponent >= 31)
+    rest = 0x7c00;
+  else if (exponent > 0)
+    rest = (uint32_t(exponent) << 10) | (mantissa >> 13);
+  else if (exponent >= -10)
+    rest = (mantissa | 0x800000) >> (14 - exponent);
+  return static_cast<uint16_t>(sign | rest);
+}
+
+// Writes a row as its format lays it out from the row GL read.
+static void glKeepRow(
+    const GLReadForm& form,
+    const uint8_t* from,
+    uint8_t* to,
+    uint32_t width)
+{
+  const uint32_t texelBytes = form.channels * form.channelBytes;
+  if (texelBytes == form.readTexelBytes && !form.swapsRedAndBlue)
+  {
+    memcpy(to, from, size_t(width) * texelBytes);
+    return;
+  }
+  for (uint32_t x = 0; x < width; ++x, from += form.readTexelBytes)
+  {
+    for (uint32_t c = 0; c < form.channels; ++c, to += form.channelBytes)
+    {
+      const uint8_t* channel = from + c * form.readChannelBytes;
+      if (form.halves)
+      {
+        float value;
+        memcpy(&value, channel, sizeof(value));
+        const uint16_t half = halfOf(value);
+        memcpy(to, &half, sizeof(half));
+      }
+      else if (form.channelBytes == 1)
+      {
+        // The low byte, which comes first.
+        *to = *channel;
+      }
+      else
+      {
+        memcpy(to, channel, 4);
+      }
+    }
+    if (form.swapsRedAndBlue)
+      std::swap(to[-4], to[-2]);
+  }
+}
+
+bool ContextGL::copyTextureToBufferImpl(
+    const TextureCopySide& source,
+    const TextureCopySize& size,
+    Buffer* destination,
+    const TextureBufferLayout& layout,
+    std::string* outError)
+{
+  auto* from = static_cast<TextureGL*>(source.texture);
+  auto* to = static_cast<BufferGL*>(destination);
+  if (from->m_glOreContext != this || to->m_glOreContext != this)
+  {
+    *outError = "GPUTexture.copyToBuffer: only a texture and a buffer made "
+                "here can be copied";
+    return false;
+  }
+  if (m_scratchFBOLent)
+  {
+    *outError = "GPUTexture.copyToBuffer: a texture cannot be copied while a "
+                "pass is open";
+    return false;
+  }
+  const GLReadForm form = glReadForm(from->format());
+  if (form.format == 0)
+  {
+    *outError = "GPUTexture.copyToBuffer: GL does not read this format back";
+    return false;
+  }
+  // GL reads up to 16 bytes a texel, whatever the format keeps of them.
+  const uint64_t imageBytes = uint64_t(size.width) * form.readTexelBytes *
+                              size.height;
+  if (imageBytes * size.depthOrArrayLayers > INT32_MAX)
+  {
+    *outError = "GPUTexture.copyToBuffer: GL reads this box back through "
+                "more than 2 GiB";
+    return false;
+  }
+#ifndef RIVE_WEBGL
+  // A read that fails leaves the pack buffer what its memory held, where a
+  // browser zeroes one. Errors the host left are not this copy's.
+  for (int left = 16; left > 0 && glGetError() != GL_NO_ERROR; --left)
+  {
+  }
+#endif
+  glZeroNewTextures();
+
+  GLint read = 0;
+  glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, scratchResolveFBO());
+  GLuint pack = 0;
+  glGenBuffers(1, &pack);
+  glBindBuffer(GL_PIXEL_PACK_BUFFER, pack);
+  glBufferData(
+      GL_PIXEL_PACK_BUFFER,
+      static_cast<GLsizeiptr>(imageBytes * size.depthOrArrayLayers),
+      nullptr,
+      GL_STREAM_READ);
+  const uint64_t formatBit = 1ull << static_cast<uint32_t>(from->format());
+  bool readable = (m_glReadableFormats & formatBit) != 0;
+  for (uint32_t image = 0; image < size.depthOrArrayLayers; ++image)
+  {
+    glAttachTextureLayer(
+        GL_READ_FRAMEBUFFER,
+        GL_COLOR_ATTACHMENT0,
+        from->type(),
+        from->m_glTexture,
+        source.mipLevel,
+        source.z + image);
+    if (!readable)
+    {
+      if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) !=
+          GL_FRAMEBUFFER_COMPLETE)
+      {
+        break;
+      }
+      readable = true;
+      m_glReadableFormats |= formatBit;
+    }
+    // Rows here are whole words, so the host's packing to 4 adds nothing.
+    glReadPixels(
+        source.x,
+        source.y,
+        size.width,
+        size.height,
+        form.format,
+        form.type,
+        reinterpret_cast<void*>(static_cast<size_t>(image * imageBytes)));
+  }
+#ifndef RIVE_WEBGL
+  readable = readable && glGetError() == GL_NO_ERROR;
+#endif
+  // A kept framebuffer would otherwise name this texture.
+  glFramebufferTexture2D(
+      GL_READ_FRAMEBUFFER,
+      GL_COLOR_ATTACHMENT0,
+      GL_TEXTURE_2D,
+      0,
+      0);
+  glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
+  if (!readable)
+  {
+    glDeleteBuffers(1, &pack);
+    *outError = "GPUTexture.copyToBuffer: GL could not read the texture "
+                "back, which it can only in a format it renders to";
+    return false;
+  }
+
+  // Zeros are tight, as in WebGPU.
+  const uint32_t stride = layout.bytesPerRow != 0
+                              ? layout.bytesPerRow
+                              : size.width * form.channels * form.channelBytes;
+  const uint32_t rows = layout.rowsPerImage != 0 ? layout.rowsPerImage
+                                                 : size.height;
+  GLArriving copy;
+  copy.pack = pack;
+  copy.fence.insert();
+  copy.form = form;
+  copy.offset = layout.offset;
+  copy.width = size.width;
+  copy.rows = size.height;
+  copy.images = size.depthOrArrayLayers;
+  copy.stride = stride;
+  copy.imageBytes = uint64_t(stride) * rows;
+  if (to->m_glArriving.empty())
+    m_glLanding.push_back(ref_rcp<Buffer>(to));
+  to->m_glArriving.push_back(std::move(copy));
+  return true;
+}
+
+bool ContextGL::glLand(BufferGL* buffer)
+{
+  auto& arriving = buffer->m_glArriving;
+  while (!arriving.empty())
+  {
+    GLArriving& copy = arriving.front();
+    if (!copy.fence.poll())
+      return false;
+    const size_t rowBytes = size_t(copy.width) * copy.form.readTexelBytes;
+    const size_t bytes = rowBytes * copy.rows * copy.images;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, copy.pack);
+#ifdef RIVE_WEBGL
+    std::vector<uint8_t> texels(bytes);
+    glGetBufferSubData(GL_PIXEL_PACK_BUFFER, 0, bytes, texels.data());
+    const uint8_t* from = texels.data();
+#else
+    const auto* from = static_cast<const uint8_t*>(
+        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT));
+#endif
+    if (from == nullptr)
+      buffer->m_glLost = true;
+    for (uint32_t row = 0; from != nullptr && row < copy.rows * copy.images;
+         ++row)
+    {
+      glKeepRow(
+          copy.form,
+          from + row * rowBytes,
+          buffer->m_glShadow.data() + copy.offset +
+              (row / copy.rows) * copy.imageBytes +
+              size_t(row % copy.rows) * copy.stride,
+          copy.width);
+    }
+#ifndef RIVE_WEBGL
+    if (from != nullptr)
+      glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+#endif
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    glDeleteBuffers(1, &copy.pack);
+    arriving.erase(arriving.begin());
+  }
+  return true;
+}
+
+bool ContextGL::readBufferImpl(
+    Buffer* buffer,
+    uint32_t offset,
+    uint32_t size,
+    const rcp<BufferRead>& read,
+    std::string* outError)
+{
+  if (static_cast<BufferGL*>(buffer)->m_glOreContext != this)
+  {
+    *outError = "GPUBuffer.read: only a buffer made here can be read";
+    return false;
+  }
+  m_glWaitingReads.push_back({ref_rcp(buffer), offset, size, read});
+  // A fence may not signal until its commands are flushed.
+  glFlush();
+  return true;
+}
+
+static bool glWaits(const rcp<Buffer>& buffer)
+{
+  return !static_cast<BufferGL*>(buffer.get())->m_glArriving.empty();
+}
+
+void ContextGL::glSettleReads()
+{
+  for (const rcp<Buffer>& buffer : m_glLanding)
+    glLand(static_cast<BufferGL*>(buffer.get()));
+  m_glLanding.erase(
+      std::partition(m_glLanding.begin(), m_glLanding.end(), glWaits),
+      m_glLanding.end());
+  size_t kept = 0;
+  for (GLWaitingRead& waiting : m_glWaitingReads)
+  {
+    auto* from = static_cast<BufferGL*>(waiting.buffer.get());
+    if (glWaits(waiting.buffer))
+    {
+      // Moved onto itself when nothing ahead of it has settled.
+      if (&m_glWaitingReads[kept] != &waiting)
+        m_glWaitingReads[kept] = std::move(waiting);
+      ++kept;
+      continue;
+    }
+    if (std::exchange(from->m_glLost, false))
+      waiting.read->fail();
+    else
+      waiting.read->finish(
+          from->m_glShadow.data() + waiting.offset,
+          waiting.size);
+  }
+  m_glWaitingReads.resize(kept);
+}
+
+void ContextGL::earlierFramesSubmitted() { glSettleReads(); }
 
 // ============================================================================
 // beginRenderPass
@@ -1624,7 +2100,9 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
   // An incomplete FBO drops every draw of the pass with no other signal
   // (WebGL2, unlike Metal, also rejects attachments of differing sizes),
   // so report it instead of silently rendering nothing.
-  bool knownComplete = m_completeAttachmentKeys.count(attachmentKey) != 0;
+  // A stale match must not count a new texture's clear as filling it.
+  bool knownComplete = m_glNewTextures.empty() &&
+                       m_completeAttachmentKeys.count(attachmentKey) != 0;
   GLenum fboStatus = knownComplete ? GL_FRAMEBUFFER_COMPLETE
                                    : glCheckFramebufferStatus(GL_FRAMEBUFFER);
   if (fboStatus == GL_FRAMEBUFFER_COMPLETE && !knownComplete)
@@ -1649,6 +2127,7 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
       fprintf(stderr, "rive ore: %s\n", lastError().c_str());
     }
   }
+  glZeroNewTextures(desc, fboStatus == GL_FRAMEBUFFER_COMPLETE);
   // Handle clear ops.
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {

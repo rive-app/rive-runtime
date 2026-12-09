@@ -41,6 +41,8 @@ void BufferGL::update(const void* data, uint32_t size, uint32_t offset)
 
 BufferGL::~BufferGL()
 {
+  for (const GLArriving& copy : m_glArriving)
+    glDeleteBuffers(1, &copy.pack);
   if (m_glBuffer != 0)
   {
     GLuint buf = m_glBuffer;

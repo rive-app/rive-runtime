@@ -753,7 +753,12 @@ struct ReadbackFrames
   }
 
   Context& make() { return recorded ? static_cast<Context&>(recorder) : ctx; }
-  void begin() { beginOreFrame(window, oreGM, renderContext); }
+  // The EGL window drives no Ore frame, so reads settle as a replay has them.
+  void begin()
+  {
+    ctx.earlierFramesSubmitted();
+    beginOreFrame(window, oreGM, renderContext);
+  }
 
   // Hands the device what the recorder holds, where there is one.
   void replay()
@@ -1200,6 +1205,134 @@ void readUnwrittenTextures(TestingWindow* window)
     const std::vector<uint8_t> bytes = frames.bytesOf(*read);
     INFO("round " << round);
     CHECK(std::count(bytes.begin(), bytes.end(), 0) == ptrdiff_t(bytes.size()));
+  }
+  frames.drain();
+}
+
+// Each format's texels come back as the bytes they were uploaded, or the copy
+// says GL cannot read that format.
+void readFormatsBack(TestingWindow* window)
+{
+  ReadbackFrames frames(window, false);
+  Context& ctx = frames.ctx;
+  if (!ctx.features().textureReadback)
+    return;
+  const TextureFormat formats[] = {
+      TextureFormat::r8unorm,
+      TextureFormat::rg8unorm,
+      TextureFormat::rgba8unorm,
+      TextureFormat::rgb10a2unorm,
+      TextureFormat::r16float,
+      TextureFormat::rg16float,
+      TextureFormat::rgba16float,
+      TextureFormat::r32float,
+      TextureFormat::rg32float,
+      TextureFormat::rgba32float,
+      TextureFormat::r32uint,
+      TextureFormat::rg32uint,
+      TextureFormat::rgba8uint,
+  };
+  // Among them the smallest and largest of each kind, and infinities.
+  const uint16_t halves[] = {
+      0x0000,
+      0x8000,
+      0x3c00,
+      0xc000,
+      0x0001,
+      0x03ff,
+      0x0400,
+      0x7bff,
+      0x7c00,
+      0xfc00,
+      0x3555,
+      0xbbbb,
+  };
+  const uint32_t side = 4;
+  struct Sent
+  {
+    TextureFormat format;
+    std::vector<uint8_t> texels;
+    rcp<BufferRead> read;
+  };
+  std::vector<Sent> sent;
+  std::string error;
+  frames.begin();
+  for (TextureFormat format : formats)
+  {
+    INFO("format " << static_cast<int>(format));
+    const uint32_t texelBytes = textureFormatBytesPerTexel(format);
+    std::vector<uint8_t> texels(side * side * texelBytes);
+    for (size_t i = 0; i < texels.size(); ++i)
+      texels[i] = static_cast<uint8_t>(37 * i + 11);
+    const bool half = format == TextureFormat::r16float ||
+                      format == TextureFormat::rg16float ||
+                      format == TextureFormat::rgba16float;
+    const bool whole = format == TextureFormat::r32float ||
+                       format == TextureFormat::rg32float ||
+                       format == TextureFormat::rgba32float;
+    for (size_t i = 0; half && i < texels.size() / 2; ++i)
+      memcpy(&texels[i * 2], &halves[i % std::size(halves)], 2);
+    // No float here is a NaN, whose bits a driver may change.
+    for (size_t i = 3; whole && i < texels.size(); i += 4)
+      texels[i] &= 0xbf;
+    TextureDesc desc{};
+    desc.format = format;
+    desc.width = side;
+    desc.height = side;
+    rcp<ore::Texture> texture = ctx.makeTexture(desc);
+    if (texture == nullptr)
+    {
+      ctx.clearLastError();
+      continue;
+    }
+    TextureDataDesc data{};
+    data.data = texels.data();
+    data.dataSize = static_cast<uint32_t>(texels.size());
+    data.bytesPerRow = side * texelBytes;
+    data.rowsPerImage = side;
+    data.width = side;
+    data.height = side;
+    data.depth = 1;
+    INFO("upload: " << error);
+    REQUIRE(texture->upload(data, &error));
+    BufferDesc backDesc{};
+    backDesc.usage = BufferUsage::readback;
+    backDesc.size = 256 * (side - 1) + side * texelBytes;
+    rcp<Buffer> back = ctx.makeBuffer(backDesc);
+    REQUIRE(back != nullptr);
+    if (!ctx.copyTextureToBuffer(
+            {texture.get()},
+            {side, side, 1},
+            back.get(),
+            {0, 256, 0},
+            &error))
+    {
+      // GL reads a float format back only where it can draw to it.
+      const Features& has = ctx.features();
+      INFO("copyTextureToBuffer: " << error);
+      CHECK(error.find("GL ") != std::string::npos);
+      CHECK(
+          ((whole && !has.colorBufferFloat) ||
+           (half && !has.colorBufferFloat && !has.colorBufferHalfFloat)));
+      ctx.clearLastError();
+      continue;
+    }
+    auto read = make_rcp<BufferRead>();
+    REQUIRE(ctx.readBuffer(back.get(), 0, back->size(), read, &error));
+    sent.push_back({format, std::move(texels), std::move(read)});
+  }
+  frames.endFrame();
+  CHECK(sent.size() >= 3);
+  for (Sent& each : sent)
+  {
+    INFO("format " << static_cast<int>(each.format));
+    const std::vector<uint8_t> bytes = frames.bytesOf(*each.read);
+    const size_t rowBytes = each.texels.size() / side;
+    for (uint32_t y = 0; y < side; ++y)
+    {
+      INFO("row " << y);
+      CHECK(memcmp(&bytes[256 * y], &each.texels[rowBytes * y], rowBytes) == 0);
+    }
   }
   frames.drain();
 }
@@ -5106,6 +5239,11 @@ TEST_CASE("ore metal reads buffers back", "[ore]")
   ore_test::runOnBackends(kMetal, readBuffersBackRecorded);
 }
 
+TEST_CASE("ore metal reads each format back as uploaded", "[ore]")
+{
+  ore_test::runOnBackends(kMetal, readFormatsBack);
+}
+
 TEST_CASE("ore metal reads textures back", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, readTexturesBackAtOnce) == 0)
@@ -5290,6 +5428,11 @@ TEST_CASE("ore vulkan reads buffers back", "[ore]")
   if (ore_test::runOnBackends(kVulkan, readBuffersBackAtOnce) == 0)
     WARN("Vulkan is not available headless; skipping");
   ore_test::runOnBackends(kVulkan, readBuffersBackRecorded);
+}
+
+TEST_CASE("ore vulkan reads each format back as uploaded", "[ore]")
+{
+  ore_test::runOnBackends(kVulkan, readFormatsBack);
 }
 
 TEST_CASE("ore vulkan reads textures back", "[ore]")
@@ -5808,6 +5951,26 @@ TEST_CASE("ore gl uploads compressed blocks in rows", "[ore][gl]")
 TEST_CASE("ore gl renders and reads integer textures exactly", "[ore][gl]")
 {
   if (ore_test::runOnBackends(ore_test::kGLBackends, renderIntegers) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl reads textures back", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, readTexturesBackAtOnce) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
+  ore_test::runOnBackends(ore_test::kGLBackends, readTexturesBackRecorded);
+}
+
+TEST_CASE("ore gl reads each format back as uploaded", "[ore][gl]")
+{
+  ore_test::runOnBackends(ore_test::kGLBackends, readFormatsBack);
+}
+
+TEST_CASE("ore gl reads zeros from a texture nothing wrote", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, readUnwrittenTextures) ==
+      0)
     WARN("no Ore GL backend available headless; skipping");
 }
 

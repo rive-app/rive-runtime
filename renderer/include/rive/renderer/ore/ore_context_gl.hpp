@@ -27,6 +27,8 @@ class RenderPassGL;
 class BindGroupGL;
 class TextureGL;
 class PipelineGL;
+class BufferGL;
+struct GLArriving;
 
 // GL names whose build was still running when their object died. ANGLE waits
 // for a running build before it deletes one, so these wait for a poll.
@@ -77,6 +79,19 @@ public:
       std::string* outError) override;
 #endif
 
+  bool copyTextureToBufferImpl(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      Buffer* destination,
+      const TextureBufferLayout& layout,
+      std::string* outError) override;
+  bool readBufferImpl(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      const rcp<BufferRead>& read,
+      std::string* outError) override;
+  void earlierFramesSubmitted() override;
   void beginFrame(const FrameDescriptor&) override;
   void endFrame() override;
   void waitForGPU() override;
@@ -173,6 +188,29 @@ private:
       uint32_t width,
       uint32_t height);
   void releaseScratchFBO(uint32_t colorCount, unsigned int depthAttachment);
+  // Textures made since a pass or a copy last ran, zeroed before the next
+  // reads them.
+  std::vector<rcp<Texture>> m_glNewTextures;
+  void glZeroNewTextures();
+  // The same, but for what the clears of a pass with a `complete` framebuffer
+  // fill.
+  void glZeroNewTextures(const RenderPassDesc& desc, bool complete);
+  void glZeroRenderbuffer(TextureGL* texture);
+  // Readback buffers with texels still to land, and the reads that wait.
+  std::vector<rcp<Buffer>> m_glLanding;
+  struct GLWaitingRead
+  {
+    rcp<Buffer> buffer;
+    uint32_t offset;
+    uint32_t size;
+    rcp<BufferRead> read;
+  };
+  std::vector<GLWaitingRead> m_glWaitingReads;
+  // False while the GPU has yet to fill a pack buffer.
+  bool glLand(BufferGL* buffer);
+  void glSettleReads();
+  // Formats found to read back. Asking again is a GPU sync on WebGL.
+  uint64_t m_glReadableFormats = 0;
   void releaseScratchVAO();
 
   unsigned int m_scratchFBO = 0;
