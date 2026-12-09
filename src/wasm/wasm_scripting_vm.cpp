@@ -15471,6 +15471,7 @@ void WasmScriptingVM::failFetchBody(
 {
   failFetchBody(token, fetchRejection(error.code, error.message));
 }
+#endif
 
 void WasmScriptingVM::failFetchBody(uint32_t token, std::string message)
 {
@@ -15501,7 +15502,6 @@ void WasmScriptingVM::failFetchBody(uint32_t token, std::string message)
     }
   });
 }
-#endif
 
 void WasmScriptingVM::deliverFetchBody(
     uint32_t token,
