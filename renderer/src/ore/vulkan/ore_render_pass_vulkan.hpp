@@ -67,6 +67,7 @@ protected:
 private:
   friend class ContextVulkan;
 
+  void resolveAfterPass(uint32_t colorIndex);
   bool applyBindGroup(uint32_t groupIndex);
   bool applyBindGroups();
   // Groups bound since the last draw that ran.
@@ -92,6 +93,9 @@ private:
     VkImage image = VK_NULL_HANDLE;
     VkImageSubresourceRange range = {};
     gpu::RenderTargetVulkan* renderTarget = nullptr; // weak ref
+    // Resolved by finish() and not by the pass, to this size.
+    bool afterPass = false;
+    VkExtent3D extent = {};
     // Pins the texture alive until finish() updates m_vkLayout.
     rcp<Texture> texture;
   };

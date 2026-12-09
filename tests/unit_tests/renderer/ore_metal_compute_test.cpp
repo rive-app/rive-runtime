@@ -30,6 +30,9 @@
 #include "rive/renderer/ore/ore_shader_asset_modules.hpp"
 #include "rive/renderer/ore/ore_shader_module.hpp"
 #include "ore_compute_shaders.rstb.hpp"
+#if defined(ORE_BACKEND_VK)
+#include "rive/renderer/ore/ore_context_vulkan.hpp"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -4358,6 +4361,93 @@ void writeStorageTexturesOnVulkan(TestingWindow* window)
 {
   writeStorageTextures(window, true);
 }
+
+// Resolves as old Adreno drivers need them, for as long as it lives.
+struct ResolvesAfterThePass
+{
+  explicit ResolvesAfterThePass(TestingWindow* window)
+  {
+    RenderContext* renderContext = window->renderContext();
+    ore_gm::OreGMContext oreGM;
+    REQUIRE(oreGM.ensureContext(renderContext));
+    context = static_cast<ContextVulkan*>(renderContext->getOreContext());
+    was = context->vkSetResolvesAfterPass(true);
+  }
+  ~ResolvesAfterThePass() { context->vkSetResolvesAfterPass(was); }
+  ContextVulkan* context;
+  bool was;
+};
+
+void resolveIntoLayersAfterThePass(TestingWindow* window)
+{
+  ResolvesAfterThePass forced(window);
+  resolveIntoLayers(window);
+}
+
+// One multisampled texture a pass does not keep resolves into two canvases in
+// a frame, the first in its pass and the second after it.
+void resolveTwiceIntoCanvases(TestingWindow* window)
+{
+  ResolvesAfterThePass forced(window);
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  rcp<RenderCanvas> canvases[2];
+  rcp<TextureView> targets[2];
+  for (int i = 0; i < 2; ++i)
+  {
+    canvases[i] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvases[i] != nullptr);
+    targets[i] = ctx.wrapCanvasTexture(canvases[i].get());
+    REQUIRE(targets[i] != nullptr);
+  }
+  TextureDesc desc{};
+  desc.width = kSize;
+  desc.height = kSize;
+  desc.format = targets[0]->texture()->format();
+  desc.type = TextureType::texture2D;
+  desc.numMipmaps = 1;
+  desc.sampleCount = 4;
+  desc.renderTarget = true;
+  rcp<ore::Texture> several = ctx.makeTexture(desc);
+  INFO("makeTexture: " << ctx.lastError());
+  REQUIRE(several != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = several.get();
+  rcp<TextureView> severalView = ctx.makeTextureView(viewDesc);
+  REQUIRE(severalView != nullptr);
+  const uint8_t colors[2][3] = {{10, 200, 30}, {40, 50, 220}};
+
+  beginOreFrame(window, oreGM, renderContext);
+  ctx.clearLastError();
+  for (int i = 0; i < 2; ++i)
+  {
+    RenderPassDesc passDesc = clearInto(severalView.get());
+    passDesc.colorAttachments[0].resolveTarget = targets[i].get();
+    passDesc.colorAttachments[0].storeOp = StoreOp::discard;
+    passDesc.colorAttachments[0].clearColor =
+        {colors[i][0] / 255.f, colors[i][1] / 255.f, colors[i][2] / 255.f, 1.f};
+    auto pass = ctx.beginRenderPass(passDesc);
+    REQUIRE(pass != nullptr);
+    pass->finish();
+  }
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+  for (int i = 0; i < 2; ++i)
+  {
+    INFO("canvas " << i);
+    expectPixel(
+        readCanvas(window, canvases[i].get()),
+        kSize / 2,
+        kSize / 2,
+        colors[i]);
+  }
+}
 #endif
 
 // A dispatch stores through an array view of mip 1 of the middle two layers
@@ -5472,12 +5562,9 @@ TEST_CASE("ore vulkan attaches the layer a view picks", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawAgainstDepthLayers) == 0)
     WARN("Vulkan is not available headless; skipping");
-#if defined(__ANDROID__)
-  // The Adreno 640 of our CI leaves these resolves unwritten, cause not known.
-  WARN("resolves into a layer are not read on Android yet; skipping");
-#else
   ore_test::runOnBackends(kVulkan, resolveIntoLayers);
-#endif
+  ore_test::runOnBackends(kVulkan, resolveIntoLayersAfterThePass);
+  ore_test::runOnBackends(kVulkan, resolveTwiceIntoCanvases);
 }
 
 TEST_CASE("ore vulkan draws every slice of a 3d texture", "[ore]")

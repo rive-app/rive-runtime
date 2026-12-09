@@ -125,6 +125,7 @@ public:
   F(CmdPipelineBarrier)                                                        \
   F(CmdPushConstants)                                                          \
   F(CmdResetQueryPool)                                                         \
+  F(CmdResolveImage)                                                           \
   F(CmdSetBlendConstants)                                                      \
   F(CmdSetColorWriteEnableEXT)                                                 \
   F(CmdSetCullMode)                                                            \

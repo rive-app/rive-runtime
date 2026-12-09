@@ -266,6 +266,81 @@ void RenderPassVulkan::drawIndirectImpl(
     m_vkContext->m_vk->CmdDrawIndirect(m_vkCmdBuf, buffer, offset, 1, 0);
 }
 
+// Leaves both images in the layout the pass would have.
+void RenderPassVulkan::resolveAfterPass(uint32_t colorIndex)
+{
+  const ResolveTarget& resolve = m_vkResolveTargets[colorIndex];
+  const VkImageSubresourceRange& from = m_vkColorRanges[colorIndex];
+  const gpu::VulkanContext& vk = *m_vkContext->m_vk;
+  VkImageMemoryBarrier barriers[2] = {};
+  for (VkImageMemoryBarrier& barrier : barriers)
+  {
+    barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  }
+  barriers[0].image = m_vkColorImages[colorIndex];
+  barriers[0].subresourceRange = from;
+  barriers[0].oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  barriers[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  barriers[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  // What it held is not kept, as with a resolve attachment.
+  barriers[1].image = resolve.image;
+  barriers[1].subresourceRange = resolve.range;
+  barriers[1].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+  barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  vk.CmdPipelineBarrier(
+      m_vkCmdBuf,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      0,
+      0,
+      nullptr,
+      0,
+      nullptr,
+      2,
+      barriers);
+
+  VkImageResolve region = {};
+  region.srcSubresource =
+      {from.aspectMask, from.baseMipLevel, from.baseArrayLayer, 1};
+  region.dstSubresource = {
+      resolve.range.aspectMask,
+      resolve.range.baseMipLevel,
+      resolve.range.baseArrayLayer,
+      1};
+  region.extent = resolve.extent;
+  vk.CmdResolveImage(
+      m_vkCmdBuf,
+      barriers[0].image,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      barriers[1].image,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      1,
+      &region);
+
+  for (VkImageMemoryBarrier& barrier : barriers)
+  {
+    barrier.oldLayout = barrier.newLayout;
+    barrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    barrier.srcAccessMask = barrier.dstAccessMask;
+    barrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+  }
+  vk.CmdPipelineBarrier(
+      m_vkCmdBuf,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+      0,
+      0,
+      nullptr,
+      0,
+      nullptr,
+      2,
+      barriers);
+}
+
 void RenderPassVulkan::finish()
 {
   if (m_finished)
@@ -275,6 +350,11 @@ void RenderPassVulkan::finish()
 
   m_vkContext->m_vk->CmdEndRenderPass(m_vkCmdBuf);
   m_vkContext->m_vkPassOpen = false;
+  for (uint32_t i = 0; i < m_vkColorCount; ++i)
+  {
+    if (m_vkResolveTargets[i].afterPass)
+      resolveAfterPass(i);
+  }
   // A later write of a storage buffer waits for these shaders to read it,
   // and a later read for them to write it.
   if (m_vkBoundStorage)

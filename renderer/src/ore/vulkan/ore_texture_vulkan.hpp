@@ -40,6 +40,8 @@ private:
   // A host's render target may lack sampled usage, so passes leave it an
   // attachment.
   bool m_vkSampleable = true;
+  // The frame a pass last resolved it in.
+  uint64_t m_vkResolvedFrame = UINT64_MAX;
   // One flag per mip and layer, set once anything gives that subresource
   // contents, pending uploads included.
   std::vector<bool> m_vkWritten;

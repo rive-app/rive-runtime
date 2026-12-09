@@ -17,6 +17,7 @@ namespace rive::ore
 {
 class BufferVulkan;
 class TextureVulkan;
+class TextureViewVulkan;
 
 // What a host exposes of a Vulkan target to scripts, hidden unless its format
 // is one Ore reports.
@@ -178,6 +179,13 @@ public:
   // depth24plusStencil8 picks D24S8 or D32S8 based on probe). Mirrors Dawn.
   VkFormat vkFormatFor(TextureFormat fmt) const;
 
+  // For tests: resolve as old Adreno drivers need, on any driver. Returns
+  // what it was.
+  bool vkSetResolvesAfterPass(bool on)
+  {
+    return std::exchange(m_vkResolvesAfterPass, on);
+  }
+
   ContextVulkan(const ContextVulkan&) = delete;
   ContextVulkan& operator=(const ContextVulkan&) = delete;
 
@@ -240,6 +248,12 @@ private:
   void vkSettleReads();
   // A render or compute pass is begun and not finished. Vulkan nests none.
   bool m_vkPassOpen = false;
+  // Old Adreno drivers resolve a multisampled texture once a frame, and only
+  // into a first layer. The other resolves are made after the pass.
+  bool m_vkResolvesAfterPass = false;
+  bool vkResolvesAfterPass(
+      TextureVulkan* source,
+      const TextureViewVulkan* into);
 
   rcp<TextureView> wrapTargetImage(
       gpu::RenderTarget*,

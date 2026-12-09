@@ -367,6 +367,12 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   // Populate features from physical device properties.
   VkPhysicalDeviceProperties props{};
   ctx->m_vk->GetPhysicalDeviceProperties(ctx->m_vk->physicalDevice, &props);
+  // Seen on the Adreno 640's 502 driver and gone by the 830's 800. Qualcomm
+  // numbers its own drivers in the minor field, Mesa numbers its in the major.
+  ctx->m_vkResolvesAfterPass = props.vendorID ==
+                                   gpu::vkutil::vendors::Qualcomm &&
+                               VK_API_VERSION_MAJOR(props.driverVersion) == 0 &&
+                               VK_API_VERSION_MINOR(props.driverVersion) < 800;
   // Only features the host enabled on the device, not what it supports.
   const gpu::VulkanFeatures& enabled = ctx->m_vk->features;
 
@@ -2572,6 +2578,22 @@ std::unique_ptr<ComputePass> ContextVulkan::beginComputePass(
 // beginRenderPass
 // ============================================================================
 
+bool ContextVulkan::vkResolvesAfterPass(
+    TextureVulkan* source,
+    const TextureViewVulkan* into)
+{
+  const uint64_t frame = m_manager->currentFrameNumber();
+  const bool again = std::exchange(source->m_vkResolvedFrame, frame) == frame;
+  if (!m_vkResolvesAfterPass || !(again || into->baseLayer() != 0))
+  {
+    return false;
+  }
+  // A host's target need not take transfers.
+  const gpu::RenderTargetVulkan* target = into->m_vkRenderTarget;
+  return target == nullptr ||
+         (target->targetUsageFlags() & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0;
+}
+
 std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
     const RenderPassDesc& desc,
     std::string* outError)
@@ -2646,16 +2668,29 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
     key.colorFormats[i] = tex->format();
     key.colorLoadOps[i] = firstUseLoadOp(ca.view, ca.loadOp);
     key.colorStoreOps[i] = ca.storeOp;
-    key.colorHasResolve[i] = (ca.resolveTarget != nullptr);
-    if (key.colorHasResolve[i])
+    if (ca.resolveTarget != nullptr)
     {
-      anyResolve = true;
       auto resolveView = lite_rtti_cast<TextureViewVulkan*>(ca.resolveTarget);
-      resolveViews[i] = resolveView->m_vkImageView;
       // Record the resolve target so finish() can transition it to
       // SHADER_READ_ONLY and update Rive's layout tracking, same as
       // the color attachments.
       auto& resolve = pass->m_vkResolveTargets[i];
+      resolve.afterPass = vkResolvesAfterPass(tex, resolveView);
+      if (resolve.afterPass)
+      {
+        key.colorStoreOps[i] = StoreOp::store;
+        // The pass is the multisampled view's size, which a target may exceed.
+        resolve.extent = {
+            std::min(resolveView->width(), ca.view->width()),
+            std::min(resolveView->height(), ca.view->height()),
+            1};
+      }
+      else
+      {
+        key.colorHasResolve[i] = true;
+        anyResolve = true;
+        resolveViews[i] = resolveView->m_vkImageView;
+      }
       if (auto* resolveTex = lite_rtti_cast<TextureVulkan*>(
               ca.resolveTarget->texture()))
       {
