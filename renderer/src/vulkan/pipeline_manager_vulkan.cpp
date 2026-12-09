@@ -485,6 +485,19 @@ void PipelineManagerVulkan::forEachUbershaderPermutation(
           return true;
         }
 
+        if (interlockMode == InterlockMode::rasterOrdering &&
+            enums::is_flag_set(
+                shaderMiscFlags,
+                ShaderMiscFlags::fixedFunctionColorOutput))
+        {
+          // rasterOrdering shaders read color as an input attachment, which
+          // the fixedFunctionColorOutput render pass and layout leave out.
+          // Flushes never pair the two, and some PowerVR drivers crash
+          // compiling the resulting pipeline. get_valid_shader_misc_flags()
+          // allows the pair because other backends generate it.
+          return true;
+        }
+
         PipelineProps props{
             .drawType = drawType,
             .shaderFeatures = shaderFeatures,

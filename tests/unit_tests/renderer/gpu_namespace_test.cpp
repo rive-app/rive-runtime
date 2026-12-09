@@ -260,6 +260,13 @@ TEST_CASE(
                   props.drawContents,
                   props.shaderMiscFlags,
                   props.renderPassOptions);
+              if (mode == InterlockMode::rasterOrdering)
+              {
+                // Warmup skips these. See forEachUbershaderPermutation.
+                CHECK_FALSE(enums::is_flag_set(
+                    props.shaderMiscFlags,
+                    ShaderMiscFlags::fixedFunctionColorOutput));
+              }
               // Exercise the same state construction as DrawPipelineVulkan,
               // including its invariants, without needing a Vulkan device.
               const auto state = get_pipeline_state(
