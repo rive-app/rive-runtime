@@ -196,9 +196,12 @@ struct ColorGlyphCacheKey
 {
   const Font* font;
   GlyphID glyphId;
+  // The size of the font's bitmaps the glyph's image is from, or 0 for a
+  // font whose bitmaps don't come in sizes (Font::colorGlyphStrike).
+  uint16_t strike;
   bool operator==(const ColorGlyphCacheKey& o) const
   {
-    return font == o.font && glyphId == o.glyphId;
+    return font == o.font && glyphId == o.glyphId && strike == o.strike;
   }
 };
 
@@ -207,9 +210,22 @@ struct ColorGlyphCacheHash
   size_t operator()(const ColorGlyphCacheKey& k) const
   {
     size_t h = std::hash<const void*>()(k.font);
-    h ^= std::hash<uint16_t>()(k.glyphId) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    h ^= std::hash<uint32_t>()(((uint32_t)k.strike << 16) | k.glyphId) +
+         0x9e3779b9 + (h << 6) + (h >> 2);
     return h;
   }
+};
+
+// A bitmap color glyph's image, as Text keeps it between draws.
+struct ColorGlyphImage
+{
+  // Null when the factory couldn't make the image.
+  rcp<RenderImage> image;
+  // Maps the image's pixels into glyph space.
+  Mat2D placement;
+  // Whether the image is all the glyph draws, so a draw needs nothing more
+  // from its font.
+  bool isWholeGlyph = false;
 };
 
 // Sweep gradients have no Rive shader and fall back to their first stop.
@@ -566,7 +582,8 @@ private:
       Renderer* renderer,
       const TextDrawCommand::ColorGlyphInfo& info,
       const Mat2D& worldTransform);
-  std::unordered_map<ColorGlyphCacheKey, rcp<RenderImage>, ColorGlyphCacheHash>
+  // The images of the bitmap color glyphs drawn since the text last shaped.
+  std::unordered_map<ColorGlyphCacheKey, ColorGlyphImage, ColorGlyphCacheHash>
       m_emojiImageCache;
   float fitParagraphSpacing() const
   {

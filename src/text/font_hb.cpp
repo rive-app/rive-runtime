@@ -765,6 +765,80 @@ static bool read_table_int16(
   return found;
 }
 
+static uint32_t read_uint32(const uint8_t* bytes)
+{
+  return ((uint32_t)bytes[0] << 24) | ((uint32_t)bytes[1] << 16) |
+         ((uint32_t)bytes[2] << 8) | (uint32_t)bytes[3];
+}
+
+// The sizes, in pixels per em and ascending, of the bitmap strikes [face]'s
+// sbix or CBLC table lists. HarfBuzz picks a strike for a font's size but has
+// no call that lists them.
+static std::vector<uint16_t> read_bitmap_strikes(hb_face_t* face)
+{
+  std::vector<uint16_t> strikes;
+  unsigned int length = 0;
+
+  // sbix: version and flags (4 bytes), a count, then an offset to each
+  // strike, which starts with its pixels per em.
+  hb_blob_t* sbix = hb_face_reference_table(face, HB_TAG('s', 'b', 'i', 'x'));
+  auto* data = (const uint8_t*)hb_blob_get_data(sbix, &length);
+  if (data != nullptr && length >= 8)
+  {
+    const uint32_t count = read_uint32(data + 4);
+    for (uint32_t i = 0; i < count && 12 + (uint64_t)i * 4 <= length; i++)
+    {
+      const uint32_t offset = read_uint32(data + 8 + i * 4);
+      if ((uint64_t)offset + 2 <= length)
+      {
+        strikes.push_back((uint16_t)((data[offset] << 8) | data[offset + 1]));
+      }
+    }
+  }
+  hb_blob_destroy(sbix);
+
+  // CBLC: a version (4 bytes), a count, then a 48 byte record for each
+  // strike, whose pixels per em is the byte at 44.
+  hb_blob_t* cblc = hb_face_reference_table(face, HB_TAG('C', 'B', 'L', 'C'));
+  data = (const uint8_t*)hb_blob_get_data(cblc, &length);
+  if (data != nullptr && length >= 8)
+  {
+    const uint32_t count = read_uint32(data + 4);
+    for (uint32_t i = 0; i < count && 8 + ((uint64_t)i + 1) * 48 <= length; i++)
+    {
+      strikes.push_back(data[8 + i * 48 + 44]);
+    }
+  }
+  hb_blob_destroy(cblc);
+
+  std::sort(strikes.begin(), strikes.end());
+  strikes.erase(std::unique(strikes.begin(), strikes.end()), strikes.end());
+  strikes.erase(std::remove(strikes.begin(), strikes.end(), 0), strikes.end());
+  return strikes;
+}
+
+uint16_t HBFont::pickBitmapStrike(
+    rive::Span<const uint16_t> strikes,
+    float pixelsPerEm)
+{
+  if (strikes.empty())
+  {
+    return 0;
+  }
+  // A strike a hair smaller than the glyph still draws it sharply, and
+  // taking it keeps a size on a strike's edge from flipping to the next one
+  // up with float noise.
+  constexpr float kSlack = 0.97f;
+  for (uint16_t strike : strikes)
+  {
+    if ((float)strike >= pixelsPerEm * kSlack)
+    {
+      return strike > kMaxBitmapStrike ? kMaxBitmapStrike : strike;
+    }
+  }
+  return strikes.back() > kMaxBitmapStrike ? kMaxBitmapStrike : strikes.back();
+}
+
 // Fills the underline and strikeout metrics from the post and OS/2 tables.
 // HB_NO_METRICS compiles out hb_ot_metrics_get_position, so the fields are
 // read straight from the tables (no MVAR variation deltas). [metrics] already
@@ -958,6 +1032,10 @@ HBFont::HBFont(
   m_hasColorLayers = hb_ot_color_has_layers(face);
   m_hasColorPaint = hb_ot_color_has_paint(face);
   m_hasPNG = hb_ot_color_has_png(face);
+  if (m_hasPNG)
+  {
+    m_bitmapStrikes = read_bitmap_strikes(face);
+  }
   if (m_hasColorLayers || m_hasColorPaint)
   {
     unsigned int colorCount = 0;
@@ -1261,7 +1339,10 @@ rive::rcp<rive::Font> HBFont::makeVariant(
          HB_FEATURE_GLOBAL_END});
   }
 
-  auto variant = new HBFont(font, axisValues, featureValues, hbFeatures);
+  HBFont* variant = makeVariantFont(font);
+  variant->m_axisValues = std::move(axisValues);
+  variant->m_featureValues = std::move(featureValues);
+  variant->m_features = std::move(hbFeatures);
 #ifdef TESTING
   sm_variantsMade++;
 #endif
@@ -1311,12 +1392,7 @@ rive::rcp<rive::Font> HBFont::forThisThread() const
   // functions HBFont's constructor gives the fonts it measures.
   hb_font_t* font = hb_font_create_sub_font(m_font);
   hb_ot_font_set_funcs(font);
-  auto copy = new HBFont(
-      font,
-      lineMetrics(),
-      m_axisValues,
-      m_featureValues,
-      m_features);
+  HBFont* copy = makeThreadCopy(font);
   copy->m_variantOf = rive::ref_rcp(this);
   copy->m_madeOn = thread;
   copy->m_variantKey = thread;
@@ -1325,6 +1401,25 @@ rive::rcp<rive::Font> HBFont::forThisThread() const
   std::lock_guard<std::mutex> lock(m_variantsMutex);
   m_variants.emplace(thread, copy);
   return rive::rcp<rive::Font>(copy);
+}
+
+HBFont::HBFont(hb_font_t* font, const HBFont& copied)
+    : HBFont(
+          font,
+          copied.lineMetrics(),
+          copied.m_axisValues,
+          copied.m_featureValues,
+          copied.m_features)
+{}
+
+HBFont* HBFont::makeThreadCopy(hb_font_t* font) const
+{
+  return new HBFont(font, *this);
+}
+
+HBFont* HBFont::makeVariantFont(hb_font_t* font) const
+{
+  return new HBFont(font);
 }
 
 rive::RawPath HBFont::getPath(rive::GlyphID glyph) const

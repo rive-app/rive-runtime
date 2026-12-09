@@ -3,7 +3,10 @@
 // #if defined(TARGET_OS_IPHONE) || defined(TARGET_OS_SIMULATOR)
 // #else
 #include <algorithm>
+#include <memory>
 #include <mutex>
+#include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -29,6 +32,12 @@ constexpr float gInvScale = 1.0f / kStdScale;
 using rive::SystemShaping;
 
 struct AutoUTF16;
+
+/// Returns `font` holding a reference the caller owns, or nullptr for none.
+static CTFontRef retained(CTFontRef font)
+{
+  return font != nullptr ? (CTFontRef)CFRetain(font) : nullptr;
+}
 
 class CoreTextHBFont : public HBFont
 {
@@ -67,6 +76,10 @@ public:
       CTFontRef ctFont,
       SystemShaping shaping,
       rive::TextLanguageId shapingLanguage);
+  /// A copy of `copied` for another thread, built on `font`, a sub font of
+  /// `copied`'s. It draws through the same Core Text font and keeps a bitmap
+  /// cache of its own.
+  CoreTextHBFont(hb_font_t* font, const CoreTextHBFont& copied);
   ~CoreTextHBFont() override;
 
   void shapeFallbackRun(
@@ -79,6 +92,76 @@ public:
       const FallbackChain* chain) override;
 
   rive::RawPath drawGlyphPath(rive::GlyphID glyph) const override;
+
+#ifdef RIVE_IMAGEIO
+  /// Whether the font has color glyphs, by Core Text's account as well as
+  /// harfbuzz's, so it agrees with `isColorGlyph` for a font only Core Text
+  /// can read the color glyphs of.
+  bool hasColorGlyphs() const override;
+  /// Whether `glyph` draws from color layers: a bitmap Core Text draws, or
+  /// failing that, color data harfbuzz reads.
+  bool isColorGlyph(rive::GlyphID glyph) const override;
+  /// Adds the largest bitmap Core Text draws for `glyph` as one image layer,
+  /// or failing that, the layers harfbuzz reads for it.
+  size_t getColorLayers(
+      rive::GlyphID glyph,
+      std::vector<ColorGlyphLayer>& out,
+      rive::ColorInt foreground = 0xFF000000) const override;
+  /// The size of the font's bitmaps that fits `glyph` drawn `pixelsPerEm`
+  /// large, for a glyph Core Text draws the bitmap of. 0 for any other, whose
+  /// layers harfbuzz reads at one size.
+  uint16_t colorGlyphStrike(
+      rive::GlyphID glyph, float pixelsPerEm) const override;
+  /// Adds the bitmap Core Text draws for `glyph` at `strike` pixels per em
+  /// as one image layer, or failing that, the layers harfbuzz reads for it.
+  size_t getColorLayersAtStrike(
+      rive::GlyphID glyph,
+      uint16_t strike,
+      std::vector<ColorGlyphLayer>& out,
+      rive::ColorInt foreground = 0xFF000000) const override;
+#endif
+
+protected:
+  /// Copies as a `CoreTextHBFont`, so a second thread's copy still draws the
+  /// color glyphs only Core Text can read.
+  HBFont* makeThreadCopy(hb_font_t* font) const override;
+
+  /// Makes variants as a `CoreTextHBFont`, so a text style that sets an axis
+  /// or a feature still draws what only Core Text can: the system's color
+  /// glyphs, and outlines harfbuzz returns empty. Harfbuzz draws a variant's
+  /// other outlines, at its axis values.
+  HBFont* makeVariantFont(hb_font_t* font) const override;
+
+#ifdef RIVE_IMAGEIO
+private:
+  /// Whether Core Text draws a bitmap for a glyph that harfbuzz has no color
+  /// data for, as it does for the system emoji font's. Answered without
+  /// drawing the bitmap.
+  bool hasSystemBitmap(rive::GlyphID glyph) const;
+  /// Returns the bitmap Core Text draws for a glyph at `strike` pixels per
+  /// em, or nullptr when the glyph has no bitmap or it couldn't be drawn. A
+  /// `strike` of 0 is the largest.
+  const ColorGlyphLayer* systemColorLayer(
+      rive::GlyphID glyph, uint16_t strike) const;
+
+  /// Whether Core Text reports color glyphs in this font.
+  bool m_ctHasColorGlyphs = m_ctFont != nullptr &&
+                            (CTFontGetSymbolicTraits(m_ctFont) &
+                             kCTFontTraitColorGlyphs) != 0;
+  /// What `hasSystemBitmap` answered for the glyphs asked about so far. A
+  /// font has a few thousand glyphs at most, so this needs no bound.
+  mutable std::unordered_map<rive::GlyphID, bool> m_systemBitmapGlyphs;
+  /// The bitmap layers drawn since this cache last started over, so texts
+  /// that share a glyph, or a text that shapes again, don't each draw it.
+  /// `Text` keeps the image it makes from a layer, so it reads this once for
+  /// each shape. Bounded; it starts over once full.
+  /// Keyed by the strike above the glyph.
+  mutable std::unordered_map<uint32_t, ColorGlyphLayer> m_systemColorLayers;
+  /// Past this many bitmaps, `systemColorLayer` starts the cache over. The
+  /// largest bitmap is about a hundred kilobytes, so this keeps a font to a
+  /// few megabytes.
+  static constexpr size_t kMaxSystemColorLayers = 64;
+#endif
 };
 
 struct HBCTFaceData
@@ -431,11 +514,32 @@ CoreTextHBFont::CoreTextHBFont(
     CTFontRef ctFont,
     SystemShaping shaping,
     rive::TextLanguageId shapingLanguage)
-    : m_ctFont(ctFont ? (CTFontRef)CFRetain(ctFont) : nullptr)
+    : HBFont(font)
+    , m_ctFont(retained(ctFont))
     , m_shaping(shaping)
     , m_shapingLanguage(shapingLanguage)
-    , HBFont(font)
 {}
+
+CoreTextHBFont::CoreTextHBFont(hb_font_t* font, const CoreTextHBFont& copied)
+    : HBFont(font, copied)
+    , m_ctFont(retained(copied.m_ctFont))
+    , m_shaping(copied.m_shaping)
+    , m_shapingLanguage(copied.m_shapingLanguage)
+{}
+
+HBFont* CoreTextHBFont::makeThreadCopy(hb_font_t* font) const
+{
+  return new CoreTextHBFont(font, *this);
+}
+
+HBFont* CoreTextHBFont::makeVariantFont(hb_font_t* font) const
+{
+  // The Core Text font doesn't take the variant's axis values, so harfbuzz
+  // shapes with the variant and draws its outlines, as it does for any
+  // variant. Core Text is left with what harfbuzz can't draw.
+  return new CoreTextHBFont(
+      font, m_ctFont, SystemShaping::harfBuzz, m_shapingLanguage);
+}
 
 CoreTextHBFont::~CoreTextHBFont()
 {
@@ -777,4 +881,194 @@ rive::RawPath CoreTextHBFont::drawGlyphPath(rive::GlyphID glyph) const
   }
   return rpath;
 }
+
+#ifdef RIVE_IMAGEIO
+// The size, in pixels per em, that system color glyphs are drawn at when the
+// font's table doesn't list the sizes of its bitmaps. It is the largest bitmap
+// the system emoji font stores, so a larger size only scales that bitmap up.
+constexpr uint16_t kSystemColorGlyphSize = 160;
+
+/// Whether Core Text draws a bitmap for `glyph`: it has something to draw and
+/// no outline to draw it with.
+static bool has_system_bitmap(CTFontRef ctFont, rive::GlyphID glyph)
+{
+  CGGlyph cgGlyph = glyph;
+  CGRect bounds = CTFontGetBoundingRectsForGlyphs(
+      ctFont, kCTFontOrientationHorizontal, &cgGlyph, nullptr, 1);
+  if (CGRectIsEmpty(bounds) || CGRectIsInfinite(bounds))
+  {
+    // Nothing to draw, such as a space.
+    return false;
+  }
+  // A glyph with an outline is drawn as a path, like any other.
+  AutoCF<CGPathRef> outline = CTFontCreatePathForGlyph(ctFont, glyph, nullptr);
+  return !outline || CGPathIsEmpty(outline.get());
+}
+
+/// Draws the bitmap of a glyph `has_system_bitmap` is true of with Core Text,
+/// at `size` pixels per em, and returns it as an image layer, or nothing when
+/// it couldn't be drawn.
+static std::optional<rive::Font::ColorGlyphLayer> draw_system_color_layer(
+    CTFontRef ctFont, rive::GlyphID glyph, uint16_t size)
+{
+  AutoCF<CTFontRef> sizedFont = CTFontCreateCopyWithAttributes(
+      ctFont, size, nullptr, nullptr);
+  if (!sizedFont)
+  {
+    return std::nullopt;
+  }
+
+  CGGlyph cgGlyph = glyph;
+  CGRect bounds = CTFontGetBoundingRectsForGlyphs(
+      sizedFont.get(), kCTFontOrientationHorizontal, &cgGlyph, nullptr, 1);
+  if (CGRectIsEmpty(bounds) || CGRectIsInfinite(bounds))
+  {
+    // No size to make a bitmap of.
+    return std::nullopt;
+  }
+  // Core Text reports a bitmap of the system emoji font as a hair wider than
+  // its pixels (160 for the largest), and starting half a pixel in. Size the
+  // bitmap to the pixels the glyph has, and keep the bounds' own origin, so
+  // the font's pixels land on the bitmap's instead of between them.
+  constexpr CGFloat kPixelSlack = 0.01;
+  const size_t width = (size_t)ceil(bounds.size.width - kPixelSlack);
+  const size_t height = (size_t)ceil(bounds.size.height - kPixelSlack);
+  if (width == 0 || height == 0)
+  {
+    return std::nullopt;
+  }
+  bounds.size = CGSizeMake((CGFloat)width, (CGFloat)height);
+
+  // Core Text draws straight into the pixels the layer hands the renderer, in
+  // the layout it makes an image from: premultiplied RGBA, top row first,
+  // with no padding between rows.
+  std::vector<uint8_t> pixels(width * height * 4);
+  AutoCF<CGColorSpaceRef> colorSpace = CGColorSpaceCreateWithName(
+      kCGColorSpaceSRGB);
+  AutoCF<CGContextRef> context = CGBitmapContextCreate(
+      pixels.data(),
+      width,
+      height,
+      8,
+      width * 4,
+      colorSpace.get(),
+      (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  if (!context)
+  {
+    return std::nullopt;
+  }
+  // Put the bottom left of the glyph's bounds at the bitmap's origin.
+  CGPoint position = CGPointMake(-bounds.origin.x, -bounds.origin.y);
+  CTFontDrawGlyphs(sizedFont.get(), &cgGlyph, &position, 1, context.get());
+
+  rive::Font::ColorGlyphLayer layer;
+  layer.paintType = rive::Font::ColorGlyphPaintType::image;
+  layer.imagePixels = std::make_shared<const std::vector<uint8_t>>(
+      std::move(pixels));
+  layer.imageWidth = (unsigned int)width;
+  layer.imageHeight = (unsigned int)height;
+  // Glyph space is one em with Y down; Core Text's bounds have Y up.
+  const float inverseSize = 1.0f / (float)size;
+  layer.imageBearingX = (float)bounds.origin.x * inverseSize;
+  layer.imageBearingY = -(float)CGRectGetMaxY(bounds) * inverseSize;
+  layer.imageExtentX = (float)bounds.size.width * inverseSize;
+  layer.imageExtentY = (float)bounds.size.height * inverseSize;
+  return layer;
+}
+
+bool CoreTextHBFont::hasColorGlyphs() const
+{
+  return m_ctHasColorGlyphs || HBFont::hasColorGlyphs();
+}
+
+bool CoreTextHBFont::isColorGlyph(rive::GlyphID glyph) const
+{
+  return hasSystemBitmap(glyph) || HBFont::isColorGlyph(glyph);
+}
+
+size_t CoreTextHBFont::getColorLayers(
+    rive::GlyphID glyph,
+    std::vector<ColorGlyphLayer>& out,
+    rive::ColorInt foreground) const
+{
+  return getColorLayersAtStrike(glyph, 0, out, foreground);
+}
+
+uint16_t CoreTextHBFont::colorGlyphStrike(
+    rive::GlyphID glyph, float pixelsPerEm) const
+{
+  return hasSystemBitmap(glyph) ? pickBitmapStrike(bitmapStrikes(), pixelsPerEm)
+                                : HBFont::colorGlyphStrike(glyph, pixelsPerEm);
+}
+
+size_t CoreTextHBFont::getColorLayersAtStrike(
+    rive::GlyphID glyph,
+    uint16_t strike,
+    std::vector<ColorGlyphLayer>& out,
+    rive::ColorInt foreground) const
+{
+  if (const ColorGlyphLayer* layer = systemColorLayer(glyph, strike))
+  {
+    out.push_back(*layer);
+    return 1;
+  }
+  // The layers harfbuzz reads, which don't come in sizes. Not through the
+  // base's getColorLayersAtStrike, which calls getColorLayers, and so back
+  // here.
+  return HBFont::getColorLayers(glyph, out, foreground);
+}
+
+bool CoreTextHBFont::hasSystemBitmap(rive::GlyphID glyph) const
+{
+  if (!m_ctHasColorGlyphs)
+  {
+    return false;
+  }
+  auto known = m_systemBitmapGlyphs.find(glyph);
+  if (known == m_systemBitmapGlyphs.end())
+  {
+    // harfbuzz reads PNG bitmaps only. Core Text draws the rest.
+    known = m_systemBitmapGlyphs
+                .emplace(
+                    glyph,
+                    !HBFont::isColorGlyph(glyph) &&
+                        has_system_bitmap(m_ctFont, glyph))
+                .first;
+  }
+  return known->second;
+}
+
+const rive::Font::ColorGlyphLayer* CoreTextHBFont::systemColorLayer(
+    rive::GlyphID glyph, uint16_t strike) const
+{
+  if (!hasSystemBitmap(glyph))
+  {
+    return nullptr;
+  }
+  if (strike == 0)
+  {
+    rive::Span<const uint16_t> strikes = bitmapStrikes();
+    strike = strikes.empty() ? kSystemColorGlyphSize : strikes.back();
+  }
+  strike = strike > kMaxBitmapStrike ? kMaxBitmapStrike : strike;
+  const uint32_t key = ((uint32_t)strike << 16) | glyph;
+  auto cached = m_systemColorLayers.find(key);
+  if (cached == m_systemColorLayers.end())
+  {
+    std::optional<ColorGlyphLayer> layer = draw_system_color_layer(
+        m_ctFont, glyph, strike);
+    if (!layer)
+    {
+      return nullptr;
+    }
+    if (m_systemColorLayers.size() >= kMaxSystemColorLayers)
+    {
+      // Callers copy a layer before asking for another, so none is held.
+      m_systemColorLayers.clear();
+    }
+    cached = m_systemColorLayers.emplace(key, std::move(*layer)).first;
+  }
+  return &cached->second;
+}
+#endif // RIVE_IMAGEIO
 #endif

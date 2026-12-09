@@ -108,8 +108,9 @@ public:
   // thread to ask gets this font, and a host that shapes on one thread
   // draws the fonts its proc returns. Any other thread gets a copy of its
   // own, which its runs share while one holds it. A copy keeps this font's
-  // face, coordinates, features and metrics, and draws its outlines through
-  // this font, as a subclass may draw them its own way.
+  // face, coordinates, features and metrics. A plain copy draws its outlines
+  // through this font, as a subclass may draw them its own way; a subclass
+  // can also make the copy one of its own class (makeThreadCopy).
   rive::rcp<rive::Font> forThisThread() const;
 
   bool hasGlyph(const rive::Unichar) const override;
@@ -155,6 +156,46 @@ public:
   // Live variants sharedWithOptions compared a request's options against.
   static std::atomic<uint64_t> sm_variantsCompared;
 #endif
+
+  // The largest bitmap size, in pixels per em, a glyph is drawn from. A font's
+  // table can list any size, and a bitmap takes four bytes a pixel, so this
+  // keeps one to a megabyte.
+  static constexpr uint16_t kMaxBitmapStrike = 512;
+
+  // The one of [strikes], bitmap sizes in pixels per em in ascending order,
+  // to draw a glyph [pixelsPerEm] large from: the smallest that is no smaller
+  // than the glyph, or the largest when the glyph is larger than them all,
+  // and no more than kMaxBitmapStrike. 0 when there are none.
+  static uint16_t pickBitmapStrike(
+      rive::Span<const uint16_t> strikes,
+      float pixelsPerEm);
+
+protected:
+  // The sizes, in pixels per em and ascending, of the bitmaps the font's sbix
+  // or CBLC table lists, whatever format they are stored in. Empty for a font
+  // with neither table.
+  rive::Span<const uint16_t> bitmapStrikes() const
+  {
+    return {m_bitmapStrikes.data(), m_bitmapStrikes.size()};
+  }
+
+  // A copy of [copied] for forThisThread, built on [font], a sub font of
+  // [copied]'s. A subclass calls this from the copy it makes in
+  // makeThreadCopy.
+  HBFont(hb_font_t* font, const HBFont& copied);
+
+  // Makes the copy forThisThread hands another thread, on [font], a sub font
+  // of this one's. A subclass that only draws its own outlines needs no
+  // override, as a plain copy draws them through this font. A subclass whose
+  // overrides keep state of their own, such as a cache, returns one of its
+  // own class, so each thread's copy has its own.
+  virtual HBFont* makeThreadCopy(hb_font_t* font) const;
+
+  // Makes the font withOptions and sharedWithOptions return, on [font], a
+  // sub font of this one's already set to the variant's coordinates. The
+  // variant's options are set on the font this returns. A subclass returns
+  // one of its own class, so a variant draws as it does.
+  virtual HBFont* makeVariantFont(hb_font_t* font) const;
 
 private:
   HBFont(
@@ -213,6 +254,7 @@ private:
   bool m_hasColorLayers = false; // COLRv0
   bool m_hasColorPaint = false;  // COLRv1
   bool m_hasPNG = false;         // SBIX or CBDT
+  std::vector<uint16_t> m_bitmapStrikes;
   std::vector<hb_color_t> m_paletteColors;
   mutable std::unordered_map<rive::GlyphID, std::vector<ColorGlyphLayer>>
       m_colorLayerCache;

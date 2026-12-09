@@ -267,6 +267,24 @@ TEST_CASE(
   CHECK(sameMetrics(copy.get(), fallback.get()));
 }
 
+// Loads [filename] as a HarfBuzz font the caller owns, for a subclass of
+// HBFont to wrap.
+static hb_font_t* loadHBFont(const char* filename)
+{
+  std::vector<uint8_t> bytes = readBytes(filename);
+  hb_blob_t* blob = hb_blob_create(
+      (const char*)bytes.data(),
+      (unsigned)bytes.size(),
+      HB_MEMORY_MODE_DUPLICATE,
+      nullptr,
+      nullptr);
+  hb_face_t* face = hb_face_create(blob, 0);
+  hb_blob_destroy(blob);
+  hb_font_t* font = hb_font_create(face);
+  hb_face_destroy(face);
+  return font;
+}
+
 // Sets its weight on its HarfBuzz font after HBFont measured it, and draws
 // its own outlines, as CoreTextHBFont does for the system's fonts.
 class SelfDrawnFont : public HBFont
@@ -289,18 +307,7 @@ public:
 
 static rcp<SelfDrawnFont> loadSelfDrawn(const char* filename, float weight)
 {
-  std::vector<uint8_t> bytes = readBytes(filename);
-  hb_blob_t* blob = hb_blob_create(
-      (const char*)bytes.data(),
-      (unsigned)bytes.size(),
-      HB_MEMORY_MODE_DUPLICATE,
-      nullptr,
-      nullptr);
-  hb_face_t* face = hb_face_create(blob, 0);
-  hb_blob_destroy(blob);
-  hb_font_t* font = hb_font_create(face);
-  hb_face_destroy(face);
-  return make_rcp<SelfDrawnFont>(font, weight);
+  return make_rcp<SelfDrawnFont>(loadHBFont(filename), weight);
 }
 
 // A copy draws its outlines through the font it copies, so a subclass's way
@@ -351,4 +358,90 @@ TEST_CASE(
   CHECK(
       advancesOf(shapeWith(loadFont("assets/RobotoFlex.ttf"), latin)) !=
       heavyAdvances);
+}
+
+// Answers for its glyphs' color itself and counts the asks, as a font does
+// that keeps a cache of its own behind an override (CoreTextHBFont's bitmaps
+// of the system's emoji). Copies as its own class, so each thread's copy
+// answers the same way with a count of its own.
+class StatefulFont : public HBFont
+{
+public:
+  StatefulFont(hb_font_t* font) : HBFont(font) {}
+  StatefulFont(hb_font_t* font, const StatefulFont& copied)
+      : HBFont(font, copied)
+  {}
+
+  bool isColorGlyph(GlyphID) const override
+  {
+    asked++;
+    return true;
+  }
+
+  mutable std::atomic<uint32_t> asked{0};
+
+protected:
+  HBFont* makeThreadCopy(hb_font_t* font) const override
+  {
+    return new StatefulFont(font, *this);
+  }
+
+  HBFont* makeVariantFont(hb_font_t* font) const override
+  {
+    return new StatefulFont(font);
+  }
+};
+
+// Loads [filename] as a StatefulFont.
+static rcp<StatefulFont> loadStateful(const char* filename)
+{
+  return make_rcp<StatefulFont>(loadHBFont(filename));
+}
+
+// A copy made by a subclass keeps the subclass's overrides, and the state
+// behind them is the copy's own, not the font's another thread is using.
+TEST_CASE(
+    "A fallback font's copy is the class its font makes it",
+    "[text_fallback]")
+{
+  auto font = loadFont("assets/IBMPlexSansArabic-Regular.ttf");
+  rcp<StatefulFont> stateful = loadStateful("assets/RobotoFlex.ttf");
+  std::vector<Unichar> text = fallbackOnly(font, stateful.get());
+  REQUIRE(!text.empty());
+  SharedFallback shared(stateful);
+
+  CHECK(drawnWith(shapeWith(font, text)) == stateful);
+  SimpleArray<Paragraph> there;
+  std::thread([&]() { there = shapeWith(font, text); }).join();
+  rcp<Font> copy = drawnWith(there);
+  REQUIRE(copy != nullptr);
+  REQUIRE(copy != stateful);
+
+  // A plain HBFont has no color data for this font's glyphs, so a true
+  // answer is the subclass's, and the font copied wasn't the one asked.
+  const GlyphID glyph = glyphsOf(there)[0];
+  const uint32_t asked = stateful->asked.load();
+  CHECK(copy->isColorGlyph(glyph));
+  CHECK(stateful->asked.load() == asked);
+}
+
+// A variant made by a subclass keeps the subclass's overrides too, whether
+// its text style shares it or a script asked for one of its own.
+TEST_CASE("A font's variant is the class its font makes it", "[text_fallback]")
+{
+  rcp<StatefulFont> stateful = loadStateful("assets/RobotoFlex.ttf");
+  Font::Coord heavy = {HB_TAG('w', 'g', 'h', 't'), 900.0f};
+  Span<const Font::Coord> coords(&heavy, 1);
+  Span<const Font::Feature> features;
+
+  for (rcp<Font> variant :
+       {stateful->withOptions(coords, features),
+        stateful->sharedWithOptions(coords, features)})
+  {
+    REQUIRE(variant != nullptr);
+    REQUIRE(variant != stateful);
+    const uint32_t asked = stateful->asked.load();
+    CHECK(variant->isColorGlyph(1));
+    CHECK(stateful->asked.load() == asked);
+  }
 }

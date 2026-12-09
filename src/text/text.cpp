@@ -1607,14 +1607,104 @@ void rive::drawColorGlyphLayer(
   renderer->restore();
 }
 
+// Maps the pixels of [layer], a bitmap layer, into glyph space: positions at
+// the bearing, and scales from image pixels to glyph extent units.
+static Mat2D colorGlyphImagePlacement(const Font::ColorGlyphLayer& layer)
+{
+  return Mat2D::fromScaleAndTranslation(
+      layer.imageExtentX / (float)layer.imageWidth,
+      layer.imageExtentY / (float)layer.imageHeight,
+      layer.imageBearingX,
+      layer.imageBearingY);
+}
+
+// Makes the image of [layer], a bitmap layer, and where it goes in glyph
+// space.
+static ColorGlyphImage makeColorGlyphImage(
+    Factory* factory,
+    const Font::ColorGlyphLayer& layer)
+{
+  ColorGlyphImage glyphImage;
+  // A font that holds the pixels hands them over as they are, which saves
+  // encoding an image only to decode it here.
+  if (layer.imagePixels == nullptr)
+  {
+    glyphImage.image = factory->decodeImage(
+        {layer.imageBytes.data(), layer.imageBytes.size()});
+  }
+  else
+  {
+    glyphImage.image = factory->makeImageFromPixels(
+        layer.imageWidth,
+        layer.imageHeight,
+        {layer.imagePixels->data(), layer.imagePixels->size()});
+  }
+  glyphImage.placement = colorGlyphImagePlacement(layer);
+  return glyphImage;
+}
+
+// Draws [image] at [placement] in a renderer already in its glyph's space.
+static void drawColorGlyphImage(
+    Renderer* renderer,
+    const RenderImage* image,
+    const Mat2D& placement,
+    float opacity)
+{
+  if (image == nullptr)
+  {
+    return;
+  }
+  renderer->save();
+  renderer->transform(placement);
+  renderer->drawImage(
+      image,
+      ImageSampler::LinearClamp(),
+      BlendMode::srcOver,
+      opacity);
+  renderer->restore();
+}
+
 void Text::drawColorGlyph(
     Renderer* renderer,
     const TextDrawCommand::ColorGlyphInfo& info,
     const Mat2D& worldTransform)
 {
+  // A bitmap glyph (SBIX/CBDT) draws from the image made on its first draw.
+  // Asking its font for layers again would copy the bitmap on every draw,
+  // and have a font that makes its bitmaps on demand make this one again.
+  //
+  // A font whose bitmaps come in sizes is asked for the one that fits how
+  // large the glyph draws, so a small emoji doesn't pay for, and keep, the
+  // font's largest. A renderer that can't say how large it draws gets the
+  // largest.
+  uint16_t strike = 0;
+  Mat2D toDevice;
+  if (renderer->currentTransform(&toDevice))
+  {
+    // Glyph space is one em, so this transform's scale is pixels per em.
+    strike = info.font->colorGlyphStrike(
+        info.glyphId,
+        (toDevice * worldTransform * info.transform).findMaxScale());
+  }
+  ColorGlyphCacheKey cacheKey{info.font.get(), info.glyphId, strike};
+  auto cached = m_emojiImageCache.find(cacheKey);
+  if (cached != m_emojiImageCache.end() && cached->second.isWholeGlyph)
+  {
+    renderer->save();
+    renderer->transform(worldTransform * info.transform);
+    drawColorGlyphImage(
+        renderer,
+        cached->second.image.get(),
+        cached->second.placement,
+        info.opacity);
+    renderer->restore();
+    return;
+  }
+
   std::vector<Font::ColorGlyphLayer> layers;
-  size_t count = info.font->getColorLayers(
+  size_t count = info.font->getColorLayersAtStrike(
       info.glyphId,
+      strike,
       layers,
       info.foregroundColor);
   if (count == 0)
@@ -1630,36 +1720,20 @@ void Text::drawColorGlyph(
   {
     if (layer.paintType == Font::ColorGlyphPaintType::image)
     {
-      // Decode and draw bitmap emoji (SBIX/CBDT).
-      ColorGlyphCacheKey cacheKey{info.font.get(), info.glyphId};
-      auto it = m_emojiImageCache.find(cacheKey);
-      if (it == m_emojiImageCache.end())
+      if (cached == m_emojiImageCache.end())
       {
-        auto image = factory->decodeImage(
-            {layer.imageBytes.data(), layer.imageBytes.size()});
-        it = m_emojiImageCache.emplace(cacheKey, std::move(image)).first;
+        cached = m_emojiImageCache
+                     .emplace(cacheKey, makeColorGlyphImage(factory, layer))
+                     .first;
+        cached->second.isWholeGlyph = layers.size() == 1;
       }
-      if (it->second != nullptr)
-      {
-        renderer->save();
-        // Transform from glyph space: position at bearing and
-        // scale from image pixels to glyph extent units.
-        float scaleX = layer.imageExtentX / (float)layer.imageWidth;
-        float scaleY = layer.imageExtentY / (float)layer.imageHeight;
-        renderer->transform(Mat2D(
-            scaleX,
-            0,
-            0,
-            scaleY,
-            layer.imageBearingX,
-            layer.imageBearingY));
-        renderer->drawImage(
-            it->second.get(),
-            ImageSampler::LinearClamp(),
-            BlendMode::srcOver,
-            info.opacity);
-        renderer->restore();
-      }
+      // At the layer's own placement: a glyph with several image layers
+      // keeps one image, and places each layer where it goes.
+      drawColorGlyphImage(
+          renderer,
+          cached->second.image.get(),
+          colorGlyphImagePlacement(layer),
+          info.opacity);
     }
     else
     {

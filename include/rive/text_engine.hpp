@@ -11,6 +11,7 @@
 #include "rive/span.hpp"
 #include "rive/simple_array.hpp"
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -438,6 +439,10 @@ public:
     // Image data (only valid when paintType == image).
     // Raw encoded image bytes (e.g. PNG from SBIX/CBDT).
     std::vector<uint8_t> imageBytes;
+    // The image's pixels, in place of imageBytes, from a font that has them
+    // decoded already: imageWidth by imageHeight premultiplied RGBA8, top
+    // row first. Shared, so copying a layer doesn't copy its pixels.
+    std::shared_ptr<const std::vector<uint8_t>> imagePixels;
     unsigned int imageWidth = 0, imageHeight = 0;
     // Glyph extents for positioning the image.
     float imageBearingX = 0, imageBearingY = 0;
@@ -461,6 +466,28 @@ public:
     (void)out;
     (void)foreground;
     return 0;
+  }
+
+  // The size, in pixels per em, of the bitmaps this font would draw [glyph]'s
+  // images from when the glyph is drawn [pixelsPerEm] large. 0 for a glyph
+  // whose layers don't come in sizes, which draws the same ones at any size.
+  virtual uint16_t colorGlyphStrike(GlyphID glyph, float pixelsPerEm) const
+  {
+    (void)glyph;
+    (void)pixelsPerEm;
+    return 0;
+  }
+
+  // getColorLayers, with image layers from the bitmaps of [strike], a size
+  // colorGlyphStrike returned. 0 is the font's largest.
+  virtual size_t getColorLayersAtStrike(
+      GlyphID glyph,
+      uint16_t strike,
+      std::vector<ColorGlyphLayer>& out,
+      ColorInt foreground = 0xFF000000) const
+  {
+    (void)strike;
+    return getColorLayers(glyph, out, foreground);
   }
 
   SimpleArray<Paragraph> shapeText(

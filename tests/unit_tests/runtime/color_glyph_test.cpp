@@ -1,10 +1,16 @@
 #include "catch.hpp"
+#include "rive/artboard.hpp"
+#include "rive/file.hpp"
 #include "rive/text/font_hb.hpp"
 #include "rive/text/raw_text.hpp"
+#include "rive/text/text.hpp"
+#include "rive/text/text_value_run.hpp"
 #include "rive/text/utf.hpp"
 #include "rive/text_engine.hpp"
+#include "rive_file_reader.hpp"
 #include "utils/no_op_factory.hpp"
 #include "utils/no_op_renderer.hpp"
+#include "hb.h"
 #include <string>
 #include <vector>
 
@@ -637,4 +643,364 @@ TEST_CASE("color glyphs measure their ink extents", "[color_glyph]")
       CHECK(bounds.maxY <= ink.bottom + 1e-3f);
     }
   }
+}
+
+// ---------- Text rendering tests with bitmap color glyphs ----------
+
+// A font whose every glyph draws a bitmap, counting how often its layers are
+// asked for.
+class BitmapGlyphFont : public HBFont
+{
+public:
+  // What a glyph's layers are.
+  enum class Layers
+  {
+    // One image, handed over as pixels, as a font that draws its own
+    // bitmaps does.
+    pixels,
+    // One image, handed over encoded, as HarfBuzz reads one from a font.
+    encoded,
+    // An image and a solid layer.
+    mixed,
+    // Two images, at different bearings.
+    twoImages,
+  };
+
+  BitmapGlyphFont(hb_font_t* font) : HBFont(font) {}
+
+  bool isColorGlyph(GlyphID) const override { return true; }
+  uint16_t colorGlyphStrike(GlyphID glyph, float pixelsPerEm) const override
+  {
+    glyphsSized.push_back(glyph);
+    sizesAsked.push_back(pixelsPerEm);
+    return pickBitmapStrike({strikes.data(), strikes.size()}, pixelsPerEm);
+  }
+  size_t getColorLayersAtStrike(
+      GlyphID glyph,
+      uint16_t strike,
+      std::vector<ColorGlyphLayer>& out,
+      ColorInt foreground) const override
+  {
+    strikesAsked.push_back(strike);
+    return getColorLayers(glyph, out, foreground);
+  }
+  size_t getColorLayers(GlyphID, std::vector<ColorGlyphLayer>& out, ColorInt)
+      const override
+  {
+    layersAsked++;
+    ColorGlyphLayer image;
+    image.paintType = ColorGlyphPaintType::image;
+    image.imageWidth = 2;
+    image.imageHeight = 2;
+    image.imageExtentX = 1.0f;
+    image.imageExtentY = 1.0f;
+    if (layers == Layers::twoImages)
+    {
+      // The same image twice, the second a bearing along.
+      image.imagePixels = std::make_shared<const std::vector<uint8_t>>(
+          2 * 2 * 4,
+          0xFF);
+      out.push_back(image);
+      image.imageBearingX = 3.0f;
+      out.push_back(std::move(image));
+      return 2;
+    }
+    if (layers == Layers::encoded)
+    {
+      image.imageBytes.assign(8, 0xFF);
+    }
+    else
+    {
+      image.imagePixels = std::make_shared<const std::vector<uint8_t>>(
+          2 * 2 * 4,
+          0xFF);
+    }
+    out.push_back(std::move(image));
+    if (layers == Layers::mixed)
+    {
+      out.emplace_back();
+      return 2;
+    }
+    return 1;
+  }
+
+  Layers layers = Layers::pixels;
+  mutable uint32_t layersAsked = 0;
+  // The sizes of the font's bitmaps, in pixels per em. None by default, as
+  // for a font whose bitmaps don't come in sizes.
+  std::vector<uint16_t> strikes;
+  // The glyphs and sizes a strike was asked for, and the strikes layers were
+  // asked at.
+  mutable std::vector<GlyphID> glyphsSized;
+  mutable std::vector<float> sizesAsked;
+  mutable std::vector<uint16_t> strikesAsked;
+};
+
+// Loads [filename] as a BitmapGlyphFont.
+static rcp<BitmapGlyphFont> loadBitmapGlyphFont(const char* filename)
+{
+  std::vector<uint8_t> bytes = ReadFile(filename);
+  hb_blob_t* blob = hb_blob_create(
+      (const char*)bytes.data(),
+      (unsigned)bytes.size(),
+      HB_MEMORY_MODE_DUPLICATE,
+      nullptr,
+      nullptr);
+  hb_face_t* face = hb_face_create(blob, 0);
+  hb_blob_destroy(blob);
+  hb_font_t* font = hb_font_create(face);
+  hb_face_destroy(face);
+  return make_rcp<BitmapGlyphFont>(font);
+}
+
+// Makes the images a NoOpFactory doesn't, and counts the ones it makes each
+// way.
+class ImageCountingFactory : public NoOpFactory
+{
+public:
+  int fromPixels = 0;
+  int decoded = 0;
+
+  rcp<RenderImage> decodeImage(Span<const uint8_t>) override
+  {
+    decoded++;
+    return make_rcp<RenderImage>();
+  }
+
+protected:
+  rcp<RenderImage> onMakeImageFromPixels(
+      uint32_t,
+      uint32_t,
+      Span<const uint8_t>) override
+  {
+    fromPixels++;
+    return make_rcp<RenderImage>();
+  }
+};
+
+// Counts the images it draws, and reports the scale it is told it draws at.
+class ImageCountingRenderer : public NoOpRenderer
+{
+public:
+  int images = 0;
+  // 0 for a renderer that can't report its transform.
+  float scale = 0.0f;
+  // How far along each image was placed: the translation of the transform
+  // before its draw.
+  std::vector<float> imageOffsets;
+
+  void transform(const Mat2D& transform) override { m_last = transform; }
+
+  bool currentTransform(Mat2D* out) const override
+  {
+    if (scale == 0.0f)
+    {
+      return false;
+    }
+    *out = Mat2D::fromScale(scale, scale);
+    return true;
+  }
+
+  void drawImage(const RenderImage*, ImageSampler, BlendMode, float) override
+  {
+    images++;
+    imageOffsets.push_back(m_last.tx());
+  }
+
+private:
+  Mat2D m_last;
+};
+
+static rcp<Font> s_bitmapFallback;
+
+// Makes [font] the fallback font while in scope.
+class BitmapFallback
+{
+public:
+  BitmapFallback(rcp<Font> font) : m_previous(Font::gFallbackProc)
+  {
+    s_bitmapFallback = std::move(font);
+    Font::gFallbackProc =
+        [](const Unichar, const uint32_t fallbackIndex, const Font*) {
+          return fallbackIndex == 0 ? s_bitmapFallback : nullptr;
+        };
+  }
+  ~BitmapFallback()
+  {
+    Font::gFallbackProc = m_previous;
+    s_bitmapFallback = nullptr;
+  }
+
+private:
+  Font::FallbackProc m_previous;
+};
+
+// A font that draws its own bitmaps makes one on demand, and may not keep
+// every one it has made. A text that asked for a glyph's layers on every draw
+// would copy the bitmap each time, and have such a font make it again.
+TEST_CASE(
+    "Text draws a bitmap color glyph from the image of its first draw",
+    "[color_glyph]")
+{
+  ImageCountingFactory factory;
+  rcp<File> file = ReadRiveFile("assets/hello_world.riv", &factory);
+  std::unique_ptr<ArtboardInstance> artboard = file->artboardDefault();
+  REQUIRE(artboard != nullptr);
+  rcp<BitmapGlyphFont> bitmapFont = loadBitmapGlyphFont(emojiFont);
+  BitmapFallback fallback(bitmapFont);
+
+  // Draws U+2764, which the file's font lacks and the fallback font has,
+  // twice. Returns how often the font's layers were asked for by the second
+  // draw.
+  auto askedByASecondDraw = [&]() {
+    artboard->find<TextValueRun>()[0]->text("\xe2\x9d\xa4");
+    artboard->advance(0.0f);
+    const SimpleArray<Paragraph>& shape = artboard->find<Text>()[0]->shape();
+    REQUIRE(shape.size() == 1);
+    REQUIRE(shape[0].runs.size() == 1);
+    REQUIRE(shape[0].runs[0].font == bitmapFont);
+    REQUIRE(shape[0].runs[0].glyphs.size() == 1);
+
+    ImageCountingRenderer renderer;
+    artboard->draw(&renderer);
+    CHECK(renderer.images == 1);
+    const uint32_t asked = bitmapFont->layersAsked;
+    artboard->draw(&renderer);
+    CHECK(renderer.images == 2);
+    return bitmapFont->layersAsked - asked;
+  };
+
+  SECTION("from the font's pixels, with nothing to decode")
+  {
+    bitmapFont->layers = BitmapGlyphFont::Layers::pixels;
+    CHECK(askedByASecondDraw() == 0);
+    CHECK(factory.fromPixels == 1);
+    CHECK(factory.decoded == 0);
+  }
+
+  SECTION("from an encoded image, decoded once")
+  {
+    bitmapFont->layers = BitmapGlyphFont::Layers::encoded;
+    CHECK(askedByASecondDraw() == 0);
+    CHECK(factory.fromPixels == 0);
+    CHECK(factory.decoded == 1);
+  }
+
+  SECTION("and asks again for a glyph that draws more than its image")
+  {
+    bitmapFont->layers = BitmapGlyphFont::Layers::mixed;
+    CHECK(askedByASecondDraw() == 1);
+    CHECK(factory.fromPixels == 1);
+  }
+}
+
+// Text keeps one image for a glyph, with where it goes, so a glyph with more
+// than one image layer has to place each layer by the layer's own bearing.
+TEST_CASE(
+    "Text places each image layer of a color glyph at its own bearing",
+    "[color_glyph]")
+{
+  ImageCountingFactory factory;
+  rcp<File> file = ReadRiveFile("assets/hello_world.riv", &factory);
+  std::unique_ptr<ArtboardInstance> artboard = file->artboardDefault();
+  REQUIRE(artboard != nullptr);
+  rcp<BitmapGlyphFont> bitmapFont = loadBitmapGlyphFont(emojiFont);
+  bitmapFont->layers = BitmapGlyphFont::Layers::twoImages;
+  BitmapFallback fallback(bitmapFont);
+  artboard->find<TextValueRun>()[0]->text("\xe2\x9d\xa4");
+  artboard->advance(0.0f);
+  REQUIRE(artboard->find<Text>()[0]->shape()[0].runs[0].font == bitmapFont);
+
+  ImageCountingRenderer renderer;
+  artboard->draw(&renderer);
+  artboard->draw(&renderer);
+  REQUIRE(renderer.imageOffsets.size() == 4);
+  CHECK(renderer.imageOffsets[0] == 0.0f);
+  CHECK(renderer.imageOffsets[1] == 3.0f);
+  CHECK(renderer.imageOffsets[2] == 0.0f);
+  CHECK(renderer.imageOffsets[3] == 3.0f);
+}
+
+TEST_CASE("A bitmap strike is picked to cover the glyph", "[color_glyph]")
+{
+  const std::vector<uint16_t> sizes = {20, 40, 64, 160};
+  Span<const uint16_t> strikes(sizes.data(), sizes.size());
+  // The smallest strike that is no smaller than the glyph.
+  CHECK(HBFont::pickBitmapStrike(strikes, 1.0f) == 20);
+  CHECK(HBFont::pickBitmapStrike(strikes, 20.0f) == 20);
+  CHECK(HBFont::pickBitmapStrike(strikes, 21.0f) == 40);
+  CHECK(HBFont::pickBitmapStrike(strikes, 64.0f) == 64);
+  CHECK(HBFont::pickBitmapStrike(strikes, 100.0f) == 160);
+  // A size a hair over a strike keeps it.
+  CHECK(HBFont::pickBitmapStrike(strikes, 40.001f) == 40);
+  // The largest for a glyph larger than them all.
+  CHECK(HBFont::pickBitmapStrike(strikes, 500.0f) == 160);
+  // And none larger than the cap, whatever a font lists.
+  const std::vector<uint16_t> large = {40, 4096};
+  Span<const uint16_t> largeStrikes(large.data(), large.size());
+  CHECK(HBFont::pickBitmapStrike(largeStrikes, 30.0f) == 40);
+  CHECK(HBFont::pickBitmapStrike(largeStrikes, 300.0f) == 512);
+  CHECK(HBFont::pickBitmapStrike(largeStrikes, 9000.0f) == 512);
+  // None for a font without sizes.
+  CHECK(HBFont::pickBitmapStrike({}, 32.0f) == 0);
+}
+
+// A font's bitmaps may come in sizes. A text that always took the largest
+// would rasterise, upload and keep a full size bitmap for a small emoji.
+TEST_CASE(
+    "Text asks a font for the bitmaps that fit how large a glyph draws",
+    "[color_glyph]")
+{
+  ImageCountingFactory factory;
+  rcp<File> file = ReadRiveFile("assets/hello_world.riv", &factory);
+  std::unique_ptr<ArtboardInstance> artboard = file->artboardDefault();
+  REQUIRE(artboard != nullptr);
+  rcp<BitmapGlyphFont> bitmapFont = loadBitmapGlyphFont(emojiFont);
+  bitmapFont->strikes = {8, 400};
+  BitmapFallback fallback(bitmapFont);
+  artboard->find<TextValueRun>()[0]->text("\xe2\x9d\xa4");
+  artboard->advance(0.0f);
+  REQUIRE(artboard->find<Text>()[0]->shape()[0].runs[0].font == bitmapFont);
+
+  ImageCountingRenderer renderer;
+
+  // A renderer that can't say how large it draws gets the largest.
+  artboard->draw(&renderer);
+  CHECK(bitmapFont->sizesAsked.empty());
+  REQUIRE(bitmapFont->strikesAsked.size() == 1);
+  CHECK(bitmapFont->strikesAsked.back() == 0);
+  CHECK(factory.fromPixels == 1);
+
+  // Drawn very small, the glyph fits the font's small bitmaps.
+  renderer.scale = 0.001f;
+  artboard->draw(&renderer);
+  REQUIRE(bitmapFont->sizesAsked.size() == 1);
+  // Asked for the glyph drawn, as a font's glyphs may differ in their sizes.
+  const GlyphID drawn = artboard->find<Text>()[0]->shape()[0].runs[0].glyphs[0];
+  CHECK(bitmapFont->glyphsSized.back() == drawn);
+  REQUIRE(bitmapFont->strikesAsked.size() == 2);
+  CHECK(bitmapFont->strikesAsked.back() == 8);
+  CHECK(factory.fromPixels == 2);
+  const float small = bitmapFont->sizesAsked.back();
+
+  // The size asked for follows the renderer's scale.
+  renderer.scale = 0.002f;
+  artboard->draw(&renderer);
+  CHECK(bitmapFont->sizesAsked.back() == Approx(small * 2.0f));
+  // The same strike, so the same image: the font isn't asked for layers.
+  CHECK(bitmapFont->strikesAsked.size() == 2);
+  CHECK(factory.fromPixels == 2);
+
+  // Drawn large, it takes the large bitmaps, and a new image.
+  renderer.scale = 1000.0f;
+  artboard->draw(&renderer);
+  REQUIRE(bitmapFont->strikesAsked.size() == 3);
+  CHECK(bitmapFont->strikesAsked.back() == 400);
+  CHECK(factory.fromPixels == 3);
+
+  // Each size's image is kept, so going back makes nothing.
+  renderer.scale = 0.001f;
+  artboard->draw(&renderer);
+  CHECK(bitmapFont->strikesAsked.size() == 3);
+  CHECK(factory.fromPixels == 3);
 }
