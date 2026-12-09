@@ -6,6 +6,8 @@
 #include "rive/renderer/ore/ore_context_wgpu.hpp"
 #include "rive/renderer/ore/ore_types.hpp"
 #include "rive/rive_types.hpp"
+#include <cstring>
+#include <vector>
 
 namespace rive::ore
 {
@@ -47,6 +49,28 @@ void TextureWGPU::uploadImpl(const TextureDataDesc& data)
   // uploads.
   bool needsRowByRow = (bpt != 0) && (data.height > 1) && (data.depth == 1) &&
                        (actualBytesPerRow % kDawnBytesPerRowAlignment != 0);
+  // WebGPU writes a depth texture only whole, so its rows are moved apart.
+  std::vector<uint8_t> apart;
+  if (needsRowByRow && textureFormatIsDepthStencil(m_format))
+  {
+    const uint32_t rowBytes = data.width * bpt;
+    const uint32_t stride = (rowBytes + kDawnBytesPerRowAlignment - 1) /
+                            kDawnBytesPerRowAlignment *
+                            kDawnBytesPerRowAlignment;
+    apart.resize(size_t(stride) * data.height);
+    for (uint32_t y = 0; y < data.height; ++y)
+    {
+      memcpy(
+          &apart[size_t(y) * stride],
+          static_cast<const uint8_t*>(data.data) +
+              size_t(y) * actualBytesPerRow,
+          rowBytes);
+    }
+    actualBytesPerRow = stride;
+    rowsPerImage = data.height;
+    needsRowByRow = false;
+  }
+  const void* texels = apart.empty() ? data.data : apart.data();
   if (needsRowByRow)
   {
     // Use the packed pixel size (no padding) as the data size passed to
@@ -77,7 +101,7 @@ void TextureWGPU::uploadImpl(const TextureDataDesc& data)
   wgpu::Extent3D extent{data.width, data.height, data.depth};
 
   uint32_t dataSize = actualBytesPerRow * rowsPerImage * data.depth;
-  m_wgpuQueue.WriteTexture(&dst, data.data, dataSize, &layout, &extent);
+  m_wgpuQueue.WriteTexture(&dst, texels, dataSize, &layout, &extent);
 }
 
 } // namespace rive::ore

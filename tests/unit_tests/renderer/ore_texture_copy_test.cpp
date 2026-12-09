@@ -602,16 +602,36 @@ TEST_CASE("an upload is refused where WebGPU writes no texels", "[ore]")
   CHECK(error == "upload: a multisampled texture takes no upload");
 
   for (TextureFormat format :
-       {TextureFormat::depth16unorm,
-        TextureFormat::depth24plusStencil8,
+       {TextureFormat::depth24plusStencil8,
         TextureFormat::depth32float,
         TextureFormat::depth32floatStencil8})
   {
     auto depth = textureOf(ctx, TextureType::texture2D, format, 8);
     REQUIRE(depth != nullptr);
     CHECK_FALSE(depth->upload(data, &error));
-    CHECK(error == "upload: a depth or stencil texture takes no upload");
+    CHECK(
+        error == "upload: of the depth and stencil formats only depth16unorm "
+                 "takes an upload");
   }
+  auto depth16 = textureOf(
+      ctx,
+      TextureType::texture2D,
+      TextureFormat::depth16unorm,
+      8);
+  REQUIRE(depth16 != nullptr);
+  TextureDataDesc depthData = data;
+  depthData.bytesPerRow = 16;
+  depthData.rowsPerImage = 8;
+  error.clear();
+  CHECK(depth16->upload(depthData, &error));
+  CHECK(error.empty());
+  depthData.width = 4;
+  CHECK_FALSE(depth16->upload(depthData, &error));
+  CHECK(error == "upload: a depth texture takes a whole mip");
+  depthData.width = 8;
+  depthData.height = 4;
+  CHECK_FALSE(depth16->upload(depthData, &error));
+  CHECK(error == "upload: a depth texture takes a whole mip");
 
   auto color = textureOf(
       ctx,

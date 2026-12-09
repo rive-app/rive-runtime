@@ -31,10 +31,11 @@ void TextureD3D11::uploadImpl(const TextureDataDesc& data)
   box.bottom = data.y + data.height;
   box.back = data.z + data.depth;
 
+  // A depth texture is written whole and with no box, as ANGLE writes one.
   m_d3d11Context->UpdateSubresource(
       m_d3d11Texture.Get(),
       subresource,
-      &box,
+      textureFormatIsDepthStencil(m_format) ? nullptr : &box,
       data.data,
       data.bytesPerRow,
       data.bytesPerRow * data.rowsPerImage);

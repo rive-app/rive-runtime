@@ -3250,6 +3250,115 @@ void clampDepthAndFilterFloats(TestingWindow* window)
       filters ? kDrawn : kCleared);
 }
 
+// A draw is kept only where uploaded depth16unorm is farther than it. The
+// second round uploads to a texture no pass can attach and copies it across.
+void drawAgainstUploadedDepth(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+
+  const Shader shader = bakedShaderAt(ctx, 17);
+  const std::string cover = shader.physical("vs_cover");
+  const std::string green = shader.physical("fs_green");
+  PipelineDesc pipelineDesc{};
+  pipelineDesc.vertexModule = shader.moduleFor("vs_cover");
+  pipelineDesc.fragmentModule = shader.moduleFor("fs_green");
+  pipelineDesc.vertexEntryPoint = cover.c_str();
+  pipelineDesc.fragmentEntryPoint = green.c_str();
+  pipelineDesc.colorTargets[0].format = TextureFormat::rgba8unorm;
+  pipelineDesc.colorCount = 1;
+  pipelineDesc.depthStencil.format = TextureFormat::depth16unorm;
+  pipelineDesc.depthStencil.depthCompare = CompareFunction::less;
+  std::string error;
+  rcp<Pipeline> nearer = ctx.makePipeline(pipelineDesc, &error);
+  INFO("makePipeline: " << error);
+  REQUIRE(nearer != nullptr);
+
+  // The far plane above the diagonal and the near plane on and below it, so
+  // rows out of order or out of step show.
+  std::vector<uint16_t> planes(kSize * kSize);
+  for (uint32_t i = 0; i < kSize * kSize; ++i)
+    planes[i] = i % kSize > i / kSize ? 0xffff : 0;
+  TextureDataDesc data{};
+  data.data = planes.data();
+  data.dataSize = static_cast<uint32_t>(planes.size() * 2);
+  data.bytesPerRow = kSize * 2;
+  data.rowsPerImage = kSize;
+  data.width = kSize;
+  data.height = kSize;
+  data.depth = 1;
+
+  for (const bool copied : {false, true})
+  {
+    if (copied && !ctx.features().textureCopy)
+      break;
+    INFO("copied " << copied);
+    rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvas != nullptr);
+    rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+    REQUIRE(target != nullptr);
+    TextureDesc desc{};
+    desc.width = kSize;
+    desc.height = kSize;
+    desc.format = TextureFormat::depth16unorm;
+    rcp<ore::Texture> staged = ctx.makeTexture(desc);
+    desc.renderTarget = true;
+    rcp<ore::Texture> depth = ctx.makeTexture(desc);
+    INFO("makeTexture: " << ctx.lastError());
+    REQUIRE(staged != nullptr);
+    REQUIRE(depth != nullptr);
+    TextureViewDesc viewDesc{};
+    viewDesc.texture = depth.get();
+    rcp<TextureView> depthView = ctx.makeTextureView(viewDesc);
+    REQUIRE(depthView != nullptr);
+
+    beginOreFrame(window, oreGM, renderContext);
+    ctx.clearLastError();
+    const bool uploaded = (copied ? staged : depth)->upload(data, &error);
+    INFO("upload: " << error);
+    REQUIRE(uploaded);
+    if (copied)
+    {
+      const bool made = ctx.copyTextureToTexture(
+          {staged.get()},
+          {depth.get()},
+          {kSize, kSize, 1},
+          &error);
+      INFO("copyTextureToTexture: " << error);
+      REQUIRE(made);
+    }
+    RenderPassDesc passDesc = clearInto(target.get());
+    passDesc.depthStencil.view = depthView.get();
+    passDesc.depthStencil.depthLoadOp = LoadOp::load;
+    auto pass = ctx.beginRenderPass(passDesc);
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(nearer.get());
+    pass->draw(3);
+    pass->finish();
+    INFO("frame: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    oreGM.endFrame(renderContext);
+    // GL shares its state with the renderer that draws the canvas next.
+    ore_gm::invalidateGLStateAfterOre(renderContext);
+    window->endFrame();
+
+    const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+    const uint8_t kDrawn[3] = {0, 255, 0};
+    const uint8_t kCleared[3] = {0, 0, 0};
+    // The window's rows come bottom first.
+    const int mid = kSize / 2;
+    const int last = kSize - 1;
+    expectPixel(px, mid + 1, last - mid, kDrawn);
+    expectPixel(px, mid, last - mid, kCleared);
+    expectPixel(px, mid + 4, last - 4, kDrawn);
+    expectPixel(px, 8, last - (mid + 8), kCleared);
+  }
+}
+
 // A pass tests depth against the one layer or face its view picks, and that
 // layer keeps what the pass left when another has been attached since. A
 // copy out of each by its index then says which layer it was. It needs no
@@ -5022,6 +5131,12 @@ TEST_CASE("ore metal leaves depth unclipped and filters 32 bit floats", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal draws against uploaded depth16unorm", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, drawAgainstUploadedDepth) == 0)
+    WARN("no Ore metal backend available headless; skipping");
+}
+
 TEST_CASE("ore metal attaches the layer a view picks", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, drawAgainstDepthLayers) == 0)
@@ -5202,6 +5317,12 @@ TEST_CASE(
 {
   if (ore_test::runOnBackends(kVulkan, clampDepthAndFilterFloats) == 0)
     WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan draws against uploaded depth16unorm", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, drawAgainstUploadedDepth) == 0)
+    WARN("no Ore vulkan backend available headless; skipping");
 }
 
 TEST_CASE("ore vulkan attaches the layer a view picks", "[ore]")
@@ -5389,6 +5510,12 @@ TEST_CASE("ore d3d11 leaves depth unclipped and filters 32 bit floats", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 draws against uploaded depth16unorm", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, drawAgainstUploadedDepth) == 0)
+    WARN("no Ore d3d11 backend available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 attaches the layer a view picks", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, drawAgainstDepthLayers) == 0)
@@ -5569,6 +5696,12 @@ TEST_CASE("ore d3d12 leaves depth unclipped and filters 32 bit floats", "[ore]")
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 draws against uploaded depth16unorm", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, drawAgainstUploadedDepth) == 0)
+    WARN("no Ore d3d12 backend available headless; skipping");
+}
+
 TEST_CASE("ore d3d12 attaches the layer a view picks", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawAgainstDepthLayers) == 0)
@@ -5633,6 +5766,14 @@ TEST_CASE(
           ore_test::kGLBackends,
           clampDepthAndFilterFloats) == 0)
     WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl draws against uploaded depth16unorm", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          drawAgainstUploadedDepth) == 0)
+    WARN("no Ore gl backend available headless; skipping");
 }
 
 TEST_CASE("ore gl attaches the layer a view picks", "[ore][gl]")

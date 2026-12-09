@@ -208,11 +208,13 @@ inline bool Texture::upload(TextureDataDesc data, std::string* outError)
         outError,
         "upload: a multisampled texture takes no upload");
   }
-  if (textureFormatIsDepthStencil(m_format))
+  const bool depth16 = m_format == TextureFormat::depth16unorm;
+  if (textureFormatIsDepthStencil(m_format) && !depth16)
   {
     return uploadFail(
         outError,
-        "upload: a depth or stencil texture takes no upload");
+        "upload: of the depth and stencil formats only depth16unorm takes "
+        "an upload");
   }
   if (data.mipLevel >= m_numMipmaps)
   {
@@ -282,6 +284,11 @@ inline bool Texture::upload(TextureDataDesc data, std::string* outError)
         mipW,
         mipH,
         mipD);
+  }
+  // As in WebGPU: Direct3D writes a depth texture no other way.
+  if (depth16 && (data.width != mipW || data.height != mipH))
+  {
+    return uploadFail(outError, "upload: a depth texture takes a whole mip");
   }
   if (data.x % block != 0 || data.y % block != 0 || data.width % block != 0 ||
       data.height % block != 0)

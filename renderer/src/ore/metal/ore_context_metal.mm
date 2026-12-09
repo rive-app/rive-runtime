@@ -568,7 +568,9 @@ inline rcp<Texture> ContextMetal::mtlMakeTexture(const TextureDesc& desc)
                          desc.type == TextureType::texture3D &&
                          textureFormatBytesPerTexel(desc.format) != 0 &&
                          isAppleGPU(m_mtlDevice);
-  td.storageMode = (desc.renderTarget || private3D)
+  // Private everywhere, as Metal asks of a depth texture off Apple GPUs.
+  const bool privateDepth = textureFormatIsDepthStencil(desc.format);
+  td.storageMode = (desc.renderTarget || private3D || privateDepth)
                        // Render targets use Private storage too; there,
                        // "replaceRegion" (CPU upload) is undefined.
                        ? MTLStorageModePrivate
