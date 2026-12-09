@@ -43,10 +43,8 @@ class WriteAttribution
 public:
   static bool enabled() { return s_users.load(std::memory_order_relaxed) > 0; }
   // Counted, so one debugger letting go leaves it on for the others.
-  static void enable(bool enabled)
-  {
-    s_users.fetch_add(enabled ? 1 : -1, std::memory_order_relaxed);
-  }
+  static void retain() { s_users.fetch_add(1, std::memory_order_relaxed); }
+  static void release() { s_users.fetch_sub(1, std::memory_order_relaxed); }
   static const std::vector<WriteSource>& sources() { return s_sources; }
   // At a frame boundary, where no scope is open.
   static void reset() { s_sources.clear(); }
