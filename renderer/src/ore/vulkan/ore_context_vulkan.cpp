@@ -528,7 +528,8 @@ void ContextVulkan::vkMarkStored(const BindGroup& group)
       continue;
     auto* texture = static_cast<TextureVulkan*>(
         const_cast<Texture*>(use.texture));
-    texture->vkMarkWritten(use.baseMip, use.baseLayer);
+    for (uint32_t layer = 0; layer < use.layerCount; ++layer)
+      texture->vkMarkWritten(use.baseMip, use.baseLayer + layer);
   }
 }
 

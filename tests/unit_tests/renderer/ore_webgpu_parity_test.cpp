@@ -368,14 +368,23 @@ TEST_CASE(
         "@group(0) @binding(2): the layout's storage texture is not a write "
         "only one of a format every WebGPU device stores to"));
   }
+  BindGroupLayoutEntry boxed = stored;
+  boxed.textureViewDim = TextureViewDimension::cube;
+  CHECK(contains(
+      refusal(with, boxed),
+      "@group(0) @binding(2): WebGPU has no cube storage texture"));
+  for (TextureViewDimension shaped :
+       {TextureViewDimension::array2D, TextureViewDimension::texture3D})
+  {
+    boxed.textureViewDim = shaped;
+    CHECK(refusal(with, boxed).empty());
+  }
   // A group without one is never refused.
   CHECK(refusal(without, entry(2, BindingKind::sampler)).empty());
 }
 
-// WebGPU makes no 2D view of several layers or of a 3D texture, and neither
-// do we, so the refusal is left for a layout that names another dimension.
 TEST_CASE(
-    "a storage texture binds one layer of a texture that is not 3D",
+    "a storage texture binds a view of the dimension declared",
     "[ore][webgpu]")
 {
   DeferredOreContext ctx(nullptr);
@@ -390,12 +399,14 @@ TEST_CASE(
   rcp<Texture> layered = ctx.makeTexture(td);
   td.type = TextureType::texture3D;
   rcp<Texture> volume = ctx.makeTexture(td);
-  const char* const kRefusal = "a storage texture binds a view of one layer";
+  const char* const
+      kRefusal = "the view's dimension is not the storage texture's";
 
   TextureViewDesc vd;
   vd.texture = layered.get();
   vd.baseLayer = 1;
-  CHECK(textureError(ctx, stored, ctx.makeTextureView(vd)).empty());
+  rcp<TextureView> oneLayer = ctx.makeTextureView(vd);
+  CHECK(textureError(ctx, stored, oneLayer).empty());
   // A script's default count is the one layer too.
   vd.layerCount = 0;
   CHECK(textureError(ctx, stored, ctx.makeTextureView(vd)).empty());
@@ -403,14 +414,21 @@ TEST_CASE(
   BindGroupLayoutEntry layers = stored;
   layers.textureViewDim = TextureViewDimension::array2D;
   vd.dimension = TextureViewDimension::array2D;
-  CHECK(contains(textureError(ctx, layers, ctx.makeTextureView(vd)), kRefusal));
+  rcp<TextureView> restOfLayers = ctx.makeTextureView(vd);
+  REQUIRE(restOfLayers->layerCount() == 3);
+  CHECK(textureError(ctx, layers, restOfLayers).empty());
+  CHECK(contains(textureError(ctx, stored, restOfLayers), kRefusal));
+  CHECK(contains(textureError(ctx, layers, oneLayer), kRefusal));
 
   BindGroupLayoutEntry deep = stored;
   deep.textureViewDim = TextureViewDimension::texture3D;
   vd.texture = volume.get();
   vd.dimension = TextureViewDimension::texture3D;
   vd.baseLayer = 0;
-  CHECK(contains(textureError(ctx, deep, ctx.makeTextureView(vd)), kRefusal));
+  rcp<TextureView> slices = ctx.makeTextureView(vd);
+  CHECK(textureError(ctx, deep, slices).empty());
+  CHECK(contains(textureError(ctx, layers, slices), kRefusal));
+  CHECK(contains(textureError(ctx, deep, restOfLayers), kRefusal));
 }
 
 TEST_CASE(

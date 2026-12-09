@@ -2309,20 +2309,30 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
       }
       D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
       uav.Format = oreFormatInfoD3D12(stored->format()).srv;
-      // Our HLSL declares it an array, the one form that reaches a layer,
-      // and a view has to be of the dimension declared.
-      uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
-      uav.Texture2DArray.MipSlice = view->baseMipLevel();
-      uav.Texture2DArray.FirstArraySlice = view->baseLayer();
-      uav.Texture2DArray.ArraySize = 1;
+      if (view->dimension() == TextureViewDimension::texture3D)
+      {
+        uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+        uav.Texture3D.MipSlice = view->baseMipLevel();
+        uav.Texture3D.WSize = UINT_MAX;
+      }
+      else
+      {
+        // Our HLSL declares it an array, the one form that reaches a layer,
+        // and a view has to be of the dimension declared.
+        uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+        uav.Texture2DArray.MipSlice = view->baseMipLevel();
+        uav.Texture2DArray.FirstArraySlice = view->baseLayer();
+        uav.Texture2DArray.ArraySize = view->layerCount();
+      }
       m_d3dDevice->CreateUnorderedAccessView(
           stored->m_d3dTexture.Get(),
           nullptr,
           &uav,
           binding.view.handle());
       binding.texture = stored;
-      binding.subresource = view->baseMipLevel() +
-                            view->baseLayer() * stored->numMipmaps();
+      binding.mip = view->baseMipLevel();
+      binding.baseLayer = view->baseLayer();
+      binding.layers = view->layerCount();
       binding.writable = true;
       bg->m_d3dStorage.push_back(std::move(binding));
       bg->m_retainedViews.push_back(ref_rcp(view));
@@ -2561,7 +2571,14 @@ void ContextD3D12::d3d12SetGroupTables(
       {
         if (storage->texture != nullptr)
         {
-          d3d12StoreTo(storage->texture, storage->subresource);
+          for (uint32_t layer = 0; layer < storage->layers; ++layer)
+          {
+            d3d12StoreTo(
+                storage->texture,
+                storage->texture->d3dSubresource(
+                    storage->mip,
+                    storage->baseLayer + layer));
+          }
         }
         else
         {

@@ -50,7 +50,9 @@ private:
   {
     BufferD3D12* buffer = nullptr;   // kept alive by m_retainedBuffers
     TextureD3D12* texture = nullptr; // kept alive by m_retainedViews
-    uint32_t subresource = 0;
+    uint32_t mip = 0;
+    uint32_t baseLayer = 0;
+    uint32_t layers = 1;
     D3D12DescriptorSlot view;
     uint32_t slot = 0;
     bool writable = false;

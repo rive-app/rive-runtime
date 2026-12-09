@@ -1330,25 +1330,16 @@ rcp<BindGroupLayout> ContextWGPU::makeBindGroupLayout(
         kMaxBindGroups);
     return nullptr;
   }
+  // The bytes may be a script's own, and a browser throws on no format.
+  if (std::string err; !validateStorageTextureEntries(desc, &err))
+  {
+    setLastError("makeBindGroupLayout: %s", err.c_str());
+    return nullptr;
+  }
   auto layout = rcp<BindGroupLayoutWGPU>(new BindGroupLayoutWGPU());
   layout->m_context = this;
   layout->m_groupIndex = desc.groupIndex;
-  layout->m_entries.reserve(desc.entryCount);
-  for (uint32_t i = 0; i < desc.entryCount; ++i)
-  {
-    const BindGroupLayoutEntry& e = desc.entries[i];
-    // The bytes may be a script's own, and a browser throws on no format.
-    if (e.kind == BindingKind::storageTexture &&
-        !textureFormatIsStorage(storageTextureFormat(e.minBindingSize)))
-    {
-      setLastError(
-          "makeBindGroupLayout: @binding(%u) is a storage texture of no "
-          "storage format",
-          e.binding);
-      return nullptr;
-    }
-    layout->m_entries.push_back(e);
-  }
+  layout->m_entries.assign(desc.entries, desc.entries + desc.entryCount);
 
   layout->m_wgpuBGL = buildWGPUBindGroupLayoutFromDesc(m_wgpuDevice, desc);
   if (!layout->m_wgpuBGL)

@@ -323,6 +323,11 @@ enum class StorageBinding : uint8_t
   bound,
 };
 
+// A layout holds a storage texture only as a bake declares one.
+bool validateStorageTextureEntries(
+    const BindGroupLayoutDesc& desc,
+    std::string* outError);
+
 // WebGPU's rules for a view, for every backend, the recorder and both script
 // lanes. Fills a zero mip count with the rest of the texture and a zero layer
 // count with one layer, a cube's six, or the rest of an array.

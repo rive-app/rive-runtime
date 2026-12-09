@@ -1231,12 +1231,21 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
       auto* stored = static_cast<TextureD3D11*>(view->texture());
       D3D11_UNORDERED_ACCESS_VIEW_DESC viewDesc{};
       viewDesc.Format = oreFormatInfo(stored->format()).srv;
-      // Our HLSL declares it an array, the one form that reaches a layer,
-      // and a view has to be of the dimension declared.
-      viewDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
-      viewDesc.Texture2DArray.MipSlice = view->baseMipLevel();
-      viewDesc.Texture2DArray.FirstArraySlice = view->baseLayer();
-      viewDesc.Texture2DArray.ArraySize = 1;
+      if (view->dimension() == TextureViewDimension::texture3D)
+      {
+        viewDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
+        viewDesc.Texture3D.MipSlice = view->baseMipLevel();
+        viewDesc.Texture3D.WSize = UINT_MAX;
+      }
+      else
+      {
+        // Our HLSL declares it an array, the one form that reaches a layer,
+        // and a view has to be of the dimension declared.
+        viewDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+        viewDesc.Texture2DArray.MipSlice = view->baseMipLevel();
+        viewDesc.Texture2DArray.FirstArraySlice = view->baseLayer();
+        viewDesc.Texture2DArray.ArraySize = view->layerCount();
+      }
       BindGroupD3D11::D3D11StorageBinding storage;
       storage.binding = entry.slot;
       storage.texture = true;

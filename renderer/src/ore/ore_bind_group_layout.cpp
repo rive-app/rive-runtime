@@ -1791,10 +1791,6 @@ bool validateBindGroupDesc(
               ? "a storage texture binds a view of one mip"
           : tex.view->dimension() != entry->textureViewDim
               ? "the view's dimension is not the storage texture's"
-          : tex.view->layerCount() != 1 ||
-                  written->type() == TextureType::texture3D
-              ? "a storage texture binds a view of one layer of a texture "
-                "that is not 3D"
               : nullptr;
       if (problem == nullptr)
         continue;
@@ -2188,6 +2184,45 @@ bool validateSampleCount(
   return true;
 }
 
+static const char* storageTextureEntryProblem(const BindGroupLayoutEntry& entry)
+{
+  if (entry.kind != BindingKind::storageTexture)
+    return nullptr;
+  // The bytes may be a script's own, so they are held to what a bake
+  // writes.
+  if (!storageTextureIsWriteOnly(entry.minBindingSize) ||
+      !textureFormatIsStorage(storageTextureFormat(entry.minBindingSize)))
+  {
+    return "the layout's storage texture is not a write only one of a format "
+           "every WebGPU device stores to";
+  }
+  if (entry.textureViewDim == TextureViewDimension::cube ||
+      entry.textureViewDim == TextureViewDimension::cubeArray)
+  {
+    return "WebGPU has no cube storage texture";
+  }
+  return nullptr;
+}
+
+bool validateStorageTextureEntries(
+    const BindGroupLayoutDesc& desc,
+    std::string* outError)
+{
+  for (uint32_t i = 0; i < desc.entryCount; ++i)
+  {
+    const char* problem = storageTextureEntryProblem(desc.entries[i]);
+    if (problem == nullptr)
+      continue;
+    if (outError != nullptr)
+    {
+      *outError = "@binding(" + std::to_string(desc.entries[i].binding) +
+                  "): " + problem;
+    }
+    return false;
+  }
+  return true;
+}
+
 bool validateStorageTextureLayouts(
     const Context* context,
     BindGroupLayout* const* layouts,
@@ -2204,17 +2239,11 @@ bool validateStorageTextureLayouts(
     {
       if (e.kind != BindingKind::storageTexture)
         continue;
-      // The bytes may be a script's own, so they are held to what a bake
-      // writes.
-      const char* problem =
-          unsupported ? "storage textures require the storageTextures "
-                        "feature, which the active backend does not support"
-          : !storageTextureIsWriteOnly(e.minBindingSize) ||
-                  !textureFormatIsStorage(
-                      storageTextureFormat(e.minBindingSize))
-              ? "the layout's storage texture is not a write only one of a "
-                "format every WebGPU device stores to"
-              : nullptr;
+      const char*
+          problem = unsupported
+                        ? "storage textures require the storageTextures "
+                          "feature, which the active backend does not support"
+                        : storageTextureEntryProblem(e);
       if (problem == nullptr)
         continue;
       char message[192];
