@@ -166,10 +166,15 @@ std::atomic<size_t> File::debugTotalFileCount{0};
 static bool registerWasmScriptOn(
     WasmScriptingVM* vm,
     ScriptAsset* script,
-    const std::string& registryName)
+    const std::string& registryName,
+    int* outRef = nullptr)
 {
   int resultRef = 0;
   bool required = vm->requireModule(registryName, &resultRef);
+  if (outRef != nullptr)
+  {
+    *outRef = resultRef;
+  }
   // A module-only script has no generator to bind, and an AnimaScript
   // module registers nothing at all (its imports resolve at compile time),
   // so its require failing is expected. Not printed: every build would
@@ -261,21 +266,51 @@ ScriptAsset* File::scriptAsset(const std::string& moduleName) const
   return nullptr;
 }
 
+// Every record of a module takes its registration, not only the first: an
+// editor's file can hold one script twice under one name (a library's own
+// record, and the importing file's proxy of it, which its objects name), and
+// an artboard the host instances itself (a plugin's view, a nested artboard)
+// resolves its scripts by record. Importing a .riv binds each record the
+// same way.
 bool File::registerWasmScript(
     const std::string& moduleName,
     const std::string& registryName)
 {
   WasmScriptingVM* vm = wasmScriptingVM();
-  ScriptAsset* script = scriptAsset(moduleName);
-  if (vm == nullptr || script == nullptr)
+  if (vm == nullptr)
   {
     return false;
   }
-  return registerWasmScriptOn(vm, script, registryName);
+  bool found = false;
+  bool required = false;
+  int ref = 0;
+  for (auto& asset : m_fileAssets)
+  {
+    if (!asset->is<ScriptAsset>() ||
+        asset->as<ScriptAsset>()->moduleName() != moduleName)
+    {
+      continue;
+    }
+    auto* script = asset->as<ScriptAsset>();
+    if (!found)
+    {
+      // Required once; the others share its result.
+      found = true;
+      required = registerWasmScriptOn(vm, script, registryName, &ref);
+      continue;
+    }
+    if (!script->isModule() && ref != 0)
+    {
+      script->registrationComplete(ref);
+    }
+    script->wasmBackend(vm);
+  }
+  return found && required;
 }
 
 bool File::applyWasmRegistration(const std::string& moduleName, int ref)
 {
+  bool found = false;
   for (auto& asset : m_fileAssets)
   {
     if (!asset->is<ScriptAsset>())
@@ -289,10 +324,10 @@ bool File::applyWasmRegistration(const std::string& moduleName, int ref)
       {
         script->registrationComplete(ref);
       }
-      return true;
+      found = true;
     }
   }
-  return false;
+  return found;
 }
 #endif
 

@@ -5813,11 +5813,14 @@ ArtboardInstance::ArtboardInstance() {}
 
 ArtboardInstance::~ArtboardInstance() {}
 
-void ArtboardInstance::file(rcp<const File> file) { m_file = std::move(file); }
+void ArtboardInstance::file(rcp<const File> file)
+{
+  m_vendingFile = std::move(file);
+}
 
-rcp<const File> ArtboardInstance::file() const { return m_file; }
+rcp<const File> ArtboardInstance::file() const { return m_vendingFile; }
 
-rcp<const File> ArtboardInstance::artboardFile() const { return m_file; }
+rcp<const File> ArtboardInstance::artboardFile() const { return m_vendingFile; }
 
 std::unique_ptr<LinearAnimationInstance> ArtboardInstance::animationAt(
     size_t index)

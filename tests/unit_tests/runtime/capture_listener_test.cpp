@@ -1207,4 +1207,31 @@ TEST_CASE(
   CHECK(inner->seen == 2);
   CHECK(scene.b.input->text() == "A");
 }
+
+// An instance can hold its file's last reference: an editor swapping in a
+// rebuilt file lets the old one go while a view still holds an artboard of
+// it. The instance used to release the file before ~Artboard deleted its
+// nested artboards, whose state machines' KeyboardListenerGroups then read
+// the freed StateMachineListeners (a SIGSEGV in the Rive editor; ASan here).
+TEST_CASE(
+    "an instance keeps its file until its nested machines are gone",
+    "[capture]")
+{
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  auto host = file->artboardNamed("Host");
+  REQUIRE(host != nullptr);
+  auto nested = host->find<NestedArtboard>("Field A");
+  REQUIRE(nested != nullptr);
+  REQUIRE(nested->nestedAnimations().size() == 1);
+  REQUIRE(
+      nested->nestedAnimations()[0]
+          ->as<NestedStateMachine>()
+          ->stateMachineInstance() != nullptr);
+  host->advance(0.0f);
+
+  const File* raw = file.get();
+  file = nullptr;
+  CHECK(host->file().get() == raw);
+  host = nullptr;
+}
 #endif

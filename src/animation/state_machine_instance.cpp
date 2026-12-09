@@ -7279,6 +7279,35 @@ bool StateMachineInstance::keyInput(
   return fm->keyInput(key, modifiers, isPressed, isRepeat);
 }
 
+bool StateMachineInstance::hostedKeyInput(
+    Key key,
+    KeyModifiers modifiers,
+    bool isPressed,
+    bool isRepeat)
+{
+  if (keyInput(key, modifiers, isPressed, isRepeat))
+  {
+    return true;
+  }
+  // An artboard with nothing to focus leaves Tab to its host.
+  if (key != Key::tab || !hasFocusNodes())
+  {
+    return false;
+  }
+  if (isPressed && !isRepeat)
+  {
+    const bool back = ((uint8_t)modifiers & (uint8_t)KeyModifiers::shift) != 0;
+    // A traversal that ran off either end cleared focus: the Tab is the
+    // host's, so it can move on to whatever follows this artboard. An edge
+    // that stops or loops keeps focus here, and so keeps the Tab.
+    const bool moved = back ? focusPrevious() : focusNext();
+    return moved || focusManager()->primaryFocusPtr() != nullptr;
+  }
+  // A repeat or a release follows its press: taken while focus is still in
+  // the artboard, the host's once the press handed focus back.
+  return focusManager()->primaryFocusPtr() != nullptr;
+}
+
 bool StateMachineInstance::textInput(const std::string& text)
 {
   if (!focusManager())

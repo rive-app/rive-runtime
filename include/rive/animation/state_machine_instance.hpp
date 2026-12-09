@@ -469,6 +469,20 @@ public:
   /// Returns true if the event was handled.
   bool keyInput(Key key, KeyModifiers modifiers, bool isPressed, bool isRepeat);
 
+  /// A key a script hosting this artboard forwards (artboard:keyboardEvent):
+  /// the focused element first, as keyInput, then a Tab it didn't take moves
+  /// focus to the next stop (Shift+Tab the previous), as a host app does for
+  /// a top-level artboard. A Tab that runs off either end clears focus and
+  /// is left to the host, so focus can leave the artboard by keyboard. Only
+  /// the first press moves; its repeats and its release are taken while
+  /// focus is still in the artboard, so the host doesn't act on them.
+  /// Returns true if the event was handled.
+  bool hostedKeyInput(
+      Key key,
+      KeyModifiers modifiers,
+      bool isPressed,
+      bool isRepeat);
+
   /// Route committed text (a typed character, an Input Method Editor (IME)
   /// commit, a paste) to the focused element via the active focus manager.
   /// Returns true if the text was handled.

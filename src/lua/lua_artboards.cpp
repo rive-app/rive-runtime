@@ -526,14 +526,15 @@ static int apply_gamepad_event(lua_State* L, int atom)
 }
 
 // Keys and text go to whatever holds focus in the artboard's own focus
-// manager, as they do for a top-level state machine. Returns whether it was
+// manager, as they do for a top-level state machine, and a Tab nothing took
+// moves focus (StateMachineInstance::hostedKeyInput). Returns whether it was
 // handled, so a host's keyboardEvent/textEvent can return it to stop
 // propagation.
 static int apply_keyboard_event(lua_State* L)
 {
   auto machine = lua_torive<ScriptedArtboard>(L, 1)->stateMachine();
   auto event = lua_torive<ScriptedKeyboardInvocation>(L, 2);
-  bool handled = machine != nullptr && machine->keyInput(
+  bool handled = machine != nullptr && machine->hostedKeyInput(
                                            event->m_key,
                                            event->m_modifiers,
                                            event->m_isPressed,

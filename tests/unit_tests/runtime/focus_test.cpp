@@ -3753,6 +3753,116 @@ TEST_CASE(
   CHECK(silver.matches("focus_traversal_data_bound"));
 }
 
+TEST_CASE("A hosted artboard's Tab moves its focus", "[focus]")
+{
+  rive::SerializingFactory factory;
+  auto file = ReadRiveFile("assets/bindable_focus_tree_swap.riv", &factory);
+  auto artboard = file->artboardDefault();
+  REQUIRE(artboard != nullptr);
+  auto stateMachine = artboard->stateMachineAt(0);
+  REQUIRE(stateMachine != nullptr);
+  auto vmi = file->createDefaultViewModelInstance(artboard.get());
+  REQUIRE(vmi != nullptr);
+  stateMachine->bindViewModelInstance(vmi);
+  stateMachine->advanceAndApply(0.016f);
+  auto* focusManager = stateMachine->focusManager();
+  REQUIRE(focusManager != nullptr);
+  REQUIRE(stateMachine->hasFocusNodes());
+
+  auto key = [&](rive::Key key,
+                 rive::KeyModifiers modifiers,
+                 bool isPressed,
+                 bool isRepeat) {
+    return stateMachine->hostedKeyInput(key, modifiers, isPressed, isRepeat);
+  };
+  const auto none = rive::KeyModifiers::none;
+
+  // Two stops, as the swap test below lays out. The first Tab focuses the
+  // first.
+  CHECK(key(rive::Key::tab, none, true, false));
+  auto* first = focusManager->primaryFocus().get();
+  REQUIRE(first != nullptr);
+  // Its repeat and its release are taken without moving.
+  CHECK(key(rive::Key::tab, none, true, true));
+  CHECK(key(rive::Key::tab, none, false, false));
+  CHECK(focusManager->primaryFocus().get() == first);
+
+  CHECK(key(rive::Key::tab, none, true, false));
+  auto* second = focusManager->primaryFocus().get();
+  CHECK(second != nullptr);
+  CHECK(second != first);
+  CHECK(key(rive::Key::tab, rive::KeyModifiers::shift, true, false));
+  CHECK(focusManager->primaryFocus().get() == first);
+
+  // Any other key nothing focused takes is the host's.
+  CHECK_FALSE(key(rive::Key::a, none, true, false));
+}
+
+TEST_CASE("An artboard with nothing to focus leaves Tab to its host", "[focus]")
+{
+  rive::SerializingFactory factory;
+  auto file = ReadRiveFile("assets/state_machine_transition.riv", &factory);
+  auto artboard = file->artboardDefault();
+  REQUIRE(artboard != nullptr);
+  auto stateMachine = artboard->stateMachineAt(0);
+  REQUIRE(stateMachine != nullptr);
+  stateMachine->advanceAndApply(0.016f);
+  REQUIRE_FALSE(stateMachine->hasFocusNodes());
+  CHECK_FALSE(stateMachine->hostedKeyInput(
+      rive::Key::tab,
+      rive::KeyModifiers::none,
+      true,
+      false));
+}
+
+TEST_CASE("A hosted artboard's Tab past either end goes to its host", "[focus]")
+{
+  rive::SerializingFactory factory;
+  auto file = ReadRiveFile("assets/bindable_focus_tree_swap.riv", &factory);
+  auto artboard = file->artboardDefault();
+  REQUIRE(artboard != nullptr);
+  auto stateMachine = artboard->stateMachineAt(0);
+  REQUIRE(stateMachine != nullptr);
+  auto vmi = file->createDefaultViewModelInstance(artboard.get());
+  REQUIRE(vmi != nullptr);
+  stateMachine->bindViewModelInstance(vmi);
+  stateMachine->advanceAndApply(0.016f);
+  auto* focusManager = stateMachine->focusManager();
+  REQUIRE(focusManager != nullptr);
+  REQUIRE(stateMachine->hasFocusNodes());
+
+  auto key = [&](rive::Key key,
+                 rive::KeyModifiers modifiers,
+                 bool isPressed,
+                 bool isRepeat) {
+    return stateMachine->hostedKeyInput(key, modifiers, isPressed, isRepeat);
+  };
+  const auto none = rive::KeyModifiers::none;
+  const auto shift = rive::KeyModifiers::shift;
+
+  // Tab past the last stop: focus clears and the press, its repeat and its
+  // release are the host's.
+  CHECK(key(rive::Key::tab, none, true, false));
+  CHECK(key(rive::Key::tab, none, true, false));
+  auto* last = focusManager->primaryFocus().get();
+  REQUIRE(last != nullptr);
+  CHECK_FALSE(key(rive::Key::tab, none, true, false));
+  CHECK(focusManager->primaryFocus() == nullptr);
+  CHECK_FALSE(key(rive::Key::tab, none, true, true));
+  CHECK_FALSE(key(rive::Key::tab, none, false, false));
+
+  // Shift+Tab coming back in lands on the last stop, and Shift+Tab before
+  // the first hands it to the host the same way.
+  CHECK(key(rive::Key::tab, shift, true, false));
+  CHECK(focusManager->primaryFocus().get() == last);
+  CHECK(key(rive::Key::tab, shift, false, false));
+  CHECK(key(rive::Key::tab, shift, true, false));
+  REQUIRE(focusManager->primaryFocus() != nullptr);
+  CHECK_FALSE(key(rive::Key::tab, shift, true, false));
+  CHECK(focusManager->primaryFocus() == nullptr);
+  CHECK_FALSE(key(rive::Key::tab, shift, false, false));
+}
+
 TEST_CASE(
     "Swapping bindable artboard registers nested focus nodes for Tab",
     "[silver]")

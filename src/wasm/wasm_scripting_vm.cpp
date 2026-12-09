@@ -9323,7 +9323,8 @@ uint32_t artboardGamepadEventImpl(
 }
 
 // The Luau artboard:keyboardEvent/textEvent path: keys and text go to the
-// artboard's focused control through its own focus manager.
+// artboard's focused control through its own focus manager, and a Tab it
+// doesn't take moves focus (StateMachineInstance::hostedKeyInput).
 uint32_t artboardKeyboardEventImpl(
     WasmScriptingVM* vm,
     uint32_t handle,
@@ -9351,7 +9352,7 @@ uint32_t artboardKeyboardEventImpl(
   {
     return 0;
   }
-  return host->stateMachine->keyInput(
+  return host->stateMachine->hostedKeyInput(
              (Key)(uint16_t)key,
              (KeyModifiers)(uint8_t)modifiers,
              isPressed != 0,

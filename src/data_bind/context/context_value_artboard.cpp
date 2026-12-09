@@ -32,11 +32,31 @@ void DataBindContextValueArtboard::apply(
       return;
     }
     auto artboardReferencer = ArtboardReferencer::from(target);
+    auto from = source->as<ViewModelInstanceArtboard>();
     if (artboardReferencer)
     {
 
-      artboardReferencer->updateArtboard(
-          source->as<ViewModelInstanceArtboard>());
+      artboardReferencer->updateArtboard(from);
+    }
+    else if (
+        target->is<ViewModelInstanceArtboard>() &&
+        propertyKey ==
+            ViewModelInstanceArtboardBase::propertyValuePropertyKey &&
+        dataBind->converter() == nullptr &&
+        (from->asset() != nullptr ||
+         (from->isEmpty() &&
+          target->as<ViewModelInstanceArtboard>()->asset() != nullptr)))
+    {
+      // An artboard a script assigned has no id to copy: the property
+      // bound to it takes the artboard itself, as an artboard referencer
+      // does (a component's instance binding its own artboard property to
+      // its item's, as a list row's icon). A source cleared after that is
+      // at the same sentinel id the target already holds, so copying the
+      // id would leave the old artboard mounted: it clears through asset()
+      // too.
+      auto to = target->as<ViewModelInstanceArtboard>();
+      to->boundViewModelInstance(from->boundViewModelInstance());
+      to->asset(from->asset());
     }
     else
     {

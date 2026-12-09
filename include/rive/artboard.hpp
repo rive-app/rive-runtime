@@ -119,6 +119,13 @@ class Artboard : public ArtboardBase,
   friend class ArtboardImporter;
   friend class Component;
 
+protected:
+  // The File that vended an instance (ArtboardInstance::file), held here and
+  // first so it goes last: members go after the destructor body, and
+  // ~Artboard deletes objects that point into the file (state machine
+  // listeners, nested artboards' machines) when this may hold its last ref.
+  rcp<const File> m_vendingFile;
+
 private:
   std::vector<Core*> m_Objects;
 #ifdef WITH_RIVE_EDITOR
@@ -1625,9 +1632,6 @@ public:
 
 protected:
   rcp<const File> artboardFile() const override;
-
-private:
-  rcp<const File> m_file;
 };
 } // namespace rive
 

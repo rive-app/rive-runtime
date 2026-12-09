@@ -768,12 +768,14 @@ public:
   /// outside import, rebinding every ScriptAsset to it.
   /// Ownership transfers to the file, matching import-time VMs.
   void adoptWasmScriptingVM(std::unique_ptr<WasmScriptingVM> vm);
-  /// Apply a module registration ref from the editor lane to the
-  /// ScriptAsset carrying moduleName; returns false when none matches.
+  /// Apply a module registration ref from the editor lane to every
+  /// ScriptAsset carrying moduleName (a library's script can be there
+  /// twice: its own record and the importing file's proxy); returns false
+  /// when none matches.
   bool applyWasmRegistration(const std::string& moduleName, int ref);
-  /// Requires registryName on the adopted VM and binds the result to the
-  /// ScriptAsset carrying moduleName; the editor registers by workspace
-  /// id, which is not the asset's module name.
+  /// Requires registryName on the adopted VM once and binds the result to
+  /// every ScriptAsset carrying moduleName; the editor registers by
+  /// workspace id, which is not the asset's module name.
   bool registerWasmScript(
       const std::string& moduleName,
       const std::string& registryName);

@@ -9,6 +9,9 @@
 #include "rive/custom_property_enum.hpp"
 #include "rive/custom_property_number.hpp"
 #include "rive/custom_property_string.hpp"
+#include "rive/artboard.hpp"
+#include "rive/bindable_artboard.hpp"
+#include "rive/viewmodel/viewmodel_instance_artboard.hpp"
 #include "rive/viewmodel/viewmodel_instance_boolean.hpp"
 #include "rive/viewmodel/viewmodel_instance_color.hpp"
 #include "rive/viewmodel/viewmodel_instance_string.hpp"
@@ -827,5 +830,35 @@ TEST_CASE(
   CHECK(std::isnan(source->propertyValue()));
   CHECK(std::isnan(target.propertyValue()));
   CHECK(bind->dirt() == ComponentDirt::None);
+  container.deleteDataBinds();
+}
+
+TEST_CASE(
+    "An artboard property bound to another follows a script's artboard and "
+    "its clearing",
+    "[data_bind_container]")
+{
+  Artboard artboard;
+  auto bindable = make_rcp<BindableArtboard>(&artboard);
+  auto source = make_rcp<ViewModelInstanceArtboard>();
+  ViewModelInstanceArtboard target;
+  TestContainer container;
+  auto* bind = new DataBind();
+  bind->propertyKey(ViewModelInstanceArtboardBase::propertyValuePropertyKey);
+  bind->target(&target);
+  bind->source(source);
+  bind->bind();
+  container.addDataBind(bind);
+  container.addDirtyDataBind(bind);
+
+  source->asset(bindable);
+  container.updateDataBinds();
+  CHECK(target.asset() == bindable);
+
+  // Both sit at the sentinel id now, so the clearing can't travel as an id.
+  source->asset(nullptr);
+  container.updateDataBinds();
+  CHECK(target.asset() == nullptr);
+  CHECK(target.isEmpty());
   container.deleteDataBinds();
 }
