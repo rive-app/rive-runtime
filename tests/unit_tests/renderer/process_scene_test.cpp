@@ -294,10 +294,11 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
   auto ack = [&](uint64_t turn,
                  uint32_t instance = 0,
                  const std::vector<std::pair<uint32_t, double>>& changes = {},
-                 const std::vector<cmd::SceneFrame::Instance>& instances = {}) {
+                 const std::vector<cmd::SceneFrame::Instance>& instances = {},
+                 bool stopped = false) {
     Writer message(out, Kind::ack);
     message.pod(turn);
-    message.pod<uint8_t>(0);
+    message.pod<uint8_t>(stopped ? 1 : 0);
     message.pod<uint32_t>(0);
     message.list(instances);
     message.pod(static_cast<uint32_t>(changes.size()));
@@ -492,6 +493,12 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
           else if (kind == Kind::tick)
           {
             auto turn = reader.pod<uint64_t>();
+            if (lie == "stops" && fired)
+            {
+              // Both with its second turn, so its host has taken neither.
+              frame(turn - 1);
+              ack(turn, 0, {}, {}, true);
+            }
             if (fired)
             {
               return true;
@@ -765,6 +772,51 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a lane's answer that draws nothing passes a frame its host has yet to "
+    "take",
+    "[deferred][splice][process][thread][wasm]")
+{
+  childIsThisBinary();
+  const bool process = GENERATE(false, true);
+  INFO("in a process: " << process);
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  auto scene = open(host, read(kGame), process);
+  auto game = scene->open(0);
+  auto score = number(*scene, game, "score");
+  REQUIRE(score != nullptr);
+  frame(*scene, game, *renderer);
+  scene->settle();
+
+  // A press and a frame, which waits: the host's frame holds the scene's
+  // draws. Answered before the next turn is sent, or one answer holds both.
+  scene->pointer(game, ArtboardLane::Pointer::down, Vec2D(5, 5));
+  tick(*scene, game);
+  scene->awaitAnswers(kPlenty);
+  CHECK(scene->answers(game).key);
+  // A second press and a key nothing takes, answered behind it.
+  scene->pointer(game, ArtboardLane::Pointer::down, Vec2D(5, 5));
+  scene->key(game, Key::tab, KeyModifiers::none, true, false);
+  scene->awaitAnswers(kPlenty);
+  scene->settle();
+  CHECK(score->propertyValue() == 2);
+  CHECK_FALSE(scene->answers(game).key);
+  CHECK_FALSE(scene->current());
+
+  // The frame's own word of the score and the key is older and undoes
+  // neither.
+  host.resetFrame();
+  scene->draw(game, *renderer, kPlenty);
+  scene->settle();
+  CHECK(scene->current());
+  CHECK(score->propertyValue() == 2);
+  CHECK_FALSE(scene->answers(game).key);
+  CHECK(scene->state() == ArtboardLane::State::ready);
+  scene.reset();
+  host.resetFrame();
+}
+
+TEST_CASE(
     "a scene in a process given bytes that are no file fails, and stays so",
     "[deferred][splice][process]")
 {
@@ -956,7 +1008,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "a scene whose child answers a turn twice or out of order is ended",
+    "a scene whose child repeats an answer or answers out of order is ended",
     "[deferred][splice][process][wasm]")
 {
   Lie lie = GENERATE(
@@ -977,6 +1029,32 @@ TEST_CASE(
   CHECK(lied.until() == ArtboardLane::State::stopped);
   CHECK_FALSE(alive(lied.child));
   CHECK(lied.endedFor(lie.why));
+}
+
+TEST_CASE(
+    "a scene whose child stops behind a frame its host has yet to take is "
+    "over once that frame is taken",
+    "[deferred][splice][process][wasm]")
+{
+  Lied lied("stops");
+  lied.loaded();
+  auto renderer = lied.host.makeRenderer();
+  auto game = lied.scene->open(0);
+  tick(*lied.scene, game);
+  tick(*lied.scene, game);
+  // Its host only looks, long enough for both to have come.
+  auto began = Clock::now();
+  CHECK(lied.until([&] {
+    return Clock::now() - began > std::chrono::milliseconds(200);
+  }) == ArtboardLane::State::ready);
+  CHECK(lied.scene->frames() == 0);
+  // Taking frames now, for as long as its child takes to answer.
+  CHECK(lied.until([&] {
+    lied.host.resetFrame();
+    lied.scene->draw(game, *renderer, std::chrono::microseconds(0));
+    return false;
+  }) == ArtboardLane::State::stopped);
+  CHECK(lied.scene->frames() == 1);
 }
 
 TEST_CASE(

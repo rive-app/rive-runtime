@@ -862,6 +862,11 @@ void SplicedScene::settle()
         change.number = std::min(asked, most);
         fires -= change.number;
       }
+      else
+      {
+        // An older turn's, from a frame an answer passed, no longer shows.
+        found->held[change.slot] = pending.turn;
+      }
       data->apply(change, false);
       // What a listener wrote in answer is newer than the changes left.
       sendWrites();
@@ -899,7 +904,7 @@ void SplicedScene::awaitAnswers(std::chrono::microseconds patience)
 
 bool SplicedScene::awaitSettled(std::chrono::microseconds patience)
 {
-  // Inside a host frame the answer may sit behind a frame it cannot take.
+  // Inside a host frame a frame it cannot take may hold changes unseen.
   if (state() != State::ready || m_stepDue || m_skip == Skip::begun ||
       !mayTake())
   {
@@ -913,7 +918,7 @@ bool SplicedScene::awaitSettled(std::chrono::microseconds patience)
   awaitTurn(patience);
   settle();
   // What it still owes is the next advance's to settle.
-  m_synced = m_state != State::ready || m_heard >= m_turn;
+  m_synced = m_state != State::ready || (m_heard >= m_turn && current());
   return m_synced;
 }
 
@@ -940,6 +945,17 @@ void SplicedScene::take(
     m_takenFrame = answer.turn;
     m_frameTimes[m_frameCount++ % m_frameTimes.size()] = answer.micros;
   }
+  for (SceneFrame::Change& change : changes)
+  {
+    m_changes.push_back({answer.turn, std::move(change)});
+  }
+  // A frame that waited while a later answer passed it says nothing new of
+  // its instances.
+  if (answer.turn < m_heard)
+  {
+    return;
+  }
+  m_heard = answer.turn;
   for (const SceneFrame::Instance& open : instances)
   {
     if (Hosted* found = hosted(open.id))
@@ -954,11 +970,6 @@ void SplicedScene::take(
           open.expectsKeyboard != 0};
     }
   }
-  for (SceneFrame::Change& change : changes)
-  {
-    m_changes.push_back({answer.turn, std::move(change)});
-  }
-  m_heard = answer.turn;
 }
 
 bool SplicedScene::advance(Instance instance, float seconds)
@@ -993,7 +1004,11 @@ bool SplicedScene::advance(Instance instance, float seconds)
   // what the host only now wrote included. A frame still on its way says
   // nothing new of a lane at rest that was told nothing.
   sendWrites();
-  bool keepGoing = found->keepGoing || m_takenFrame < m_said;
+  bool going = found->keepGoing || m_takenFrame < m_said;
+  bool keepGoing = going || m_takenFrame < found->moved;
+  // Heard to rest past a frame that waits or on a step, its host goes on
+  // until it has a frame from this turn on.
+  found->moved = going ? m_turn + 1 : found->moved;
   found->advanced = true;
   found->seconds += seconds;
   if (m_skip != Skip::none)
@@ -1258,15 +1273,21 @@ void ThreadedScene::pump(bool frames)
             std::move(shared.artboards),
             std::move(shared.schema));
       }
-      // In order, so an ack waits behind a frame that has to. Asked of each
-      // frame: the one before it may now hold the host's.
-      if (shared.finished.empty() ||
-          (shared.finished.front().drew && !(frames && mayTake())))
+      // Asked of each frame: the one before it may now hold the host's.
+      // What draws nothing passes those that wait, up to a stop.
+      bool waits = !(frames && mayTake());
+      auto next = shared.finished.begin();
+      while (next != shared.finished.end() && next->drew && waits)
+      {
+        ++next;
+      }
+      if (next == shared.finished.end() ||
+          (next->stopped && next != shared.finished.begin()))
       {
         break;
       }
-      answer = std::move(shared.finished.front());
-      shared.finished.erase(shared.finished.begin());
+      answer = std::move(*next);
+      shared.finished.erase(next);
     }
     take(
         answer,

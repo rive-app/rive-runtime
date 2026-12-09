@@ -13,8 +13,10 @@
 </Artboard>
 <ViewModel defaultInstanceId="0:65" name="Game" id="0:60">
     <ViewModelPropertyNumber name="elapsed" id="0:61"/>
+    <ViewModelPropertyNumber name="rest" id="0:62"/>
     <ViewModelInstance exports="true" name="Default" id="0:65">
         <ViewModelInstanceNumber viewModelPropertyId="0:61"/>
+        <ViewModelInstanceNumber viewModelPropertyId="0:62"/>
     </ViewModelInstance>
 </ViewModel>
 <ScriptAsset file="game.as" name="game" id="0:80"/>

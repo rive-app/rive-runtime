@@ -551,7 +551,7 @@ std::chrono::microseconds ProcessScene::owedFor() const
 }
 
 // A frame's changes must come before the host frame's draws of it, so only
-// some calls take frames: any other takes the acks before the first of them.
+// some calls take frames: any other takes what draws nothing.
 void ProcessScene::pump(bool frames)
 {
   // Asked from the host's log: the pump telling it has taken all there is.
@@ -600,23 +600,28 @@ void ProcessScene::pump(bool frames)
     return true;
   });
   tellSizes();
-  // Behind a frame that waits to be taken, an answer is one the child no
-  // longer owes and all else is taken now: no frame orders it.
+  // Behind a frame that waits to be taken, a frame is one the child no
+  // longer owes and all else is taken now, up to a stop: no frame orders it.
   uint64_t last = 0;
-  dropMessages(m_incoming, [this, &last](const uint8_t* at) {
+  bool stopped = false;
+  dropMessages(m_incoming, [this, &last, &stopped](const uint8_t* at) {
     Reader reader(at);
     auto kind = reader.pod<Kind>();
     if (kind == Kind::frame || kind == Kind::ack)
     {
-      // One answer a turn, so only as many are kept as turns were sent.
+      // Rising here, so no more are kept than turns were sent.
       auto turn = reader.pod<uint64_t>();
       if (turn <= last)
       {
         broke(Broke::order);
       }
       last = turn;
-      answered(turn);
-      return false;
+      stopped = stopped || reader.pod<uint8_t>() != 0;
+      if (kind == Kind::frame || stopped)
+      {
+        answered(turn);
+        return false;
+      }
     }
     receive(at);
     return true;
@@ -811,8 +816,9 @@ void ProcessScene::receive(const uint8_t* at)
       {
         break;
       }
-      // One answer a turn, as this code gives.
-      if (answer.turn <= m_heard)
+      // Frames rise and so do answers that draw nothing, which may have
+      // passed a frame that waited: at most one of each a turn.
+      if (answer.turn <= (answer.drew ? m_takenFrame : m_heard))
       {
         broke(Broke::order);
       }

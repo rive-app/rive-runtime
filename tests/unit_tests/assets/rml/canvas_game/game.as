@@ -12,6 +12,7 @@ export class Game extends Layout {
     paint: Paint = new Paint();
     canvas: Canvas? = null;
     elapsed: PropertyNumber? = null;
+    rest: PropertyNumber? = null;
     steps: i32 = 0;
 
     override init(context: Context): bool {
@@ -20,6 +21,7 @@ export class Game extends Layout {
         let data = context.viewModel();
         if (data != null) {
             this.elapsed = data.getNumber("elapsed");
+            this.rest = data.getNumber("rest");
         }
         return this.canvas != null;
     }
@@ -30,7 +32,8 @@ export class Game extends Layout {
         if (elapsed != null) {
             elapsed.value += seconds;
         }
-        return true;
+        let rest = this.rest;
+        return rest == null || rest.value == 0 || <f64>this.steps < rest.value;
     }
 
     override draw(renderer: Renderer): void {

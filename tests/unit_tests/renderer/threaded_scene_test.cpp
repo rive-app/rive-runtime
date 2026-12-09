@@ -1182,6 +1182,30 @@ struct CanvasHost
     }
   }
 
+  // Host frames that wait for no frame, the game held inside its next for
+  // the first of them, until the scene says it may stop. Whether it did.
+  bool comesToRest(bool draws = true, int heldFor = 0)
+  {
+    bool moving = true;
+    for (int i = 0; i < 1000 && moving; i++)
+    {
+      *stalled = i < heldFor;
+      if (draws)
+      {
+        draw(std::chrono::microseconds(0));
+      }
+      else
+      {
+        host.resetFrame();
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      moving = scene->advance(games[0], kFrame);
+      scene->flush();
+    }
+    *stalled = false;
+    return !moving;
+  }
+
   // In step, then a frame the game is still inside when its host draws,
   // then the host frame that finds the next one trailing it.
   void fallBehind()
@@ -1329,6 +1353,146 @@ TEST_CASE(
   host.frame();
   CHECK(host.began->load() == asked);
   CHECK(host.scene->current());
+}
+
+TEST_CASE(
+    "a scene that comes to rest on a step keeps its host going until it has "
+    "the picture",
+    "[deferred][splice][thread][wasm][canvas]")
+{
+  CanvasHost host;
+  host.scripted = true;
+  bool draws = GENERATE(true, false);
+  uint32_t game = host.games[0];
+  // At rest three steps after it fell behind, which took it seven.
+  mirrored<ViewModelInstanceNumber>(*host.scene, game, "rest")
+      ->propertyValue(10);
+  host.fallBehind();
+  // Each answered before the next, or the scene would take two as one step.
+  for (int i = 0; i < 12; i++)
+  {
+    tick(*host.scene, game);
+    host.scene->awaitAnswers(kPlenty);
+  }
+  // Heard to rest, in a host frame that could take no frame of it.
+  CHECK(host.scene->advance(game, kFrame));
+  host.scene->flush();
+
+  uint64_t before = host.began->load();
+  CHECK(host.comesToRest(draws));
+  // It has a frame the scene began after its steps.
+  CHECK(host.scene->frames() > before);
+}
+
+TEST_CASE(
+    "a scene its host woke that rests again on a step keeps its host going "
+    "until it has the picture",
+    "[deferred][splice][thread][wasm][canvas]")
+{
+  CanvasHost host;
+  host.scripted = true;
+  uint32_t game = host.games[0];
+  auto rest = mirrored<ViewModelInstanceNumber>(*host.scene, game, "rest");
+  // Each advance answered before the next, so the game's steps are counted.
+  rest->propertyValue(7);
+  int steps = 0;
+  bool moving = true;
+  for (; steps < 30 && moving; steps++)
+  {
+    moving = host.scene->advance(game, kFrame);
+    host.scene->flush();
+    host.scene->awaitAnswers(kPlenty);
+    host.draw();
+  }
+  REQUIRE_FALSE(moving);
+
+  // A write wakes it for one advance, a frame the game is still inside
+  // when the next, on which it rests again, goes to it as a step.
+  rest->propertyValue(steps + 2);
+  *host.stalled = true;
+  int woken = host.began->load() + 1;
+  tick(*host.scene, game);
+  host.untilBegun(woken);
+  tick(*host.scene, game);
+  *host.stalled = false;
+  host.draw();
+  host.scene->awaitAnswers(kPlenty);
+
+  // Its next frame comes thirty host frames late.
+  uint64_t before = host.began->load();
+  CHECK(host.comesToRest(true, 30));
+  CHECK(host.scene->frames() > before);
+}
+
+TEST_CASE(
+    "a scene is not settled while a frame its host cannot take yet holds "
+    "what it changed",
+    "[deferred][splice][thread][wasm][canvas]")
+{
+  CanvasHost host;
+  for (int i = 0; i < 5; i++)
+  {
+    host.frame();
+  }
+  // Two frames asked of a game still inside the first.
+  *host.stalled = true;
+  int late = host.began->load() + 1;
+  host.frame(std::chrono::microseconds(0));
+  host.untilBegun(late);
+  host.frame(std::chrono::microseconds(0));
+  *host.stalled = false;
+  // Inside the second, or it would answer the next turn with it.
+  host.untilBegun(late + 1);
+  // A write makes it a turn. The first frame holds the host's, and the
+  // turn's answer passes the second.
+  mirrored<ViewModelInstanceNumber>(*host.scene, host.games[0], "rest")
+      ->propertyValue(1000);
+  CHECK_FALSE(host.scene->awaitSettled(kPlenty));
+  CHECK_FALSE(host.scene->current());
+  host.draw();
+  CHECK(host.scene->awaitSettled(kPlenty));
+  CHECK(host.scene->current());
+}
+
+TEST_CASE(
+    "a scene at rest lets its host rest however it advances it",
+    "[deferred][splice][thread][wasm]")
+{
+  cmd::DeferredFactory host;
+  auto renderer = host.makeRenderer();
+  ArtboardLane::Options options;
+  bool slow = GENERATE(false, true);
+  if (slow)
+  {
+    options.beforeFrame = [](File&) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    };
+  }
+  cmd::ThreadedScene scene(host, read("assets/artboardclipping.riv"), options);
+  untilLoaded(scene);
+  auto drawn = scene.open(0);
+  auto other = scene.open(0);
+  // Twice a draw, as two of a script host's calls, and one it never draws.
+  bool flushes = GENERATE(false, true);
+  auto patience = slow ? std::chrono::microseconds(0) : kPlenty;
+  bool moving = true;
+  for (int i = 0; i < 300 && moving; i++)
+  {
+    host.resetFrame();
+    moving = scene.advance(drawn, kFrame / 2);
+    if (flushes)
+    {
+      scene.flush();
+    }
+    moving = scene.advance(other, kFrame) || moving;
+    moving = scene.advance(drawn, kFrame / 2) || moving;
+    scene.flush();
+    scene.draw(drawn, *renderer, patience);
+    scene.settle();
+    std::this_thread::sleep_for(std::chrono::milliseconds(slow ? 3 : 0));
+  }
+  CHECK_FALSE(moving);
+  host.resetFrame();
 }
 #endif
 #endif

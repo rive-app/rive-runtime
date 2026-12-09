@@ -329,7 +329,7 @@ public:
   virtual void displayScale(float scale) = 0;
 
   /// A host frame's time for the instance. False once it has caught up and
-  /// asked for no more frames.
+  /// asked for no more frames, and its host has a frame of where it rests.
   virtual bool advance(Instance instance, float seconds) = 0;
   /// Sends the lane what was said since the last flush, as one turn for it
   /// to answer: with a frame when an instance was opened, or advanced and

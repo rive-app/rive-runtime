@@ -233,9 +233,8 @@ protected:
 
   // A turn's whole messages for the lane, the last of them its tick.
   virtual void send(std::vector<uint8_t>&& messages) = 0;
-  // Takes what the lane has said so far, in order: that it loaded, and its
-  // answers up to the first frame, or with frames those too, unless the
-  // host's frame already drew one.
+  // Takes what the lane said, in order but for what draws nothing, which
+  // passes a frame that waits: frames is false, or the host's frame drew one.
   virtual void pump(bool frames) = 0;
   // Waits up to patience for the frame last asked for.
   virtual void await(std::chrono::microseconds patience) = 0;
@@ -270,8 +269,8 @@ protected:
   // Whether the host mirrors the instance's slot: a change to any other is
   // never shown.
   bool mirrors(Instance instance, uint32_t slot) const;
-  // The scene's next answer. None may be skipped. What it changed is kept
-  // for settle().
+  // The scene's next answer, or one that draws nothing from behind a frame
+  // that waits. None may be skipped. What it changed is kept for settle().
   void take(
       const SceneFrame& answer,
       Span<const SceneFrame::Instance> instances,
@@ -302,7 +301,7 @@ protected:
   uint64_t m_takenFrame = 0;
   // The turn that carries what the lane was last told.
   uint64_t m_said = 0;
-  // The turn of the newest answer taken.
+  // The newest turn of the answers taken.
   uint64_t m_heard = 0;
 
 private:
@@ -314,13 +313,15 @@ private:
     float seconds = 0;
     bool advanced = false;
     bool keepGoing = true;
+    // The turn of its last advance while it kept going or was told more.
+    uint64_t moved = 0;
     Answers answers;
     // Shared, so a listener that closes the instance does not free it under
     // the change being shown.
     std::shared_ptr<LaneData> data;
     rcp<ViewModelInstance> mirror;
-    // By slot, the turn that carried the host's last write: what the lane
-    // said of it before then is stale.
+    // By slot, the turn of its value, the host's last write or the lane's
+    // newest change shown: what the lane said of it before then is stale.
     std::vector<uint64_t> held;
   };
   Hosted* hosted(Instance instance);
