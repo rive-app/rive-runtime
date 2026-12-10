@@ -51,10 +51,11 @@ bool BufferMetal::acquireFreshBacking(uint32_t writeOffset, uint32_t writeSize)
   }
 
   m_currentIndex = fresh;
-  // Carry contents forward so a partial update keeps untouched bytes. Skip
-  // when this update covers the whole buffer.
-  if (!(writeOffset == 0 && writeSize == m_size))
-    memcpy([m_pool[m_currentIndex].mtl contents], [old contents], m_size);
+  carryForward(
+      [m_pool[m_currentIndex].mtl contents],
+      [old contents],
+      writeOffset,
+      writeSize);
   return true;
 }
 
@@ -76,6 +77,7 @@ void BufferMetal::update(const void* data, uint32_t size, uint32_t offset)
       m_ctx->noteBufferMoved(this);
     }
   }
+  noteWritten(offset + size);
   memcpy(
       static_cast<uint8_t*>([m_pool[m_currentIndex].mtl contents]) + offset,
       data,

@@ -1795,6 +1795,7 @@ rcp<Buffer> ContextVulkan::makeBuffer(const BufferDesc& desc)
   if (desc.data != nullptr)
   {
     memcpy(buffer->m_vkMappedPtr, desc.data, desc.size);
+    buffer->noteWritten(desc.size);
   }
   else
   {

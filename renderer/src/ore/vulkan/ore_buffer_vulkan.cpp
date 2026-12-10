@@ -52,6 +52,9 @@ BufferVulkan::Backing BufferVulkan::allocateBacking()
           &allocInfo) != VK_SUCCESS)
     return {}; // Null backing; caller keeps the current one.
   b.mappedPtr = allocInfo.pMappedData;
+  // A shader may read what no update has written, as in the first backing.
+  const uint32_t end = writtenEnd();
+  memset(static_cast<uint8_t*>(b.mappedPtr) + end, 0, m_size - end);
   return b;
 }
 
@@ -93,10 +96,7 @@ bool BufferVulkan::acquireFreshBacking(uint32_t writeOffset, uint32_t writeSize)
 
   m_currentIndex = fresh;
   Backing& b = m_pool[m_currentIndex];
-  // Carry contents forward so a partial update keeps untouched bytes. Skip
-  // when this update covers the whole buffer.
-  if (!(writeOffset == 0 && writeSize == m_size))
-    memcpy(b.mappedPtr, oldMapped, m_size);
+  carryForward(b.mappedPtr, oldMapped, writeOffset, writeSize);
 
   // Mirror for direct readers.
   m_vkBuffer = b.vkBuffer;
@@ -125,6 +125,7 @@ void BufferVulkan::update(const void* data, uint32_t size, uint32_t offset)
     }
   }
   assert(m_vkMappedPtr != nullptr);
+  noteWritten(offset + size);
   memcpy(static_cast<uint8_t*>(m_vkMappedPtr) + offset, data, size);
 }
 

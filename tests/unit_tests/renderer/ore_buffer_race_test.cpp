@@ -17,6 +17,10 @@
  *     frame, update in the next), which aborts an ASan build if it regresses.
  *   - One bind for two draws with an update ahead of each, where a draw must
  *     read the color as it is at the draw.
+ *   - A partial update in the middle of a buffer, which must keep the bytes
+ *     on both sides of it.
+ *   - A buffer made with no data and written a part at a time: an orphan
+ *     must keep what was written and leave a part never written zero.
  *
  * Runs on the racy backends the fix changed (Metal, D3D12, Vulkan, WebGPU) that
  * are both compiled in and creatable headless: Metal in the macOS job, D3D12 in
@@ -27,6 +31,7 @@
 #include "common/testing_window.hpp"
 #include "gm/ore_gm_helper.hpp"
 #include <catch.hpp>
+#include <functional>
 
 #if defined(ORE_BACKEND_METAL) || defined(ORE_BACKEND_VK) ||                   \
     defined(ORE_BACKEND_WGPU) || defined(ORE_BACKEND_D3D12)
@@ -54,6 +59,7 @@ struct Uniforms
 constexpr Uniforms kGreen = {0.0f, 1.0f, 0.0f, 1.0f};
 constexpr Uniforms kRed = {1.0f, 0.0f, 0.0f, 1.0f};
 constexpr Uniforms kBlue = {0.0f, 0.0f, 1.0f, 1.0f};
+constexpr Uniforms kMagenta = {1.0f, 0.0f, 1.0f, 1.0f};
 constexpr Uniforms kZero = {0.0f, 0.0f, 0.0f, 0.0f};
 constexpr int kW = 64;
 constexpr int kH = 32;
@@ -82,6 +88,22 @@ const TestingWindow::Backend kRacyBackends[] = {
 bool high(uint8_t c) { return c >= 0xf0; }
 bool low(uint8_t c) { return c <= 0x10; }
 
+bool isColor(const uint8_t* px, bool r, bool g, bool b)
+{
+  const bool want[] = {r, g, b};
+  for (int i = 0; i < 3; ++i)
+  {
+    if (!(want[i] ? high(px[i]) : low(px[i])))
+      return false;
+  }
+  return true;
+}
+
+void setChannel(Buffer* buffer, int channel, float value)
+{
+  buffer->update(&value, sizeof(value), channel * sizeof(float));
+}
+
 void runScenario(TestingWindow* window)
 {
   window->resize(kW, kH);
@@ -109,6 +131,22 @@ void runScenario(TestingWindow* window)
   auto zeroBuf = ctx.makeBuffer(zeroDesc);
   REQUIRE(zeroBuf != nullptr);
 
+  // Each for one phase, so no backing holds an earlier phase's bytes.
+  auto makeColorBuffer = [&](const Uniforms* data) {
+    BufferDesc desc{};
+    desc.usage = BufferUsage::uniform;
+    desc.size = sizeof(Uniforms);
+    desc.data = data;
+    desc.label = "ore_buffer_race_phase";
+    return ctx.makeBuffer(desc);
+  };
+  auto middleBuf = makeColorBuffer(&kMagenta);
+  REQUIRE(middleBuf != nullptr);
+  auto sparseBuf = makeColorBuffer(nullptr);
+  REQUIRE(sparseBuf != nullptr);
+  auto lateBuf = makeColorBuffer(&kGreen);
+  REQUIRE(lateBuf != nullptr);
+
   auto shader = ore_gm::loadShader(ctx, ore_gm::kBindingWitness);
   REQUIRE(shader.vsModule);
 
@@ -132,33 +170,45 @@ void runScenario(TestingWindow* window)
   auto pipeline = ctx.makePipeline(pipeDesc);
   REQUIRE(pipeline != nullptr);
 
-  BindGroupDesc::UBOEntry uboEntries[2]{};
-  uboEntries[0].slot = 0; // u_low, the color we vary
-  uboEntries[0].buffer = colorBuf.get();
-  uboEntries[0].offset = 0;
-  uboEntries[0].size = sizeof(Uniforms);
-  uboEntries[1].slot = 7; // u_high, constant zero
-  uboEntries[1].buffer = zeroBuf.get();
-  uboEntries[1].offset = 0;
-  uboEntries[1].size = sizeof(Uniforms);
+  auto makeGroup = [&](Buffer* color) {
+    BindGroupDesc::UBOEntry uboEntries[2]{};
+    uboEntries[0].slot = 0; // u_low, the color we vary
+    uboEntries[0].buffer = color;
+    uboEntries[0].offset = 0;
+    uboEntries[0].size = sizeof(Uniforms);
+    uboEntries[1].slot = 7; // u_high, constant zero
+    uboEntries[1].buffer = zeroBuf.get();
+    uboEntries[1].offset = 0;
+    uboEntries[1].size = sizeof(Uniforms);
 
-  BindGroupDesc bgDesc{};
-  bgDesc.layout = layout0.get();
-  bgDesc.ubos = uboEntries;
-  bgDesc.uboCount = 2;
-  bgDesc.label = "ore_buffer_race_bg";
-  auto bg = ctx.makeBindGroup(bgDesc);
+    BindGroupDesc bgDesc{};
+    bgDesc.layout = layout0.get();
+    bgDesc.ubos = uboEntries;
+    bgDesc.uboCount = 2;
+    bgDesc.label = "ore_buffer_race_bg";
+    return ctx.makeBindGroup(bgDesc);
+  };
+  auto bg = makeGroup(colorBuf.get());
   REQUIRE(bg != nullptr);
+  auto middleBg = makeGroup(middleBuf.get());
+  REQUIRE(middleBg != nullptr);
+  auto sparseBg = makeGroup(sparseBuf.get());
+  REQUIRE(sparseBg != nullptr);
+  auto lateBg = makeGroup(lateBuf.get());
+  REQUIRE(lateBg != nullptr);
 
   auto canvas = renderContext->makeRenderCanvas(kW, kH);
   REQUIRE(canvas != nullptr);
   auto canvasTarget = ctx.wrapCanvasTexture(canvas.get());
   REQUIRE(canvasTarget != nullptr);
 
-  // Runs one host frame. Pass 1 draws the left half from the bound color,
-  // then optionally a partial update rewrites only red and orphans, then pass
-  // 2 draws the right half from the live (post-orphan) backing.
-  auto runFrame = [&](bool partialUpdate) -> std::vector<uint8_t> {
+  // Runs one host frame. `reset` sets the group's color, pass 1 draws the
+  // left half from it, `between` may update it and orphan, then pass 2 draws
+  // the right half from the live (post-orphan) backing.
+  auto runFrame =
+      [&](BindGroup* group,
+          const std::function<void()>& reset,
+          const std::function<void()>& between) -> std::vector<uint8_t> {
     auto renderer = window->beginFrame({
         .name = "ore_buffer_race",
         .clearColor = 0xff000000,
@@ -166,10 +216,7 @@ void runScenario(TestingWindow* window)
     });
     oreGM.beginFrame(renderContext);
 
-    // Reset to green up front. Not bound yet this frame on the first frame;
-    // on later frames this is itself an update-after-bind, exercising the
-    // full-overwrite orphan (skip-copy) and cross-frame reclaim.
-    colorBuf->update(&kGreen, sizeof(kGreen), 0);
+    reset();
 
     {
       ColorAttachment ca{};
@@ -183,20 +230,14 @@ void runScenario(TestingWindow* window)
       rpDesc.label = "ore_buffer_race_pass1";
       auto pass = ctx.beginRenderPass(rpDesc);
       pass->setPipeline(pipeline.get());
-      pass->setBindGroup(0, bg.get());
+      pass->setBindGroup(0, group);
       pass->setViewport(0, 0, kW, kH);
       pass->setScissorRect(0, 0, kW / 2, kH);
       pass->draw(3);
       pass->finish();
     }
 
-    if (partialUpdate)
-    {
-      // Rewrite only red. The orphan must keep green/blue/alpha; a
-      // backend that zeroes the untouched bytes renders red on the right.
-      const float red = 1.0f;
-      colorBuf->update(&red, sizeof(red), 0);
-    }
+    between();
 
     {
       ColorAttachment ca{};
@@ -209,7 +250,7 @@ void runScenario(TestingWindow* window)
       rpDesc.label = "ore_buffer_race_pass2";
       auto pass = ctx.beginRenderPass(rpDesc);
       pass->setPipeline(pipeline.get());
-      pass->setBindGroup(0, bg.get());
+      pass->setBindGroup(0, group);
       pass->setViewport(0, 0, kW, kH);
       pass->setScissorRect(kW / 2, 0, kW / 2, kH);
       pass->draw(3);
@@ -228,6 +269,15 @@ void runScenario(TestingWindow* window)
     window->endFrame(&pixels);
     return pixels;
   };
+
+  // Reset to green up front. Not bound yet this frame on the first frame;
+  // on later frames this is itself an update-after-bind, exercising the
+  // full-overwrite orphan (skip-copy) and cross-frame reclaim.
+  auto resetGreen = [&] { colorBuf->update(&kGreen, sizeof(kGreen), 0); };
+  // Rewrite only red. The orphan must keep green/blue/alpha; a
+  // backend that zeroes the untouched bytes renders red on the right.
+  auto writeRed = [&] { setChannel(colorBuf.get(), 0, 1.0f); };
+  auto writeNothing = [] {};
 
   // One pass and one bind. The color is updated after the bind for the left
   // half and again, with no bind between, for the right.
@@ -284,7 +334,7 @@ void runScenario(TestingWindow* window)
   // frames' backings.
   for (int frame = 0; frame < 4; ++frame)
   {
-    auto px = runFrame(/*partialUpdate=*/true);
+    auto px = runFrame(bg.get(), resetGreen, writeRed);
     REQUIRE(px.size() == static_cast<size_t>(kW) * kH * 4);
     const uint8_t* left = pixelAt(px, kW / 4, kH / 2);
     const uint8_t* right = pixelAt(px, 3 * kW / 4, kH / 2);
@@ -308,9 +358,9 @@ void runScenario(TestingWindow* window)
   // start of the next. The orphan reuses the just-retired backing, which is
   // the D3D12 self-copy guard's path (a regression aborts under ASan). No
   // partial update, so both halves stay green; assert it still renders.
-  runFrame(/*partialUpdate=*/false);
+  runFrame(bg.get(), resetGreen, writeNothing);
   {
-    auto px = runFrame(/*partialUpdate=*/false);
+    auto px = runFrame(bg.get(), resetGreen, writeNothing);
     const uint8_t* left = pixelAt(px, kW / 4, kH / 2);
     const uint8_t* right = pixelAt(px, 3 * kW / 4, kH / 2);
     CHECK(low(left[0]));
@@ -337,6 +387,52 @@ void runScenario(TestingWindow* window)
     CHECK(low(right[0]));
     CHECK(low(right[1]));
     CHECK(high(right[2]));
+  }
+
+  // Phase 4: a partial update in the middle of a magenta buffer, onto its
+  // first fresh backing. The right half is white only if the orphan kept the
+  // red ahead of the green written and the blue after it.
+  {
+    auto px = runFrame(middleBg.get(), writeNothing, [&] {
+      setChannel(middleBuf.get(), 1, 1.0f);
+    });
+    CHECK(isColor(pixelAt(px, kW / 4, kH / 2), true, false, true));
+    CHECK(isColor(pixelAt(px, 3 * kW / 4, kH / 2), true, true, true));
+  }
+
+  // Phase 5: a buffer made with no data. Red is written, then blue after the
+  // bind, leaving green never written: the orphan must keep red, and green
+  // reads zero.
+  {
+    auto px = runFrame(
+        sparseBg.get(),
+        [&] { setChannel(sparseBuf.get(), 0, 1.0f); },
+        [&] { setChannel(sparseBuf.get(), 2, 1.0f); });
+    CHECK(isColor(pixelAt(px, kW / 4, kH / 2), true, false, false));
+    CHECK(isColor(pixelAt(px, 3 * kW / 4, kH / 2), true, false, true));
+  }
+  // Red is then cleared: that orphan must keep the blue after it, which no
+  // other backing holds.
+  {
+    auto px = runFrame(
+        sparseBg.get(),
+        [&] { setChannel(sparseBuf.get(), 0, 0.0f); },
+        writeNothing);
+    CHECK(isColor(pixelAt(px, kW / 4, kH / 2), false, false, true));
+    CHECK(isColor(pixelAt(px, 3 * kW / 4, kH / 2), false, false, true));
+  }
+
+  // Phase 6: a buffer bound in one frame and partly updated at the start of
+  // the next, when D3D12 may reuse the backing it just retired, with no copy
+  // onto itself. Green must survive either way.
+  runFrame(lateBg.get(), writeNothing, writeNothing);
+  {
+    auto px = runFrame(
+        lateBg.get(),
+        [&] { setChannel(lateBuf.get(), 0, 1.0f); },
+        writeNothing);
+    CHECK(isColor(pixelAt(px, kW / 4, kH / 2), true, true, false));
+    CHECK(isColor(pixelAt(px, 3 * kW / 4, kH / 2), true, true, false));
   }
 }
 } // namespace

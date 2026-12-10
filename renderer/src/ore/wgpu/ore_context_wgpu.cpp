@@ -583,7 +583,7 @@ rcp<Buffer> ContextWGPU::makeBuffer(const BufferDesc& desc)
   buffer->m_pool.push_back({std::move(wbuf), 0});
 
   // A mutable buffer keeps its initial data in the shadow, since updates
-  // write whole words from it and an orphan rewrites the entire backing.
+  // write whole words from it and an orphan rewrites every byte written.
   if (desc.data != nullptr)
   {
     const auto* bytes = static_cast<const uint8_t*>(desc.data);
@@ -603,6 +603,7 @@ rcp<Buffer> ContextWGPU::makeBuffer(const BufferDesc& desc)
     {
       buffer->m_shadow.assign(bytes, bytes + desc.size);
       buffer->m_shadow.resize(buffer->backingSize(), 0);
+      buffer->noteWritten(desc.size);
     }
   }
 

@@ -54,8 +54,8 @@ private:
   size_t m_currentIndex = 0;
   bool m_boundSinceUpdate = false;
 
-  // Lazily allocated CPU mirror of the contents. An orphan rewrites the whole
-  // fresh backing from it, since WGPU buffers are not CPU readable and we
+  // Lazily allocated CPU mirror of the contents. An orphan rewrites every
+  // byte written from it, since WGPU buffers are not CPU readable and we
   // cannot copy the old backing forward the way Metal and Vulkan do.
   std::vector<uint8_t> m_shadow;
 

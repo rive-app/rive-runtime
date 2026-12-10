@@ -8,6 +8,7 @@
 #include "utils/lite_rtti.hpp"
 #include "rive/renderer/ore/ore_types.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <vector>
@@ -132,11 +133,40 @@ protected:
       , m_usages(bufferUsageBit(usage))
   {}
 
+  // Where the bytes worth keeping end. A copy fills a readback buffer with no
+  // update, so all of it counts.
+  uint32_t writtenEnd() const
+  {
+    return hasUsage(BufferUsage::readback) ? m_size : m_writtenEnd;
+  }
+  void noteWritten(uint32_t end) { m_writtenEnd = std::max(m_writtenEnd, end); }
+
+  // Copies what a partial update leaves alone from the backing it orphans to
+  // a fresh one, whose bytes past writtenEnd are zero as the old one's are.
+  void carryForward(
+      void* fresh,
+      const void* old,
+      uint32_t writeOffset,
+      uint32_t writeSize) const
+  {
+    const uint32_t end = writtenEnd();
+    memcpy(fresh, old, std::min(writeOffset, end));
+    const uint32_t tail = writeOffset + writeSize;
+    if (tail < end)
+    {
+      memcpy(
+          static_cast<uint8_t*>(fresh) + tail,
+          static_cast<const uint8_t*>(old) + tail,
+          end - tail);
+    }
+  }
+
   uint32_t m_size;
   BufferUsage m_usage;
   // m_usage and the desc's extraUsage, which makeBuffer adds.
   uint16_t m_usages;
   uint32_t m_moves = 0;
+  uint32_t m_writtenEnd = 0;
   rcp<BufferRead> m_read;
 };
 

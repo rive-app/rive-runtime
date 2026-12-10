@@ -506,6 +506,7 @@ inline rcp<Buffer> ContextMetal::mtlMakeBuffer(const BufferDesc& desc)
     mtlBuffer = [m_mtlDevice newBufferWithBytes:desc.data
                                          length:desc.size
                                         options:MTLResourceStorageModeShared];
+    buffer->noteWritten(desc.size);
   }
   else
   {

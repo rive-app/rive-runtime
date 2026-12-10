@@ -66,11 +66,9 @@ bool BufferD3D12::acquireFreshBacking(uint32_t writeOffset, uint32_t writeSize)
   }
 
   m_currentSerial = 0;
-  // Carry contents forward so a partial update keeps untouched bytes. Skip
-  // when this update covers the whole buffer, and skip the self copy when the
-  // reused backing is the one we just retired.
-  if (!(writeOffset == 0 && writeSize == m_size) && m_d3dMappedPtr != oldMapped)
-    memcpy(m_d3dMappedPtr, oldMapped, m_size);
+  // Skip the self copy when the reused backing is the one we just retired.
+  if (m_d3dMappedPtr != oldMapped)
+    carryForward(m_d3dMappedPtr, oldMapped, writeOffset, writeSize);
   return true;
 }
 
@@ -94,6 +92,7 @@ void BufferD3D12::update(const void* data, uint32_t size, uint32_t offset)
       m_ctx->noteBufferMoved(this);
     }
   }
+  noteWritten(offset + size);
   // UPLOAD heap buffer is persistently mapped so write directly.
   memcpy(static_cast<uint8_t*>(m_d3dMappedPtr) + offset, data, size);
 }

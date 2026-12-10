@@ -1482,7 +1482,10 @@ rcp<Buffer> ContextD3D12::d3d12MakeBuffer(const BufferDesc& desc)
   buffer->m_allocatedSize = alignedSize;
 
   if (desc.data)
+  {
     memcpy(buffer->m_d3dMappedPtr, desc.data, desc.size);
+    buffer->noteWritten(desc.size);
+  }
 
   return buffer;
 #else
