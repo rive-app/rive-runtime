@@ -499,6 +499,16 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
               frame(turn - 1);
               ack(turn, 0, {}, {}, true);
             }
+            else if (lie == "restops" && fired)
+            {
+              // Its second turn's answer again as a stop, once its host has
+              // taken the first past the frame.
+              frame(turn - 1);
+              ack(turn);
+              say();
+              std::this_thread::sleep_for(std::chrono::milliseconds(300));
+              ack(turn, 0, {}, {}, true);
+            }
             if (fired)
             {
               return true;
@@ -513,6 +523,11 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
             {
               ack(turn);
               ack(turn);
+            }
+            else if (lie == "both")
+            {
+              ack(turn);
+              frame(turn);
             }
             else if (lie == "unordered")
             {
@@ -1012,20 +1027,30 @@ TEST_CASE(
     "[deferred][splice][process][wasm]")
 {
   Lie lie = GENERATE(
-      // A turn's answer again, behind a frame its host has yet to take and
-      // with nothing between.
+      // A turn's answer again, behind its frame, with nothing between and
+      // as a frame behind one that drew nothing.
       Lie{"order", "answered out of order"},
       Lie{"again", "answered out of order"},
+      Lie{"both", "answered out of order"},
       // A slot changed twice, and an instance named twice.
       Lie{"unordered", kUnordered},
       Lie{"instances", kUnordered},
       // A change cut short, which is not one out of order.
       Lie{"short", kUnheld});
-  INFO(lie.name);
+  // Its host only looks, so a frame waits and what follows is behind it,
+  // or takes frames.
+  bool takes = GENERATE(false, true);
+  INFO(lie.name << (takes ? " taken" : " left"));
   Lied lied(lie.name);
   lied.loaded();
-  tick(*lied.scene, lied.scene->open(0));
-  // Its host only looks, so a frame waits and what follows is behind it.
+  auto renderer = lied.host.makeRenderer();
+  auto game = lied.scene->open(0);
+  tick(*lied.scene, game);
+  if (takes)
+  {
+    // Waited for, so its answers come to a host that takes frames.
+    lied.scene->draw(game, *renderer, kPlenty);
+  }
   CHECK(lied.until() == ArtboardLane::State::stopped);
   CHECK_FALSE(alive(lied.child));
   CHECK(lied.endedFor(lie.why));
@@ -1055,6 +1080,20 @@ TEST_CASE(
     return false;
   }) == ArtboardLane::State::stopped);
   CHECK(lied.scene->frames() == 1);
+}
+
+TEST_CASE(
+    "a scene whose child stops with an answer it gave already is ended",
+    "[deferred][splice][process][wasm]")
+{
+  Lied lied("restops");
+  lied.loaded();
+  auto game = lied.scene->open(0);
+  tick(*lied.scene, game);
+  tick(*lied.scene, game);
+  // Its host only looks, so the frame waits and the stop stays behind it.
+  CHECK(lied.until() == ArtboardLane::State::stopped);
+  CHECK(lied.endedFor("answered out of order"));
 }
 
 TEST_CASE(

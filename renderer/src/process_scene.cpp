@@ -603,15 +603,17 @@ void ProcessScene::pump(bool frames)
   // Behind a frame that waits to be taken, a frame is one the child no
   // longer owes and all else is taken now, up to a stop: no frame orders it.
   uint64_t last = 0;
+  uint64_t kept = 0;
   bool stopped = false;
-  dropMessages(m_incoming, [this, &last, &stopped](const uint8_t* at) {
+  dropMessages(m_incoming, [this, &last, &kept, &stopped](const uint8_t* at) {
     Reader reader(at);
     auto kind = reader.pod<Kind>();
     if (kind == Kind::frame || kind == Kind::ack)
     {
       // Rising here, so no more are kept than turns were sent.
       auto turn = reader.pod<uint64_t>();
-      if (turn <= last)
+      if (turn <= last ||
+          (kind == Kind::frame ? !frameInOrder(turn) : turn <= m_heard))
       {
         broke(Broke::order);
       }
@@ -619,9 +621,11 @@ void ProcessScene::pump(bool frames)
       stopped = stopped || reader.pod<uint8_t>() != 0;
       if (kind == Kind::frame || stopped)
       {
+        kept = kind == Kind::frame ? turn : kept;
         answered(turn);
         return false;
       }
+      m_passed = std::max(m_passed, kept);
     }
     receive(at);
     return true;
@@ -649,6 +653,11 @@ void ProcessScene::pump(bool frames)
     stop();
   }
   tellLogged();
+}
+
+bool ProcessScene::frameInOrder(uint64_t turn) const
+{
+  return turn > m_takenFrame && (turn > m_heard || turn <= m_passed);
 }
 
 void ProcessScene::receive(const uint8_t* at)
@@ -816,9 +825,8 @@ void ProcessScene::receive(const uint8_t* at)
       {
         break;
       }
-      // Frames rise and so do answers that draw nothing, which may have
-      // passed a frame that waited: at most one of each a turn.
-      if (answer.turn <= (answer.drew ? m_takenFrame : m_heard))
+      // One answer a turn, as this code gives.
+      if (answer.drew ? !frameInOrder(answer.turn) : answer.turn <= m_heard)
       {
         broke(Broke::order);
       }

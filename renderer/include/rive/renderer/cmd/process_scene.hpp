@@ -98,6 +98,9 @@ private:
   // Waits for the child to say more. False with no time or no child left.
   bool awaitChild(std::chrono::steady_clock::time_point deadline);
   void receive(const uint8_t* at);
+  // Whether a frame of the turn comes after every answer taken, or waited
+  // while those that draw nothing passed it.
+  bool frameInOrder(uint64_t turn) const;
   // The child answered turn.
   void answered(uint64_t turn);
 #ifdef WITH_RIVE_SCRIPTNET
@@ -126,6 +129,8 @@ private:
   uint64_t m_queued = 0;
   // The child said or left what this code never would: the next pump ends it.
   bool m_broke = false;
+  // The newest turn of the frames an answer passed while they waited.
+  uint64_t m_passed = 0;
   Inbox m_incoming;
   // The newest turn the child is known to have answered, taken or not.
   uint64_t m_answered = 0;
