@@ -1,8 +1,12 @@
 #include "rive/artboard.hpp"
+#include "rive/data_bind/data_bind.hpp"
+#include "rive/event.hpp"
 #include "rive/file.hpp"
 #include "rive/node.hpp"
 #include "rive/generated/component_base.hpp"
 #include "rive/generated/core_registry.hpp"
+#include "rive/generated/data_bind/data_bind_base.hpp"
+#include "rive/generated/event_base.hpp"
 #include "rive/generated/inputs/keyboard_input_base.hpp"
 #include "rive/generated/node_base.hpp"
 #include "rive/generated/script_input_number_base.hpp"
@@ -195,4 +199,41 @@ TEST_CASE(
   REQUIRE(objects[1] != nullptr);
   const uint16_t interpolatorKey = rive::ScriptedInterpolatorBase::typeKey;
   CHECK(objects[1]->coreType() == interpolatorKey);
+}
+
+// A DataBind has no target id: it binds the object read before it. When that
+// object could not be read, the bind used to land on the one before that,
+// whatever its type, and applying it wrote a Node's x through a pointer to
+// something else (an Event here, a Skin in the crash reports).
+TEST_CASE(
+    "a data bind of an unreadable object binds nothing",
+    "[file][malformed][data binding]")
+{
+  RivBytes riv;
+  writeArtboard(riv);
+  riv.object(rive::EventBase::typeKey); // 1
+  riv.propString(rive::ComponentBase::namePropertyKey, "bystander");
+  riv.propUint(rive::ComponentBase::parentIdPropertyKey, 0);
+  riv.end();
+  writeUnknownObject(riv); // 2: the bind's target
+  riv.object(rive::DataBindBase::typeKey);
+  riv.propUint(
+      rive::DataBindBase::propertyKeyPropertyKey,
+      rive::NodeBase::xPropertyKey);
+  riv.end();
+  writeNodesFrom(riv, 3);
+
+  rive::ImportResult result;
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory, &result);
+  REQUIRE(result == rive::ImportResult::success);
+  requireNodesAfterSlot1(file.get());
+  auto artboard = file->artboard();
+  REQUIRE(artboard->find<rive::Event>("bystander") != nullptr);
+  for (auto dataBind : artboard->dataBinds())
+  {
+    REQUIRE(dataBind->target() != nullptr);
+    CHECK(rive::CoreRegistry::objectSupportsProperty(
+        dataBind->target(),
+        dataBind->propertyKey()));
+  }
 }

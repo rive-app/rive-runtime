@@ -1,9 +1,12 @@
+#include "rive/animation/nested_state_machine.hpp"
 #include "rive/animation/state_machine_instance.hpp"
 #include "rive/artboard.hpp"
+#include "rive/backboard.hpp"
 #include "rive/file.hpp"
 #include "rive/input/gamepad_batch.hpp"
 #include "rive/input/gamepad_snapshot.hpp"
 #include "rive/input/standard_gamepad.hpp"
+#include "rive/nested_artboard.hpp"
 #include "rive_file_reader.hpp"
 #include "rive_testing.hpp"
 #include "utils/serializing_factory.hpp"
@@ -276,6 +279,66 @@ TEST_CASE(
 
 // The test asset carries Luau bytecode scripts, which only the Luau
 // backend runs.
+// assets/pointer_events_nested_artboards_in_solos.riv: a Solo whose timeline
+// swaps "Nested-Artboard-Active" and "Nested-Artboard-Inactive". Imported
+// deferring, the inactive one has no instance, and so no state machine
+// instance, until the timeline first shows it.
+TEST_CASE(
+    "a gamepad event passes over a nested artboard not instanced yet",
+    "[gamepad][deferredNested]")
+{
+  std::vector<uint8_t> bytes = ReadFile(
+      "assets/pointer_events_nested_artboards_in_solos.riv");
+  FileImportOptions options;
+  options.testing_runtimeFlags = static_cast<uint8_t>(
+      BackboardRuntimeFlags::deferCollapsedNestedArtboards);
+  ImportResult result;
+  auto file = File::import(
+      bytes,
+      &gNoOpFactory,
+      &result,
+      nullptr,
+      nullptr,
+      false,
+      options);
+  REQUIRE(result == ImportResult::success);
+  // Instanced through the file, which gives the artboard the focus manager
+  // a gamepad batch is submitted through.
+  auto artboard = file->artboardDefault();
+  auto inactive = artboard->find<NestedArtboard>("Nested-Artboard-Inactive");
+  REQUIRE(inactive != nullptr);
+  auto stateMachine = artboard->stateMachineAt(0);
+  REQUIRE(stateMachine != nullptr);
+  stateMachine->advanceAndApply(0.0f);
+  REQUIRE(inactive->artboardInstance() == nullptr);
+  REQUIRE(inactive->nestedAnimations().size() == 1);
+  auto nested = inactive->nestedAnimations()[0]->as<NestedStateMachine>();
+  REQUIRE(nested->stateMachineInstance() == nullptr);
+
+  WireBuilder press;
+  press.header();
+  press.connected(0);
+  press.updateOne(0, GamepadInputChangeKind::button, 0, 1.f);
+  CHECK(stateMachine->submitGamepadsFromBuffer(
+      press.buf.data(),
+      press.buf.size()));
+  // The event neither reached into it nor instanced it.
+  CHECK(inactive->artboardInstance() == nullptr);
+  CHECK(nested->stateMachineInstance() == nullptr);
+
+  // Shown, it has a state machine instance for the next event to reach.
+  stateMachine->advanceAndApply(0.1f);
+  REQUIRE(inactive->artboardInstance() != nullptr);
+  REQUIRE(nested->stateMachineInstance() != nullptr);
+  WireBuilder release;
+  release.header();
+  release.updateOne(0, GamepadInputChangeKind::button, 0, 0.f);
+  release.updateOne(0, GamepadInputChangeKind::button, 0, 1.f);
+  CHECK(stateMachine->submitGamepadsFromBuffer(
+      release.buf.data(),
+      release.buf.size()));
+}
+
 #ifdef WITH_RIVE_SCRIPTING_LUAU
 TEST_CASE(
     "File loads and processes multiple types of gamepad inputs",

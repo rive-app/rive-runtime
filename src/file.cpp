@@ -675,6 +675,10 @@ ImportResult File::readObjects(
     }
     if (object == nullptr)
     {
+      // Whatever follows an object that could not be read binds to it, not
+      // to the object before it: a DataBind left on that one would write
+      // its property through a pointer to some other type.
+      lastBindableObject = nullptr;
       importStack.readNullObject();
       continue;
     }

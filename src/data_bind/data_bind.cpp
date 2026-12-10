@@ -73,6 +73,13 @@ StatusCode DataBind::import(ImportStack& importStack)
   {
     return StatusCode::MissingObject;
   }
+  // The object this would bind could not be read. Nothing would own the
+  // bind, so fail it before anything refers to it and let the import free
+  // it.
+  if (target() == nullptr)
+  {
+    return StatusCode::MissingObject;
+  }
   file(backboardImporter->file());
   backboardImporter->addDataConverterReferencer(this);
   if (target())

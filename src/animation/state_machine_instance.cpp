@@ -2209,11 +2209,16 @@ public:
     {
       if (nestedAnimation->is<NestedStateMachine>())
       {
-        auto nestedStateMachine = nestedAnimation->as<NestedStateMachine>();
-        nestedStateMachine->stateMachineInstance()
-            ->broadcastGamepadToScriptedDrawables(
-                invocation,
-                alreadyDispatched);
+        // Null until the nested artboard is instanced, which a collapsed
+        // one puts off until it first shows.
+        auto smi = nestedAnimation->as<NestedStateMachine>()
+                       ->stateMachineInstance();
+        if (smi != nullptr)
+        {
+          smi->broadcastGamepadToScriptedDrawables(
+              invocation,
+              alreadyDispatched);
+        }
       }
     }
     return hitResult;
