@@ -363,7 +363,7 @@ extern "C"
       void*)
   {
     ((rive::RawPath*)rpath)
-        ->quadToCubic(
+        ->quadTo(
             x1 * gInvScale,
             -y1 * gInvScale,
             x2 * gInvScale,

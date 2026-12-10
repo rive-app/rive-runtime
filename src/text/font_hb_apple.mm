@@ -465,7 +465,7 @@ static void apply_element(void* ctx, const CGPathElement* element)
 
     case kCGPathElementAddQuadCurveToPoint:
 
-      path->quadToCubic(
+      path->quadTo(
           (float)points[0].x * gInvScale,
           (float)-points[0].y * gInvScale,
           (float)points[1].x * gInvScale,

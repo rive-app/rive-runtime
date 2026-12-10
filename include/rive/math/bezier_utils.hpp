@@ -14,6 +14,7 @@
 
 #include "rive/math/simd.hpp"
 #include "rive/math/vec2d.hpp"
+#include <array>
 #include <math.h>
 
 namespace rive
@@ -185,6 +186,16 @@ Convex180Chops4 findCubicConvex180Chops4(
     float4 p2y,
     float4 p3x,
     float4 p3y);
+
+// The cubic that traces the same curve as the quadratic p, exactly.
+RIVE_ALWAYS_INLINE std::array<Vec2D, 4> convertQuadToCubic(const Vec2D p[3])
+{
+  return {
+      p[0],
+      Vec2D::lerp(p[0], p[1], 2 / 3.f),
+      Vec2D::lerp(p[2], p[1], 2 / 3.f),
+      p[2]};
+}
 
 // Finds the tangents of the curve at T=0 and T=1 respectively.
 RIVE_ALWAYS_INLINE Vec2D findCubicTan0(const Vec2D p[4])

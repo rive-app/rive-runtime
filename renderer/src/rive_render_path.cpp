@@ -18,7 +18,15 @@ namespace rive
 RiveRenderPath::RiveRenderPath(FillRule fillRule, RawPath& rawPath)
 {
   m_fillRule = fillRule;
-  m_rawPath.swap(rawPath);
+  // Our tessellation only takes cubics.
+  if (rawPath.verbCount(PathVerb::quad) == 0)
+  {
+    m_rawPath.swap(rawPath);
+  }
+  else
+  {
+    m_rawPath.addPathAsCubics(rawPath);
+  }
   m_rawPath.pruneEmptySegments();
 }
 
@@ -120,7 +128,7 @@ void RiveRenderPath::addRenderPathBackwards(
 void RiveRenderPath::addRawPath(const RawPath& path)
 {
   assert(m_rawPathMutationLockCount == 0);
-  m_rawPath.addPath(path, nullptr);
+  m_rawPath.addPathAsCubics(path);
   m_dirt = kAllDirt;
 }
 

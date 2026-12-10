@@ -747,7 +747,6 @@ TEST_CASE("verb counts track every mutation", "[rawpath]")
   const Vec2D poly[] = {{0, 0}, {5, 0}, {5, 5}};
   path.addPoly(poly, true);
   path.addPoly(poly, false);
-  path.quadToCubic(7, 7, 8, 0);
   checkVerbCounts(path);
   CHECK(path.verbCount(PathVerb::move) == 5);
 
@@ -762,6 +761,13 @@ TEST_CASE("verb counts track every mutation", "[rawpath]")
   checkVerbCounts(copy);
   copy.addPathBackwards(path);
   checkVerbCounts(copy);
+  RawPath cubics;
+  cubics.addPathAsCubics(copy);
+  checkVerbCounts(cubics);
+  CHECK(cubics.verbCount(PathVerb::quad) == 0);
+  CHECK(
+      cubics.verbCount(PathVerb::cubic) ==
+      copy.verbCount(PathVerb::cubic) + copy.verbCount(PathVerb::quad));
 
   RawPath degenerate;
   degenerate.move({1, 1});
@@ -794,4 +800,98 @@ TEST_CASE("verb counts track every mutation", "[rawpath]")
   checkVerbCounts(path);
   copy.reset();
   checkVerbCounts(copy);
+}
+
+TEST_CASE("addPathAsCubics keeps every curve and contour", "[rawpath]")
+{
+  auto cubicFromQuad = [](RawPath& path, Vec2D p0, Vec2D p1, Vec2D p2) {
+    path.cubic(Vec2D::lerp(p0, p1, 2 / 3.f), Vec2D::lerp(p2, p1, 2 / 3.f), p2);
+  };
+
+  RawPath src;
+  src.move({0, 0});
+  src.quad({1, 3}, {3, 0});
+  src.line({4, 0});
+  src.close();
+  src.move({10, 10});
+  src.cubic({11, 11}, {12, 11}, {13, 10});
+  src.quad({16, 13}, {19, 10});
+  src.close();
+
+  RawPath path;
+  path.addRect({0, 0, 1, 1});
+  path.addPathAsCubics(src);
+
+  RawPath expected;
+  expected.addRect({0, 0, 1, 1});
+  expected.move({0, 0});
+  cubicFromQuad(expected, {0, 0}, {1, 3}, {3, 0});
+  expected.line({4, 0});
+  expected.close();
+  expected.move({10, 10});
+  expected.cubic({11, 11}, {12, 11}, {13, 10});
+  cubicFromQuad(expected, {13, 10}, {16, 13}, {19, 10});
+  expected.close();
+  CHECK(path == expected);
+  checkVerbCounts(path);
+
+  // Appending itself converts a copy.
+  RawPath self = src;
+  self.addPathAsCubics(self);
+  RawPath selfExpected = src;
+  selfExpected.addPathAsCubics(src);
+  CHECK(self == selfExpected);
+
+  // Without quads it appends like addPath.
+  RawPath noQuads;
+  noQuads.addPathAsCubics(expected);
+  CHECK(noQuads == expected);
+  checkVerbCounts(noQuads);
+}
+
+TEST_CASE("swap carries where the next contour starts", "[rawpath]")
+{
+  RawPath path;
+  path.move({0, 0});
+  path.line({1, 0});
+  path.move({5, 5});
+  path.line({6, 5});
+  path.close();
+
+  RawPath swapped;
+  swapped.swap(path);
+  // A line after a close starts from the last move.
+  swapped.line({7, 7});
+
+  RawPath expected;
+  expected.move({0, 0});
+  expected.line({1, 0});
+  expected.move({5, 5});
+  expected.line({6, 5});
+  expected.close();
+  expected.line({7, 7});
+  CHECK(swapped == expected);
+}
+
+TEST_CASE("pruning keeps where the next contour starts", "[rawpath]")
+{
+  RawPath path;
+  path.move({0, 0});
+  path.line({1, 0});
+  path.line({1, 0}); // Empty, so pruning shifts the next move back.
+  path.move({5, 5});
+  path.line({6, 5});
+  path.close();
+  path.pruneEmptySegments();
+  // A line after a close starts from the last move.
+  path.line({7, 7});
+
+  RawPath expected;
+  expected.move({0, 0});
+  expected.line({1, 0});
+  expected.move({5, 5});
+  expected.line({6, 5});
+  expected.close();
+  expected.line({7, 7});
+  CHECK(path == expected);
 }

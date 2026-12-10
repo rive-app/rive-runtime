@@ -107,7 +107,6 @@ public:
   {
     cubic({x, y}, {x1, y1}, {x2, y2});
   }
-  void quadToCubic(float x, float y, float x1, float y1);
 
   // Helpers for adding new contours
 
@@ -275,6 +274,9 @@ public:
   // geometry.
   Iter addPath(const RawPath&, const Mat2D* = nullptr);
   Iter addPathBackwards(const RawPath&, const Mat2D* = nullptr);
+  // Like addPath, with each quadratic turned into the cubic that traces it,
+  // for consumers that only take cubics.
+  void addPathAsCubics(const RawPath&);
 
   void pruneEmptySegments(Iter start);
   void pruneEmptySegments() { pruneEmptySegments(begin()); }
@@ -310,7 +312,7 @@ public:
 private:
   std::vector<Vec2D> m_Points;
   std::vector<PathVerb> m_Verbs;
-  size_t m_lastMoveIdx;
+  size_t m_lastMoveIdx = 0;
 
   // Indexed by PathVerb.
   std::array<size_t, PathVerbCount> m_verbCounts = {};

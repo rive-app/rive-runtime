@@ -1678,3 +1678,19 @@ TEST_CASE(
 }
 
 #endif
+
+// A quad bulging right from a vertical line. Ignoring the quad leaves a lone
+// edge that hits everything to its right, which the outside check catches.
+TEST_CASE("hittest counts quads", "[hittest]")
+{
+  auto hits = [](IAABB area) {
+    HitTester tester(area);
+    tester.move({0, 0});
+    tester.line({0, 20});
+    tester.quad({40, 10}, {0, 0});
+    tester.close();
+    return tester.test();
+  };
+  CHECK(hits({10, 9, 11, 11}));
+  CHECK_FALSE(hits({22, 9, 23, 11}));
+}

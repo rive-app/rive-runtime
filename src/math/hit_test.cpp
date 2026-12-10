@@ -4,6 +4,7 @@
 
 #include "rive/math/hit_test.hpp"
 
+#include "rive/math/bezier_utils.hpp"
 #include "rive/math/mat2d.hpp"
 #include <algorithm>
 #include <assert.h>
@@ -213,7 +214,9 @@ void HitTester::quad(Vec2D b, Vec2D c)
 {
   assert(!m_ExpectsMove);
 
-  m_Prev = c;
+  const Vec2D q[] = {m_Prev + m_offset, b, c};
+  auto elevated = math::convertQuadToCubic(q);
+  cubic(elevated[1], elevated[2], elevated[3]);
 }
 
 static bool quickRejectCubic(float height, Point a, Point b, Point c, Point d)

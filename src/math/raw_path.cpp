@@ -402,6 +402,8 @@ void RawPath::pruneEmptySegments(Iter start)
     switch (verb)
     {
       case PathVerb::move:
+        // Pruning shifts the move, and the next contour starts from it.
+        m_lastMoveIdx = static_cast<size_t>(dstPts - m_Points.begin());
         break;
       case PathVerb::close:
         break;
@@ -465,6 +467,8 @@ void RawPath::swap(RawPath& rawPath)
   m_Points.swap(rawPath.m_Points);
   m_Verbs.swap(rawPath.m_Verbs);
   m_verbCounts.swap(rawPath.m_verbCounts);
+  std::swap(m_lastMoveIdx, rawPath.m_lastMoveIdx);
+  std::swap(m_contourIsOpen, rawPath.m_contourIsOpen);
 }
 
 void RawPath::reset()
@@ -508,26 +512,64 @@ void RawPath::addTo(CommandPath* result) const
         result->close();
         break;
       case PathVerb::quad:
-        // TODO: actually supports quads.
-        result->cubic(
-            Vec2D::lerp(pts[0], pts[1], 2 / 3.f),
-            Vec2D::lerp(pts[2], pts[1], 2 / 3.f),
-            pts[2]);
+      {
+        // CommandPath has no quadratics.
+        auto cubic = math::convertQuadToCubic(pts);
+        result->cubic(cubic[1], cubic[2], cubic[3]);
+        break;
+      }
     }
   }
 }
 
-void RawPath::quadToCubic(float x, float y, float x1, float y1)
+void RawPath::addPathAsCubics(const RawPath& src)
 {
-  assert(!m_Points.empty());
-  if (m_Points.empty())
+  size_t quadCount = src.verbCount(PathVerb::quad);
+  if (quadCount == 0)
   {
+    addPath(src);
     return;
   }
-  const Vec2D& p0 = m_Points.back();
-  const Vec2D p1(x, y);
-  const Vec2D p2(x1, y1);
-  cubic(Vec2D::lerp(p0, p1, 2 / 3.f), Vec2D::lerp(p2, p1, 2 / 3.f), p2);
+  if (&src == this)
+  {
+    RawPath copy(src);
+    addPathAsCubics(copy);
+    return;
+  }
+  // Later appends grow normally, so repeated appends stay linear.
+  if (m_Points.empty())
+  {
+    m_Verbs.reserve(src.m_Verbs.size());
+    m_Points.reserve(src.m_Points.size() + quadCount);
+  }
+  for (auto [verb, pts] : src)
+  {
+    switch (verb)
+    {
+      case PathVerb::move:
+        m_Points.push_back(pts[0]);
+        pushVerb(verb);
+        break;
+      case PathVerb::line:
+        m_Points.push_back(pts[1]);
+        pushVerb(verb);
+        break;
+      case PathVerb::quad:
+      {
+        auto cubic = math::convertQuadToCubic(pts);
+        m_Points.insert(m_Points.end(), cubic.begin() + 1, cubic.end());
+        pushVerb(PathVerb::cubic);
+        break;
+      }
+      case PathVerb::cubic:
+        m_Points.insert(m_Points.end(), pts + 1, pts + 4);
+        pushVerb(verb);
+        break;
+      case PathVerb::close:
+        pushVerb(verb);
+        break;
+    }
+  }
 }
 
 #ifdef DEBUG
@@ -730,16 +772,10 @@ AABB RawPath::preciseBounds(const Mat2D& xform) const
         break;
       case PathVerb::quad:
       {
-        // Rive very rarely computes precise bounds for quadratics so we
-        // don't implement this specific case. We do use it in the
-        // editor for some cases so we still solve it as a cubic.
-        Vec2D p0 = xform * pts[0];
-        Vec2D p1 = xform * pts[1];
-        Vec2D p2 = xform * pts[2];
-        Vec2D pt1 = Vec2D::lerp(p0, p1, 2 / 3.f);
-        Vec2D pt2 = Vec2D::lerp(p2, p1, 2 / 3.f);
-        expandCubicBoundsForAxis(bounds, 0, p0.x, pt1.x, pt2.x, p2.x);
-        expandCubicBoundsForAxis(bounds, 1, p0.y, pt1.y, pt2.y, p2.y);
+        const Vec2D q[] = {xform * pts[0], xform * pts[1], xform * pts[2]};
+        auto c = math::convertQuadToCubic(q);
+        expandCubicBoundsForAxis(bounds, 0, c[0].x, c[1].x, c[2].x, c[3].x);
+        expandCubicBoundsForAxis(bounds, 1, c[0].y, c[1].y, c[2].y, c[3].y);
         break;
       }
     }
@@ -773,9 +809,14 @@ static float coarse_area(
         lastPt = pts[1] - origin;
         break;
       case PathVerb::quad:
-        RIVE_UNREACHABLE();
       case PathVerb::cubic:
       {
+        std::array<Vec2D, 4> fromQuad;
+        if (verb == PathVerb::quad)
+        {
+          fromQuad = math::convertQuadToCubic(pts);
+          pts = fromQuad.data();
+        }
         // Linearize the cubic in artboard space, then add up the
         // area for each segment.
         float n = ceilf(wangs_formula::cubic(
