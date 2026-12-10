@@ -1,0 +1,79 @@
+<Rive version="1" kind="fragment">
+    <!--
+      Source markup for assets/artboard_listener_passes.riv. Not an editor
+      export: rebuild the .riv from this directory with a CLI that knows
+      drawingPass (packages/rive-cli, ./build.sh release), then copy
+      build/artboard_listener_passes.riv into assets/.
+
+          rive . --unsigned-riv
+
+      Artboards whose own listeners (a down that toggles Pressed) sit where
+      nothing draws in the artboard's pass.
+
+        Host    Base in pass 0 and Raised in pass 1, so its machine walks
+                both, over Pad, an instance of Empty at (50, 50).
+        Empty   60x60, draws nothing at all.
+        Lifted  100x100, no background: High in pass 3 at [10..50], Low in
+                pass 2 at [50..90], opaque, whose own down sets LowPressed.
+    -->
+    <Artboard defaultStateMachineId="0:90" width="300" height="200" styleId="0:2" name="Host" id="0:1">
+        <LayoutComponentStyle name="Host Style" id="0:2"/>
+        <Shape x="250" y="150" name="Base" id="0:3">
+            <Rectangle width="40" height="40" name="Path" id="0:4"/>
+            <Fill name="Fill" id="0:5"><SolidColor colorValue="FF5FBDB2" name="Color" id="0:6"/></Fill>
+        </Shape>
+        <Shape drawingPass="1" x="250" y="50" name="Raised" id="0:7">
+            <Rectangle width="40" height="40" name="Path" id="0:8"/>
+            <Fill name="Fill" id="0:9"><SolidColor colorValue="FFF2C14E" name="Color" id="0:15"/></Fill>
+        </Shape>
+        <NestedArtboard artboardId="0:40" x="50" y="50" name="Pad" id="0:10">
+            <NestedStateMachine animationId="0:60" name="SM" id="0:11"/>
+        </NestedArtboard>
+        <StateMachine name="SM" id="0:90">
+            <StateMachineLayer name="Layer 1" id="0:91">
+                <EntryState id="0:92"/>
+            </StateMachineLayer>
+        </StateMachine>
+    </Artboard>
+
+    <Artboard defaultStateMachineId="0:60" isComponent="true" originX="0" originY="0" width="60" height="60" styleId="0:41" name="Empty" id="0:40">
+        <LayoutComponentStyle name="Empty Style" id="0:41"/>
+        <StateMachine name="SM" id="0:60">
+            <StateMachineBool name="Pressed" id="0:61"/>
+            <StateMachineLayer name="Layer 1" id="0:62">
+                <EntryState id="0:63"/>
+            </StateMachineLayer>
+            <StateMachineListener targetId="0:40" name="Down" id="0:70">
+                <ListenerInputType listenerTypeValue="2" id="0:71"/>
+                <ListenerBoolChange inputId="0:61" value="toggle" id="0:72"/>
+            </StateMachineListener>
+        </StateMachine>
+    </Artboard>
+
+    <Artboard defaultStateMachineId="0:160" originX="0" originY="0" width="100" height="100" styleId="0:141" name="Lifted" id="0:140">
+        <LayoutComponentStyle name="Lifted Style" id="0:141"/>
+        <Shape drawingPass="3" x="30" y="30" name="High" id="0:142">
+            <Rectangle width="40" height="40" name="Path" id="0:143"/>
+            <Fill name="Fill" id="0:144"><SolidColor colorValue="FFE0A000" name="Color" id="0:145"/></Fill>
+        </Shape>
+        <Shape drawingPass="2" isTargetOpaque="true" x="70" y="70" name="Low" id="0:146">
+            <Rectangle width="40" height="40" name="Path" id="0:147"/>
+            <Fill name="Fill" id="0:148"><SolidColor colorValue="FF00A0E0" name="Color" id="0:149"/></Fill>
+        </Shape>
+        <StateMachine name="SM" id="0:160">
+            <StateMachineBool name="Pressed" id="0:161"/>
+            <StateMachineBool name="LowPressed" id="0:162"/>
+            <StateMachineLayer name="Layer 1" id="0:163">
+                <EntryState id="0:164"/>
+            </StateMachineLayer>
+            <StateMachineListener targetId="0:140" name="Down" id="0:170">
+                <ListenerInputType listenerTypeValue="2" id="0:171"/>
+                <ListenerBoolChange inputId="0:161" value="toggle" id="0:172"/>
+            </StateMachineListener>
+            <StateMachineListener targetId="0:146" name="LowDown" id="0:173">
+                <ListenerInputType listenerTypeValue="2" id="0:174"/>
+                <ListenerBoolChange inputId="0:162" value="true" id="0:175"/>
+            </StateMachineListener>
+        </StateMachine>
+    </Artboard>
+</Rive>

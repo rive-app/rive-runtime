@@ -133,6 +133,8 @@ public:
 #endif
 
   void draw(Renderer* renderer) override;
+  // Whether an item has anything to draw in the pass being drawn.
+  bool drawsInActivePass(Artboard* item);
   bool willDraw() override;
   Core* hitTest(HitInfo*, const Mat2D&) override;
   void hostedRowWoke(Artboard* artboard, uint32_t row) override;
@@ -154,7 +156,13 @@ public:
   Mat2D worldTransformForArtboard(ArtboardInstance*) override;
   void markHostTransformDirty() override { markTransformDirty(); }
   Component* hostComponent() override { return this; }
+  bool scopesHostedDrawingPasses() override { return scopesDrawingPasses(); }
+  // Whether a row draws whole in this list's pass, its passes ordering it
+  // only there: when this list or the row's artboard scopes them.
+  bool rowScopesDrawingPasses(const Artboard* row) const;
+  void scopesDrawingPassesChanged() override;
   bool syncStyleChanges() override;
+  uint32_t hostedDrawingPasses() override;
   void updateLayoutBounds(bool animate = true) override;
 #ifdef WITH_RIVE_LAYOUT
   bool cascadeLayoutStyle(
@@ -242,6 +250,11 @@ public:
   void invalidateOrderedListIndicesCache();
 
 private:
+  // The pass a row inherits: this list's, or 0 inside a scope.
+  int8_t drawingPassForRow(const Artboard* row) const
+  {
+    return rowScopesDrawingPasses(row) ? 0 : resolvedDrawingPass();
+  }
   void updateArtboardsWorldTransform();
   void disposeListItem(const rcp<ViewModelInstanceListItem>& listItem);
   // Moves a removed item's row into the pools so an item added in the same

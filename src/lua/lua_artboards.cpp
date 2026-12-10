@@ -304,6 +304,43 @@ static int artboard_drawModulated(lua_State* L)
   return 0;
 }
 
+// The drawing passes the artboard draws in, lowest first, for a script to
+// draw one at a time with drawPass.
+static int artboard_drawingPasses(lua_State* L)
+{
+  auto scriptedArtboard = lua_torive<ScriptedArtboard>(L, 1);
+  uint32_t passes = scriptedArtboard->artboard()->contentDrawingPasses();
+  lua_createtable(L, 0, 0);
+  int index = 0;
+  for (uint32_t remaining = passes; remaining != 0; remaining &= remaining - 1)
+  {
+    lua_pushinteger(L, drawing_pass::lowest(remaining));
+    lua_rawseti(L, -2, ++index);
+  }
+  return 1;
+}
+
+static int artboard_drawPass(lua_State* L)
+{
+  auto scriptedArtboard = lua_torive<ScriptedArtboard>(L, 1);
+  auto renderer = lua_torive<ScriptedRenderer>(L, 2)->validate(L);
+  int pass = luaL_checkinteger(L, 3);
+  if (pass < drawing_pass::min || pass > drawing_pass::max)
+  {
+    luaL_error(
+        L,
+        "drawing pass %d is outside %d to %d",
+        pass,
+        drawing_pass::min,
+        drawing_pass::max);
+  }
+#ifdef WITH_RIVE_TOOLS
+  scriptedArtboard->artboard()->settleIfImagesRevealed();
+#endif
+  scriptedArtboard->artboard()->drawDrawingPass(renderer, (int8_t)pass);
+  return 0;
+}
+
 // Nothing when the drawable has no property of this key and kind.
 static int drawable_value(lua_State* L, CustomPropertyKind kind)
 {
@@ -578,6 +615,10 @@ static int artboard_namecall(lua_State* L)
         return artboard_propertyKey(L);
       case (int)LuaAtoms::drawModulated:
         return artboard_drawModulated(L);
+      case (int)LuaAtoms::drawingPasses:
+        return artboard_drawingPasses(L);
+      case (int)LuaAtoms::drawPass:
+        return artboard_drawPass(L);
       case (int)LuaAtoms::advance:
         return artboard_advance(L);
       case (int)LuaAtoms::instance:

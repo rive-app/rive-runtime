@@ -59,6 +59,8 @@ static void setChildHidden(Drawable* drawable, bool hidden)
   drawable->drawableFlags(flags);
 }
 
+ScriptedTransition::ScriptedTransition() { markHostsDrawingPasses(); }
+
 ScriptedTransition::~ScriptedTransition()
 {
   endChildLease();
@@ -191,6 +193,15 @@ bool ScriptedTransition::scriptManagesTo() const
   return m_vm->transitionManagesTo(m_self);
 #else
   return true;
+#endif
+}
+
+bool ScriptedTransition::composites()
+{
+#ifdef WITH_RIVE_SCRIPTING
+  return m_transitioning && m_vm != nullptr && m_vm->valid() && draws();
+#else
+  return false;
 #endif
 }
 
@@ -510,6 +521,7 @@ void ScriptedTransition::selectActiveSource(const TransitionSource& next)
     m_manageTo = true;
   }
   propagateCollapse(isCollapsed());
+  artboard()->markDrawingPassesDirty();
   addScriptedDirt(ComponentDirt::Paint);
 }
 
@@ -564,6 +576,7 @@ void ScriptedTransition::startTransition(
   }
 
   wakeAdvance();
+  artboard()->markDrawingPassesDirty();
   addScriptedDirt(ComponentDirt::Components);
 }
 
@@ -590,6 +603,7 @@ void ScriptedTransition::completeTransition()
   }
   m_current = to;
   propagateCollapse(isCollapsed());
+  artboard()->markDrawingPassesDirty();
   addScriptedDirt(ComponentDirt::Paint);
 }
 
@@ -718,13 +732,20 @@ bool ScriptedTransition::advanceComponent(
   {
     advanceLiveInstance(m_current, elapsedSeconds, flags, keepGoing);
   }
+  // A list instance has no host to mark, so a pass its advance changed
+  // comes up from here. In flight the current one is the incoming one, which
+  // draws in its passes without a composite.
+  if (m_current.instance != nullptr && m_current.instance->drawingPassesDirty())
+  {
+    artboard()->markDrawingPassesDirty();
+  }
   return keepGoing;
 }
 
 void ScriptedTransition::draw(Renderer* renderer)
 {
 #ifdef WITH_RIVE_SCRIPTING
-  if (m_transitioning && m_vm != nullptr && m_vm->valid() && draws())
+  if (composites())
   {
     ScriptBackend::TransitionChildRef from = childRef(m_from);
     ScriptBackend::TransitionChildRef to = childRef(m_to);
@@ -741,15 +762,44 @@ void ScriptedTransition::draw(Renderer* renderer)
     return;
   }
 #endif
-  // Idle: an active LIST instance has no draw-loop entry, so draw it here
-  // (design children draw through the normal loop, gated by collapse).
-  if (m_current.instance != nullptr)
+  // Idle, or in flight without a composite: an active LIST instance has no
+  // draw-loop entry, so draw it here (design children draw through the
+  // normal loop, gated by collapse).
+  ArtboardInstance* instance = m_current.instance;
+  if (instance == nullptr)
   {
-    renderer->save();
-    renderer->transform(worldTransform());
-    artboard()->drawHosted(m_current.instance, renderer);
-    renderer->restore();
+    return;
   }
+  // In flight, this pass is walked even where the instance has nothing (see
+  // hostedDrawingPasses). Drawing it there would composite a cached raster
+  // twice, or cache an empty one.
+  const bool scopes = instance->scopesDrawingPasses();
+  const int8_t pass = artboard()->activeDrawingPass();
+  if (!scopes && pass != drawing_pass::none &&
+      (instance->contentDrawingPasses() & drawing_pass::bit(pass)) == 0)
+  {
+    return;
+  }
+  renderer->save();
+  renderer->transform(worldTransform());
+  artboard()->drawHosted(instance, renderer, false, scopes);
+  renderer->restore();
+}
+
+// A composite draws whole, in this transition's own pass, as a list instance
+// whose artboard scopes its passes does idle. In flight without one, the
+// active list instance draws in its passes as it does idle, and this pass is
+// kept for a script that comes up by draw time.
+uint32_t ScriptedTransition::hostedDrawingPasses()
+{
+  const uint32_t own = drawing_pass::bit(resolvedDrawingPass());
+  if (composites() || m_current.instance == nullptr ||
+      m_current.instance->scopesDrawingPasses())
+  {
+    return own;
+  }
+  return (m_transitioning ? own : 0) |
+         m_current.instance->contentDrawingPasses();
 }
 
 bool ScriptedTransition::willDraw()
@@ -772,9 +822,21 @@ void ScriptedTransition::update(ComponentDirt value)
     {
       inst->opacity(renderOpacity());
     }
-    if ((value & ComponentDirt::Components) == ComponentDirt::Components)
+    // Every update, not only on render opacity: list instances come and go
+    // without dirtying this transition.
+    inst->hostDrawingPass(
+        inst->scopesDrawingPasses() ? 0 : resolvedDrawingPass());
+    // Also when what was just forwarded dirtied the instance, as
+    // NestedArtboard::update does, or it draws a frame with the old values.
+    if ((value & ComponentDirt::Components) == ComponentDirt::Components ||
+        inst->hasDirt(ComponentDirt::Components))
     {
       inst->updatePass(false);
+    }
+    // A list instance has no host to mark, so its passes come up from here.
+    if (inst->drawingPassesDirty())
+    {
+      artboard()->markDrawingPassesDirty();
     }
   };
   if (m_transitioning)

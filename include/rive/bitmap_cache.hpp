@@ -3,6 +3,7 @@
 #include "rive/generated/bitmap_cache_base.hpp"
 #ifdef RIVE_CANVAS
 #include "rive/offscreen_raster.hpp"
+#include "rive/per_drawing_pass.hpp"
 #endif
 #include <cstdint>
 
@@ -40,7 +41,14 @@ public:
 
 #ifdef RIVE_CANVAS
 private:
-  offscreen::CachedRaster m_raster;
+  drawing_pass::PerPass<offscreen::CachedRaster> m_rasters;
+  offscreen::CachedRaster& raster(int8_t pass) { return m_rasters[pass]; }
+  // Frees the rasters of passes no longer drawn.
+  void keepPassRasters(uint32_t passes) { m_rasters.keep(passes); }
+  template <typename Callback> void forEachRaster(Callback callback)
+  {
+    m_rasters.forEach(callback);
+  }
 #endif
 
 protected:

@@ -20,7 +20,7 @@ void NestedArtboardMeshHost::resetRaster()
 #ifdef RIVE_CANVAS
   // Revisions are per artboard, and a new instance can reuse a freed
   // one's address: never let a raster outlive the instance it drew.
-  m_raster.release();
+  releaseRasters();
   m_rasterSource = nullptr;
   m_uvValid = false;
 #endif
@@ -37,7 +37,7 @@ void NestedArtboardMeshHost::setMesh(MeshDrawable* mesh)
   m_uvValid = false;
   if (mesh == nullptr)
   {
-    m_raster.release();
+    releaseRasters();
     m_rasterSource = nullptr;
   }
 #endif
@@ -166,7 +166,13 @@ bool NestedArtboardMeshHost::compositeDropsClip() const
   return host != nullptr && host->compositeDropsClips();
 }
 
-bool NestedArtboardMeshHost::draw(Renderer* renderer)
+void NestedArtboardMeshHost::releaseRasters()
+{
+  m_rasters.keep(0);
+  m_rasters[drawing_pass::none].release();
+}
+
+bool NestedArtboardMeshHost::draw(Renderer* renderer, int8_t pass)
 {
   ArtboardInstance* instance = this->instance();
   if (instance == nullptr)
@@ -175,8 +181,8 @@ bool NestedArtboardMeshHost::draw(Renderer* renderer)
   }
   if (m_rasterSource != instance)
   {
-    // Data-bound swap: the old raster and UVs don't apply.
-    m_raster.release();
+    // Data-bound swap: the old rasters and UVs don't apply.
+    releaseRasters();
     m_rasterSource = instance;
     m_uvValid = false;
   }
@@ -185,16 +191,31 @@ bool NestedArtboardMeshHost::draw(Renderer* renderer)
     return true;
   }
 
+  // A pass the content isn't in draws nothing. One pass of content in
+  // several needs a raster of its own. Content in a single pass makes the
+  // same image either way, as content drawn whole (a scope) does.
+  const uint32_t passes = instance->contentDrawingPasses();
+  m_rasters.keep(pass == drawing_pass::none ? 0 : passes);
+  if (pass != drawing_pass::none && (passes & drawing_pass::bit(pass)) == 0)
+  {
+    return true;
+  }
+  if (!drawing_pass::multiple(passes))
+  {
+    pass = drawing_pass::none;
+  }
+
   // Rasterizes with Bitmap Cache off too: a deformed instance needs a bitmap.
   offscreen::RasterPlan plan;
   cmd::DeferredCanvasHost* host = nullptr;
   rcp<RenderImage> image = instance->rasterImage(
       renderer,
-      m_raster,
+      m_rasters[pass],
       meshRasterResolution(),
       /*fixedSize=*/true,
       &plan,
-      &host);
+      &host,
+      pass);
   if (image == nullptr)
   {
     return false;

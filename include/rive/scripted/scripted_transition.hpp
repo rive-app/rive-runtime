@@ -37,7 +37,9 @@ class ScriptedTransition : public ScriptedTransitionBase,
                            public DataBindListItemConsumer
 {
 public:
+  ScriptedTransition();
   ~ScriptedTransition() override;
+  uint32_t hostedDrawingPasses() override;
 
   ScriptProtocol scriptProtocol() override
   {
@@ -111,6 +113,9 @@ private:
   void callChanged(const TransitionSource& from, const TransitionSource& to);
   bool scriptReady() const;
   bool scriptManagesTo() const;
+  // Whether draw() hands both sources to the script's draw this frame; in
+  // flight without it, the active list instance draws as it does idle.
+  bool composites();
 #ifdef WITH_RIVE_SCRIPTING
   // Resolve a source into the artboard the script draws and the world
   // transform that places it. Design children carry their own transform;

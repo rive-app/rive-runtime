@@ -696,6 +696,7 @@ bool LayoutComponent::collapse(bool value)
 LayoutComponent::LayoutComponent() : m_layoutData(new LayoutData())
 {
   LayoutData::useFractionalPixels();
+  markDrawingPassLayout();
 }
 
 float LayoutComponent::gapHorizontal()
@@ -789,6 +790,12 @@ void LayoutComponent::drawProxy(Renderer* renderer)
     renderer->clipPath(mutableRenderPaths().world.renderPath(this));
   }
   setLayoutFlag(LayoutComponentFlags::ClipSaved, saveForClip);
+  // Out of our own pass the proxy only opens the clip for what draws inside.
+  const int8_t pass = artboard()->activeDrawingPass();
+  if (pass != drawing_pass::none && pass != resolvedDrawingPass())
+  {
+    return;
+  }
   for (auto shapePaint : m_ShapePaints)
   {
     if (!shapePaint->shouldDraw())
@@ -2254,7 +2261,10 @@ void LayoutComponent::directionChanged()
   markLayoutNodeDirty(true);
 }
 #else
-LayoutComponent::LayoutComponent() : m_layoutData(new LayoutData()) {}
+LayoutComponent::LayoutComponent() : m_layoutData(new LayoutData())
+{
+  markDrawingPassLayout();
+}
 
 float LayoutComponent::gapHorizontal() { return 0; }
 float LayoutComponent::gapVertical() { return 0; }

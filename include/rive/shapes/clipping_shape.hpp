@@ -51,7 +51,9 @@ class ClippingShapeProxyDrawable : public Drawable
 public:
   ClippingShapeProxyDrawable(ClippingShapeOperation* operation)
       : m_clippingShapeOperation(operation)
-  {}
+  {
+    markVisitsEveryDrawingPass();
+  }
   void draw(Renderer* renderer) override
   {
     m_clippingShapeOperation->draw(renderer, needsSaveOperation());

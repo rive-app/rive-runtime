@@ -1020,6 +1020,9 @@ void Artboard::sortDrawOrder()
   }
   interleaveLayerMasks();
   clearRedundantOperations();
+  // The set is read off this list, and a drawable joining it in the pass it
+  // started in never changes pass to say so.
+  markDrawingPassesDirty();
 }
 
 // True when `d` belongs inside a bracket whose members are `members`. Pure
@@ -2439,6 +2442,7 @@ void Artboard::host(ArtboardHost* artboardHost)
   {
     markBindWork();
   }
+  markDrawingPassesDirty();
 #ifdef EXTERNAL_RIVE_AUDIO_ENGINE
   // audioEngine(engine) only reaches artboards hosted at the time, so list
   // items and swapped nested artboards pick up their host's engine here.
@@ -3496,6 +3500,35 @@ void Artboard::drawModulated(
   drawInternal(renderer, modulatedDrawVisitor, &modulated, keysFile);
 }
 
+void Artboard::drawDrawingPass(Renderer* renderer, int8_t pass)
+{
+  // Nothing draws in a pass the content isn't in, and a cached raster made
+  // for one would be empty.
+  if (pass < drawing_pass::min || pass > drawing_pass::max ||
+      (contentDrawingPasses() & drawing_pass::bit(pass)) == 0)
+  {
+    return;
+  }
+  const int8_t outer = m_activeDrawingPass;
+  m_activeDrawingPass = pass;
+  drawInternal(renderer);
+  m_activeDrawingPass = outer;
+}
+
+void Artboard::drawPasses(
+    Renderer* renderer,
+    DrawingPassVisitor visitor,
+    void* visitorContext)
+{
+  // Read once: a visit may draw, which may change what draws next frame,
+  // but not which passes this one visits.
+  for (uint32_t remaining = contentDrawingPasses(); remaining != 0;
+       remaining &= remaining - 1)
+  {
+    visitor(visitorContext, this, drawing_pass::lowest(remaining), renderer);
+  }
+}
+
 const File* Artboard::drawVisitorFile() const
 {
   return m_drawVisitorFile != nullptr ? m_drawVisitorFile
@@ -3503,6 +3536,19 @@ const File* Artboard::drawVisitorFile() const
 }
 
 void Artboard::drawHosted(
+    Artboard* hosted,
+    Renderer* renderer,
+    bool bypassCache,
+    bool flattenPasses)
+{
+  const int8_t hostedPass = hosted->m_activeDrawingPass;
+  hosted->m_activeDrawingPass = flattenPasses ? drawing_pass::none
+                                              : m_activeDrawingPass;
+  drawHostedContent(hosted, renderer, bypassCache);
+  hosted->m_activeDrawingPass = hostedPass;
+}
+
+void Artboard::drawHostedContent(
     Artboard* hosted,
     Renderer* renderer,
     bool bypassCache)
@@ -3609,6 +3655,41 @@ void Artboard::drawContent(
     renderer->clipPath(mutableRenderPaths().local.renderPath(this));
   }
 
+  // Content in several passes draws them in order here, unless a host is
+  // drawing one pass of the scene at a time.
+  const uint32_t passes = m_activeDrawingPass == drawing_pass::none &&
+                                  drawing_pass::used()
+                              ? contentDrawingPasses()
+                              : 0;
+  if (drawing_pass::multiple(passes))
+  {
+    for (uint32_t remaining = passes; remaining != 0;
+         remaining &= remaining - 1)
+    {
+      m_activeDrawingPass = drawing_pass::lowest(remaining);
+      drawBackground(renderer);
+      drawDrawablesInPass<true>(renderer, m_FirstDrawable, nullptr);
+    }
+    m_activeDrawingPass = drawing_pass::none;
+  }
+  else
+  {
+    drawBackground(renderer);
+    drawDrawableRange(renderer, m_FirstDrawable, nullptr);
+  }
+  if (save)
+  {
+    renderer->restore();
+  }
+}
+
+void Artboard::drawBackground(Renderer* renderer)
+{
+  if (m_activeDrawingPass != drawing_pass::none &&
+      m_activeDrawingPass != resolvedDrawingPass())
+  {
+    return;
+  }
   for (auto shapePaint : m_ShapePaints)
   {
     if (!shapePaint->shouldDraw())
@@ -3621,11 +3702,6 @@ void Artboard::drawContent(
       continue;
     }
     shapePaint->draw(renderer, shapePaintPath, worldTransform());
-  }
-  drawDrawableRange(renderer, m_FirstDrawable, nullptr);
-  if (save)
-  {
-    renderer->restore();
   }
 }
 
@@ -3654,11 +3730,98 @@ void Artboard::drawContentUntransformed(Renderer* renderer)
   m_skipSelfTransform = previous;
 }
 
+// The passes [first, stop) draws in.
+static uint32_t rangeDrawingPasses(Drawable* first, Drawable* stop)
+{
+  uint32_t passes = 0;
+  for (auto drawable = first; drawable != stop;
+       drawable = drawable->prevDrawable())
+  {
+    passes |= drawable->drawingPasses();
+  }
+  return passes;
+}
+
 void Artboard::drawDrawableRange(
     Renderer* renderer,
     Drawable* first,
     Drawable* stop)
 {
+  if (m_activeDrawingPass != drawing_pass::none)
+  {
+    drawDrawablesInPass<true>(renderer, first, stop);
+    return;
+  }
+  // A part of the list, a masked range or a mask's source, walks only the
+  // passes it has.
+  const uint32_t passes = !drawing_pass::used() ? 0
+                          : first == m_FirstDrawable && stop == nullptr
+                              ? contentDrawingPasses()
+                              : rangeDrawingPasses(first, stop);
+  if (!drawing_pass::multiple(passes))
+  {
+    drawDrawablesInPass<false>(renderer, first, stop);
+    return;
+  }
+  for (uint32_t remaining = passes; remaining != 0; remaining &= remaining - 1)
+  {
+    m_activeDrawingPass = drawing_pass::lowest(remaining);
+    drawDrawablesInPass<true>(renderer, first, stop);
+  }
+  m_activeDrawingPass = drawing_pass::none;
+}
+
+// Out of a layout's own pass its paints don't draw, but its clip still
+// brackets what draws inside it: the proxy's save and clip wait like a clip
+// start, and the layout's restore drops them like a clip end, so a pass with
+// nothing inside issues neither. True when the walk skips `drawable`. Only
+// the entries from `base` on are this walk's.
+static bool skipsLayoutOutOfPass(
+    Drawable* drawable,
+    int8_t pass,
+    std::vector<Drawable*>& pendingClipOperations,
+    size_t base)
+{
+  if (drawable->isProxy())
+  {
+    auto* layout = static_cast<LayoutComponent*>(
+        static_cast<DrawableProxy*>(drawable)->proxyDrawing());
+    if (layout->resolvedDrawingPass() == pass)
+    {
+      return false;
+    }
+    if (layout->clip())
+    {
+      pendingClipOperations.push_back(drawable);
+    }
+    return true;
+  }
+  auto* layout = static_cast<LayoutComponent*>(drawable);
+  if (layout->resolvedDrawingPass() == pass)
+  {
+    return false;
+  }
+  // Not necessarily the last one pending: the proxy has no clipping shapes
+  // of its own, so a clip on the layout's ancestors opens after it.
+  auto proxy = std::find(
+      pendingClipOperations.begin() + base,
+      pendingClipOperations.end(),
+      static_cast<Drawable*>(layout->proxyIfAny()));
+  if (proxy != pendingClipOperations.end())
+  {
+    pendingClipOperations.erase(proxy);
+    return true;
+  }
+  return !layout->clipSaved();
+}
+
+template <bool Filtered>
+void Artboard::drawDrawablesInPass(
+    Renderer* renderer,
+    Drawable* first,
+    Drawable* stop)
+{
+  const int8_t pass = m_activeDrawingPass;
 #ifndef NDEBUG
   // In debug builds we're going to do some validation to ensure that this
   // function on this artboard isn't being called from multiple threads, due to
@@ -3704,6 +3867,48 @@ void Artboard::drawDrawableRange(
   // case with drawables in solos where the drawables are not drawn.
   for (auto drawable = first; drawable != stop; drawable = drawable->prev)
   {
+    // The passes of a masked range this walk reached.
+    uint32_t maskPasses = 0;
+    if (Filtered)
+    {
+      if (!drawable->visitsDrawingPass(pass))
+      {
+        continue;
+      }
+      if (drawable->runtimeFlag(Drawable::RuntimeFlags::drawingPassAny))
+      {
+        if (drawable->isMaskStart())
+        {
+          // The range draws in each pass it has, masked in each.
+          auto* startMarker = static_cast<LayerMaskProxyDrawable*>(drawable);
+          maskPasses = rangeDrawingPasses(
+              startMarker->prevDrawable(),
+              startMarker->pairedEnd());
+#ifdef RIVE_CANVAS
+          // Content in a single pass makes the same image drawn whole.
+          startMarker->mask()->m_layers.keep(
+              drawing_pass::multiple(maskPasses) ? maskPasses : 0);
+#endif
+          if ((maskPasses & drawing_pass::bit(pass)) == 0)
+          {
+            // Its brackets balance, so skipping it leaves emptyClips as it
+            // was.
+            drawable = startMarker->pairedEnd();
+            continue;
+          }
+        }
+        else if (
+            drawable->bracketsDrawingPassAsLayout() &&
+            skipsLayoutOutOfPass(
+                drawable,
+                pass,
+                m_drawDrawableRangePendingClips,
+                basePendingClipIndex))
+        {
+          continue;
+        }
+      }
+    }
     auto prevClips = emptyClips;
     emptyClips += drawable->emptyClipCount();
     if (!drawable->willDraw() || emptyClips != prevClips || emptyClips > 0)
@@ -3748,6 +3953,21 @@ void Artboard::drawDrawableRange(
       // clips are live on `renderer` and will constrain the composite.
       auto* startMarker = static_cast<LayerMaskProxyDrawable*>(drawable);
       Drawable* end = startMarker->pairedEnd();
+      if (Filtered)
+      {
+        // This pass of the range, masked on its own.
+        if (!drawMasked(
+                renderer,
+                startMarker,
+                end,
+                drawing_pass::multiple(maskPasses) ? pass : drawing_pass::none))
+        {
+          drawDrawableRange(renderer, startMarker->prev, end);
+        }
+        drawable = end;
+        continue;
+      }
+      // Unfiltered, the range is in one pass at most.
       if (drawMasked(renderer, startMarker, end))
       {
         // Consumed: skip to the closing marker. `continue` runs the
@@ -3899,13 +4119,16 @@ BoundsFidelity Artboard::rangeDrawBounds(
 bool Artboard::drawMasked(
     Renderer* renderer,
     Drawable* startMarker,
-    Drawable* endMarker)
+    Drawable* endMarker,
+    int8_t pass)
 {
   LayerMask& mask = *static_cast<LayerMaskProxyDrawable*>(startMarker)->mask();
   if (!mask.isVisible())
   {
     return false;
   }
+  // The range drawn whole, or one pass of it masked on its own.
+  LayerMask::Layer& layer = mask.m_layers[pass];
 
   // Re-entry guard, and defence in depth rather than a fix for anything
   // reachable today.
@@ -4001,7 +4224,7 @@ bool Artboard::drawMasked(
     return false;
   }
 
-  // mask.m_dirty alone. LayerMask sits on the dependency graph as a dependent
+  // layer.dirty alone. LayerMask sits on the dependency graph as a dependent
   // of everything in its own range and its own source, so its update() raises
   // this when -- and only when -- something it actually rasterizes changed.
   //
@@ -4009,8 +4232,8 @@ bool Artboard::drawMasked(
   // meant every mask re-rasterized both of its canvases whenever anything
   // anywhere in the artboard moved, however unrelated. That flag was captured
   // into a separate field just for this read, and both are now gone.
-  const bool contentChanged = mask.m_contentCanvas == nullptr ||
-                              mask.m_maskCanvas == nullptr || mask.m_dirty;
+  const bool contentChanged = layer.contentCanvas == nullptr ||
+                              layer.maskCanvas == nullptr || layer.dirty;
 
   AABB tight;
   if (contentChanged)
@@ -4201,7 +4424,7 @@ bool Artboard::drawMasked(
     // the box that was measured, never the box that was fitted -- feeding a
     // fitted box back through the guard band would grow the raster a few
     // texels on every frame.
-    tight = mask.m_tightBox;
+    tight = layer.tightBox;
   }
 
   // A guard band of transparent texels on every side. Without it the content
@@ -4228,9 +4451,9 @@ bool Artboard::drawMasked(
   const offscreen::RasterResize resize = offscreen::decideRasterResize(
       plan.widthPx,
       plan.heightPx,
-      mask.m_widthPx,
-      mask.m_heightPx,
-      &mask.m_shrinkStreak);
+      layer.widthPx,
+      layer.heightPx,
+      &layer.shrinkStreak);
   // Hold whatever allocation was settled on, growing the box right and bottom
   // to span it so the composite's inverse still maps exactly onto the pixels.
   offscreen::holdRasterAllocation(resize.widthPx, resize.heightPx, &plan);
@@ -4239,12 +4462,12 @@ bool Artboard::drawMasked(
   // the scale out from under a cached raster, so either forces a rebuild even
   // on a frame that had decided it could reuse what it had.
   const bool mustRaster = contentChanged || resize.reallocate ||
-                          plan.rasterScale != mask.m_rasterScale;
+                          plan.rasterScale != layer.rasterScale;
 
   if (mustRaster)
   {
-    if (resize.reallocate || mask.m_contentCanvas == nullptr ||
-        mask.m_maskCanvas == nullptr || mask.m_resultCanvas == nullptr)
+    if (resize.reallocate || layer.contentCanvas == nullptr ||
+        layer.maskCanvas == nullptr || layer.resultCanvas == nullptr)
     {
 #ifdef TESTING
       mask.testAllocations++;
@@ -4253,11 +4476,11 @@ bool Artboard::drawMasked(
               host,
               plan.widthPx,
               plan.heightPx,
-              &mask.m_contentCanvas,
-              &mask.m_maskCanvas,
-              &mask.m_resultCanvas))
+              &layer.contentCanvas,
+              &layer.maskCanvas,
+              &layer.resultCanvas))
       {
-        mask.releaseCanvases();
+        layer.release();
         return false;
       }
     }
@@ -4271,7 +4494,7 @@ bool Artboard::drawMasked(
     {
       offscreen::CanvasContentScope scope(
           host,
-          mask.m_maskCanvas.get(),
+          layer.maskCanvas.get(),
           plan,
           0);
       if (Renderer* r = scope.renderer())
@@ -4284,10 +4507,14 @@ bool Artboard::drawMasked(
         if (mask.sourceStart() != nullptr)
         {
           CoverageGuard coverageGuard(*this, true);
+          // Every pass of the range is masked by all of the source.
+          const int8_t outer = m_activeDrawingPass;
+          m_activeDrawingPass = drawing_pass::none;
           drawDrawableRange(
               r,
               mask.sourceStart()->prevDrawable(),
               mask.sourceEnd());
+          m_activeDrawingPass = outer;
         }
       }
       else
@@ -4299,12 +4526,15 @@ bool Artboard::drawMasked(
     {
       offscreen::CanvasContentScope scope(
           host,
-          mask.m_contentCanvas.get(),
+          layer.contentCanvas.get(),
           plan,
           0);
       if (Renderer* r = scope.renderer())
       {
+        const int8_t outer = m_activeDrawingPass;
+        m_activeDrawingPass = pass;
         drawDrawableRange(r, startMarker->prevDrawable(), endMarker);
+        m_activeDrawingPass = outer;
       }
       else
       {
@@ -4312,13 +4542,13 @@ bool Artboard::drawMasked(
       }
     }
     if (opened && !host->composeLayerMask(
-                      mask.m_contentCanvas.get(),
-                      mask.m_maskCanvas.get(),
-                      mask.m_resultCanvas.get(),
+                      layer.contentCanvas.get(),
+                      layer.maskCanvas.get(),
+                      layer.resultCanvas.get(),
                       static_cast<LayerMaskMode>(mask.maskMode())))
     {
       // The content draws inline, unmasked, rather than as a hole.
-      mask.releaseCanvases();
+      layer.release();
       return false;
     }
     if (!opened)
@@ -4326,38 +4556,38 @@ bool Artboard::drawMasked(
       // The host could not open an offscreen frame. Nothing was drawn, so
       // drop the canvases and stay dirty: a later frame retries, and in
       // the meantime the content draws unmasked rather than as a hole.
-      mask.releaseCanvases();
-      mask.m_dirty = true;
+      layer.release();
+      layer.dirty = true;
       return false;
     }
 
     // Commit what the pixels now are. m_tightBox is what a later frame
     // re-fits from; m_box is where these pixels live, which is what the
     // composite has to place them at even after the plan moves on.
-    mask.m_tightBox = tight;
-    mask.m_box = plan.box;
-    mask.m_widthPx = plan.widthPx;
-    mask.m_heightPx = plan.heightPx;
-    mask.m_rasterScale = plan.rasterScale;
-    mask.m_dirty = false;
+    layer.tightBox = tight;
+    layer.box = plan.box;
+    layer.widthPx = plan.widthPx;
+    layer.heightPx = plan.heightPx;
+    layer.rasterScale = plan.rasterScale;
+    layer.dirty = false;
   }
 
   rcp<RenderImage> resultImage = host->contentCanvasImage(
-      mask.m_resultCanvas.get());
+      layer.resultCanvas.get());
   if (resultImage == nullptr)
   {
     return false;
   }
 
-  // mask.m_box, not plan.box: on a frame that reused the cached rasters the
+  // layer.box, not plan.box: on a frame that reused the cached rasters the
   // plan was re-fitted from scratch, and the pixels being composited belong
   // to whatever box they were rasterized for.
   auto placement = offscreen::beginComposite(
       renderer,
       host,
       plan,
-      mask.m_rasterScale,
-      mask.m_box);
+      layer.rasterScale,
+      layer.box);
   placement.renderer->drawImage(
       resultImage.get(),
       ImageSampler::LinearClamp(),
@@ -4367,7 +4597,10 @@ bool Artboard::drawMasked(
   return true;
 }
 #else
-bool Artboard::drawMasked(Renderer*, Drawable*, Drawable*) { return false; }
+bool Artboard::drawMasked(Renderer*, Drawable*, Drawable*, int8_t)
+{
+  return false;
+}
 #endif
 
 #ifdef RIVE_CANVAS
@@ -4411,15 +4644,23 @@ bool Artboard::drawCachedAsBitmap(Renderer* renderer)
     }
   } selfScope{renderer, hasSelf};
 
+  // One pass of content in several needs a raster of its own. Content in a
+  // single pass makes the same image either way.
+  offscreen::CachedRaster& raster = cache.raster(
+      m_activeDrawingPass != drawing_pass::none &&
+              drawing_pass::multiple(contentDrawingPasses())
+          ? m_activeDrawingPass
+          : drawing_pass::none);
   offscreen::RasterPlan plan;
   cmd::DeferredCanvasHost* host = nullptr;
   rcp<RenderImage> image = rasterImage(
       renderer,
-      cache.m_raster,
+      raster,
       cache.resolution(),
       /*fixedSize=*/false,
       &plan,
-      &host);
+      &host,
+      m_activeDrawingPass);
   if (image == nullptr)
   {
     return false;
@@ -4437,8 +4678,8 @@ bool Artboard::drawCachedAsBitmap(Renderer* renderer)
       renderer,
       host,
       plan,
-      cache.m_raster.rasterScale,
-      cache.m_raster.box);
+      raster.rasterScale,
+      raster.box);
   placement.renderer->drawImage(
       image.get(),
       ImageSampler::LinearClamp(),
@@ -4467,7 +4708,8 @@ rcp<RenderImage> Artboard::rasterImage(
     float resolution,
     bool fixedSize,
     offscreen::RasterPlan* planOut,
-    cmd::DeferredCanvasHost** hostOut)
+    cmd::DeferredCanvasHost** hostOut,
+    int8_t pass)
 {
   Factory* f = factory();
   // canvasContentHost, not deferredCanvasHost: this only needs somewhere to
@@ -4509,7 +4751,10 @@ rcp<RenderImage> Artboard::rasterImage(
   if (raster.canvas == nullptr || raster.dirty || geomChanged ||
       raster.contentRevision != m_contentRevision)
   {
+    const int8_t outer = m_activeDrawingPass;
+    m_activeDrawingPass = pass;
     renderIntoCanvas(host, plan, raster);
+    m_activeDrawingPass = outer;
   }
   if (raster.canvas == nullptr)
   {
@@ -5621,6 +5866,78 @@ void Artboard::hostOpacity(float value)
   // Re-propagate opacity to our contents. The property itself is untouched,
   // so we dirty render opacity directly rather than through opacity(...).
   addDirt(ComponentDirt::RenderOpacity, true);
+}
+
+void Artboard::hostDrawingPass(int8_t value)
+{
+  if (m_hostDrawingPass == value)
+  {
+    return;
+  }
+  m_hostDrawingPass = value;
+  if (value != 0)
+  {
+    drawing_pass::markUsed();
+  }
+  // Re-resolves our contents, which inherit it.
+  addDirt(ComponentDirt::DrawingPass, true);
+}
+
+void Artboard::scopesDrawingPassesChanged()
+{
+  // The host re-forwards the pass this inherits.
+  Component* host = m_host != nullptr ? m_host->hostComponent() : nullptr;
+  if (host != nullptr)
+  {
+    host->addDirt(ComponentDirt::DrawingPass);
+  }
+  markDrawingPassesDirty();
+}
+
+void Artboard::markDrawingPassesDirty()
+{
+  // Until a pass is used nothing has read a set, and every set starts dirty.
+  if (!drawing_pass::used())
+  {
+    return;
+  }
+  // All the way up rather than stopping at a dirty one: an artboard moved to
+  // a new host can be dirty under a host that is not. Past a scope too: what
+  // it draws in still changes when it gains or loses what it hosts.
+  for (Artboard* artboard = this; artboard != nullptr;)
+  {
+    artboard->m_drawingPassesDirty = true;
+    ArtboardHost* host = artboard->m_host;
+    Component* component = host != nullptr ? host->hostComponent() : nullptr;
+    artboard = component != nullptr ? component->artboard() : nullptr;
+  }
+}
+
+uint32_t Artboard::contentDrawingPasses()
+{
+  // Everything resolves to pass 0 until something doesn't. Left uncached:
+  // nothing marks a set dirty before then.
+  if (!drawing_pass::used())
+  {
+    return drawing_pass::bit(0);
+  }
+  if (!m_drawingPassesDirty)
+  {
+    return m_drawingPasses;
+  }
+  m_drawingPassesDirty = false;
+  uint32_t passes = m_ShapePaints.empty()
+                        ? 0
+                        : drawing_pass::bit(resolvedDrawingPass());
+  passes |= rangeDrawingPasses(m_FirstDrawable, nullptr);
+  m_drawingPasses = passes;
+#ifdef RIVE_CANVAS
+  if (m_BitmapCache != nullptr)
+  {
+    m_BitmapCache->keepPassRasters(passes);
+  }
+#endif
+  return passes;
 }
 
 void Artboard::dataContext(rcp<DataContext> value)

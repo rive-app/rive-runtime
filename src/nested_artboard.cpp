@@ -56,7 +56,7 @@ std::vector<rcp<ViewModelInstance>> buildVMIList(
 }
 } // namespace
 
-NestedArtboard::NestedArtboard() {}
+NestedArtboard::NestedArtboard() { markHostsDrawingPasses(); }
 NestedArtboard::~NestedArtboard()
 {
   // Release dependencies of nested animations BEFORE m_Instance is destroyed.
@@ -167,6 +167,7 @@ void NestedArtboard::nest(Artboard* artboard)
   }
   m_referencedArtboard->frameOrigin(false);
   m_referencedArtboard->hostOpacity(renderOpacity());
+  m_referencedArtboard->hostDrawingPass(drawingPassForHosted());
   m_referencedArtboard->volume(artboard->volume());
   m_Instance = nullptr;
   // A new instance isn't marked quiet yet.
@@ -680,6 +681,43 @@ MeshDrawable* NestedArtboard::hostedMesh() const
   return m_meshHost != nullptr ? m_meshHost->hostedMesh() : nullptr;
 }
 
+uint32_t NestedArtboard::hostedDrawingPasses()
+{
+  // A mesh included: it draws each of the instance's passes in that pass, and
+  // so do its vector fallbacks. A scope draws them all in this one's.
+  if (m_referencedArtboard == nullptr)
+  {
+    return 0;
+  }
+  if (scopesHostedDrawingPasses())
+  {
+    return drawing_pass::bit(resolvedDrawingPass());
+  }
+  return m_referencedArtboard->contentDrawingPasses();
+}
+
+bool NestedArtboard::scopesHostedDrawingPasses()
+{
+  return scopesDrawingPasses() || (m_referencedArtboard != nullptr &&
+                                   m_referencedArtboard->scopesDrawingPasses());
+}
+
+int8_t NestedArtboard::drawingPassForHosted()
+{
+  return scopesHostedDrawingPasses() ? 0 : resolvedDrawingPass();
+}
+
+// Re-forwards the pass the content inherits, and what this draws in changes
+// for the artboard drawing it.
+void NestedArtboard::scopesDrawingPassesChanged()
+{
+  addDirt(ComponentDirt::DrawingPass);
+  if (artboard() != nullptr)
+  {
+    artboard()->markDrawingPassesDirty();
+  }
+}
+
 void NestedArtboard::draw(Renderer* renderer)
 {
   bool bypassCache = false;
@@ -692,7 +730,12 @@ void NestedArtboard::draw(Renderer* renderer)
     // draw clipped vectors.
     bypassCache = m_meshHost->compositeDropsClip();
     // Pointers follow whichever way this actually draws.
-    const bool drewThroughMesh = !bypassCache && m_meshHost->draw(renderer);
+    const bool drewThroughMesh = !bypassCache &&
+                                 m_meshHost->draw(
+                                     renderer,
+                                     scopesHostedDrawingPasses()
+                                         ? drawing_pass::none
+                                         : artboard()->activeDrawingPass());
     m_meshHost->drewThroughMesh(drewThroughMesh);
     if (drewThroughMesh)
     {
@@ -705,7 +748,11 @@ void NestedArtboard::draw(Renderer* renderer)
     renderer->save();
   }
   renderer->transform(worldTransform());
-  artboard()->drawHosted(m_referencedArtboard, renderer, bypassCache);
+  artboard()->drawHosted(
+      m_referencedArtboard,
+      renderer,
+      bypassCache,
+      scopesHostedDrawingPasses());
   if (needsSaveOperation())
   {
     renderer->restore();
@@ -868,8 +915,12 @@ void NestedArtboard::update(ComponentDirt value)
   {
     m_referencedArtboard->hostOpacity(renderOpacity());
   }
+  if (hasDirt(value, ComponentDirt::DrawingPass))
+  {
+    m_referencedArtboard->hostDrawingPass(drawingPassForHosted());
+  }
   // Also flush when the referenced artboard itself is dirty (not just the
-  // host). The RenderOpacity branch above writes the host opacity onto the
+  // host). The branches above write the host opacity and pass onto the
   // referenced artboard, which marks its own Components dirt after
   // advanceComponent has already run. Left for the next advance to lift, the
   // children would draw the old opacity for a frame (forever when paused,

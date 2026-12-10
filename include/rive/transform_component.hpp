@@ -18,11 +18,17 @@ class TransformComponent : public TransformComponentBase,
 protected:
   Mat2D m_Transform;
   float m_RenderOpacity = 0.0f;
+  // In the padding after m_RenderOpacity on 64-bit targets.
+  int8_t m_resolvedDrawingPass = 0;
   WorldTransformComponent* m_ParentTransformComponent = nullptr;
   LazyVector<Constraint*> m_Constraints;
 
 protected:
   virtual void updateConstraints();
+  // This component's pass given the one it inherits. Anything that can't
+  // set its own passes the parent's through.
+  virtual int8_t resolveDrawingPass(int8_t inherited) { return inherited; }
+  void updateDrawingPass();
 
 public:
   bool collapse(bool value) override;
@@ -47,6 +53,11 @@ public:
   /// later get overridden by effect layers.
   float childOpacity() override { return m_RenderOpacity; }
   float renderOpacity() const { return m_RenderOpacity; }
+
+  /// The drawing pass this component draws in, auto resolved. Updated with
+  /// render opacity, so whatever re-propagates one re-propagates both.
+  int8_t resolvedDrawingPass() const { return m_resolvedDrawingPass; }
+  int8_t childDrawingPass() override { return m_resolvedDrawingPass; }
 
   const Mat2D& transform() const;
 

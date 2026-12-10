@@ -213,10 +213,11 @@ void Skin::sortTendonsForEditor()
 
 void Skin::onDirty(ComponentDirt dirt)
 {
-  // Render opacity alone, a fade reaching us through our bones, can't move a
-  // bone, so the skinned vertices stay where they are. Collapsed is a state
-  // this dirt keeps while we are hidden, not work.
-  if ((dirt & ~ComponentDirt::Collapsed) == ComponentDirt::RenderOpacity)
+  // Render opacity or a drawing pass alone, a fade or a pass change reaching
+  // us through our bones, can't move a bone, so the skinned vertices stay
+  // where they are. Collapsed is a state this dirt keeps while we are hidden,
+  // not work.
+  if (onlyRenderOpacityOrDrawingPass(dirt & ~ComponentDirt::Collapsed))
   {
     return;
   }

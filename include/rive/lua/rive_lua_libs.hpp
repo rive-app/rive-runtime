@@ -417,6 +417,8 @@ enum class LuaAtoms : int16_t
   setColorModulation,
   propertyKey,
   drawModulated,
+  drawingPasses,
+  drawPass,
   number,
   boolean,
   string,

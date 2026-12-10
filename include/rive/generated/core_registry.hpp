@@ -3379,6 +3379,9 @@ public:
   {
     switch (propertyKey)
     {
+      case DrawableBase::drawingPassPropertyKey:
+        object->as<DrawableBase>()->drawingPass(value);
+        break;
       case GridItemPlacementBase::gridColumnPropertyKey:
         object->as<GridItemPlacementBase>()->gridColumn(value);
         break;
@@ -5012,6 +5015,8 @@ public:
   {
     switch (propertyKey)
     {
+      case DrawableBase::drawingPassPropertyKey:
+        return object->as<DrawableBase>()->drawingPass();
       case GridItemPlacementBase::gridColumnPropertyKey:
         return object->as<GridItemPlacementBase>()->gridColumn();
       case GridItemPlacementBase::gridRowPropertyKey:
@@ -5726,6 +5731,7 @@ public:
       case FileAssetContentsBase::signaturePropertyKey:
       case ScriptExportBase::bytesPropertyKey:
         return CoreBytesType::id;
+      case DrawableBase::drawingPassPropertyKey:
       case GridItemPlacementBase::gridColumnPropertyKey:
       case GridItemPlacementBase::gridRowPropertyKey:
       case KeyFrameIntBase::valuePropertyKey:
@@ -5754,6 +5760,7 @@ public:
   {
     switch (propertyKey)
     {
+      case DrawableBase::drawingPassPropertyKey:
       case GridItemPlacementBase::gridColumnPropertyKey:
       case GridItemPlacementBase::gridRowPropertyKey:
       case KeyFrameIntBase::valuePropertyKey:
@@ -7134,6 +7141,8 @@ public:
         return NestedTriggerBase::typeKey;
       case EventBase::triggerPropertyKey:
         return EventBase::typeKey;
+      case DrawableBase::drawingPassPropertyKey:
+        return DrawableBase::typeKey;
       case GridItemPlacementBase::gridColumnPropertyKey:
         return GridItemPlacementBase::typeKey;
       case GridItemPlacementBase::gridRowPropertyKey:

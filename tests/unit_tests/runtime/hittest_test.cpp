@@ -6,6 +6,8 @@
 #include <rive/math/hit_test.hpp>
 #include <rive/artboard_component_list.hpp>
 #include <rive/nested_artboard.hpp>
+#include <rive/drawing_pass.hpp>
+#include <rive/shapes/shape.hpp>
 #include <rive/animation/state_machine_instance.hpp>
 #include <rive/animation/state_machine_input_instance.hpp>
 #include <rive/animation/nested_state_machine.hpp>
@@ -273,6 +275,253 @@ TEST_CASE("hit test on opaque nested artboard", "[hittest]")
   // nested toggle does not change because it's below shape
   REQUIRE(secondNestedBoolTarget->value() == true);
   delete stateMachineInstance;
+}
+
+TEST_CASE("pointers follow drawing passes in an artboard", "[hittest]")
+{
+  // As in "hit test on opaque target": red is opaque and drawn above green
+  // where they overlap, so a press there reaches red alone.
+  auto file = ReadRiveFile("assets/opaque_hit_test.riv");
+  auto artboard = file->artboard("main");
+  auto artboardInstance = artboard->instance();
+  auto stateMachineInstance = std::make_unique<rive::StateMachineInstance>(
+      artboard->stateMachine("main-state-machine"),
+      artboardInstance.get());
+  // Twice: the hit components sort by the draw order the first one sorts.
+  stateMachineInstance->advanceAndApply(0.0f);
+  stateMachineInstance->advanceAndApply(0.0f);
+  auto toGreen = stateMachineInstance->getBool("toGreen");
+  REQUIRE(toGreen != nullptr);
+  stateMachineInstance->pointerDown(rive::Vec2D(100.0f, 110.0f));
+  REQUIRE(toGreen->value() == false);
+
+  // Raised to pass 1, green draws above red and takes the press first.
+  auto green = artboardInstance->find<rive::Shape>("green-activate");
+  REQUIRE(green != nullptr);
+  green->drawingPass(1);
+  stateMachineInstance->advanceAndApply(0.0f);
+  stateMachineInstance->pointerDown(rive::Vec2D(100.0f, 110.0f));
+  CHECK(toGreen->value() == true);
+}
+
+TEST_CASE("pointers follow drawing passes across artboards", "[hittest]")
+{
+  // As in "hit test on opaque nested artboard": the nested artboard draws
+  // above the rect, and both are opaque.
+  auto file = ReadRiveFile("assets/opaque_hit_test.riv");
+  auto artboard = file->artboard("second");
+  auto artboardInstance = artboard->instance();
+  auto stateMachineInstance = std::make_unique<rive::StateMachineInstance>(
+      artboard->stateMachine("second-state-machine"),
+      artboardInstance.get());
+  auto nested = artboardInstance->find<rive::NestedArtboard>("second-nested");
+  REQUIRE(nested != nullptr);
+  auto nestedMachine = nested->nestedAnimations()[0]
+                           ->as<rive::NestedStateMachine>()
+                           ->stateMachineInstance();
+  auto nestedTarget = nestedMachine->getBool("bool-target");
+  REQUIRE(nestedTarget != nullptr);
+  auto grayToggle = stateMachineInstance->getBool("second-gray-toggle");
+  REQUIRE(grayToggle != nullptr);
+  stateMachineInstance->advanceAndApply(0.0f);
+  stateMachineInstance->advanceAndApply(0.0f);
+
+  // Raised to pass 1, the rect draws above the nested artboard: it takes
+  // the press, and the nested artboard is under it.
+  auto rect = artboardInstance->find<rive::Shape>("gray-activate");
+  REQUIRE(rect != nullptr);
+  rect->drawingPass(1);
+  stateMachineInstance->advanceAndApply(0.0f);
+  stateMachineInstance->pointerDown(rive::Vec2D(100.0f, 50.0f));
+  CHECK(grayToggle->value() == true);
+  CHECK(nestedTarget->value() == false);
+
+  // Raised past the rect to pass 2, the nested target takes the next press.
+  // The nested artboard still draws in pass 0 too, so its machine takes the
+  // press from pass 2 down to pass 0, covered by then.
+  auto nestedInstance = nested->artboardInstance();
+  REQUIRE(nestedInstance != nullptr);
+  auto inner = nestedInstance->find<rive::Shape>("green-activate");
+  REQUIRE(inner != nullptr);
+  inner->drawingPass(2);
+  stateMachineInstance->advanceAndApply(0.0f);
+  REQUIRE(
+      nestedInstance->contentDrawingPasses() ==
+      (rive::drawing_pass::bit(0) | rive::drawing_pass::bit(2)));
+  stateMachineInstance->pointerDown(rive::Vec2D(100.0f, 50.0f));
+  CHECK(grayToggle->value() == true);
+  CHECK(nestedTarget->value() == true);
+
+  // Lowered again, under the rect, the nested target is covered and the
+  // rect takes the press, the nested machine's last event done with.
+  inner->drawingPass(rive::drawing_pass::autoValue);
+  stateMachineInstance->advanceAndApply(0.0f);
+  stateMachineInstance->pointerDown(rive::Vec2D(100.0f, 50.0f));
+  CHECK(grayToggle->value() == false);
+}
+
+TEST_CASE(
+    "a host outside the runtime walks a nested machine's passes",
+    "[hittest]")
+{
+  // The editor's own root machine is Dart: it walks the passes itself and
+  // names each one before reaching the nested machines.
+  auto file = ReadRiveFile("assets/opaque_hit_test.riv");
+  auto artboard = file->artboard("second");
+  auto artboardInstance = artboard->instance();
+  auto stateMachineInstance = std::make_unique<rive::StateMachineInstance>(
+      artboard->stateMachine("second-state-machine"),
+      artboardInstance.get());
+  auto nested = artboardInstance->find<rive::NestedArtboard>("second-nested");
+  REQUIRE(nested != nullptr);
+  auto nestedMachine = nested->nestedAnimations()[0]
+                           ->as<rive::NestedStateMachine>()
+                           ->stateMachineInstance();
+  auto nestedTarget = nestedMachine->getBool("bool-target");
+  REQUIRE(nestedTarget != nullptr);
+  auto inner = nested->artboardInstance()->find<rive::Shape>("green-activate");
+  REQUIRE(inner != nullptr);
+  inner->drawingPass(2);
+  stateMachineInstance->advanceAndApply(0.0f);
+  stateMachineInstance->advanceAndApply(0.0f);
+  REQUIRE(
+      nested->artboardInstance()->contentDrawingPasses() ==
+      (rive::drawing_pass::bit(0) | rive::drawing_pass::bit(2)));
+  rive::Vec2D local;
+  bool offMesh = false;
+  REQUIRE(nested->worldToLocal(rive::Vec2D(100.0f, 50.0f), &local, &offMesh));
+
+  // Walking pass 0 alone, the target in pass 2 isn't reached; pass 0 is the
+  // machine's lowest, so its event ends there.
+  auto dispatch = rive::StateMachineInstance::beginHostHitDispatch();
+  rive::StateMachineInstance::hostHitPass(0, dispatch);
+  nestedMachine->pointerDown(local);
+  rive::StateMachineInstance::hostHitPass(rive::drawing_pass::none, 0);
+  CHECK(nestedTarget->value() == false);
+
+  // Walking 2 and then 0, it's reached in 2.
+  dispatch = rive::StateMachineInstance::beginHostHitDispatch();
+  rive::StateMachineInstance::hostHitPass(2, dispatch);
+  nestedMachine->pointerDown(local);
+  CHECK(nestedTarget->value() == true);
+  rive::StateMachineInstance::hostHitPass(0, dispatch);
+  nestedMachine->pointerDown(local);
+  rive::StateMachineInstance::hostHitPass(rive::drawing_pass::none, 0);
+
+  // With no pass named, the machine walks its own passes, as a root does.
+  nestedMachine->pointerDown(local);
+  CHECK(nestedTarget->value() == false);
+}
+
+TEST_CASE("a host names pass 0 before anything native leaves it", "[hittest]")
+{
+  // As in a fresh process: the editor's Dart root can use passes before any
+  // native drawable does, and still names pass 0 to reach a nested machine.
+  struct UsedReset
+  {
+    bool was = rive::drawing_pass::used();
+    UsedReset() { rive::drawing_pass::s_used.store(false); }
+    ~UsedReset() { rive::drawing_pass::s_used.store(was); }
+  } usedReset;
+  auto file = ReadRiveFile("assets/opaque_hit_test.riv");
+  auto artboard = file->artboard("second");
+  auto artboardInstance = artboard->instance();
+  auto stateMachineInstance = std::make_unique<rive::StateMachineInstance>(
+      artboard->stateMachine("second-state-machine"),
+      artboardInstance.get());
+  auto nested = artboardInstance->find<rive::NestedArtboard>("second-nested");
+  REQUIRE(nested != nullptr);
+  auto nestedMachine = nested->nestedAnimations()[0]
+                           ->as<rive::NestedStateMachine>()
+                           ->stateMachineInstance();
+  auto nestedTarget = nestedMachine->getBool("bool-target");
+  REQUIRE(nestedTarget != nullptr);
+  stateMachineInstance->advanceAndApply(0.0f);
+  stateMachineInstance->advanceAndApply(0.0f);
+  REQUIRE(!rive::drawing_pass::used());
+  rive::Vec2D local;
+  bool offMesh = false;
+  REQUIRE(nested->worldToLocal(rive::Vec2D(100.0f, 50.0f), &local, &offMesh));
+
+  auto dispatch = rive::StateMachineInstance::beginHostHitDispatch();
+  rive::StateMachineInstance::hostHitPass(0, dispatch);
+  nestedMachine->pointerDown(local);
+  rive::StateMachineInstance::hostHitPass(rive::drawing_pass::none, 0);
+  CHECK(nestedTarget->value() == true);
+  CHECK(!rive::drawing_pass::used());
+}
+
+TEST_CASE(
+    "an artboard's own listeners are hit last, where nothing draws in its pass",
+    "[hittest][drawing_pass]")
+{
+  // Lifted draws in passes 3 and 2 alone, not in its own pass 0.
+  auto file = ReadRiveFile("assets/artboard_listener_passes.riv");
+  auto artboard = file->artboard("Lifted");
+  auto artboardInstance = artboard->instance();
+  auto machine = std::make_unique<rive::StateMachineInstance>(
+      artboard->stateMachine("SM"),
+      artboardInstance.get());
+  machine->advanceAndApply(0.0f);
+  machine->advanceAndApply(0.0f);
+  REQUIRE(
+      artboardInstance->contentDrawingPasses() ==
+      (rive::drawing_pass::bit(2) | rive::drawing_pass::bit(3)));
+  auto pressed = machine->getBool("Pressed");
+  auto lowPressed = machine->getBool("LowPressed");
+  REQUIRE(pressed != nullptr);
+  REQUIRE(lowPressed != nullptr);
+
+  machine->pointerDown(rive::Vec2D(5.0f, 5.0f));
+  CHECK(pressed->value() == true);
+
+  // After everything, as in a single pass: Low, opaque in the lowest pass,
+  // takes the press from it.
+  machine->pointerDown(rive::Vec2D(80.0f, 80.0f));
+  CHECK(lowPressed->value() == true);
+  CHECK(pressed->value() == true);
+}
+
+TEST_CASE(
+    "a nested machine that draws nothing is hit in its host's pass, once",
+    "[hittest][drawing_pass]")
+{
+  auto file = ReadRiveFile("assets/artboard_listener_passes.riv");
+  auto artboard = file->artboard("Host");
+  auto artboardInstance = artboard->instance();
+  auto machine = std::make_unique<rive::StateMachineInstance>(
+      artboard->stateMachine("SM"),
+      artboardInstance.get());
+  auto pad = artboardInstance->find<rive::NestedArtboard>("Pad");
+  REQUIRE(pad != nullptr);
+  auto padMachine = pad->nestedAnimations()[0]
+                        ->as<rive::NestedStateMachine>()
+                        ->stateMachineInstance();
+  auto pressed = padMachine->getBool("Pressed");
+  REQUIRE(pressed != nullptr);
+  machine->advanceAndApply(0.0f);
+  machine->advanceAndApply(0.0f);
+  REQUIRE(pad->artboardInstance()->contentDrawingPasses() == 0);
+  REQUIRE(
+      artboardInstance->contentDrawingPasses() ==
+      (rive::drawing_pass::bit(0) | rive::drawing_pass::bit(1)));
+
+  // The host walks passes 1 and 0, and reaches Pad in the first.
+  machine->pointerDown(rive::Vec2D(80.0f, 80.0f));
+  CHECK(pressed->value() == true);
+
+  // Reached again in a later pass of the same dispatch, as a list reaches
+  // its rows in each of its passes, it doesn't take the press twice.
+  rive::Vec2D local;
+  bool offMesh = false;
+  REQUIRE(pad->worldToLocal(rive::Vec2D(80.0f, 80.0f), &local, &offMesh));
+  auto dispatch = rive::StateMachineInstance::beginHostHitDispatch();
+  rive::StateMachineInstance::hostHitPass(1, dispatch);
+  padMachine->pointerDown(local);
+  rive::StateMachineInstance::hostHitPass(0, dispatch);
+  padMachine->pointerDown(local);
+  rive::StateMachineInstance::hostHitPass(rive::drawing_pass::none, 0);
+  CHECK(pressed->value() == false);
 }
 
 TEST_CASE("early out on listeners", "[hittest]")

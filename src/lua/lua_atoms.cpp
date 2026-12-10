@@ -304,6 +304,8 @@ constexpr LuaAtomName atoms[] = {
     {"setColorModulation", (int16_t)LuaAtoms::setColorModulation},
     {"propertyKey", (int16_t)LuaAtoms::propertyKey},
     {"drawModulated", (int16_t)LuaAtoms::drawModulated},
+    {"drawingPasses", (int16_t)LuaAtoms::drawingPasses},
+    {"drawPass", (int16_t)LuaAtoms::drawPass},
     {"number", (int16_t)LuaAtoms::number},
     {"boolean", (int16_t)LuaAtoms::boolean},
     {"string", (int16_t)LuaAtoms::string},

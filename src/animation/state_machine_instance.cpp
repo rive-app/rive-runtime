@@ -56,6 +56,7 @@
 #include "rive/data_bind/data_bind_context.hpp"
 #include "rive/data_bind/data_bind.hpp"
 #include "rive/data_bind/context/context_value.hpp"
+#include "rive/drawing_pass.hpp"
 #include "rive/data_bind/data_values/data_value_number.hpp"
 #include "rive/data_bind_flags.hpp"
 #include "rive/event_report.hpp"
@@ -91,6 +92,7 @@
 #include "rive/viewmodel/write_attribution.hpp"
 #include "rive/animation/blend_accumulator.hpp"
 #include <algorithm>
+#include <optional>
 #include <array>
 #include <functional>
 #include <limits>
@@ -1255,6 +1257,241 @@ private:
   bool m_previous = false;
 };
 
+// The drawing pass a pointer dispatch is walking, none while it walks every
+// pass at once, and which dispatch that is. Passes are global, so the
+// machines a host reaches walk the pass their host is in.
+struct HitPass
+{
+  int8_t pass = drawing_pass::none;
+  uint32_t dispatch = 0;
+};
+static thread_local HitPass s_hitPass;
+static thread_local uint32_t s_hitDispatches = 0;
+// The passes a host's capture listeners are drawn under an opaque hit in,
+// for the machines it hosts.
+static thread_local uint32_t s_captureCoveredPasses = 0;
+
+static uint32_t nextHitDispatch()
+{
+  if (++s_hitDispatches == 0)
+  {
+    ++s_hitDispatches;
+  }
+  return s_hitDispatches;
+}
+
+class HitPassScope
+{
+public:
+  HitPassScope(int8_t pass, uint32_t dispatch) : m_previous(s_hitPass)
+  {
+    s_hitPass = {pass, dispatch};
+  }
+  ~HitPassScope() { s_hitPass = m_previous; }
+
+private:
+  HitPass m_previous;
+};
+
+class CaptureCoveredScope
+{
+public:
+  explicit CaptureCoveredScope(uint32_t passes)
+      : m_previous(s_captureCoveredPasses)
+  {
+    s_captureCoveredPasses = passes;
+  }
+  ~CaptureCoveredScope() { s_captureCoveredPasses = m_previous; }
+
+private:
+  uint32_t m_previous;
+};
+
+// Under a host that scopes its passes, the machines it hosts walk their own
+// passes as a root's does: no pass named, none covered by pass. The host
+// itself is hit in its own pass only, and wholly covered there it sends an
+// exit, as any host does.
+class ScopedHostPasses
+{
+public:
+  explicit ScopedHostPasses(bool scopes)
+      : m_scopes(scopes)
+      , m_pass(s_hitPass)
+      , m_covered(s_captureCoveredPasses)
+  {
+    if (m_scopes)
+    {
+      s_hitPass = HitPass{};
+      s_captureCoveredPasses = 0;
+    }
+  }
+  ~ScopedHostPasses()
+  {
+    if (m_scopes)
+    {
+      s_hitPass = m_pass;
+      s_captureCoveredPasses = m_covered;
+    }
+  }
+
+private:
+  bool m_scopes;
+  HitPass m_pass;
+  uint32_t m_covered;
+};
+
+// A row whose own artboard scopes its passes, in a list that doesn't: it is
+// hit in the list's own pass only, its machine walking its own passes there.
+// Covered in that pass, its capture listeners see the pointer leave.
+class RowPasses
+{
+public:
+  RowPasses(ArtboardComponentList* list, int index)
+  {
+    auto row = list->artboardInstance(index);
+    if (row == nullptr || list->scopesDrawingPasses() ||
+        !row->scopesDrawingPasses())
+    {
+      return;
+    }
+    const int8_t pass = list->resolvedDrawingPass();
+    if (s_hitPass.pass != drawing_pass::none && s_hitPass.pass != pass)
+    {
+      m_skips = true;
+      return;
+    }
+    m_covered = (s_captureCoveredPasses & drawing_pass::bit(pass)) != 0;
+    m_scope.emplace(true);
+  }
+  // The walk is in another pass.
+  bool skips() const { return m_skips; }
+  bool covered() const { return m_covered; }
+
+private:
+  bool m_skips = false;
+  bool m_covered = false;
+  std::optional<ScopedHostPasses> m_scope;
+};
+
+// Whether `hit` takes part in walking `pass`: by the passes it draws in, or,
+// for one that isn't drawn, in the first pass walked.
+static bool hitInPass(HitComponent* hit, int8_t pass, int8_t firstPass)
+{
+  if (pass == drawing_pass::none)
+  {
+    return true;
+  }
+  const uint32_t passes = hit->drawingPasses();
+  return passes == 0 ? pass == firstPass
+                     : (passes & drawing_pass::bit(pass)) != 0;
+}
+
+enum class HitWalk
+{
+  next,
+  found,
+  blocked,
+};
+
+// Runs walk(pass, firstPass) a pass at a time, highest first, when `passes`
+// (the machine's) orders its hit components; otherwise once, over the pass a
+// host is walking or over every pass. Stops at the first pass that finds or
+// blocks.
+template <typename Walk>
+static HitWalk walkHitPasses(uint32_t passes, Walk&& walk)
+{
+  const int8_t first = passes != 0 ? drawing_pass::highest(passes)
+                                   : drawing_pass::none;
+  if (s_hitPass.pass != drawing_pass::none || !drawing_pass::multiple(passes))
+  {
+    return walk(s_hitPass.pass, first);
+  }
+  const uint32_t dispatch = nextHitDispatch();
+  for (uint32_t remaining = passes; remaining != 0;)
+  {
+    const int8_t pass = drawing_pass::highest(remaining);
+    remaining &= ~drawing_pass::bit(pass);
+    HitPassScope scope(pass, dispatch);
+    const HitWalk result = walk(pass, first);
+    if (result != HitWalk::next)
+    {
+      return result;
+    }
+  }
+  return HitWalk::next;
+}
+
+// An opaque hit under the pointer, in a pass it draws in.
+struct CaptureOccluder
+{
+  int8_t pass;
+  size_t drawIndex;
+  Component* component;
+};
+
+// Everything opaque under position, by pass: a host's contents are asked a
+// pass at a time. A hit that isn't drawn counts in firstPass.
+template <typename Hits>
+static void collectCaptureOccluders(
+    const Hits& hits,
+    Vec2D position,
+    int8_t firstPass,
+    std::vector<CaptureOccluder>& out)
+{
+  for (size_t i = 0; i < hits.size(); i++)
+  {
+    HitComponent* hit = hits[i].get();
+    uint32_t passes = hit->drawingPasses();
+    if (passes == 0)
+    {
+      passes = drawing_pass::bit(firstPass);
+    }
+    for (uint32_t remaining = passes; remaining != 0;)
+    {
+      const int8_t pass = drawing_pass::highest(remaining);
+      remaining &= ~drawing_pass::bit(pass);
+      HitPassScope scope(pass, s_hitPass.dispatch);
+      if (hit->blocksCapture(position))
+      {
+        out.push_back({pass, i, hierarchyComponent(hit)});
+      }
+    }
+  }
+}
+
+// Whether something in occluders is drawn above a capture target in `pass`
+// at drawIndex: in a higher pass, or earlier in the same one. The target's
+// own contents don't count.
+static bool coveredForCapture(
+    const std::vector<CaptureOccluder>& occluders,
+    int8_t pass,
+    size_t drawIndex,
+    const Component* target)
+{
+  for (const auto& occluder : occluders)
+  {
+    const bool above = occluder.pass > pass || (occluder.pass == pass &&
+                                                occluder.drawIndex < drawIndex);
+    if (above && occluder.drawIndex != drawIndex &&
+        (target == nullptr || !componentWithin(occluder.component, target)))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+uint32_t HitComponent::drawingPasses()
+{
+  if (m_component == nullptr || !m_component->is<Drawable>() ||
+      m_component->is<Artboard>())
+  {
+    return 0;
+  }
+  Drawable* drawable = m_component->as<Drawable>()->hittableComponent();
+  return drawable != nullptr ? drawable->drawingPasses() : 0;
+}
+
 /// Representation of a Component from the Artboard Instance and all the
 /// listeners it triggers. Allows tracking hover and performing hit detection
 /// only once on components that trigger multiple listeners.
@@ -1317,6 +1554,24 @@ public:
   std::vector<ListenerGroup*> listeners;
 
   bool hitTest(Vec2D position) const override { return false; }
+
+  uint32_t drawingPasses() override
+  {
+    Drawable* drawable = m_drawable->hittableComponent();
+    if (m_component->is<Artboard>() || drawable == nullptr)
+    {
+      return 0;
+    }
+    if (drawable->is<Artboard>())
+    {
+      // An artboard's own listeners: its proxy isn't in its draw order, so
+      // they sort after everything, and are hit last, in the lowest pass.
+      const uint32_t passes = drawable->as<Artboard>()->contentDrawingPasses();
+      return passes == 0 ? 0 : drawing_pass::bit(drawing_pass::lowest(passes));
+    }
+    // A layout is hit where its proxy draws, in the layout's pass.
+    return drawable->drawingPasses();
+  }
 
   DraggableProxy* scrollProxyFor(const ScrollEvent& event)
   {
@@ -1675,6 +1930,8 @@ public:
 
   bool hitTest(Vec2D position) const override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
@@ -1704,6 +1961,8 @@ public:
   }
   bool hitTestBounded(Vec2D position) const override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
@@ -1751,6 +2010,8 @@ public:
 
   bool wantsScroll(Vec2D position, const ScrollEvent& event) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     if (nestedArtboard->isCollapsed() || nestedArtboard->isPaused())
     {
@@ -1779,6 +2040,8 @@ public:
 
   bool hasScrollTarget(Vec2D position) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     if (nestedArtboard->isCollapsed() || nestedArtboard->isPaused())
     {
@@ -1803,6 +2066,8 @@ public:
 
   bool listensToButtonAt(Vec2D position, PointerButton button) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
@@ -1829,6 +2094,8 @@ public:
 
   bool occludesScroll(Vec2D position) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     if (nestedArtboard->isCollapsed() || nestedArtboard->isPaused())
     {
@@ -1884,6 +2151,8 @@ public:
       float timeStamp,
       int pointerId) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     Vec2D nestedPosition;
     bool offMesh;
@@ -1957,6 +2226,8 @@ public:
       int pointerId,
       PointerButton button) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     HitResult hitResult = HitResult::none;
     // Something above covers the pointer, which hasn't left or lifted.
@@ -2178,6 +2449,8 @@ public:
 
   bool blocksCapture(Vec2D position) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
@@ -2206,6 +2479,8 @@ public:
       float timeStamp,
       PointerButton button) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
@@ -2285,6 +2560,8 @@ public:
 
   bool hitTest(Vec2D position) const override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
@@ -2303,6 +2580,11 @@ public:
         continue;
       }
       auto stateMachine = componentList->stateMachineInstance(i);
+      RowPasses rowPasses(componentList, i);
+      if (rowPasses.skips())
+      {
+        continue;
+      }
       if (stateMachine != nullptr && stateMachine->hitTest(listPosition))
       {
         return true;
@@ -2312,6 +2594,8 @@ public:
   }
   bool hitTestBounded(Vec2D position) const override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
@@ -2329,6 +2613,11 @@ public:
         continue;
       }
       auto stateMachine = componentList->stateMachineInstance(i);
+      RowPasses rowPasses(componentList, i);
+      if (rowPasses.skips())
+      {
+        continue;
+      }
       if (stateMachine != nullptr && stateMachine->hitTestBounded(listPosition))
       {
         return true;
@@ -2360,6 +2649,8 @@ public:
   // the items behind it the way hitOpaque clears runningCanHit there.
   bool wantsScroll(Vec2D position, const ScrollEvent& event) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     Vec2D inList;
     ScrollEvent mapped = event;
@@ -2379,6 +2670,11 @@ public:
         continue;
       }
       auto stateMachine = componentList->stateMachineInstance(i);
+      RowPasses rowPasses(componentList, i);
+      if (rowPasses.skips())
+      {
+        continue;
+      }
       if (stateMachine == nullptr)
       {
         continue;
@@ -2397,6 +2693,8 @@ public:
 
   bool hasScrollTarget(Vec2D position) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     Vec2D inList;
     if (componentList->isCollapsed() ||
@@ -2414,6 +2712,11 @@ public:
         continue;
       }
       auto stateMachine = componentList->stateMachineInstance(i);
+      RowPasses rowPasses(componentList, i);
+      if (rowPasses.skips())
+      {
+        continue;
+      }
       if (stateMachine == nullptr)
       {
         continue;
@@ -2432,6 +2735,8 @@ public:
 
   bool listensToButtonAt(Vec2D position, PointerButton button) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
@@ -2449,6 +2754,11 @@ public:
         continue;
       }
       auto stateMachine = componentList->stateMachineInstance(i);
+      RowPasses rowPasses(componentList, i);
+      if (rowPasses.skips())
+      {
+        continue;
+      }
       if (stateMachine != nullptr &&
           stateMachine->listensToButtonAt(listPosition, button))
       {
@@ -2460,6 +2770,8 @@ public:
 
   bool occludesScroll(Vec2D position) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     Vec2D inList;
     if (componentList->isCollapsed() ||
@@ -2477,6 +2789,11 @@ public:
         continue;
       }
       auto stateMachine = componentList->stateMachineInstance(i);
+      RowPasses rowPasses(componentList, i);
+      if (rowPasses.skips())
+      {
+        continue;
+      }
       if (stateMachine != nullptr &&
           stateMachine->scrollOccludedAt(listPosition))
       {
@@ -2534,6 +2851,8 @@ public:
       float timeStamp,
       int pointerId) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     Vec2D inList;
     ScrollEvent mapped = event;
@@ -2551,6 +2870,11 @@ public:
       {
         const int i = *it;
         auto stateMachine = componentList->stateMachineInstance(i);
+        RowPasses rowPasses(componentList, i);
+        if (rowPasses.skips())
+        {
+          continue;
+        }
         if (stateMachine == nullptr ||
             (pass == 0 && !stateMachine->hasScrollLatch()))
         {
@@ -2587,6 +2911,8 @@ public:
       int pointerId,
       PointerButton button) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     HitResult hitResult = HitResult::none;
     bool runningCanHit = canHit;
@@ -2633,6 +2959,11 @@ public:
       bool mapped = listMapped &&
                     componentList->listToLocal(inList, &listPosition, i);
       auto stateMachine = componentList->stateMachineInstance(i);
+      RowPasses rowPasses(componentList, i);
+      if (rowPasses.skips())
+      {
+        continue;
+      }
       if (hidden || !mapped)
       {
         if (liftsPress && stateMachine != nullptr)
@@ -2873,6 +3204,8 @@ public:
 
   bool blocksCapture(Vec2D position) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
@@ -2888,6 +3221,11 @@ public:
         continue;
       }
       auto stateMachine = componentList->stateMachineInstance(i);
+      RowPasses rowPasses(componentList, i);
+      if (rowPasses.skips())
+      {
+        continue;
+      }
       if (stateMachine != nullptr &&
           stateMachine->pointerOccludedAt(listPosition))
       {
@@ -2908,6 +3246,8 @@ public:
       float timeStamp,
       PointerButton button) override
   {
+    ScopedHostPasses scoped(
+        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
@@ -2925,6 +3265,11 @@ public:
     {
       const int i = order[count - 1 - item];
       auto stateMachine = componentList->stateMachineInstance(i);
+      RowPasses rowPasses(componentList, i);
+      if (rowPasses.skips())
+      {
+        continue;
+      }
       if (stateMachine == nullptr || !stateMachine->hasCaptureListeners())
       {
         continue;
@@ -2951,7 +3296,7 @@ public:
           result,
           stateMachine->capturePointer(
               listPosition,
-              occluded ? ListenerType::exit : hitType,
+              occluded || rowPasses.covered() ? ListenerType::exit : hitType,
               pointerId,
               timeStamp,
               button));
@@ -3010,6 +3355,9 @@ public:
     {
       return false;
     }
+    // The runs' machines draw with the Text, so they're asked whole, in its
+    // pass.
+    HitPassScope whole(drawing_pass::none, 0);
     m_stateMachines.clear();
     text()->runStateMachines(m_stateMachines);
     for (auto stateMachine : m_stateMachines)
@@ -3032,6 +3380,9 @@ public:
   {
     HitResult hitResult = HitResult::none;
     bool runningCanHit = canHit && !hidden();
+    // The runs' machines draw with the Text, so they take the event whole,
+    // in its pass.
+    HitPassScope whole(drawing_pass::none, 0);
     // Collected first: a listener may change the styles while this walks
     // them.
     m_stateMachines.clear();
@@ -3408,6 +3759,24 @@ ListenerViewModel::~ListenerViewModel() { clearDataContext(); }
 
 } // namespace rive
 
+// A pointer event about to walk this machine's hit components.
+static ListenerEvent listenerEvent(
+    Vec2D position,
+    ListenerType hitType,
+    int pointerId,
+    float timeStamp,
+    PointerButton button)
+{
+  ListenerEvent event;
+  event.hostPosition = position;
+  event.position = position;
+  event.hitType = hitType;
+  event.pointerId = pointerId;
+  event.timeStamp = timeStamp;
+  event.button = button;
+  return event;
+}
+
 HitResult StateMachineInstance::updateListeners(
     Vec2D position,
     ListenerType hitType,
@@ -3415,21 +3784,68 @@ HitResult StateMachineInstance::updateListeners(
     float timeStamp,
     PointerButton button)
 {
-  const Vec2D hostPosition = position;
+  // A down, up or move walks the hit components in the order everything
+  // draws in: a pass at a time when passes order them, highest first, or
+  // the pass a host is walking.
+  if (isMissableEvent(hitType))
+  {
+    if (s_hitPass.pass != drawing_pass::none)
+    {
+      return listenerPass(
+          position,
+          hitType,
+          pointerId,
+          timeStamp,
+          button,
+          false);
+    }
+    const uint32_t passes = hitDrawingPasses();
+    if (drawing_pass::multiple(passes))
+    {
+      ListenerEvent event = listenerEvent(
+          position,
+          hitType,
+          pointerId,
+          timeStamp,
+          button);
+      beginListeners(event);
+      const uint32_t dispatch = nextHitDispatch();
+      const int8_t first = drawing_pass::highest(passes);
+      for (uint32_t remaining = passes; remaining != 0;)
+      {
+        const int8_t pass = drawing_pass::highest(remaining);
+        remaining &= ~drawing_pass::bit(pass);
+        HitPassScope scope(pass, dispatch);
+        processListeners(event, pass, first, false);
+      }
+      return endListeners(event);
+    }
+  }
+  // Every pass at once, here and in the machines hosts reach from here.
+  HitPassScope whole(drawing_pass::none, 0);
+  ListenerEvent
+      event = listenerEvent(position, hitType, pointerId, timeStamp, button);
+  beginListeners(event);
+  processListeners(event, drawing_pass::none, drawing_pass::none, false);
+  return endListeners(event);
+}
+
+void StateMachineInstance::beginListeners(ListenerEvent& event)
+{
   // A primary press may take focus from the focused component when it lands
   // outside it (FocusManager::pressEnded). Only the root sees every press in
   // root space; a nested instance gets a press in its own space, and only
   // when it lands inside it. It begins ahead of the capture phase, whose
   // listeners can move focus too: focus a press moved is not blurred by it.
-  FocusManager* pressFocusManager = nullptr;
-  if (hitType == ListenerType::down && button == PointerButton::primary &&
-      m_artboardInstance != nullptr && m_artboardInstance->isRoot())
+  if (event.hitType == ListenerType::down &&
+      event.button == PointerButton::primary && m_artboardInstance != nullptr &&
+      m_artboardInstance->isRoot())
   {
-    pressFocusManager = focusManager();
+    event.pressFocusManager = focusManager();
   }
-  if (pressFocusManager != nullptr)
+  if (event.pressFocusManager != nullptr)
   {
-    pressFocusManager->pressBegan();
+    event.pressFocusManager->pressBegan();
   }
   // The capture phase runs once per event, from the root of the dispatch,
   // over every machine in the tree; the machines it reaches through the
@@ -3437,18 +3853,24 @@ HitResult StateMachineInstance::updateListeners(
   // nothing anywhere has a capture listener. A miss reaches capture
   // listeners as the pointer leaving, as off a nested mesh in a host's
   // capture pass.
-  HitResult captureResult = HitResult::none;
   if (!m_hostDispatching && !m_captureRunByHost &&
       s_liveCaptureMachines.load(std::memory_order_relaxed) != 0 &&
       treeHasCaptureListeners())
   {
-    captureResult = capturePointer(
-        position,
-        m_inPointerMiss && isMissableEvent(hitType) ? ListenerType::exit
-                                                    : hitType,
-        pointerId,
-        timeStamp,
-        button);
+    event.captureResult = capturePointer(
+        event.position,
+        m_inPointerMiss && isMissableEvent(event.hitType) ? ListenerType::exit
+                                                          : event.hitType,
+        event.pointerId,
+        event.timeStamp,
+        event.button);
+  }
+  // Taken once for the event: a capture hit whose listener called hit(),
+  // from the capture pass above or, on a nested machine, its host's.
+  if (auto* extras = inputExtras())
+  {
+    event.opaqueCaptureIndex = extras->opaqueCaptureIndex;
+    extras->opaqueCaptureIndex = SIZE_MAX;
   }
 
   // Listener hit-testing runs in content space, so undo the frame origin and
@@ -3459,17 +3881,14 @@ HitResult StateMachineInstance::updateListeners(
   // with every group forced to miss rather than returning early, so hover
   // unwinds and pending exits fire, and we cancel any gesture in flight so a
   // press held across the collapse can't resume when the scale comes back.
-  bool contentsCollapsed = !mapToContentSpace(position);
+  event.contentsCollapsed = !mapToContentSpace(event.position);
 
   // First reset all listener groups before processing the events
   for (const auto& listenerGroup : m_listenerGroups)
   {
-    listenerGroup.get()->reset(pointerId);
+    listenerGroup.get()->reset(event.pointerId);
   }
-  // Drag ends owed by cancellation, dispatched once the pass below has had a
-  // chance to emit its hover exits.
-  std::vector<std::pair<int, PointerButton>> dragEnded;
-  if (contentsCollapsed)
+  if (event.contentsCollapsed)
   {
     // canHit alone won't do this: it marks a target as occluded, and an
     // occluded target deliberately keeps its press so a drag survives the
@@ -3486,7 +3905,10 @@ HitResult StateMachineInstance::updateListeners(
     // yet cancelled would look like they had nothing in flight.
     for (const auto& listenerGroup : m_listenerGroups)
     {
-      listenerGroup.get()->cancelPointers(position, timeStamp, dragEnded);
+      listenerGroup.get()->cancelPointers(
+          event.position,
+          event.timeStamp,
+          event.dragEnded);
     }
   }
   else
@@ -3495,59 +3917,77 @@ HitResult StateMachineInstance::updateListeners(
     // Skipped when collapsed so every group stays unhovered.
     for (const auto& hitShape : m_hitComponents)
     {
-      hitShape->prepareEvent(position, hitType, pointerId);
+      hitShape->prepareEvent(event.position, event.hitType, event.pointerId);
     }
   }
+}
+
+HitResult StateMachineInstance::processListeners(
+    ListenerEvent& event,
+    int8_t pass,
+    int8_t firstPass,
+    bool covered)
+{
   bool hitSomething = false;
   bool hitOpaque = false;
-  // A capture listener whose action called hit() made its target opaque for
-  // this event, so what is drawn below the target is occluded here.
-  size_t opaqueCaptureIndex = SIZE_MAX;
-  if (auto* extras = inputExtras())
-  {
-    opaqueCaptureIndex = extras->opaqueCaptureIndex;
-    extras->opaqueCaptureIndex = SIZE_MAX;
-  }
-  // Process the events
   for (size_t i = 0; i < m_hitComponents.size(); i++)
   {
     const auto& hitShape = m_hitComponents[i];
+    if (!hitInPass(hitShape.get(), pass, firstPass))
+    {
+      continue;
+    }
     HitResult hitResult = hitShape->processEvent(
-        position,
-        hitType,
-        !m_inPointerMiss && !hitOpaque && !contentsCollapsed,
-        timeStamp,
-        pointerId,
-        button);
+        event.position,
+        event.hitType,
+        !m_inPointerMiss && !event.hitOpaque && !event.contentsCollapsed &&
+            !covered,
+        event.timeStamp,
+        event.pointerId,
+        event.button);
     if (hitResult != HitResult::none)
     {
       hitSomething = true;
       if (hitResult == HitResult::hitOpaque)
       {
         hitOpaque = true;
+        event.hitOpaque = true;
       }
     }
-    if (i == opaqueCaptureIndex && !m_inPointerMiss && !contentsCollapsed)
+    // A capture listener whose action called hit() made its target opaque
+    // for this event, so what is drawn below the target is occluded here.
+    if (i == event.opaqueCaptureIndex && !m_inPointerMiss &&
+        !event.contentsCollapsed && !covered)
     {
       hitSomething = true;
       hitOpaque = true;
+      event.hitOpaque = true;
     }
   }
+  event.hitSomething = event.hitSomething || hitSomething;
+  return hitSomething ? hitOpaque ? HitResult::hitOpaque : HitResult::hit
+                      : HitResult::none;
+}
+
+HitResult StateMachineInstance::endListeners(ListenerEvent& event)
+{
+  // What follows can dispatch whole events of its own.
+  HitPassScope whole(drawing_pass::none, 0);
   // Hover exits have been emitted, so it's safe to let dragEnd re-enter now.
-  for (auto& ended : dragEnded)
+  for (auto& ended : event.dragEnded)
   {
-    dragEnd(position, timeStamp, ended.first, ended.second);
+    dragEnd(event.position, event.timeStamp, ended.first, ended.second);
   }
-  if (pressFocusManager != nullptr)
+  if (event.pressFocusManager != nullptr)
   {
-    pressFocusManager->pressEnded(position);
+    event.pressFocusManager->pressEnded(event.position);
   }
   // Finally release events that are complete
-  if (hitType == ListenerType::exit)
+  if (event.hitType == ListenerType::exit)
   {
     for (const auto& listenerGroup : m_listenerGroups)
     {
-      listenerGroup.get()->releaseEvent(pointerId);
+      listenerGroup.get()->releaseEvent(event.pointerId);
     }
     // A pointer that left is forgotten everywhere here: the capture groups
     // too, which a host's capture pass reached first, and whatever turned
@@ -3557,25 +3997,122 @@ HitResult StateMachineInstance::updateListeners(
     {
       for (const auto& group : extras->captureGroups)
       {
-        group->releaseEvent(pointerId);
+        group->releaseEvent(event.pointerId);
       }
     }
-    m_disabledPointerIds.eraseAll(pointerId);
+    m_disabledPointerIds.eraseAll(event.pointerId);
   }
   // A claimed gesture ends with its release, which the pass above has just
   // kept from the claimed targets. They come back on now, and a move puts
   // their hover back where the pointer is, as dragEnd does.
-  if ((hitType == ListenerType::up || hitType == ListenerType::exit) &&
-      releasePointerClaims(pointerId, button, hitType == ListenerType::exit) &&
-      hitType == ListenerType::up)
+  if ((event.hitType == ListenerType::up ||
+       event.hitType == ListenerType::exit) &&
+      releasePointerClaims(
+          event.pointerId,
+          event.button,
+          event.hitType == ListenerType::exit) &&
+      event.hitType == ListenerType::up)
   {
-    pointerMove(hostPosition, timeStamp, pointerId);
+    pointerMove(event.hostPosition, event.timeStamp, event.pointerId);
   }
 
   return combineHitResults(
-      captureResult,
-      hitSomething ? hitOpaque ? HitResult::hitOpaque : HitResult::hit
-                   : HitResult::none);
+      event.captureResult,
+      event.hitSomething
+          ? event.hitOpaque ? HitResult::hitOpaque : HitResult::hit
+          : HitResult::none);
+}
+
+uint32_t StateMachineInstance::hitDrawingPasses()
+{
+  // Pass 0 until a pass is used, as contentDrawingPasses says: a host walking
+  // its own passes names 0 to reach us before anything native leaves it.
+  if (m_artboardInstance == nullptr)
+  {
+    return 0;
+  }
+  const uint32_t passes = m_artboardInstance->contentDrawingPasses();
+  // Drawing nothing, what we can hit isn't drawn either (the artboard's own
+  // listeners): it's hit in the pass a host reaches us in.
+  return passes != 0 || s_hitPass.pass == drawing_pass::none
+             ? passes
+             : drawing_pass::bit(s_hitPass.pass);
+}
+
+void StateMachineInstance::endStalePassEvent()
+{
+  auto* extras = inputExtras();
+  if (extras != nullptr && extras->passEvent != nullptr &&
+      extras->passEvent->dispatch != s_hitPass.dispatch)
+  {
+    auto stale = std::move(extras->passEvent);
+    endListeners(*stale);
+  }
+}
+
+HitResult StateMachineInstance::listenerPass(
+    Vec2D position,
+    ListenerType hitType,
+    int pointerId,
+    float timeStamp,
+    PointerButton button,
+    bool covered)
+{
+  const int8_t pass = s_hitPass.pass;
+  const uint32_t passes = hitDrawingPasses();
+  if ((passes & drawing_pass::bit(pass)) == 0)
+  {
+    // Nothing here draws in it.
+    return HitResult::none;
+  }
+  endStalePassEvent();
+  auto& extras = ensureInputExtras();
+  if (extras.passEventTakenWhole == s_hitPass.dispatch)
+  {
+    return HitResult::none;
+  }
+  if (m_artboardInstance->contentDrawingPasses() == 0)
+  {
+    // Drawing nothing, it takes the event whole in this pass: a list reaches
+    // its rows again in each of its other passes.
+    extras.passEventTakenWhole = s_hitPass.dispatch;
+  }
+  if (extras.passEvent == nullptr)
+  {
+    extras.passEvent = std::make_unique<ListenerEvent>(
+        listenerEvent(position, hitType, pointerId, timeStamp, button));
+    extras.passEvent->passes = passes;
+    extras.passEvent->dispatch = s_hitPass.dispatch;
+    beginListeners(*extras.passEvent);
+  }
+  ListenerEvent& event = *extras.passEvent;
+  const HitResult result = processListeners(
+      event,
+      pass,
+      drawing_pass::highest(event.passes),
+      covered);
+  if (pass == drawing_pass::lowest(event.passes))
+  {
+    auto done = std::move(extras.passEvent);
+    endListeners(*done);
+  }
+  return result;
+}
+
+bool StateMachineInstance::tookEventWhole()
+{
+  if ((hitDrawingPasses() & drawing_pass::bit(s_hitPass.pass)) == 0)
+  {
+    return true;
+  }
+  endStalePassEvent();
+  auto& extras = ensureInputExtras();
+  if (extras.passEventTakenWhole == s_hitPass.dispatch)
+  {
+    return true;
+  }
+  extras.passEventTakenWhole = s_hitPass.dispatch;
+  return false;
 }
 
 HitResult StateMachineInstance::capturePointer(
@@ -3619,6 +4156,76 @@ HitResult StateMachineInstance::capturePointer(
   // opaque hit drawn above it, or under a capture hit whose listener called
   // hit() (here, or in a host drawn above it), only sees the pointer leave,
   // as in the normal phase.
+  const uint32_t passes = hitDrawingPasses();
+  if (passes != 0 &&
+      (drawing_pass::multiple(passes) || s_captureCoveredPasses != 0))
+  {
+    // Drawn above, with passes: in a higher pass, or earlier in the same
+    // one. A host's contents can be under in some passes and not others;
+    // its machines hear which. Only under in all of them, they see the
+    // pointer leave.
+    const int8_t first = drawing_pass::highest(passes);
+    std::vector<CaptureOccluder> occluders;
+    if (!collapsed)
+    {
+      collectCaptureOccluders(m_hitComponents, position, first, occluders);
+    }
+    // A capture hit here whose listener called hit(), in the pass
+    // captureLocalPointer tested it in.
+    if (hasLocal && extras->opaqueCaptureIndex != SIZE_MAX)
+    {
+      HitComponent* opaque = m_hitComponents[extras->opaqueCaptureIndex].get();
+      const uint32_t opaquePasses = opaque->drawingPasses();
+      occluders.push_back(
+          {opaquePasses != 0 ? drawing_pass::highest(opaquePasses) : first,
+           extras->opaqueCaptureIndex,
+           hierarchyComponent(opaque)});
+    }
+    for (size_t i = 0; i < m_hitComponents.size(); i++)
+    {
+      auto hitComponent = m_hitComponents[i].get();
+      if (!hitComponent->hasCaptureListeners())
+      {
+        continue;
+      }
+      uint32_t hitPasses = hitComponent->drawingPasses();
+      if (hitPasses == 0)
+      {
+        hitPasses = drawing_pass::bit(first);
+      }
+      uint32_t covered = s_captureCoveredPasses & hitPasses;
+      for (uint32_t remaining = hitPasses; remaining != 0;)
+      {
+        const int8_t pass = drawing_pass::highest(remaining);
+        remaining &= ~drawing_pass::bit(pass);
+        if (collapsed || coveredForCapture(occluders, pass, i, nullptr))
+        {
+          covered |= drawing_pass::bit(pass);
+        }
+      }
+      CaptureCoveredScope scope(covered);
+      HitResult nested = hitComponent->capturePointer(
+          position,
+          covered == hitPasses ? ListenerType::exit : hitType,
+          pointerId,
+          timeStamp,
+          button);
+      // A capture listener in there called hit(): what this host draws
+      // below it, the next hosts included, is occluded too. Which of its
+      // passes the listener is in isn't known here, so it counts from the
+      // highest one it was reached in.
+      const uint32_t reached = hitPasses & ~covered;
+      if (nested == HitResult::hitOpaque && reached != 0)
+      {
+        occluders.push_back(
+            {drawing_pass::highest(reached),
+             i,
+             hierarchyComponent(hitComponent)});
+      }
+      result = combineHitResults(result, nested);
+    }
+    return result;
+  }
   const size_t opaqueCaptureIndex = hasLocal ? extras->opaqueCaptureIndex
                                              : SIZE_MAX;
   bool occluded = collapsed;
@@ -3710,7 +4317,22 @@ HitResult StateMachineInstance::captureLocalPointer(
     Component* component;
   };
   std::vector<Occluder> occluders;
-  if (!collapsed && hitType != ListenerType::exit)
+  // With passes, drawn above is by pass first (see capturePointer), so
+  // everything opaque under the pointer counts, a host a pass at a time.
+  const uint32_t passes = hitDrawingPasses();
+  const bool byPass = passes != 0 && (drawing_pass::multiple(passes) ||
+                                      s_captureCoveredPasses != 0);
+  const int8_t first = passes != 0 ? drawing_pass::highest(passes)
+                                   : drawing_pass::none;
+  std::vector<CaptureOccluder> passOccluders;
+  if (byPass)
+  {
+    if (!collapsed && hitType != ListenerType::exit)
+    {
+      collectCaptureOccluders(m_hitComponents, position, first, passOccluders);
+    }
+  }
+  else if (!collapsed && hitType != ListenerType::exit)
   {
     size_t lowest = 0;
     for (const auto& captureHit : extras.captureHits)
@@ -3727,7 +4349,26 @@ HitResult StateMachineInstance::captureLocalPointer(
     }
   }
 
+  // With passes, a capture hit is tested in the highest pass it draws in.
+  auto passOf = [&](const CaptureHit& captureHit) -> int8_t {
+    if (!byPass)
+    {
+      return drawing_pass::none;
+    }
+    const uint32_t hitPasses = captureHit.hit->drawingPasses();
+    return hitPasses != 0 ? drawing_pass::highest(hitPasses) : first;
+  };
   auto occluded = [&](const CaptureHit& captureHit) {
+    if (byPass)
+    {
+      const int8_t pass = passOf(captureHit);
+      return (s_captureCoveredPasses & drawing_pass::bit(pass)) != 0 ||
+             coveredForCapture(
+                 passOccluders,
+                 pass,
+                 captureHit.drawIndex,
+                 captureHit.target);
+    }
     for (const auto& occluder : occluders)
     {
       if (occluder.drawIndex < captureHit.drawIndex &&
@@ -3738,6 +4379,11 @@ HitResult StateMachineInstance::captureLocalPointer(
     }
     return false;
   };
+  // Whether a is drawn above b: in a higher pass, or earlier in the same one.
+  auto drawnAbove = [](int8_t passA, size_t a, int8_t passB, size_t b) {
+    return passA != passB ? passA > passB : a < b;
+  };
+  int8_t opaquePass = drawing_pass::none;
 
   HitResult result = HitResult::none;
   for (size_t i = 0; i < extras.captureHits.size(); i++)
@@ -3783,7 +4429,11 @@ HitResult StateMachineInstance::captureLocalPointer(
         for (const auto& member : extras.captureHits)
         {
           if (member.group == group &&
-              (opaque == nullptr || member.drawIndex < opaque->drawIndex) &&
+              (opaque == nullptr || drawnAbove(
+                                        passOf(member),
+                                        member.drawIndex,
+                                        passOf(*opaque),
+                                        opaque->drawIndex)) &&
               !occluded(member) && member.hit->hitTest(position))
           {
             opaque = &member;
@@ -3791,11 +4441,28 @@ HitResult StateMachineInstance::captureLocalPointer(
         }
         if (opaque != nullptr)
         {
-          occluders.push_back(
-              {opaque->drawIndex, hierarchyComponent(opaque->hit)});
-          extras.opaqueCaptureIndex = std::min(
-              extras.opaqueCaptureIndex,
-              opaque->drawIndex);
+          const int8_t pass = passOf(*opaque);
+          if (byPass)
+          {
+            passOccluders.push_back(
+                {pass, opaque->drawIndex, hierarchyComponent(opaque->hit)});
+          }
+          else
+          {
+            occluders.push_back(
+                {opaque->drawIndex, hierarchyComponent(opaque->hit)});
+          }
+          // The normal phase takes the topmost.
+          if (extras.opaqueCaptureIndex == SIZE_MAX ||
+              drawnAbove(
+                  pass,
+                  opaque->drawIndex,
+                  opaquePass,
+                  extras.opaqueCaptureIndex))
+          {
+            extras.opaqueCaptureIndex = opaque->drawIndex;
+            opaquePass = pass;
+          }
         }
       }
     }
@@ -3974,6 +4641,21 @@ void StateMachineInstance::captureTopologyChanged()
   }
 }
 
+uint32_t StateMachineInstance::beginHostHitDispatch()
+{
+  return nextHitDispatch();
+}
+
+void StateMachineInstance::hostHitPass(int8_t pass, uint32_t dispatch)
+{
+  s_hitPass = pass == drawing_pass::none ? HitPass{} : HitPass{pass, dispatch};
+}
+
+void StateMachineInstance::hostCaptureCoveredPasses(uint32_t passes)
+{
+  s_captureCoveredPasses = passes;
+}
+
 bool StateMachineInstance::treeHasCaptureListeners()
 {
   const uint32_t epoch = s_captureEpoch.load(std::memory_order_relaxed);
@@ -4030,9 +4712,14 @@ bool StateMachineInstance::pointerOccludedAt(Vec2D position)
     // Collapsed contents hit nothing, so they hide nothing either.
     return false;
   }
+  // In the pass a host is walking, when it is.
+  const uint32_t passes = hitDrawingPasses();
+  const int8_t first = passes != 0 ? drawing_pass::highest(passes)
+                                   : drawing_pass::none;
   for (const auto& hitComponent : m_hitComponents)
   {
-    if (hitComponent->blocksCapture(position))
+    if (hitInPass(hitComponent.get(), s_hitPass.pass, first) &&
+        hitComponent->blocksCapture(position))
     {
       return true;
     }
@@ -4153,6 +4840,22 @@ HitResult StateMachineInstance::pointerMiss(
     int id,
     PointerButton button)
 {
+  // In a pass a host is walking, as hoverExit: an event under way here
+  // misses the rest of its passes, or the miss is taken once, whole.
+  if (s_hitPass.pass != drawing_pass::none && isMissableEvent(hitType))
+  {
+    auto* extras = inputExtras();
+    if (extras != nullptr && extras->passEvent != nullptr &&
+        extras->passEvent->dispatch == s_hitPass.dispatch)
+    {
+      return listenerPass(position, hitType, id, timeStamp, button, true);
+    }
+    if (tookEventWhole())
+    {
+      return HitResult::none;
+    }
+  }
+  HitPassScope whole(drawing_pass::none, 0);
   // Every target counts as occluded: ListenerGroup::processEvent then
   // unhovers it and fails presses, but keeps a drag's press alive. Scoped
   // rather than passed, so the dragStart/dragEnd passes a group sets off
@@ -4271,23 +4974,30 @@ HitResult StateMachineInstance::pointerScroll(
     // One that declines, like a script that never calls hit, passes the
     // event on. An opaque hit that cannot scroll ends the walk, as it
     // would for a pointer: nothing behind it may take the event.
-    for (const auto& hitShape : m_hitComponents)
-    {
-      if (hitShape->wantsScroll(position, mapped))
+    walkHitPasses(hitDrawingPasses(), [&](int8_t pass, int8_t first) {
+      for (const auto& hitShape : m_hitComponents)
       {
-        result = hitShape
-                     ->processScroll(position, mapped, timeStamp, pointerId);
-        if (result != HitResult::none)
+        if (!hitInPass(hitShape.get(), pass, first))
         {
-          target = hitShape.get();
-          break;
+          continue;
+        }
+        if (hitShape->wantsScroll(position, mapped))
+        {
+          result = hitShape
+                       ->processScroll(position, mapped, timeStamp, pointerId);
+          if (result != HitResult::none)
+          {
+            target = hitShape.get();
+            return HitWalk::found;
+          }
+        }
+        if (hitShape->occludesScroll(position))
+        {
+          return HitWalk::blocked;
         }
       }
-      if (hitShape->occludesScroll(position))
-      {
-        break;
-      }
-    }
+      return HitWalk::next;
+    });
   }
   m_scrollLatch = target != nullptr && target->scrollGestureActive() ? target
                                                                      : nullptr;
@@ -4305,18 +5015,24 @@ bool StateMachineInstance::wantsScroll(Vec2D position, const ScrollEvent& event)
   {
     return false;
   }
-  for (const auto& hitShape : m_hitComponents)
-  {
-    if (hitShape->wantsScroll(position, mapped))
-    {
-      return true;
-    }
-    if (hitShape->occludesScroll(position))
-    {
-      return false;
-    }
-  }
-  return false;
+  return walkHitPasses(hitDrawingPasses(), [&](int8_t pass, int8_t first) {
+           for (const auto& hitShape : m_hitComponents)
+           {
+             if (!hitInPass(hitShape.get(), pass, first))
+             {
+               continue;
+             }
+             if (hitShape->wantsScroll(position, mapped))
+             {
+               return HitWalk::found;
+             }
+             if (hitShape->occludesScroll(position))
+             {
+               return HitWalk::blocked;
+             }
+           }
+           return HitWalk::next;
+         }) == HitWalk::found;
 }
 
 bool StateMachineInstance::hasScrollTargetAt(Vec2D position)
@@ -4329,18 +5045,24 @@ bool StateMachineInstance::hasScrollTargetAt(Vec2D position)
   {
     return false;
   }
-  for (const auto& hitShape : m_hitComponents)
-  {
-    if (hitShape->hasScrollTarget(position))
-    {
-      return true;
-    }
-    if (hitShape->occludesScroll(position))
-    {
-      return false;
-    }
-  }
-  return false;
+  return walkHitPasses(hitDrawingPasses(), [&](int8_t pass, int8_t first) {
+           for (const auto& hitShape : m_hitComponents)
+           {
+             if (!hitInPass(hitShape.get(), pass, first))
+             {
+               continue;
+             }
+             if (hitShape->hasScrollTarget(position))
+             {
+               return HitWalk::found;
+             }
+             if (hitShape->occludesScroll(position))
+             {
+               return HitWalk::blocked;
+             }
+           }
+           return HitWalk::next;
+         }) == HitWalk::found;
 }
 
 bool StateMachineInstance::listensToButtonAt(
@@ -4363,18 +5085,24 @@ bool StateMachineInstance::listensToButtonAt(
       }
     }
   }
-  for (const auto& hitShape : m_hitComponents)
-  {
-    if (hitShape->listensToButtonAt(position, button))
-    {
-      return true;
-    }
-    if (hitShape->occludesPointer(position))
-    {
-      return false;
-    }
-  }
-  return false;
+  return walkHitPasses(hitDrawingPasses(), [&](int8_t pass, int8_t first) {
+           for (const auto& hitShape : m_hitComponents)
+           {
+             if (!hitInPass(hitShape.get(), pass, first))
+             {
+               continue;
+             }
+             if (hitShape->listensToButtonAt(position, button))
+             {
+               return HitWalk::found;
+             }
+             if (hitShape->occludesPointer(position))
+             {
+               return HitWalk::blocked;
+             }
+           }
+           return HitWalk::next;
+         }) == HitWalk::found;
 }
 
 bool StateMachineInstance::scrollOccludedAt(Vec2D position)
@@ -4385,10 +5113,14 @@ bool StateMachineInstance::scrollOccludedAt(Vec2D position)
     return false;
   }
   // Only asked once nothing here wanted the event, so the first opaque hit
-  // decides.
+  // decides. In the pass a host is walking, when it is.
+  const uint32_t passes = hitDrawingPasses();
+  const int8_t first = passes != 0 ? drawing_pass::highest(passes)
+                                   : drawing_pass::none;
   for (const auto& hitShape : m_hitComponents)
   {
-    if (hitShape->occludesScroll(position))
+    if (hitInPass(hitShape.get(), s_hitPass.pass, first) &&
+        hitShape->occludesScroll(position))
     {
       return true;
     }
@@ -6840,6 +7572,30 @@ HitResult StateMachineInstance::hoverExit(
     int pointerId,
     bool lifted)
 {
+  // In a pass a host is walking, an event already under way here takes the
+  // pass as covered. Otherwise this machine is covered from its first pass
+  // on, and takes the exit once.
+  if (s_hitPass.pass != drawing_pass::none)
+  {
+    auto* extras = inputExtras();
+    if (extras != nullptr && extras->passEvent != nullptr &&
+        extras->passEvent->dispatch == s_hitPass.dispatch)
+    {
+      const ListenerEvent& event = *extras->passEvent;
+      return listenerPass(
+          position,
+          event.hitType,
+          pointerId,
+          event.timeStamp,
+          event.button,
+          true);
+    }
+    if (tookEventWhole())
+    {
+      return HitResult::none;
+    }
+  }
+  HitPassScope whole(drawing_pass::none, 0);
   const bool disabled = isPointerDisabled(pointerId);
   // The exit releases every group's state for the pointer, the disabled
   // phase among them, so what turned the pointer off has to again.

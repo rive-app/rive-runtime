@@ -9,6 +9,7 @@
  */
 
 #include <rive/artboard.hpp>
+#include <rive/drawing_pass.hpp>
 #include <rive/layer_mask.hpp>
 #include <rive/nested_artboard.hpp>
 #include <rive/offscreen_raster.hpp>
@@ -2263,5 +2264,123 @@ TEST_CASE(
   // And the mask still rebuilds for its own content.
   f.masked->x(3.0f);
   CHECK(frame() == 2);
+}
+
+// What reaches the screen, in order: "P" for a path, "I" for an image, with
+// whatever draws inside an offscreen canvas left out.
+std::string screenDraws(const rive::cmd::RenderCommandBuffer& buffer)
+{
+  using rive::cmd::RenderCmd;
+  rive::cmd::CommandReader<uint8_t> reader(
+      buffer.commandBytes(),
+      buffer.blobBytes());
+  std::string draws;
+  int canvases = 0;
+  uint8_t type;
+  while (reader.next(type))
+  {
+    auto cmd = static_cast<RenderCmd>(type);
+    if (cmd > RenderCmd::lastRenderCmd)
+    {
+      break;
+    }
+    if (cmd == RenderCmd::canvasContentBegin)
+    {
+      canvases++;
+    }
+    else if (cmd == RenderCmd::canvasContentEnd)
+    {
+      canvases--;
+    }
+    else if (canvases == 0 && cmd == RenderCmd::drawPath)
+    {
+      draws += "P";
+    }
+    else if (canvases == 0 && cmd == RenderCmd::drawImage)
+    {
+      draws += "I";
+    }
+    reader.skip(rive::cmd::payloadSizeOf(cmd));
+  }
+  return draws;
+}
+
+TEST_CASE(
+    "a masked range draws each of its passes in its own, masked",
+    "[layer-mask][drawing_pass]")
+{
+  auto renderContext = RenderContextNULL::MakeContext();
+  rive::cmd::DeferredSession session{knownCaps()};
+  session.bindRenderContext(renderContext.get());
+
+  // Two masked shapes, the second raised past one outside the mask. Added in
+  // draw order: a masked range has to be contiguous to bracket.
+  rive::Artboard artboard(&session);
+  artboard.addObject(&artboard);
+  auto* masked = new rive::Node();
+  artboard.addObject(masked);
+  masked->parentId(artboard.idOf(&artboard));
+  auto* content = makeShape(artboard, "Content");
+  content->parentId(artboard.idOf(masked));
+  auto* raised = makeShape(artboard, "Raised");
+  raised->parentId(artboard.idOf(masked));
+  auto* sourceGroup = new rive::Node();
+  artboard.addObject(sourceGroup);
+  sourceGroup->parentId(artboard.idOf(&artboard));
+  auto* source = makeShape(artboard, "Src");
+  source->parentId(artboard.idOf(sourceGroup));
+  auto* mask = new rive::LayerMask();
+  artboard.addObject(mask);
+  mask->parentId(artboard.idOf(masked));
+  mask->sourceId(artboard.idOf(sourceGroup));
+  auto* outside = makeShape(artboard, "Outside");
+  outside->parentId(artboard.idOf(&artboard));
+
+  REQUIRE(artboard.initialize() == rive::StatusCode::Ok);
+  artboard.width(200.0f);
+  artboard.height(200.0f);
+  outside->drawingPass(1);
+
+  struct Frame
+  {
+    size_t opens;
+    std::string draws;
+  };
+  auto frame = [&]() {
+    artboard.advance(0.0f);
+    artboard.drawInternal(session.screenRenderer());
+    Frame out{
+        countCanvasOpens(session.commandBuffer()),
+        screenDraws(session.commandBuffer())};
+    session.resetFrame();
+    return out;
+  };
+  using rive::drawing_pass::bit;
+
+  // The range in one pass, under pass 1: one pair of rasters, drawn whole.
+  Frame one = frame();
+  CHECK(artboard.contentDrawingPasses() == (bit(0) | bit(1)));
+  CHECK(one.opens == 2);
+  CHECK(one.draws == "IP");
+
+  // Raised past pass 1, still masked: a pair of rasters for each pass of the
+  // range.
+  raised->drawingPass(2);
+  Frame split = frame();
+  CHECK(artboard.contentDrawingPasses() == (bit(0) | bit(1) | bit(2)));
+  CHECK(split.opens == 4);
+  CHECK(split.draws == "IPI");
+
+  // Each pass keeps its own rasters.
+  Frame again = frame();
+  CHECK(again.opens == 0);
+  CHECK(again.draws == "IPI");
+
+  // Back in one pass, the range draws whole again.
+  raised->drawingPass(rive::drawing_pass::autoValue);
+  Frame back = frame();
+  CHECK(artboard.contentDrawingPasses() == (bit(0) | bit(1)));
+  CHECK(back.opens == 2);
+  CHECK(back.draws == "IP");
 }
 #endif

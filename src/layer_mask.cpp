@@ -25,6 +25,25 @@ LayerMask::~LayerMask()
   }
 }
 
+#ifdef RIVE_CANVAS
+LayerMask::Layer::Layer() = default;
+LayerMask::Layer::~Layer() = default;
+
+void LayerMask::Layer::release()
+{
+  contentCanvas.reset();
+  maskCanvas.reset();
+  resultCanvas.reset();
+  widthPx = 0;
+  heightPx = 0;
+  // These describe pixels that no longer exist; a composite reading either
+  // would place a stale raster.
+  tightBox = AABB();
+  box = AABB();
+  shrinkStreak = 0;
+}
+#endif
+
 int LayerMaskProxyDrawable::emptyClipCount()
 {
   // Only the source bracket suppresses anything, and only while the mask is
@@ -263,11 +282,11 @@ void LayerMask::update(ComponentDirt value)
   // filtered by dirt bit: every edge exists because it can change pixels, so
   // any dirt arriving here is reason enough.
   //
-  // Through invalidate() rather than setting m_dirty, because there are two
-  // more things to undo and both were being missed here. The shrink streak
-  // was measuring the old geometry. And stacked masks on one element nest,
-  // with the outer rasterizing the inner's composited output, so a change the
-  // inner one depends on is a change for the outer one too -- but the graph
+  // Through invalidate() rather than marking the layers dirty, because there
+  // are two more things to undo and both were being missed here. The shrink
+  // streak was measuring the old geometry. And stacked masks on one element
+  // nest, with the outer rasterizing the inner's composited output, so a change
+  // the inner one depends on is a change for the outer one too -- but the graph
   // only delivers dirt to the mask whose own range or source moved, and for
   // masks stacked on the same element those sources differ. The outer kept
   // compositing stale pixels.
@@ -276,14 +295,21 @@ void LayerMask::update(ComponentDirt value)
 }
 
 #ifdef RIVE_CANVAS
+void LayerMask::markLayersDirty()
+{
+  m_layers.forEach([](Layer& layer) {
+    // The cached rasters are no longer trustworthy; rebuild on the next draw.
+    layer.dirty = true;
+    // Whatever the shrink policy was part-way through deciding was about the
+    // old geometry. Start it over rather than letting a stale streak fire a
+    // resize on the first frame after a change.
+    layer.shrinkStreak = 0;
+  });
+}
+
 void LayerMask::invalidate()
 {
-  // The cached rasters are no longer trustworthy; rebuild on the next draw.
-  m_dirty = true;
-  // Whatever the shrink policy was part-way through deciding was about the
-  // old geometry. Start it over rather than letting a stale streak fire a
-  // resize on the first frame after a change.
-  m_shrinkStreak = 0;
+  markLayersDirty();
   // Our composite is somebody else's input, and theirs is cached too.
   //
   // Two ways that happens, and only the first is visible from the hierarchy.
@@ -304,21 +330,21 @@ void LayerMask::invalidate()
     ContainerComponent* ours = parent();
     for (LayerMask* other : owner->allLayerMasks())
     {
-      if (other == this || other->m_dirty)
+      if (other == this)
       {
         continue;
       }
       if (encloses(other->parent(), ours) || encloses(other->source(), ours))
       {
-        other->m_dirty = true;
-        other->m_shrinkStreak = 0;
+        other->markLayersDirty();
       }
     }
   }
-  // ...but only if there *is* a next draw. m_dirty is private, so nothing
-  // outside can tell the artboard something changed -- and a host that skips
-  // rendering while Artboard::didChange() is false would then never submit
-  // the frame that rebuilds them, leaving stale pixels on screen for good.
+  // ...but only if there *is* a next draw. The dirty bits are private, so
+  // nothing outside can tell the artboard something changed -- and a host that
+  // skips rendering while Artboard::didChange() is false would then never
+  // submit the frame that rebuilds them, leaving stale pixels on screen for
+  // good.
   if (Artboard* owner = artboard())
   {
     owner->changed();
@@ -327,16 +353,8 @@ void LayerMask::invalidate()
 
 void LayerMask::releaseCanvases()
 {
-  m_contentCanvas.reset();
-  m_maskCanvas.reset();
-  m_resultCanvas.reset();
-  m_widthPx = 0;
-  m_heightPx = 0;
-  // These describe pixels that no longer exist; a composite reading either
-  // would place a stale raster.
-  m_tightBox = AABB();
-  m_box = AABB();
-  m_shrinkStreak = 0;
+  m_layers.keep(0);
+  m_layers.whole().release();
 }
 #endif
 

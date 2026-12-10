@@ -140,7 +140,7 @@ static std::vector<const ViewModelInstanceListItem*> sortedItems(
 // another's.
 static std::atomic<uint32_t> s_itemsVersion{0};
 
-ArtboardComponentList::ArtboardComponentList() {}
+ArtboardComponentList::ArtboardComponentList() { markHostsDrawingPasses(); }
 ArtboardComponentList::~ArtboardComponentList() { clear(); }
 
 bool ArtboardComponentList::collapse(bool value)
@@ -2327,6 +2327,52 @@ static bool rowMissesViewport(
          viewport.maxY + margin <= row.minY;
 }
 
+bool ArtboardComponentList::drawsInActivePass(Artboard* item)
+{
+  const int8_t pass = Component::artboard()->activeDrawingPass();
+  if (pass == drawing_pass::none)
+  {
+    return true;
+  }
+  if (rowScopesDrawingPasses(item))
+  {
+    return pass == resolvedDrawingPass();
+  }
+  return (item->contentDrawingPasses() & drawing_pass::bit(pass)) != 0;
+}
+
+bool ArtboardComponentList::rowScopesDrawingPasses(const Artboard* row) const
+{
+  return scopesDrawingPasses() || row->scopesDrawingPasses();
+}
+
+uint32_t ArtboardComponentList::hostedDrawingPasses()
+{
+  uint32_t passes = 0;
+  for (auto& entry : m_artboardInstancesMap)
+  {
+    // A scoped row draws in this list's pass.
+    if (entry.second != nullptr)
+    {
+      passes |= rowScopesDrawingPasses(entry.second.get())
+                    ? drawing_pass::bit(resolvedDrawingPass())
+                    : entry.second->contentDrawingPasses();
+    }
+  }
+  return passes;
+}
+
+// Re-forwards the pass rows inherit, and what this draws in changes for the
+// artboard drawing it.
+void ArtboardComponentList::scopesDrawingPassesChanged()
+{
+  addDirt(ComponentDirt::DrawingPass);
+  if (Component::artboard() != nullptr)
+  {
+    Component::artboard()->markDrawingPassesDirty();
+  }
+}
+
 void ArtboardComponentList::draw(Renderer* renderer)
 {
   // The rows keep their own opacity and get the list's here, so a fade
@@ -2363,7 +2409,7 @@ void ArtboardComponentList::draw(Renderer* renderer)
       for (int i : orderedListIndices())
       {
         auto artboard = artboardInstance(i);
-        if (artboard != nullptr)
+        if (artboard != nullptr && drawsInActivePass(artboard))
         {
           auto transform = m_artboardTransforms[artboard];
           if (culls && !isWithinVisibleWindow(i) &&
@@ -2377,7 +2423,11 @@ void ArtboardComponentList::draw(Renderer* renderer)
           }
           renderer->save();
           renderer->transform(transform);
-          Component::artboard()->drawHosted(artboard, renderer);
+          Component::artboard()->drawHosted(
+              artboard,
+              renderer,
+              false,
+              rowScopesDrawingPasses(artboard));
           renderer->restore();
         }
       }
@@ -2389,12 +2439,16 @@ void ArtboardComponentList::draw(Renderer* renderer)
     for (int i : orderedListIndices())
     {
       auto artboard = artboardInstance(i);
-      if (artboard != nullptr)
+      if (artboard != nullptr && drawsInActivePass(artboard))
       {
         renderer->save();
         auto transform = m_artboardTransforms[artboard];
         renderer->transform(transform);
-        Component::artboard()->drawHosted(artboard, renderer);
+        Component::artboard()->drawHosted(
+            artboard,
+            renderer,
+            false,
+            rowScopesDrawingPasses(artboard));
         renderer->restore();
       }
     }
@@ -2490,16 +2544,25 @@ void ArtboardComponentList::update(ComponentDirt value)
       artboard->markSemanticBoundaryTransformDirty();
     });
   }
-  if (hidesOrShowsRows)
+  const bool forwardsPass = hasDirt(value, ComponentDirt::DrawingPass);
+  const bool forwarded = hidesOrShowsRows || forwardsPass;
+  if (forwarded)
   {
     const float hostOpacity = m_rowsHidden ? 0.0f : 1.0f;
     forEachRealized([&](int, ArtboardInstance* artboard) {
-      artboard->hostOpacity(hostOpacity);
+      if (hidesOrShowsRows)
+      {
+        artboard->hostOpacity(hostOpacity);
+      }
+      if (forwardsPass)
+      {
+        artboard->hostDrawingPass(drawingPassForRow(artboard));
+      }
     });
   }
-  // Rows resolve a host opacity change in this update, or they show a frame
-  // late.
-  if (hidesOrShowsRows || hasDirt(value, ComponentDirt::Components))
+  // Rows resolve what was just forwarded to them in this update, or they
+  // show a frame late.
+  if (forwarded || hasDirt(value, ComponentDirt::Components))
   {
     const size_t count = m_listItems.size();
     for (size_t row = nextAwakeRow(0); row < count; row = nextAwakeRow(row + 1))
@@ -2767,6 +2830,7 @@ void ArtboardComponentList::addArtboardAt(
     bindArtboard(artboardInstance, item);
     if (artboardInstance != nullptr)
     {
+      artboardInstance->hostDrawingPass(drawingPassForRow(artboardInstance));
       artboardInstance->host(this);
       // A pooled row may still carry the opacity it last had here.
       artboardInstance->hostOpacity(m_rowsHidden ? 0.0f : 1.0f);

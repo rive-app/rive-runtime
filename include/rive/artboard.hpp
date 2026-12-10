@@ -109,6 +109,13 @@ class ArtboardInstanceCount : public RefCnt<ArtboardInstanceCount>
 // properties; it decides whether and how the drawable draws.
 using DrawVisitor = void (*)(void* context, Drawable*, Renderer*);
 
+// Called once for each drawing pass an artboard draws, lowest first. It
+// draws the pass by calling Artboard::drawDrawingPass, on this renderer or
+// another (an offscreen canvas, to composite the pass with an effect), or
+// skips it.
+using DrawingPassVisitor =
+    void (*)(void* context, Artboard*, int8_t pass, Renderer*);
+
 class Artboard : public ArtboardBase,
                  public CoreContext,
                  public Virtualizable,
@@ -390,6 +397,20 @@ private:
   bool m_drawsMaskCoverage = false;
 #ifdef WITH_RIVE_TOOLS
   uint16_t m_artboardId = 0;
+#endif
+  // What the content draws in, in the same padding; see
+  // contentDrawingPasses. The flags that go with it sit in the padding after
+  // m_skipSelfTransform.
+  uint32_t m_drawingPasses = 0;
+  // The walk behind drawDrawableRange, for one pass when Filtered.
+  template <bool Filtered>
+  void drawDrawablesInPass(Renderer* renderer, Drawable* first, Drawable* stop);
+  void drawBackground(Renderer* renderer);
+  void drawHostedContent(
+      Artboard* hosted,
+      Renderer* renderer,
+      bool bypassCache);
+#ifdef WITH_RIVE_TOOLS
   // Instances borrow their source's animations and state machines, so
   // File::replaceArtboard can't delete a source while this says any are
   // alive. Set by the File on the artboards it imports, and shared by every
@@ -991,6 +1012,14 @@ public:
       Renderer* renderer,
       uint32_t propertyKey,
       const File* keysFile = nullptr);
+  // Draws only what draws in this drawing pass, nested artboards included,
+  // under the same transforms and clips the whole draw would apply.
+  void drawDrawingPass(Renderer* renderer, int8_t pass);
+  // Draws every pass this artboard draws, handing each to the visitor.
+  void drawPasses(
+      Renderer* renderer,
+      DrawingPassVisitor visitor,
+      void* visitorContext);
   // keysFile is the file the visitor's keys were resolved in, for a caller
   // whose instance does not know its own, as one a script made does not.
   void drawInternal(
@@ -1004,10 +1033,13 @@ public:
   // Draws an artboard hosted inside this one, passing on the visitor this
   // one is being drawn with so it reaches nested content of the same file.
   // `bypassCache` draws vectors even when `hosted` caches as a bitmap.
+  // It also draws the pass this one is drawing, unless `flattenPasses`, for
+  // a host that draws all of `hosted` in its own slot.
   void drawHosted(
       Artboard* hosted,
       Renderer* renderer,
-      bool bypassCache = false);
+      bool bypassCache = false,
+      bool flattenPasses = false);
   bool hasDrawVisitor() const { return m_drawVisitor != nullptr; }
   void draw(Renderer* renderer) override;
 
@@ -1035,6 +1067,8 @@ public:
   // bracketed span against an offscreen renderer. Reads the active visitor
   // off m_drawVisitor, which drawContent has already installed, so the visit
   // survives the recursion through drawMasked.
+  // Draws every pass in the range in order, one walk per pass, unless a
+  // pass is active, which it draws alone.
   void drawDrawableRange(Renderer* renderer, Drawable* first, Drawable* stop);
   // Union of paintedWorldBounds() over everything the half-open range
   // [first, stop) would actually draw, using the same skip rules
@@ -1058,11 +1092,13 @@ public:
       bool* anyDrawn) const;
   // Rasterizes a masked range and its mask source, composites the two, and
   // draws the result through `renderer`. False means "I did nothing" and the
-  // caller draws the range inline.
+  // caller draws the range inline. `pass` is the one pass of the range to
+  // draw, masked on its own, or drawing_pass::none for all of it, in order.
   bool drawMasked(
       Renderer* renderer,
       Drawable* startMarker,
-      Drawable* endMarker);
+      Drawable* endMarker,
+      int8_t pass = drawing_pass::none);
 
   void addToRenderPath(RenderPath* path, const Mat2D& transform);
   void addToRawPath(RawPath& path, const Mat2D* transform);
@@ -1481,6 +1517,26 @@ public:
   // (possibly animated) opacity folded with any host-imposed opacity.
   float childOpacity() override { return renderOpacity() * m_hostOpacity; }
 
+  // The drawing pass a host (a NestedArtboard, a list, a transition) draws
+  // in, which this artboard resolves auto against. 0 for a root.
+  int8_t hostDrawingPass() const { return m_hostDrawingPass; }
+  void hostDrawingPass(int8_t value);
+  // Scoped, this artboard draws whole in its host's pass, wherever it's
+  // hosted, and inherits 0 there.
+  void scopesDrawingPassesChanged() override;
+
+  // Every pass this artboard's content draws in, its hosted artboards
+  // included. Rebuilt on read after markDrawingPassesDirty.
+  uint32_t contentDrawingPasses();
+  // Called when a pass anything here draws in may have changed; marks the
+  // artboards hosting this one too.
+  void markDrawingPassesDirty();
+  // The pass this artboard is drawing, or drawing_pass::none while it draws
+  // every pass (in order, when its content has several). Hosted artboards
+  // draw the pass of the artboard that hosts them.
+  int8_t activeDrawingPass() const { return m_activeDrawingPass; }
+  bool drawingPassesDirty() const { return m_drawingPassesDirty; }
+
   // True when the artboard has a non-identity rotation/scale of its own.
   bool hasSelfTransform() const
   {
@@ -1520,14 +1576,16 @@ public:
 
   // Rasterizes untransformed content into `raster` when stale; null without
   // an offscreen host. `fixedSize` keeps a mesh's UVs stable; otherwise the
-  // size follows the on-screen scale.
+  // size follows the on-screen scale. `pass` is the pass the raster holds, or
+  // drawing_pass::none for every pass, in order.
   rcp<RenderImage> rasterImage(
       Renderer* renderer,
       offscreen::CachedRaster& raster,
       float resolution,
       bool fixedSize,
       offscreen::RasterPlan* planOut,
-      cmd::DeferredCanvasHost** hostOut);
+      cmd::DeferredCanvasHost** hostOut,
+      int8_t pass = drawing_pass::none);
   // True when fully transparent; consumes the change like a draw would.
   bool consumeInvisibleChange();
 #endif
@@ -1540,6 +1598,11 @@ private:
   float m_volume = 1.0f;
   float m_hostOpacity = 1.0f;
   bool m_skipSelfTransform = false;
+  // In the padding above; see contentDrawingPasses. The last is the pass a
+  // draw is filtered to, or none.
+  bool m_drawingPassesDirty = true;
+  int8_t m_hostDrawingPass = 0;
+  int8_t m_activeDrawingPass = drawing_pass::none;
   // The BitmapCache child, collected in initialize(). Null unless the
   // artboard has one; the object itself owns the offscreen render state
   // (freed when the object is deleted).
@@ -1587,6 +1650,12 @@ protected:
   // create default global view model instances. The base Artboard (e.g. an
   // editor-time artboard) has no backing file.
   virtual rcp<const File> artboardFile() const;
+  // An artboard has no parent to inherit from: auto resolves against its
+  // host's pass.
+  int8_t resolveDrawingPass(int8_t inherited) override
+  {
+    return Drawable::resolveDrawingPass(m_hostDrawingPass);
+  }
 };
 
 class ArtboardInstance : public Artboard

@@ -7,6 +7,7 @@
 #include "rive/clip_result.hpp"
 #include "rive/math/aabb.hpp"
 #include "rive/drawable_flag.hpp"
+#include "rive/drawing_pass.hpp"
 #include "rive/shapes/paint/blend_mode.hpp"
 #include <vector>
 
@@ -71,6 +72,14 @@ private:
     needsSaveOperation = 1 << 0,
     // Set by a property so untagged drawables pay no child scan.
     hasCustomProperties = 1 << 1,
+    // Visited in every drawing pass: brackets (clips, masks, a layout's
+    // clip) that have to open and close in each pass that draws inside.
+    drawingPassAny = 1 << 2,
+    // Hosts artboards, so draws in the passes their content draws in.
+    drawingPassHost = 1 << 3,
+    // A layout or its proxy, whose clip brackets like a clip's out of the
+    // layout's own pass.
+    drawingPassLayout = 1 << 4,
   };
   RuntimeFlags m_runtimeFlags = RuntimeFlags::needsSaveOperation;
 
@@ -88,12 +97,43 @@ protected:
   {
     return runtimeFlag(RuntimeFlags::needsSaveOperation);
   }
+  // Set once, by a constructor, for what a drawing pass walk must treat
+  // differently from a plain drawable.
+  void markVisitsEveryDrawingPass()
+  {
+    runtimeFlag(RuntimeFlags::drawingPassAny, true);
+  }
+  void markHostsDrawingPasses()
+  {
+    runtimeFlag(RuntimeFlags::drawingPassHost, true);
+  }
+  void markDrawingPassLayout()
+  {
+    runtimeFlag(RuntimeFlags::drawingPassAny, true);
+    runtimeFlag(RuntimeFlags::drawingPassLayout, true);
+  }
+  // The passes a host's content draws in.
+  virtual uint32_t hostedDrawingPasses()
+  {
+    return drawing_pass::bit(resolvedDrawingPass());
+  }
+  int8_t resolveDrawingPass(int8_t inherited) override;
+  void drawingPassChanged() override;
+  void noteDrawingPass();
+  // What this hosts now draws whole in its own pass, or no longer does.
+  virtual void scopesDrawingPassesChanged() {}
 #ifdef WITH_RIVE_EDITOR
   void flagsChanged() override
   {
     // Preserve runtime-only bits when authoring the shared component flag.
-    constexpr auto mask = static_cast<uint16_t>(DrawableFlag::Selectable);
+    constexpr auto mask = static_cast<uint16_t>(
+        DrawableFlag::Selectable | DrawableFlag::ScopesDrawingPasses);
+    const bool scoped = scopesDrawingPasses();
     drawableFlags((drawableFlags() & ~mask) | (flags() & mask));
+    if (scopesDrawingPasses() != scoped)
+    {
+      scopesDrawingPassesChanged();
+    }
   }
 #endif
 
@@ -103,6 +143,14 @@ public:
     return (static_cast<DrawableFlag>(drawableFlags()) &
             DrawableFlag::Selectable) != DrawableFlag::None;
   }
+
+  /// See DrawableFlag::ScopesDrawingPasses.
+  bool scopesDrawingPasses() const
+  {
+    return (static_cast<DrawableFlag>(drawableFlags()) &
+            DrawableFlag::ScopesDrawingPasses) != DrawableFlag::None;
+  }
+  void scopesDrawingPasses(bool value);
 
   BlendMode blendMode() const { return (BlendMode)blendModeValue(); }
 
@@ -276,6 +324,30 @@ public:
 
   virtual int emptyClipCount() { return 0; }
 
+  // Whether a walk filtered to `pass` has to visit this drawable. A byte
+  // compare for everything but brackets and hosts.
+  bool visitsDrawingPass(int8_t pass)
+  {
+    constexpr auto special = RuntimeFlags::drawingPassAny |
+                             RuntimeFlags::drawingPassHost;
+    if ((m_runtimeFlags & special) == RuntimeFlags::none)
+    {
+      return resolvedDrawingPass() == pass;
+    }
+    if (runtimeFlag(RuntimeFlags::drawingPassAny))
+    {
+      return true;
+    }
+    return (hostedDrawingPasses() & drawing_pass::bit(pass)) != 0;
+  }
+  bool bracketsDrawingPassAsLayout() const
+  {
+    return runtimeFlag(RuntimeFlags::drawingPassLayout);
+  }
+  // The passes this drawable adds to its artboard's set. Brackets draw
+  // nothing of their own; a layout's paints count through the layout.
+  uint32_t drawingPasses();
+
   // Public accessors for the artboard's draw-order linked list.
   // Order is back-to-front (firstDrawable() is bottom-most).
   Drawable* nextDrawable() const { return next; }
@@ -295,7 +367,10 @@ private:
   ProxyDrawing* m_proxyDrawing;
 
 public:
-  DrawableProxy(ProxyDrawing* proxy) : m_proxyDrawing(proxy) {}
+  DrawableProxy(ProxyDrawing* proxy) : m_proxyDrawing(proxy)
+  {
+    markDrawingPassLayout();
+  }
 
   void draw(Renderer* renderer) override
   {

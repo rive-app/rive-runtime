@@ -65,6 +65,12 @@ enum class ComponentDirt : unsigned short
   /// Used by data binds to track the value has changed.
   Bindings = 1 << 12,
 
+  /// Set on a component whose drawing pass needs resolving again, and
+  /// carried to what inherits it. Shares its bit with Bindings, which only
+  /// data binds and view model values carry, and nothing in the component
+  /// graph reads.
+  DrawingPass = 1 << 12,
+
   /// Set when components deformed by an NSlicer need to recalculate
   /// their render paths, mesh, points, etc.
   NSlicer = 1 << 13,
@@ -85,5 +91,14 @@ enum class ComponentDirt : unsigned short
   /// All dirty. Every flag (apart from Collapsed) is set.
   Filthy = 0xFFFE
 };
+
+/// True for dirt that is render opacity, the drawing pass or both, and
+/// nothing else: neither moves nor reshapes anything.
+inline bool onlyRenderOpacityOrDrawingPass(ComponentDirt dirt)
+{
+  return dirt != ComponentDirt::None &&
+         (dirt & ~(ComponentDirt::RenderOpacity |
+                   ComponentDirt::DrawingPass)) == ComponentDirt::None;
+}
 } // namespace rive
 #endif

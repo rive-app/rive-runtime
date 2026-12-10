@@ -22,7 +22,10 @@
 #include "rive/animation/keyboard_listener_group.hpp"
 #include "rive/animation/semantic_listener_group.hpp"
 #include "rive/event_report.hpp"
+#include "rive/hit_result.hpp"
 #include "rive/input/gamepad_snapshot.hpp"
+#include "rive/listener_type.hpp"
+#include "rive/math/vec2d.hpp"
 #include "rive/pointer_button.hpp"
 #include "rive/semantic/semantic_manager.hpp"
 
@@ -41,6 +44,7 @@ class Core;
 class DataBind;
 class Component;
 class FocusListenerGroup;
+class FocusManager;
 class HitComponent;
 class HitDrawable;
 class ListenerGroup;
@@ -303,6 +307,35 @@ struct PointerClaim
   std::vector<ListenerGroup*> captureGroups;
 };
 
+/// A pointer event on the way through a machine's hit components: what it
+/// reset and prepared up front, and what it has hit so far. Lives across the
+/// calls a host makes when it walks the drawing passes one at a time.
+struct ListenerEvent
+{
+  Vec2D hostPosition;
+  /// In content space.
+  Vec2D position;
+  ListenerType hitType;
+  int pointerId;
+  float timeStamp;
+  PointerButton button;
+  /// Set for the root's primary press, which may move focus.
+  FocusManager* pressFocusManager = nullptr;
+  HitResult captureResult = HitResult::none;
+  bool contentsCollapsed = false;
+  bool hitSomething = false;
+  bool hitOpaque = false;
+  /// The hit component a capture listener's hit() made opaque, if any.
+  size_t opaqueCaptureIndex = SIZE_MAX;
+  /// Drag ends owed by cancellation, dispatched once every hit component
+  /// has seen the event.
+  std::vector<std::pair<int, PointerButton>> dragEnded;
+  /// The passes the hit components draw in, and the dispatch walking them,
+  /// for an event a host walks a pass at a time.
+  uint32_t passes = 0;
+  uint32_t dispatch = 0;
+};
+
 /// Everything driven by focus, keyboard, gamepad, or accessibility rather than
 /// by pointer events. Allocated when the file declares a focus/blur, keyboard,
 /// textInput, gamepad, or semanticAction listener, when a script wants keyboard
@@ -347,6 +380,12 @@ struct SMIInputExtras
   /// was computed at (0: never).
   uint32_t captureTreeEpoch = 0;
   bool captureTreeHas = false;
+  /// A pointer event a host is walking this machine through a pass at a
+  /// time, between its first pass and its last.
+  std::unique_ptr<ListenerEvent> passEvent;
+  /// The dispatch whose event this machine took whole on its first pass
+  /// (an exit or a miss) and sits out for the rest of.
+  uint32_t passEventTakenWhole = 0;
 };
 
 /// Per-instance clones of the state machine's scripted objects. Allocated only

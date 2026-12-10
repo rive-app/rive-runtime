@@ -68,6 +68,7 @@ class ScriptedDrawable;
 struct SMIReporting;
 struct SMIBindables;
 struct SMIInputExtras;
+struct ListenerEvent;
 struct SMIScripting;
 class BlendAccumulator;
 typedef void (*DataBindChanged)();
@@ -99,6 +100,36 @@ private:
       int pointerId = 0,
       float timeStamp = 0,
       PointerButton button = PointerButton::primary);
+  // updateListeners in its three steps. Walking the drawing passes, the
+  // middle one runs once per pass, and a host's machines take one pass of
+  // the event per call (see listenerPass).
+  void beginListeners(ListenerEvent& event);
+  HitResult processListeners(
+      ListenerEvent& event,
+      int8_t pass,
+      int8_t firstPass,
+      bool covered);
+  HitResult endListeners(ListenerEvent& event);
+  // The pass a host is walking, of an event it walks a pass at a time:
+  // begins the event on this machine's first pass and ends it on its last.
+  // Covered, its hit components see the pass as under an opaque hit.
+  HitResult listenerPass(
+      Vec2D position,
+      ListenerType hitType,
+      int pointerId,
+      float timeStamp,
+      PointerButton button,
+      bool covered);
+  // For an exit or a miss a host sends on every pass: true when this machine
+  // has nothing in the pass, or took the event whole on an earlier one;
+  // otherwise records that it takes it whole now.
+  bool tookEventWhole();
+  // Ends an event a host stopped walking before this machine's last pass.
+  void endStalePassEvent();
+  // The passes the hit components draw in: pass 0 alone until a pass is used,
+  // 0 without an artboard, and the pass a host is walking while it draws
+  // nothing.
+  uint32_t hitDrawingPasses();
 
   template <typename SMType, typename InstType>
   InstType* getNamedInput(const std::string& name) const;
@@ -339,6 +370,16 @@ public:
   /// an existing machine back into a tree (a list reusing a pooled row) has
   /// to.
   static void captureTopologyChanged();
+  /// For a host outside the runtime that walks a pointer event's drawing
+  /// passes itself, as the editor does from Dart: starts a dispatch, whose
+  /// id the host hands hostHitPass with each pass it walks, highest first.
+  /// The machines it reaches meanwhile walk that pass, as under a runtime
+  /// host. drawing_pass::none ends the walk.
+  static uint32_t beginHostHitDispatch();
+  static void hostHitPass(int8_t pass, uint32_t dispatch);
+  /// The passes such a host's capture listeners are drawn under an opaque
+  /// hit in, for the machines it hosts, while it runs their capture phase.
+  static void hostCaptureCoveredPasses(uint32_t passes);
 
   bool tryChangeState();
   /// Makes this (a text style's state machine, instanced for one Text)
@@ -867,6 +908,10 @@ public:
       ListenerType hitType,
       int pointerId) = 0;
   virtual bool hitTest(Vec2D position) const = 0;
+  /// The drawing passes this draws in, which order it among everything
+  /// else hit. 0 when it isn't drawn, as for an artboard's own listeners:
+  /// those go first, as without passes.
+  virtual uint32_t drawingPasses();
   /// See StateMachineInstance::hitTestBounded; the same as hitTest for
   /// everything but scripted drawables.
   virtual bool hitTestBounded(Vec2D position) const

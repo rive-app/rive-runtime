@@ -403,6 +403,12 @@ public:
     }
     return m_proxy.get();
   };
+  DrawableProxy* proxyIfAny() const { return m_proxy.get(); }
+  // Whether the proxy's save is open for draw() to restore.
+  bool clipSaved() const
+  {
+    return hasLayoutFlag(LayoutComponentFlags::ClipSaved);
+  }
   // True if this layout has (or can gain) something for its proxy to draw or
   // hit-test: a background/stroke, an active clip, or one of the deferred
   // reasons stamped as ForceDrawableProxy (runtime-toggleable clip, scroll

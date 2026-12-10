@@ -1,0 +1,67 @@
+<Rive version="1" kind="fragment">
+    <!--
+      Source markup for assets/list_transition_passes.riv. Not an editor
+      export: rebuild the .riv from this directory with a CLI that knows
+      drawingPass (packages/rive-cli, ./build.sh release), then copy
+      build/list_transition_passes.riv into assets/.
+
+          rive . --unsigned-riv
+
+      "Listed": Rows, a scripted transition over the Rows list, whose items
+      instance Row (squares in passes 2, auto and -1), under Cover in pass 1.
+      Its script takes a second to switch and has no draw.
+    -->
+    <Artboard defaultStateMachineId="0:110" viewModelId="0:960" width="200" height="200" name="Listed" id="0:100">
+        <Shape drawingPass="1" x="100" y="100" name="Cover" id="0:101">
+            <Rectangle width="80" height="80" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FF4060E0" name="Color"/></Fill>
+        </Shape>
+        <ScriptedTransition scriptAssetId="0:801" name="Rows" id="0:103">
+            <DataBindContext sourcePathIds="0:960-0:961" propertyKey="414"/>
+        </ScriptedTransition>
+        <StateMachine name="SM" id="0:110">
+            <StateMachineLayer name="Layer 1">
+                <AnyState/>
+                <ExitState/>
+                <EntryState/>
+            </StateMachineLayer>
+        </StateMachine>
+    </Artboard>
+
+    <Artboard viewModelId="0:950" width="100" height="100" name="Row" id="0:200">
+        <Shape drawingPass="2" x="30" y="30" name="Row High" id="0:201">
+            <Rectangle width="40" height="40" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FFE0A000" name="Color"/></Fill>
+        </Shape>
+        <Shape x="50" y="50" name="Row Mid" id="0:202">
+            <Rectangle width="40" height="40" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FF00A0E0" name="Color"/></Fill>
+        </Shape>
+        <Shape drawingPass="-1" x="70" y="70" name="Row Low" id="0:203">
+            <Rectangle width="40" height="40" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FFA000E0" name="Color"/></Fill>
+        </Shape>
+    </Artboard>
+
+    <ViewModel defaultInstanceId="0:952" name="Row" id="0:950">
+        <ViewModelPropertyNumber name="n" id="0:951"/>
+        <ViewModelInstance exports="true" name="R1" id="0:952">
+            <ViewModelInstanceNumber propertyValue="1" viewModelPropertyId="0:951"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="R2" id="0:953">
+            <ViewModelInstanceNumber propertyValue="2" viewModelPropertyId="0:951"/>
+        </ViewModelInstance>
+    </ViewModel>
+
+    <ViewModel defaultInstanceId="0:962" name="Rows" id="0:960">
+        <ViewModelPropertyList name="rows" id="0:961"/>
+        <ViewModelInstance exports="true" name="Default" id="0:962">
+            <ViewModelInstanceList viewModelPropertyId="0:961">
+                <ViewModelInstanceListItem viewModelId="0:950" viewModelInstanceId="0:952"/>
+                <ViewModelInstanceListItem viewModelId="0:950" viewModelInstanceId="0:953"/>
+            </ViewModelInstanceList>
+        </ViewModelInstance>
+    </ViewModel>
+
+    <ScriptAsset file="still.luau" name="still" id="0:801"/>
+</Rive>

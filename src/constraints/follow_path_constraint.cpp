@@ -123,9 +123,9 @@ TransformComponents FollowPathConstraint::constrainHelper(
 
 void FollowPathConstraint::update(ComponentDirt value)
 {
-  // Render opacity alone, a fade reaching us through the target, doesn't
-  // move the path we follow.
-  if (value == ComponentDirt::RenderOpacity)
+  // Render opacity or a drawing pass alone, a fade or a pass change reaching
+  // us through the target, doesn't move the path we follow.
+  if (onlyRenderOpacityOrDrawingPass(value))
   {
     return;
   }

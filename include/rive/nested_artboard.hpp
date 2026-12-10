@@ -314,7 +314,18 @@ public:
   File* file() const override;
   const File* foreignFile() const override;
   Component* hostComponent() override { return this; }
+  // This one or the artboard it hosts scopes its passes.
+  bool scopesHostedDrawingPasses() override;
 
+protected:
+  uint32_t hostedDrawingPasses() override;
+  void scopesDrawingPassesChanged() override;
+
+private:
+  // The pass hosted content inherits: this one's, or 0 inside a scope.
+  int8_t drawingPassForHosted();
+
+public:
   // Focusable interface - delegates to nested state machines
   bool keyInput(Key, KeyModifiers, bool, bool) override { return false; };
   bool textInput(const std::string&) override { return false; };

@@ -27,6 +27,7 @@
 #include "rive/assets/image_asset.hpp"
 #include "rive/data_bind/data_bind.hpp"
 #include "rive/bitmap_cache.hpp"
+#include "rive/drawing_pass.hpp"
 #include "rive/nested_artboard.hpp"
 #include "rive/node.hpp"
 #include "rive/shapes/image.hpp"
@@ -2155,4 +2156,123 @@ TEST_CASE(
     h.frame(0.0f, &view);
   }
   CHECK(h.rasterCount() == rasters);
+}
+
+TEST_CASE(
+    "a cached artboard drawn among passes keeps a raster per pass",
+    "[bitmap-cache][drawing_pass]")
+{
+  // The root draws pass by pass, so the cached instance inside it is drawn
+  // once per pass its content spans, and each of those has to be its own
+  // image: compositing one raster of everything in each pass would draw its
+  // content twice and out of order.
+  auto ctx = RenderContextNULL::MakeContext();
+  CountingSession session(rive::ore::ReplayCaps{});
+  session.bindRenderContext(ctx.get());
+  auto file = ReadRiveFile(kRiv, &session);
+  auto root = file->artboardDefault();
+  REQUIRE(root != nullptr);
+
+  ArtboardInstance* cached = nullptr;
+  for (auto host : root->find<NestedArtboard>())
+  {
+    auto hosted = host->artboardInstance();
+    if (hosted != nullptr && hosted->bitmapCache() != nullptr)
+    {
+      cached = hosted;
+    }
+  }
+  REQUIRE(cached != nullptr);
+  std::vector<Drawable*> inner;
+  for (auto drawable : cached->find<Drawable>())
+  {
+    if (drawable != cached)
+    {
+      inner.push_back(drawable);
+    }
+  }
+  REQUIRE(inner.size() >= 2);
+
+  auto drawFrame = [&]() {
+    root->advance(0.0f);
+    Renderer* screen = session.screenRenderer();
+    screen->save();
+    root->draw(screen);
+    screen->restore();
+    snapshotFrame(session);
+    session.resetFrame();
+  };
+
+  for (size_t i = 0; i < inner.size(); i++)
+  {
+    inner[i]->drawingPass(i % 2 == 0 ? 0 : 2);
+  }
+  drawFrame();
+  REQUIRE(
+      cached->contentDrawingPasses() ==
+      (drawing_pass::bit(0) | drawing_pass::bit(2)));
+  CHECK(session.rasters.size() == 2);
+
+  // Each pass's raster holds while nothing changes.
+  for (int i = 0; i < 3; i++)
+  {
+    drawFrame();
+  }
+  CHECK(session.rasters.size() == 2);
+
+  // Back in one pass, the content is one image again, drawn whole.
+  for (auto drawable : inner)
+  {
+    drawable->drawingPass(drawing_pass::autoValue);
+  }
+  drawFrame();
+  CHECK(session.rasters.size() == 3);
+  drawFrame();
+  CHECK(session.rasters.size() == 3);
+}
+
+TEST_CASE(
+    "a cached artboard draws nothing in a pass its content is not in",
+    "[bitmap-cache][drawing_pass]")
+{
+  // A script can ask drawPass for any pass. One the content isn't in has
+  // nothing to draw: compositing the whole raster would draw the content in
+  // it, and rasterizing for it would cache an empty image that the next
+  // whole draw reuses.
+  drawing_pass::markUsed();
+  Harness h;
+  auto passFrame = [&](int8_t pass) {
+    h.stateMachine->advanceAndApply(0.0f);
+    Renderer* screen = h.session.screenRenderer();
+    screen->save();
+    h.artboard->drawDrawingPass(screen, pass);
+    screen->restore();
+    snapshotFrame(h.session);
+    Census c = Census::of(h.session.commandBuffer());
+    h.session.resetFrame();
+    return c;
+  };
+  REQUIRE(h.frame(0.0f).drawImages() == 1);
+  REQUIRE(h.artboard->contentDrawingPasses() == drawing_pass::bit(0));
+  REQUIRE(h.rasterCount() == 1);
+
+  Census absent = passFrame(1);
+  CHECK(absent.drawImages() == 0);
+  CHECK(absent.drawPaths() == 0);
+  CHECK(h.rasterCount() == 1);
+
+  // Changed content isn't rasterized for the absent pass either; the next
+  // whole draw rasterizes it.
+  Node* node = firstNodeOf(h.artboard.get());
+  REQUIRE(node != nullptr);
+  node->x(node->x() + 10.0f);
+  absent = passFrame(1);
+  CHECK(absent.canvasOpens() == 0);
+  CHECK(h.rasterCount() == 1);
+  CHECK(h.frame(0.0f).drawImages() == 1);
+  CHECK(h.rasterCount() == 2);
+
+  // The pass the content is in composites the same image a whole draw does.
+  CHECK(passFrame(0).drawImages() == 1);
+  CHECK(h.rasterCount() == 2);
 }

@@ -4,6 +4,7 @@
 #include "rive/drawable.hpp"
 #include "rive/math/aabb.hpp"
 #ifdef RIVE_CANVAS
+#include "rive/per_drawing_pass.hpp"
 #include "rive/refcnt.hpp"
 #endif
 #include <cstdint>
@@ -76,7 +77,9 @@ public:
   LayerMaskProxyDrawable(LayerMask* mask, LayerMaskOp op)
       : m_mask(mask)
       , m_op(op)
-  {}
+  {
+    markVisitsEveryDrawingPass();
+  }
 
   void draw(Renderer*) override {}
 
@@ -288,14 +291,14 @@ public:
   // of sizing from content rather than from the artboard is a smaller,
   // sharper raster, and neither is observable from the recorded command
   // stream -- canvasContentBegin says a canvas was opened, not how big it is.
-  uint32_t testWidthPx() const { return m_widthPx; }
-  uint32_t testHeightPx() const { return m_heightPx; }
-  float testRasterScale() const { return m_rasterScale; }
+  uint32_t testWidthPx() const { return m_layers.whole().widthPx; }
+  uint32_t testHeightPx() const { return m_layers.whole().heightPx; }
+  float testRasterScale() const { return m_layers.whole().rasterScale; }
   // Whether the next draw will re-rasterize. The canvas-open count proves a
   // rebuild happened but not which mask decided to, and invalidation that has
   // to reach masks the hierarchy cannot walk to needs the direct answer.
-  bool testDirty() const { return m_dirty; }
-  AABB testBox() const { return m_box; }
+  bool testDirty() const { return m_layers.whole().dirty; }
+  AABB testBox() const { return m_layers.whole().box; }
 #endif
 
 protected:
@@ -319,9 +322,10 @@ private:
   // an audit that would silently rot. Other LayerMasks are skipped -- see the
   // note on the implementation.
   void dependOnSubtree(ContainerComponent* root);
-  // Marks both rasters stale and tells the artboard it changed, so a host
+  // Marks every raster stale and tells the artboard it changed, so a host
   // gated on Artboard::didChange() still draws the frame that rebuilds them.
   void invalidate();
+  void markLayersDirty();
   void releaseCanvases();
 #endif
 
@@ -347,31 +351,42 @@ private:
 #endif
 
 #ifdef RIVE_CANVAS
-  // All three share one size and raster scale so a content texel and a
-  // coverage texel at the same coordinate correspond with no resampling.
-  rcp<gpu::RenderCanvas> m_contentCanvas;
-  rcp<gpu::RenderCanvas> m_maskCanvas;
-  // The masked layer, which is what draws back into the parent.
-  rcp<gpu::RenderCanvas> m_resultCanvas;
-  uint32_t m_widthPx = 0;
-  uint32_t m_heightPx = 0;
-  float m_rasterScale = 1.0f;
-  bool m_dirty = true;
-  // The measured box the content occupies, before the guard band and the size
-  // bucketing are applied. Stored because a frame where nothing changed must
-  // not re-measure, and re-deriving it from m_box would feed the guard band
-  // back through itself -- growing the raster a few texels every frame.
-  AABB m_tightBox;
-  // The local box the cached pixels actually cover: m_tightBox after the
-  // guard band, the texel snap and the bucketing. Unlike the artboard box
-  // this used to always be, it moves as the content moves -- so a frame that
-  // reuses the cached rasters has to composite them where they were
-  // rasterized, not where this frame's plan happens to land.
-  AABB m_box;
-  // Consecutive draws that wanted a smaller raster. Growth is immediate;
-  // shrinking waits, because content animating through a size would otherwise
-  // re-allocate three GPU textures every frame.
-  uint8_t m_shrinkStreak = 0;
+  // What one draw of the range keeps: the whole range, or one of its passes
+  // when it splits them.
+  struct Layer
+  {
+    // Out of line, as LayerMask's are, for the incomplete RenderCanvas.
+    Layer();
+    ~Layer();
+    void release();
+
+    // All three share one size and raster scale so a content texel and a
+    // coverage texel at the same coordinate correspond with no resampling.
+    rcp<gpu::RenderCanvas> contentCanvas;
+    rcp<gpu::RenderCanvas> maskCanvas;
+    // The masked layer, which is what draws back into the parent.
+    rcp<gpu::RenderCanvas> resultCanvas;
+    uint32_t widthPx = 0;
+    uint32_t heightPx = 0;
+    float rasterScale = 1.0f;
+    bool dirty = true;
+    // The measured box the content occupies, before the guard band and the size
+    // bucketing are applied. Stored because a frame where nothing changed must
+    // not re-measure, and re-deriving it from box would feed the guard band
+    // back through itself -- growing the raster a few texels every frame.
+    AABB tightBox;
+    // The local box the cached pixels actually cover: tightBox after the
+    // guard band, the texel snap and the bucketing. Unlike the artboard box
+    // this used to always be, it moves as the content moves -- so a frame that
+    // reuses the cached rasters has to composite them where they were
+    // rasterized, not where this frame's plan happens to land.
+    AABB box;
+    // Consecutive draws that wanted a smaller raster. Growth is immediate;
+    // shrinking waits, because content animating through a size would otherwise
+    // re-allocate three GPU textures every frame.
+    uint8_t shrinkStreak = 0;
+  };
+  drawing_pass::PerPass<Layer> m_layers;
 #endif
 };
 } // namespace rive

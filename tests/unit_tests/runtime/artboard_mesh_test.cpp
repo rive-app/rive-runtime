@@ -6,6 +6,7 @@
 #include "rive/artboard.hpp"
 #include "rive/bitmap_cache.hpp"
 #include "rive/core/vector_binary_writer.hpp"
+#include "rive/drawing_pass.hpp"
 #include "rive/generated/core_registry.hpp"
 #include "rive/layout/n_slicer.hpp"
 #include "rive/nested_artboard.hpp"
@@ -103,13 +104,15 @@ struct Census
   }
 };
 
-// 200x100, one filled rect, origin centered. Size is set after initialize():
-// its layout hooks need the artboard resolved.
+// 200x100, filled rects over the whole box (one unless asked for more),
+// origin centered. Size is set after initialize(): its layout hooks need the
+// artboard resolved.
 std::unique_ptr<Artboard> makeSource(
     Factory* factory,
     float width = 200.0f,
     float height = 100.0f,
-    BitmapCache** cacheOut = nullptr)
+    BitmapCache** cacheOut = nullptr,
+    int shapeCount = 1)
 {
   auto artboard = std::make_unique<Artboard>(factory);
   artboard->addObject(artboard.get());
@@ -121,25 +124,33 @@ std::unique_ptr<Artboard> makeSource(
     *cacheOut = cache;
   }
 
-  auto* shape = new Shape();
-  artboard->addObject(shape);
-  shape->parentId(0);
-  auto* rect = new Rectangle();
-  artboard->addObject(rect);
-  rect->parentId(artboard->idOf(shape));
-  auto* fill = new Fill();
-  artboard->addObject(fill);
-  fill->parentId(artboard->idOf(shape));
-  auto* color = new SolidColor();
-  artboard->addObject(color);
-  color->parentId(artboard->idOf(fill));
+  std::vector<Rectangle*> rects;
+  for (int i = 0; i < shapeCount; i++)
+  {
+    auto* shape = new Shape();
+    artboard->addObject(shape);
+    shape->parentId(0);
+    auto* rect = new Rectangle();
+    artboard->addObject(rect);
+    rect->parentId(artboard->idOf(shape));
+    auto* fill = new Fill();
+    artboard->addObject(fill);
+    fill->parentId(artboard->idOf(shape));
+    auto* color = new SolidColor();
+    artboard->addObject(color);
+    color->parentId(artboard->idOf(fill));
+    rects.push_back(rect);
+  }
   REQUIRE(artboard->initialize() == StatusCode::Ok);
   artboard->width(width);
   artboard->height(height);
   artboard->originX(0.5f);
   artboard->originY(0.5f);
-  rect->width(width);
-  rect->height(height);
+  for (Rectangle* rect : rects)
+  {
+    rect->width(width);
+    rect->height(height);
+  }
   artboard->advance(0.0f);
   return artboard;
 }
@@ -821,4 +832,86 @@ TEST_CASE(
   scene.session.onContentDrawn = nullptr;
   REQUIRE(scene.session.rasters.size() == 2);
   CHECK(instance->didChange());
+}
+
+TEST_CASE(
+    "a meshed instance draws each of its passes through the mesh in that pass",
+    "[artboard-mesh][drawing_pass]")
+{
+  MeshScene scene;
+  REQUIRE(scene.initStatus == StatusCode::Ok);
+  // Two shapes over the box, the second raised to pass 2.
+  auto source = makeSource(&scene.session, 200.0f, 100.0f, nullptr, 2);
+  scene.nested->referencedArtboard(
+      source->instance<ArtboardInstance>().release());
+  scene.source = std::move(source);
+  ArtboardInstance* instance = scene.nested->artboardInstance();
+  REQUIRE(instance != nullptr);
+  auto shapes = instance->find<Shape>();
+  REQUIRE(shapes.size() == 2);
+  shapes[1]->drawingPass(2);
+
+  auto passFrame = [&](int8_t pass) {
+    scene.outer->advance(0.0f);
+    Renderer* screen = scene.session.screenRenderer();
+    screen->save();
+    scene.outer->drawDrawingPass(screen, pass);
+    screen->restore();
+    snapshotFrame(scene.session);
+    Census c = Census::of(scene.session.commandBuffer());
+    scene.session.resetFrame();
+    return c;
+  };
+
+  // A raster per pass, each drawn through the mesh.
+  scene.session.rasters.clear();
+  Census whole = scene.frame();
+  CHECK(
+      scene.outer->contentDrawingPasses() ==
+      (drawing_pass::bit(0) | drawing_pass::bit(2)));
+  CHECK(whole.of(RenderCmd::drawImageMesh) == 2);
+  CHECK(scene.session.rasters.size() == 2);
+
+  // Each pass draws its own, from the rasters already made.
+  scene.session.rasters.clear();
+  CHECK(passFrame(0).of(RenderCmd::drawImageMesh) == 1);
+  CHECK(passFrame(1).of(RenderCmd::drawImageMesh) == 0);
+  CHECK(passFrame(2).of(RenderCmd::drawImageMesh) == 1);
+  CHECK(scene.session.rasters.empty());
+
+  // Back in one pass, one raster draws it all, once.
+  shapes[1]->drawingPass(0);
+  scene.session.rasters.clear();
+  Census single = scene.frame();
+  CHECK(single.of(RenderCmd::drawImageMesh) == 1);
+  CHECK(scene.session.rasters.size() == 1);
+
+  // Asked for a pass its content isn't in, the mesh draws nothing, as
+  // drawDrawingPass does, even with the content in a single pass.
+  auto meshFrame = [&](int8_t pass) {
+    scene.outer->advance(0.0f);
+    Renderer* screen = scene.session.screenRenderer();
+    screen->save();
+    CHECK(scene.nested->meshHost()->draw(screen, pass));
+    screen->restore();
+    snapshotFrame(scene.session);
+    Census c = Census::of(scene.session.commandBuffer());
+    scene.session.resetFrame();
+    return c;
+  };
+  CHECK(meshFrame(1).of(RenderCmd::drawImageMesh) == 0);
+  CHECK(meshFrame(0).of(RenderCmd::drawImageMesh) == 1);
+
+  // Scoped, the instance draws whole in the host's pass: one raster with its
+  // passes ordered inside it, drawn through the mesh once.
+  shapes[1]->drawingPass(2);
+  scene.nested->scopesDrawingPasses(true);
+  scene.session.rasters.clear();
+  Census scoped = scene.frame();
+  CHECK(scene.outer->contentDrawingPasses() == drawing_pass::bit(0));
+  CHECK(
+      instance->contentDrawingPasses() ==
+      (drawing_pass::bit(0) | drawing_pass::bit(2)));
+  CHECK(scoped.of(RenderCmd::drawImageMesh) == 1);
+  CHECK(scene.session.rasters.size() == 1);
 }

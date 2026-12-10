@@ -38,6 +38,12 @@ enum class DrawableFlag : unsigned short
   /// Opts any drawable into its host's selection context. Matches
   /// ComponentFlags.selectable; selection adapters determine supported types.
   Selectable = 1 << 10,
+
+  /// Whether what a host hosts draws in the host's own drawing pass, its
+  /// passes ordering it only within that slot and relative to it. Set on a
+  /// nested artboard or list, or on an artboard wherever it's hosted.
+  /// Matches ComponentFlags.scopesDrawingPasses, where the editor authors it.
+  ScopesDrawingPasses = 1 << 12,
 };
 } // namespace rive
 #endif

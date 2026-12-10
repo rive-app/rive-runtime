@@ -48,6 +48,7 @@ StatusCode Drawable::onAddedDirty(CoreContext* context)
   {
     return code;
   }
+  noteDrawingPass();
   auto blendMode = static_cast<rive::BlendMode>(blendModeValue());
   switch (blendMode)
   {
@@ -86,6 +87,56 @@ void Drawable::addSourceOfLayerMask(LayerMask* mask)
 }
 
 bool Drawable::willDraw() { return !isHidden(); }
+
+std::atomic<bool> drawing_pass::s_used{false};
+
+int8_t Drawable::resolveDrawingPass(int8_t inherited)
+{
+  int16_t own = drawingPass();
+  return own == drawing_pass::autoValue ? inherited : drawing_pass::clamp(own);
+}
+
+// A pass anything resolves to besides 0 starts with one set to something
+// besides auto and 0, so seeing those is enough to know passes are used.
+void Drawable::noteDrawingPass()
+{
+  int16_t pass = drawingPass();
+  if (pass != drawing_pass::autoValue && pass != 0)
+  {
+    drawing_pass::markUsed();
+  }
+}
+
+// The dirt carries a change down to everything that inherits it.
+void Drawable::drawingPassChanged()
+{
+  noteDrawingPass();
+  addDirt(ComponentDirt::DrawingPass, true);
+}
+
+void Drawable::scopesDrawingPasses(bool value)
+{
+  if (scopesDrawingPasses() == value)
+  {
+    return;
+  }
+  constexpr auto bit = static_cast<uint16_t>(DrawableFlag::ScopesDrawingPasses);
+  drawableFlags(value ? drawableFlags() | bit : drawableFlags() & ~bit);
+  scopesDrawingPassesChanged();
+}
+
+uint32_t Drawable::drawingPasses()
+{
+  if (runtimeFlag(RuntimeFlags::drawingPassHost))
+  {
+    return hostedDrawingPasses();
+  }
+  if (isProxy())
+  {
+    return 0;
+  }
+  return drawing_pass::bit(resolvedDrawingPass());
+}
 
 bool Drawable::isChildOfLayout(LayoutComponent* layout)
 {

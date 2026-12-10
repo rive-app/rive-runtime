@@ -1,0 +1,146 @@
+<Rive version="1" kind="fragment">
+    <!--
+      Source markup for assets/drawing_passes.riv, the drawing pass tests'
+      fixture. Not an editor export: rebuild the .riv from this directory
+      with a CLI that knows drawingPass (packages/rive-cli, ./build.sh
+      release), then copy build/drawing_passes.riv into assets/.
+
+          rive . --unsigned-riv
+
+      Siblings draw first-on-top, so the first child of each artboard draws
+      last. Passes set here are read from the file; the tests set the rest.
+
+      "Authored": Raised is in pass 1 as authored, Keyed is keyed by Lift
+      (pass 2 at frame 0, -1 from frame 30) and Bound's pass is bound to the
+      Passes view model's number, -2 by default. Inner hosts the Inner
+      artboard, whose squares are in passes 2, auto and -1.
+
+      "Transition": Switch, a scripted transition, shows A (Inner) or B
+      (Plain) under Cover. Its script composites both for a second.
+
+      "Probe": a scripted drawable drawing an instance of Inner, under Cover
+      in pass 1.
+
+      "Scroll": a vertical scroll view, its right half under an opaque
+      Overlay with a down listener.
+          Viewport  x 0..200, y 0..200   scrolls Tall (600 high)
+          Overlay   x 100..200, y 0..200
+    -->
+    <Artboard viewModelId="0:900" width="200" height="200" name="Authored" id="0:10">
+        <Shape x="70" y="70" name="Bound" id="0:11">
+            <DataBindContext sourcePathIds="0:900-0:901" propertyKey="1132"/>
+            <Rectangle width="60" height="60" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FFE04040" name="Color"/></Fill>
+        </Shape>
+        <Shape x="90" y="90" name="Keyed" id="0:12">
+            <Rectangle width="60" height="60" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FF40C060" name="Color"/></Fill>
+        </Shape>
+        <Shape drawingPass="1" x="110" y="110" name="Raised" id="0:13">
+            <Rectangle width="60" height="60" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FF4060E0" name="Color"/></Fill>
+        </Shape>
+        <NestedArtboard artboardId="0:200" x="50" y="50" name="Inner" id="0:14"/>
+        <Shape x="100" y="100" name="Base" id="0:15">
+            <Rectangle width="200" height="200" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FF808080" name="Color"/></Fill>
+        </Shape>
+        <LinearAnimation fps="60" duration="60" name="Lift" id="0:16">
+            <KeyedObject objectId="0:12">
+                <KeyedProperty propertyKey="1132">
+                    <KeyFrameInt value="2"/>
+                    <KeyFrameInt frame="30" value="-1"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+    </Artboard>
+
+    <Artboard width="100" height="100" name="Inner" id="0:200">
+        <Shape drawingPass="2" x="30" y="30" name="Inner High" id="0:201">
+            <Rectangle width="40" height="40" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FFF0C040" name="Color"/></Fill>
+        </Shape>
+        <Shape x="50" y="50" name="Inner Mid" id="0:202">
+            <Rectangle width="40" height="40" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FFC040F0" name="Color"/></Fill>
+        </Shape>
+        <Shape drawingPass="-1" x="70" y="70" name="Inner Low" id="0:203">
+            <Rectangle width="40" height="40" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FF40F0F0" name="Color"/></Fill>
+        </Shape>
+    </Artboard>
+
+    <Artboard width="100" height="100" name="Plain" id="0:250">
+        <Shape x="50" y="50" name="Plain Square" id="0:251">
+            <Rectangle width="40" height="40" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FF202020" name="Color"/></Fill>
+        </Shape>
+    </Artboard>
+
+    <Artboard defaultStateMachineId="0:310" width="200" height="200" styleId="0:301" name="Transition" id="0:300">
+        <LayoutComponentStyle name="Transition Style" id="0:301"/>
+        <Shape x="100" y="100" name="Cover" id="0:302">
+            <Rectangle width="80" height="80" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FF4060E0" name="Color"/></Fill>
+        </Shape>
+        <ScriptedTransition scriptAssetId="0:801" activeComponentId="0:304" name="Switch" id="0:303">
+            <NestedArtboard artboardId="0:200" name="A" id="0:304"/>
+            <NestedArtboard artboardId="0:250" name="B" id="0:305"/>
+        </ScriptedTransition>
+        <StateMachine name="SM" id="0:310">
+            <StateMachineLayer name="Layer 1">
+                <AnyState/>
+                <ExitState/>
+                <EntryState/>
+            </StateMachineLayer>
+        </StateMachine>
+    </Artboard>
+
+    <Artboard width="200" height="200" name="Probe" id="0:400">
+        <Shape drawingPass="1" x="100" y="100" name="Cover" id="0:401">
+            <Rectangle width="80" height="80" name="Path"/>
+            <Fill name="Fill"><SolidColor colorValue="FF4060E0" name="Color"/></Fill>
+        </Shape>
+        <ScriptedDrawable scriptAssetId="0:802" name="Probe" id="0:402">
+            <ScriptInputArtboard artboardId="0:200" name="inner" id="0:403"/>
+        </ScriptedDrawable>
+    </Artboard>
+
+    <Artboard defaultStateMachineId="0:520" clip="true" width="200" height="200" styleId="0:501" name="Scroll" id="0:500">
+        <LayoutComponentStyle name="Scroll Style" id="0:501"/>
+        <ElasticScrollPhysics name="Physics" id="0:502"/>
+        <LayoutComponent isTargetOpaque="true" width="100" height="200" styleId="0:504" name="Overlay" id="0:503">
+            <LayoutComponentStyle positionTypeValue="absolute" positionLeft="100" positionTop="0" positionLeftUnitsValue="points" positionTopUnitsValue="points" layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Overlay Style" id="0:504"/>
+            <Fill name="Overlay Fill"><SolidColor colorValue="80FFAC33"/></Fill>
+        </LayoutComponent>
+        <LayoutComponent width="200" height="200" clip="true" styleId="0:506" name="Viewport" id="0:505">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" flexDirectionValue="column" name="Viewport Style" id="0:506"/>
+            <LayoutComponent width="200" styleId="0:508" name="Content" id="0:507">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="hug" flexDirectionValue="column" name="Content Style" id="0:508"/>
+                <ScrollConstraint directionValue="vertical" physicsId="0:502" name="Scroll" id="0:509"/>
+                <LayoutComponent width="200" height="600" styleId="0:511" name="Tall" id="0:510">
+                    <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Tall Style" id="0:511"/>
+                    <Fill name="Tall Fill"><SolidColor colorValue="FF5FBDB2"/></Fill>
+                </LayoutComponent>
+            </LayoutComponent>
+        </LayoutComponent>
+        <StateMachine name="SM" id="0:520">
+            <StateMachineLayer name="Layer 1">
+                <EntryState/>
+            </StateMachineLayer>
+            <StateMachineListener targetId="0:503" name="Overlay Down" id="0:521">
+                <ListenerInputType listenerTypeValue="down"/>
+            </StateMachineListener>
+        </StateMachine>
+    </Artboard>
+
+    <ViewModel defaultInstanceId="0:902" name="Passes" id="0:900">
+        <ViewModelPropertyNumber name="pass" id="0:901"/>
+        <ViewModelInstance exports="true" name="Default" id="0:902">
+            <ViewModelInstanceNumber propertyValue="-2" viewModelPropertyId="0:901"/>
+        </ViewModelInstance>
+    </ViewModel>
+
+    <ScriptAsset file="transition.luau" name="transition" id="0:801"/>
+    <ScriptAsset file="probe.luau" name="probe" id="0:802"/>
+</Rive>

@@ -9,6 +9,7 @@
 #include "rive/animation/state_machine_listener.hpp"
 #include "rive/artboard_component_list.hpp"
 #include "rive/drawable_flag.hpp"
+#include "rive/drawing_pass.hpp"
 #include "rive/focus_data.hpp"
 #include "rive/input/focus_manager.hpp"
 #include "rive/layout/layout_component_style.hpp"
@@ -751,6 +752,23 @@ TEST_CASE(
   }
 }
 
+TEST_CASE(
+    "an overlay in a lower drawing pass doesn't shield a capture target",
+    "[capture]")
+{
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  capture(file.get(), "Host", "Slot B Press");
+  HostScene scene(file.get());
+  auto overlay = scene.artboard->find<Drawable>("Overlay");
+  REQUIRE(overlay != nullptr);
+
+  // Drawn after Slot B but in a lower pass, the overlay is under it.
+  overlay->drawingPass(-1);
+  scene.machine->advanceAndApply(0.0f);
+  scene.click(kUnderOverlay);
+  CHECK(scene.flag("slotBPressed"));
+}
+
 TEST_CASE("a capture claim holds one pointer only", "[capture]")
 {
   auto file = ReadRiveFile("assets/capture_listeners.riv");
@@ -1233,5 +1251,199 @@ TEST_CASE(
   file = nullptr;
   CHECK(host->file().get() == raw);
   host = nullptr;
+}
+
+namespace
+{
+// Field B with its viewport, where its hover listeners are, raised to pass 1
+// above the overlay, and its text left in pass 0: the field's machine takes
+// each pointer event in both passes.
+NestedArtboard* raiseFieldB(HostScene& scene)
+{
+  auto nested = scene.artboard->find<NestedArtboard>("Field B");
+  REQUIRE(nested != nullptr);
+  auto instance = nested->artboardInstance();
+  auto viewport = instance->find<Drawable>("Viewport");
+  auto text = instance->find<Drawable>("Text Container");
+  REQUIRE(viewport != nullptr);
+  REQUIRE(text != nullptr);
+  viewport->drawingPass(1);
+  text->drawingPass(0);
+  scene.machine->advanceAndApply(0.0f);
+  REQUIRE(
+      instance->contentDrawingPasses() ==
+      (drawing_pass::bit(0) | drawing_pass::bit(1)));
+  return nested;
+}
+} // namespace
+
+TEST_CASE(
+    "a field raised above the overlay keeps its hover in a lower pass",
+    "[hittest][drawing_pass]")
+{
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  HostScene scene(file.get());
+  scene.machine->pointerMove(kUnderOverlay);
+  REQUIRE_FALSE(scene.b.flag("fieldHovered"));
+
+  // Each move reaches the viewport in pass 1, then finds the field covered
+  // by the overlay in pass 0: what it hovered in pass 1 stays hovered.
+  raiseFieldB(scene);
+  for (float x : {190.0f, 200.0f, 210.0f})
+  {
+    INFO("x " << x);
+    scene.machine->pointerMove(Vec2D(x, 112.0f));
+    CHECK(scene.b.flag("fieldHovered"));
+  }
+  scene.machine->pointerMove(kOutsideSlots);
+  CHECK_FALSE(scene.b.flag("fieldHovered"));
+}
+
+TEST_CASE(
+    "a field that scopes its passes stays under the overlay",
+    "[hittest][drawing_pass]")
+{
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  HostScene scene(file.get());
+  auto nested = raiseFieldB(scene);
+  nested->scopesDrawingPasses(true);
+  // Slot A, away from the pointer, in a pass of its own: the host walks a
+  // pass at a time, and names pass 0 as it reaches the field.
+  auto slotA = scene.artboard->find<Drawable>("Slot A");
+  REQUIRE(slotA != nullptr);
+  slotA->drawingPass(2);
+  scene.machine->advanceAndApply(0.0f);
+  // The field is hit whole in its own pass, 0, under the overlay. Its
+  // viewport's pass orders it within the field only.
+  CHECK(nested->drawingPasses() == drawing_pass::bit(0));
+
+  // Beside the overlay its own walk still reaches the viewport.
+  scene.machine->pointerMove(kOnFieldBViewport);
+  CHECK(scene.b.flag("fieldHovered"));
+  scene.machine->pointerMove(kUnderOverlay);
+  CHECK_FALSE(scene.b.flag("fieldHovered"));
+
+  // Unscoped, the raised viewport takes the pointer under the overlay.
+  nested->scopesDrawingPasses(false);
+  scene.machine->advanceAndApply(0.0f);
+  scene.machine->pointerMove(kUnderOverlay);
+  CHECK(scene.b.flag("fieldHovered"));
+}
+
+TEST_CASE(
+    "an outside host keeps a raised field's hover in a lower pass",
+    "[hittest][drawing_pass]")
+{
+  // As the editor's Dart root walks it: each pass named, and a hover exit for
+  // the pass the overlay covers the field in.
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  HostScene scene(file.get());
+  auto nested = raiseFieldB(scene);
+  Vec2D local;
+  bool offMesh = false;
+  REQUIRE(nested->worldToLocal(kUnderOverlay, &local, &offMesh));
+
+  for (int i = 0; i < 3; i++)
+  {
+    INFO("move " << i);
+    auto dispatch = StateMachineInstance::beginHostHitDispatch();
+    StateMachineInstance::hostHitPass(1, dispatch);
+    scene.b.machine->pointerMove(local);
+    StateMachineInstance::hostHitPass(0, dispatch);
+    scene.b.machine->hoverExit(local);
+    StateMachineInstance::hostHitPass(drawing_pass::none, 0);
+    CHECK(scene.b.flag("fieldHovered"));
+  }
+
+  // Covered in both of its passes, the field loses it.
+  auto dispatch = StateMachineInstance::beginHostHitDispatch();
+  StateMachineInstance::hostHitPass(1, dispatch);
+  scene.b.machine->hoverExit(local);
+  StateMachineInstance::hostHitPass(0, dispatch);
+  scene.b.machine->hoverExit(local);
+  StateMachineInstance::hostHitPass(drawing_pass::none, 0);
+  CHECK_FALSE(scene.b.flag("fieldHovered"));
+}
+
+TEST_CASE(
+    "list rows raised above the overlay hear the pointer under it",
+    "[hittest][drawing_pass]")
+{
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  ListScene scene(file.get());
+  scene.machine->pointerMove(kUnderListOverlay);
+  REQUIRE_FALSE(scene.rowHovered());
+
+  scene.list->drawingPass(1);
+  scene.settle();
+  scene.machine->pointerMove(kOnListRow);
+  CHECK(scene.rowHovered());
+  scene.machine->pointerMove(kUnderListOverlay);
+  CHECK(scene.rowHovered());
+  // Not opaque, the row lets the press through to the overlay.
+  scene.machine->pointerDown(kUnderListOverlay);
+  CHECK(scene.machine->getBool("listOverlayPressed")->value());
+
+  // Back under the overlay, the row is covered.
+  scene.list->drawingPass(drawing_pass::autoValue);
+  scene.settle();
+  scene.machine->pointerMove(kUnderListOverlay);
+  CHECK_FALSE(scene.rowHovered());
+}
+
+TEST_CASE(
+    "a row whose artboard scopes its passes stays under the overlay",
+    "[hittest][drawing_pass]")
+{
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  ListScene scene(file.get());
+  scene.addRow(file.get());
+  // Both rows' content raised above the overlay. The second row, away from
+  // the pointer, keeps the host walking a pass at a time.
+  for (int i = 0; i < 2; i++)
+  {
+    auto row = scene.list->artboardInstance(i);
+    REQUIRE(row != nullptr);
+    for (auto drawable : row->find<Drawable>())
+    {
+      if (drawable != row)
+      {
+        drawable->drawingPass(1);
+      }
+    }
+  }
+  scene.settle();
+  scene.machine->pointerMove(kUnderListOverlay);
+  CHECK(scene.rowHovered());
+
+  // The first row's artboard scopes its passes: it's hit whole in the list's
+  // pass, 0, under the overlay. Beside the overlay its own walk still
+  // reaches its raised content.
+  scene.list->artboardInstance(0)->scopesDrawingPasses(true);
+  scene.settle();
+  scene.machine->pointerMove(kOutsideSlots);
+  REQUIRE_FALSE(scene.rowHovered());
+  scene.machine->pointerMove(kOnListRow);
+  CHECK(scene.rowHovered());
+  scene.machine->pointerMove(kUnderListOverlay);
+  CHECK_FALSE(scene.rowHovered());
+}
+
+TEST_CASE("a button query follows drawing passes", "[hittest][drawing_pass]")
+{
+  // Slot B listens to the secondary button; the opaque overlay over it
+  // doesn't.
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  HostScene scene(file.get());
+  const auto secondary = PointerButton::secondary;
+  CHECK(scene.machine->listensToButtonAt(kOnFieldBViewport, secondary));
+  CHECK_FALSE(scene.machine->listensToButtonAt(kUnderOverlay, secondary));
+
+  // In a lower pass, the overlay is under the slot.
+  auto overlay = scene.artboard->find<Drawable>("Overlay");
+  REQUIRE(overlay != nullptr);
+  overlay->drawingPass(-1);
+  scene.machine->advanceAndApply(0.0f);
+  CHECK(scene.machine->listensToButtonAt(kUnderOverlay, secondary));
 }
 #endif

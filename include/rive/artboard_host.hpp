@@ -77,6 +77,9 @@ public:
   /// Return this host as a Component, if applicable (e.g., NestedArtboard).
   /// Returns nullptr if the host is not a Component.
   virtual class Component* hostComponent() { return nullptr; }
+  /// Whether all of what this hosts draws in the host's own drawing pass,
+  /// and takes pointers there, its passes ordering it only within that slot.
+  virtual bool scopesHostedDrawingPasses() { return false; }
   virtual void relinkDataContext(rcp<ViewModelInstance> viewModelInstance) {}
   virtual int type() const = 0;
 

@@ -14,8 +14,9 @@ BitmapCache::~BitmapCache() = default;
 #ifdef RIVE_CANVAS
 void BitmapCache::invalidate()
 {
-  // The cached raster is no longer trustworthy; rebuild it on the next draw.
-  m_raster.dirty = true;
+  // The cached rasters are no longer trustworthy; rebuild them on the next
+  // draw.
+  forEachRaster([](offscreen::CachedRaster& raster) { raster.dirty = true; });
   // ...but only if there *is* a next draw. The dirty bit is private to this
   // object, so nothing outside it can tell the artboard changed -- and a host
   // that skips rendering while Artboard::didChange() is false would then
@@ -50,7 +51,7 @@ void BitmapCache::cacheFlagsChanged()
     // Freeing the texture is the point of a disable switch. Safe to drop
     // ours mid-frame: the canvas is refcounted and a DeferredFrame being
     // replayed holds its own reference.
-    m_raster.release();
+    forEachRaster([](offscreen::CachedRaster& raster) { raster.release(); });
   }
 #endif
 }

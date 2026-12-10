@@ -3,6 +3,7 @@
 #include "rive/shapes/mesh_host.hpp"
 #ifdef RIVE_CANVAS
 #include "rive/offscreen_raster.hpp"
+#include "rive/per_drawing_pass.hpp"
 #endif
 
 namespace rive
@@ -60,8 +61,10 @@ public:
   // Where a point in the artboard's content space is drawn, in host space.
   bool worldThroughMesh(Vec2D content, Vec2D* world) const;
 #ifdef RIVE_CANVAS
-  // False when no raster could be made; the caller draws vectors.
-  bool draw(Renderer* renderer);
+  // Draws `pass` of the instance through the mesh, or drawing_pass::none for
+  // every pass, in order. False when no raster could be made; the caller
+  // draws vectors.
+  bool draw(Renderer* renderer, int8_t pass);
   bool compositeDropsClip() const;
   // Whether the last draw went through the mesh, so pointers follow it.
   void drewThroughMesh(bool value) { m_drewThroughMesh = value; }
@@ -70,7 +73,11 @@ public:
   bool rasterHeld() const
   {
 #ifdef RIVE_CANVAS
-    return m_raster.canvas != nullptr;
+    bool held = false;
+    m_rasters.forEach([&](const offscreen::CachedRaster& raster) {
+      held = held || raster.canvas != nullptr;
+    });
+    return held;
 #else
     return false;
 #endif
@@ -87,8 +94,12 @@ private:
   NestedArtboard* m_owner;
   MeshDrawable* m_mesh = nullptr;
 #ifdef RIVE_CANVAS
-  offscreen::CachedRaster m_raster;
-  // A data-bound swap or resize rebuilds the raster and UVs.
+  void releaseRasters();
+  // The instance's passes share one mesh and one set of UVs, so its content
+  // in a pass draws through the mesh in that pass, among the rest of the
+  // scene.
+  drawing_pass::PerPass<offscreen::CachedRaster> m_rasters;
+  // A data-bound swap or resize rebuilds the rasters and UVs.
   const Artboard* m_rasterSource = nullptr;
   Mat2D m_uvTransform;
   bool m_uvValid = false;

@@ -1,4 +1,5 @@
 #include "rive/transform_component.hpp"
+#include "rive/artboard.hpp"
 #include "rive/world_transform_component.hpp"
 #include "rive/shapes/clipping_shape.hpp"
 #include "rive/math/vec2d.hpp"
@@ -114,6 +115,33 @@ void TransformComponent::update(ComponentDirt value)
     {
       m_RenderOpacity *= m_ParentTransformComponent->childOpacity();
     }
+  }
+  // Everything stays in pass 0 until a pass is set, and setting one
+  // re-dirties what inherits it.
+  if (hasDirt(value, ComponentDirt::DrawingPass) && drawing_pass::used())
+  {
+    updateDrawingPass();
+  }
+}
+
+void TransformComponent::updateDrawingPass()
+{
+  int8_t pass = resolveDrawingPass(
+      m_ParentTransformComponent != nullptr
+          ? m_ParentTransformComponent->childDrawingPass()
+          : 0);
+  if (pass == m_resolvedDrawingPass)
+  {
+    return;
+  }
+  m_resolvedDrawingPass = pass;
+  if (pass != 0)
+  {
+    drawing_pass::markUsed();
+  }
+  if (artboard() != nullptr)
+  {
+    artboard()->markDrawingPassesDirty();
   }
 }
 
