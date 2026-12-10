@@ -9,6 +9,7 @@
 #include "rive/text/text.hpp"
 #include "rive/artboard.hpp"
 #include "rive/file.hpp"
+#include <cstring>
 
 using namespace rive;
 
@@ -86,17 +87,10 @@ StatusCode TextStyle::onAddedClean(CoreContext* context)
 
 const rcp<Font> TextStyle::font() const
 {
-  if (m_variableFont != nullptr)
+  if (!m_variations.empty() || !m_styleFeatures.empty())
   {
-    return m_variableFont;
-  }
-
-  // Lazily build the variable font if variations/features are present but
-  // the variable font hasn't been created yet. This ensures the very first
-  // shape/measure uses the intended axes (e.g. wght) rather than the font's
-  // default axis values.
-  if ((!m_variations.empty() || !m_styleFeatures.empty()))
-  {
+    // A layout measures before components update, so the variation helper
+    // alone would leave it measuring with the last frame's axes.
     updateVariableFont();
     if (m_variableFont != nullptr)
     {
@@ -122,11 +116,11 @@ void TextStyle::updateVariableFont() const
   }
   if (!m_variations.empty() || !m_styleFeatures.empty())
   {
-    // The variation helper calls this whenever it updates, which is far
-    // more often than the axes change. Building a new font each time cost
-    // a font object per call, and it gave the text a different font every
-    // frame, so the text could never tell that its layout had already
-    // measured the shape (Text::measureKey) and re-solved it every time.
+    // font() calls this on every read, which is far more often than the
+    // axes change. Building a new font each time cost a font object per
+    // call, and it gave the text a different font every frame, so the text
+    // could never tell that its layout had already measured the shape
+    // (Text::measureKey) and re-solved it every time.
     if (m_variableFont != nullptr && m_variableFontBase == baseFont &&
         sameOptions())
     {
@@ -163,8 +157,10 @@ bool TextStyle::sameOptions() const
   }
   for (size_t i = 0; i < m_variations.size(); i++)
   {
+    const float value = m_variations[i]->axisValue();
+    // Compared bitwise, so NaN matches NaN.
     if (m_coords[i].axis != m_variations[i]->tag() ||
-        m_coords[i].value != m_variations[i]->axisValue())
+        memcmp(&m_coords[i].value, &value, sizeof(value)) != 0)
     {
       return false;
     }

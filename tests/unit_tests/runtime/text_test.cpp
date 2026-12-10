@@ -1,6 +1,7 @@
 #include "rive/text/text.hpp"
 #include "rive/generated/core_registry.hpp"
 #include "rive/text/text_style.hpp"
+#include "rive/text/text_style_axis.hpp"
 #include "rive/text/font_hb.hpp"
 #include "rive/assets/font_asset.hpp"
 #include "rive/text/text_style_paint.hpp"
@@ -20,6 +21,7 @@
 #include "rive/viewmodel/viewmodel_instance_trigger.hpp"
 #include "rive/animation/state_machine_instance.hpp"
 #include "rive/layout_component.hpp"
+#include "rive/layout/layout_node_provider.hpp"
 #include <functional>
 #include <unordered_map>
 #include <iostream>
@@ -2062,5 +2064,36 @@ TEST_CASE("A variation modifier change reshapes its text", "[text]")
   float fresh = shapedWidthAfter(true, false);
   float changed = shapedWidthAfter(false, true);
   REQUIRE(fresh > narrow);
+  CHECK(changed == fresh);
+}
+
+// text_style_axis_hug.riv, from assets/rml/text_style_axis_hug.rml: a hug
+// text in a variable font whose style sets the weight axis.
+TEST_CASE("A text style axis change sizes its hug layout at once", "[text]")
+{
+  auto hugWidthAfter = [](bool before, bool after) {
+    auto file = ReadRiveFile("assets/text_style_axis_hug.riv");
+    auto artboard = file->artboardDefault();
+    REQUIRE(artboard != nullptr);
+    auto axes = artboard->find<rive::TextStyleAxis>();
+    REQUIRE(axes.size() == 1);
+    auto texts = artboard->find<rive::Text>();
+    REQUIRE(texts.size() == 1);
+    if (before)
+    {
+      axes[0]->axisValue(700.0f);
+    }
+    artboard->advance(0.0f);
+    if (after)
+    {
+      axes[0]->axisValue(700.0f);
+      artboard->advance(0.016f);
+    }
+    return rive::LayoutNodeProvider::from(texts[0])->layoutBounds().width();
+  };
+  float regular = hugWidthAfter(false, false);
+  float fresh = hugWidthAfter(true, false);
+  float changed = hugWidthAfter(false, true);
+  REQUIRE(fresh != regular);
   CHECK(changed == fresh);
 }
