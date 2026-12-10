@@ -1,6 +1,6 @@
 #!/bin/bash
-# Builds the distributable wamrc: static against a trimmed LLVM (AArch64 +
-# X86 backends only), no dylib dependencies, shippable beside the editor.
+# Builds the distributable wamrc: static against a trimmed LLVM (AArch64, ARM
+# and X86 backends only), no dylib dependencies, shippable beside the editor.
 # Usage: build_wamrc_dist.sh <work_dir> [wamr_source_dir]
 # On Windows run it from Git Bash inside an x64 MSVC developer environment.
 set -e
@@ -41,7 +41,7 @@ fi
 
 cmake -S llvm/llvm -B llvm-build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
-    -DLLVM_TARGETS_TO_BUILD="AArch64;X86" \
+    -DLLVM_TARGETS_TO_BUILD="AArch64;ARM;X86" \
     -DLLVM_BUILD_LLVM_DYLIB=OFF \
     -DLLVM_ENABLE_BINDINGS=OFF \
     -DLLVM_ENABLE_LIBEDIT=OFF \

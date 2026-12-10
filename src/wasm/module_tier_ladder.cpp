@@ -851,6 +851,14 @@ static const char* const* crossTargetArgs(const std::string& target)
       "--cpu=generic",
       "--cpu-features=+reserve-x18",
       nullptr};
+  // Android's 32 bit ABI passes floats in integer registers. Generic, as
+  // some named cpus do scalar float math on NEON, which zeroes denormals.
+  static const char* const androidArm[] = {
+      "--target=armv7",
+      "--target-abi=eabi",
+      "--cpu=generic",
+      "--cpu-features=+neon",
+      nullptr};
   // wamrc compiles SIMD only for SSE4.1, which the NDK x86_64 ABI
   // guarantees.
   static const char* const androidX64[] =
@@ -858,6 +866,10 @@ static const char* const* crossTargetArgs(const std::string& target)
   if (target == kAotTargetAndroidAarch64)
   {
     return androidAarch64;
+  }
+  if (target == kAotTargetAndroidArm)
+  {
+    return androidArm;
   }
   if (target == kAotTargetAndroidX64)
   {

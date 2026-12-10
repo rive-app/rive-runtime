@@ -10,11 +10,13 @@ namespace rive
 {
 // wamrc targets a linked device can load artifacts for.
 constexpr const char* kAotTargetAndroidAarch64 = "android-aarch64";
+constexpr const char* kAotTargetAndroidArm = "android-arm";
 constexpr const char* kAotTargetAndroidX64 = "android-x86_64";
 
 inline bool isAotTarget(const std::string& target)
 {
-  return target == kAotTargetAndroidAarch64 || target == kAotTargetAndroidX64;
+  return target == kAotTargetAndroidAarch64 || target == kAotTargetAndroidArm ||
+         target == kAotTargetAndroidX64;
 }
 
 // Content hash of a wasm module, which names its artifacts. Passing the
