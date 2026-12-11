@@ -45,6 +45,9 @@ void ForegroundLayoutDrawable::update(ComponentDirt value)
 void ForegroundLayoutDrawable::draw(Renderer* renderer)
 {
   auto parentLayoutComponent = (parent()->as<LayoutComponent>());
+  // A fill over a box with no area covers nothing. Strokes still draw it.
+  const bool noArea = !m_ShapePaints.empty() &&
+                      parentLayoutComponent->backgroundHasNoArea();
 
   for (auto shapePaint : m_ShapePaints)
   {
@@ -54,7 +57,7 @@ void ForegroundLayoutDrawable::draw(Renderer* renderer)
     shapePaint->blendMode(
         parentLayoutComponent->blendMode(),
         parentLayoutComponent->additiveAmount());
-    if (!shapePaint->shouldDraw())
+    if (!shapePaint->shouldDraw() || (noArea && shapePaint->fillsOutline()))
     {
       continue;
     }

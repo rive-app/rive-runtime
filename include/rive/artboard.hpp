@@ -1190,6 +1190,10 @@ public:
   float originalHeight() const { return m_originalHeight; }
   float layoutWidth() const;
   float layoutHeight() const;
+  bool backgroundHasNoArea() const override
+  {
+    return layoutWidth() == 0.0f || layoutHeight() == 0.0f;
+  }
   float layoutX() const;
   float layoutY() const;
   float pivotOriginX() const override { return originX(); }

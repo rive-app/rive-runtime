@@ -172,6 +172,16 @@ void ShapePaint::inkbleedChanged()
   }
 }
 
+bool ShapePaint::fillsOutline() const
+{
+#ifdef WITH_RIVE_EDITOR
+  const bool isFill = is<Fill>();
+#else
+  const bool isFill = m_isFill;
+#endif
+  return isFill && !hasEffects();
+}
+
 void ShapePaint::feather(Feather* feather) { m_feather = feather; }
 
 Feather* ShapePaint::feather() const { return m_feather; }

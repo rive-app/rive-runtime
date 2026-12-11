@@ -159,12 +159,19 @@ void Shape::draw(Renderer* renderer)
   RIVE_PROF_SCOPE_L(2)
   auto needsSaveOperation = Drawable::needsSaveOperation() ||
                             m_ShapePaints.size() > 1;
+  const bool zeroSize = isZeroSizeParametric();
   for (auto shapePaint : m_ShapePaints)
   {
     // A paint whose color or gradient is fully transparent draws nothing,
     // in any blend mode. (willDraw() still counts the shape, since layer
     // masks decide what to do from it.)
     if (!shapePaint->shouldDraw())
+    {
+      continue;
+    }
+    // Nor does a fill over parametric paths that all have no width or no
+    // height. Strokes still draw them.
+    if (zeroSize && shapePaint->fillsOutline())
     {
       continue;
     }
@@ -411,6 +418,30 @@ bool Shape::isEmpty()
   for (auto path : m_Paths)
   {
     if (!path->isHidden() && !path->isCollapsed())
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool Shape::isZeroSizeParametric() const
+{
+  // A deformer (an n-slicer) moves each vertex on its own, so a zero-height
+  // triangle, say, can come out of it with area.
+  if (m_Paths.empty() || m_deformer != nullptr)
+  {
+    return false;
+  }
+  for (auto path : m_Paths)
+  {
+    // Any other kind of path fills as it always has.
+    if (!path->is<ParametricPath>())
+    {
+      return false;
+    }
+    auto parametric = path->as<ParametricPath>();
+    if (parametric->width() != 0.0f && parametric->height() != 0.0f)
     {
       return false;
     }

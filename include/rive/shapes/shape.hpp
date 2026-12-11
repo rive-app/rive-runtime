@@ -79,6 +79,9 @@ public:
   StatusCode onAddedDirty(CoreContext* context) override;
   StatusCode onAddedClean(CoreContext* context) override;
   bool isEmpty();
+  /// Whether every path of the shape is a parametric path with no width or no
+  /// height, leaving its fills nothing to cover. Never for a deformed shape.
+  bool isZeroSizeParametric() const;
   void pathCollapseChanged();
 
   float length() override;

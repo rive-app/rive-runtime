@@ -532,6 +532,13 @@ public:
   Vec2D originOffset() const;
   float layoutWidth() { return m_layout.width(); }
   float layoutHeight() { return m_layout.height(); }
+  /// Whether the background box the fills draw has no width or no height,
+  /// leaving them nothing to cover. Artboard overrides: without layout its
+  /// background follows its own width and height.
+  virtual bool backgroundHasNoArea() const
+  {
+    return m_layout.width() == 0.0f || m_layout.height() == 0.0f;
+  }
   float innerWidth()
   {
     return m_layout.width() - m_layoutPadding.left() - m_layoutPadding.right();

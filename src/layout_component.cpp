@@ -796,9 +796,11 @@ void LayoutComponent::drawProxy(Renderer* renderer)
   {
     return;
   }
+  // A fill over a box with no area covers nothing. Strokes still draw it.
+  const bool noArea = backgroundHasNoArea();
   for (auto shapePaint : m_ShapePaints)
   {
-    if (!shapePaint->shouldDraw())
+    if (!shapePaint->shouldDraw() || (noArea && shapePaint->fillsOutline()))
     {
       continue;
     }

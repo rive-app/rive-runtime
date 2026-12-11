@@ -99,6 +99,14 @@ public:
     return this->isVisible() && m_PaintMutator->isVisible();
   }
 
+  /// Whether this paint fills its container's outline as it is: a Fill with
+  /// no path effects. A container whose outline has no area (a lone
+  /// rectangle with no width, a layout with no height) skips it. Such a fill
+  /// covers nothing, but an inkbleed renderer still draws the folded outline as
+  /// a hairline. A path effect can build area out of a line (a scripted taper,
+  /// say), so a fill with one always draws.
+  bool fillsOutline() const;
+
   /// Apply this ShapePaint to an external RenderPaint and optionally modulate
   /// the opacity by opacityModifer.
   virtual void applyTo(RenderPaint* renderPaint, float opacityModifier) = 0;
