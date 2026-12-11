@@ -71,7 +71,7 @@ function module.github(project, tag, opts)
     if not os.isdir(dependency_path) then
         print('Fetching dependency ' .. project .. ' at tag ' .. tag .. '...')
         local gitcmd = 'git -c advice.detachedHead=false -c checkout.workers=4 -C '
-            .. dependencies
+            .. '"' .. dependencies .. '"'
             .. ' clone --depth 1 --single-branch --branch '
             .. tag
             .. ' https://github.com/'
@@ -90,9 +90,9 @@ function module.github(project, tag, opts)
             for _, patch in ipairs(patches) do
                 print('Applying ' .. patch)
                 local applycmd = 'git -C '
-                    .. dependency_path
+                    .. '"' .. dependency_path .. '"'
                     .. ' apply '
-                    .. patch
+                    .. '"' .. patch .. '"'
                 if not os.execute(applycmd) then
                     error('\nError executing command:\n  ' .. applycmd)
                 end
@@ -108,7 +108,7 @@ function module.github(project, tag, opts)
     assert(os.isdir(dependency_path))
     if opts ~= nil and opts.submodules ~= nil and #opts.submodules > 0 then
         local gitcmd = 'git -c advice.detachedHead=false -c checkout.workers=4 -C '
-            .. dependency_path
+            .. '"' .. dependency_path .. '"'
             .. ' submodule update --init --recursive --depth 1 --single-branch --jobs 4 -- '
             .. table.concat(opts.submodules, ' ')
         if not os.execute(gitcmd) then
