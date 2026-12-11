@@ -79,7 +79,7 @@ VulkanInstance::VulkanInstance(const Options& opts, bool* successOut)
     // A failed enumeration leaves count undefined (Android 10's loader
     // doesn't write it at all when the Vulkan HAL fails to open), so check
     // every result before using it.
-    uint32_t count;
+    uint32_t count = 0;
     VK_CONFIRM_OR_RETURN_MSG(
         m_library
             ->enumerateInstanceExtensionProperties(nullptr, &count, nullptr),
