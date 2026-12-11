@@ -104,7 +104,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "a scene's list is no longer than the bytes it came in",
+    "a scene's list is no longer than the bytes it came in or than it may be",
     "[deferred][splice][wire]")
 {
   std::vector<uint8_t> bytes;
@@ -115,9 +115,18 @@ TEST_CASE(
   Reader reader(messagesOf(bytes)[0]);
   reader.pod<Kind>();
   std::vector<uint32_t> items;
-  reader.list(items);
-  CHECK(items == std::vector<uint32_t>{1});
-  CHECK_FALSE(reader.failed());
+  SECTION("as long as it may be")
+  {
+    reader.list(items, sizeof(seven));
+    CHECK(items == std::vector<uint32_t>{1});
+    CHECK(reader.whole());
+  }
+  SECTION("longer than it may be")
+  {
+    reader.list(items, sizeof(seven) - 1);
+    CHECK(items.empty());
+    CHECK(reader.failed());
+  }
 }
 
 TEST_CASE("a scene's empty message has no kind", "[deferred][splice][wire]")

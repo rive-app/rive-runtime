@@ -64,6 +64,11 @@ public:
   // Frees an empty inbox with room for more than spare: one heavy frame's
   // is not kept for the frames after it.
   static void giveBack(Inbox& inbox, size_t spare);
+#ifdef TESTING
+  // The most an answer may hold, for scenes pumped from here on. Zero for
+  // what the build allows.
+  static void testingAnswerBytes(uint32_t bytes);
+#endif
 
 protected:
   void send(std::vector<uint8_t>&& messages) override;
@@ -151,6 +156,11 @@ public:
   bool step();
   // Its exit code once it is over.
   int code() const { return m_code; }
+  // Leaves retired the first most of held then its own, and held the rest.
+  static void holdBack(
+      std::vector<uint64_t>& retired,
+      std::vector<uint64_t>& held,
+      size_t most);
 
 private:
   void end(int code);
@@ -174,6 +184,8 @@ private:
   ArtboardLaneOptions m_options;
   std::unique_ptr<SceneBody> m_body;
   std::vector<uint8_t> m_head;
+  // Retirements past what one frame may carry, for the next.
+  std::vector<uint64_t> m_retiring;
   int m_code = 0;
   bool m_over = false;
 };

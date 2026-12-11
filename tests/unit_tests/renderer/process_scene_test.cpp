@@ -311,14 +311,16 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
     }
     message.finish();
   };
-  // A turn's frame of nothing: each of its lists and streams is empty.
-  auto frame = [&](uint64_t turn) {
+  // A turn's frame of nothing: each of its lists and streams is empty, but
+  // for the one list it is given the bytes of.
+  auto frame = [&](uint64_t turn, int list = -1, uint32_t bytes = 0) {
     Writer message(out, Kind::frame);
     message.pod(turn);
     message.pod<uint8_t>(0);
     for (int i = 0; i < 11; i++)
     {
-      message.pod<uint32_t>(0);
+      message.pod<uint32_t>(i == list ? bytes : 0);
+      out.insert(out.end(), i == list ? bytes : 0, 0);
     }
     message.finish();
   };
@@ -528,6 +530,20 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
             {
               ack(turn);
               frame(turn);
+            }
+            else if (lie == "images" || lie == "retired" || lie == "groups")
+            {
+              // A list its host copies, longer than one may be.
+              const int list = lie == "images" ? 3 : lie == "retired" ? 4 : 6;
+              frame(turn, list, (4 << 20) + 16);
+            }
+            else if (lie == "fills")
+            {
+              // Part of a line that is more than its host may hold.
+              Writer line(out, Kind::log);
+              line.pod<uint8_t>(0);
+              line.finish(1 << 20);
+              out.insert(out.end(), 300 << 10, 0);
             }
             else if (lie == "unordered")
             {
@@ -1097,6 +1113,47 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a scene whose child's frame lists more than its host copies is ended",
+    "[deferred][splice][process][wasm]")
+{
+  const char* list = GENERATE("images", "retired", "groups");
+  CAPTURE(list);
+  Lied lied(list);
+  lied.loaded();
+  auto renderer = lied.host.makeRenderer();
+  auto game = lied.scene->open(0);
+  tick(*lied.scene, game);
+  // Waited for, so its host takes the frame.
+  lied.scene->draw(game, *renderer, kPlenty);
+  CHECK(lied.until() == ArtboardLane::State::stopped);
+  CHECK_FALSE(alive(lied.child));
+  CHECK(lied.endedFor(kUnheld));
+}
+
+namespace
+{
+// Lets a test fill what a scene's host may hold of its child's.
+struct SmallAnswers
+{
+  SmallAnswers() { cmd::ProcessScene::testingAnswerBytes(1 << 10); }
+  ~SmallAnswers() { cmd::ProcessScene::testingAnswerBytes(0); }
+};
+} // namespace
+
+TEST_CASE(
+    "a scene whose child sends more than its host may hold is ended",
+    "[deferred][splice][process][wasm]")
+{
+  SmallAnswers small;
+  Lied lied("fills");
+  lied.loaded();
+  tick(*lied.scene, lied.scene->open(0));
+  CHECK(lied.until() == ArtboardLane::State::stopped);
+  CHECK_FALSE(alive(lied.child));
+  CHECK(lied.endedFor("sent more than its host may hold"));
+}
+
+TEST_CASE(
     "a scene's host fires triggers no more often than a turn could have",
     "[deferred][splice][process][wasm]")
 {
@@ -1163,6 +1220,48 @@ TEST_CASE(
   CHECK(inbox.capacity == 0);
   CHECK(inbox.bytes == nullptr);
 }
+
+TEST_CASE(
+    "a scene's child holds back the retirements one frame cannot carry",
+    "[deferred][splice][process][wasm]")
+{
+  using cmd::SceneChildRun;
+  std::vector<uint64_t> held;
+  std::vector<uint64_t> retired = {1, 2, 3};
+  SceneChildRun::holdBack(retired, held, 2);
+  CHECK(retired == std::vector<uint64_t>{1, 2});
+  CHECK(held == std::vector<uint64_t>{3});
+  // Those held go before the next frame's own.
+  retired = {4, 5};
+  SceneChildRun::holdBack(retired, held, 2);
+  CHECK(retired == std::vector<uint64_t>{3, 4});
+  CHECK(held == std::vector<uint64_t>{5});
+  retired.clear();
+  SceneChildRun::holdBack(retired, held, 2);
+  CHECK(retired == std::vector<uint64_t>{5});
+  CHECK(held.empty());
+}
+
+// The thread sanitizer ends the process on an allocation this large.
+#if !defined(__SANITIZE_THREAD__) && !__has_feature(thread_sanitizer)
+TEST_CASE(
+    "a scene's inbox stays as it was without the memory to grow",
+    "[deferred][splice][process][wasm]")
+{
+  using cmd::ProcessScene;
+  ProcessScene::Inbox inbox;
+  REQUIRE(ProcessScene::makeRoom(inbox, 1 << 20));
+  uint8_t* held = inbox.bytes.get();
+  // Said to be full of more than any machine has, so twice it is not there.
+  constexpr size_t kHuge = std::numeric_limits<size_t>::max() / 4;
+  inbox.size = inbox.capacity = kHuge;
+  CHECK_FALSE(
+      ProcessScene::makeRoom(inbox, std::numeric_limits<size_t>::max()));
+  CHECK(inbox.bytes.get() == held);
+  CHECK(inbox.size == kHuge);
+  CHECK(inbox.capacity == kHuge);
+}
+#endif
 
 TEST_CASE(
     "a scene in a process that stays busy past its limit is killed",

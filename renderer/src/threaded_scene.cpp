@@ -866,7 +866,7 @@ void SplicedScene::settle()
   changes.swap(m_changes);
   // What every trigger together may fire in one settle, so a lane with
   // thousands of them holds its host no longer: any past it are dropped.
-  double fires = 65536;
+  double fires = LaneData::kSettleFires;
   [[maybe_unused]] bool cut = false;
   for (Pending& pending : changes)
   {

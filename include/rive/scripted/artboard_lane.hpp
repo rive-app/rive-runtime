@@ -140,6 +140,8 @@ public:
   /// The most fires of a trigger one change carries to the other side: any
   /// past it are dropped.
   static constexpr uint32_t kFires = 1024;
+  /// The most fires every trigger of a scene together carries in one settle.
+  static constexpr uint32_t kSettleFires = 65536;
 
   LaneData();
   ~LaneData();

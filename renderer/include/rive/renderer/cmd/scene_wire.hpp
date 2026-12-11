@@ -166,9 +166,16 @@ public:
     }
     return items;
   }
-  template <typename T> void list(std::vector<T>& items)
+  // Copied, so one of more than most bytes fails the reader instead.
+  template <typename T> void list(std::vector<T>& items, size_t most)
   {
     Span<const uint8_t> data = bytes();
+    if (data.size() > most)
+    {
+      m_failed = true;
+      m_at = m_end;
+      return;
+    }
     items.resize(data.size() / sizeof(T));
     if (!items.empty())
     {

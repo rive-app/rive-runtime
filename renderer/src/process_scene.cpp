@@ -34,10 +34,17 @@ constexpr uint32_t kAnswerBytes = 256 << 20;
 #else
 constexpr uint32_t kAnswerBytes = 1u << 30;
 #endif
+#ifdef TESTING
+// Lowered by a test, which cannot fill what an answer may hold.
+uint32_t mostAnswerBytes = kAnswerBytes;
+#else
+constexpr uint32_t mostAnswerBytes = kAnswerBytes;
+#endif
 // The most any other message may: a schema, a line, a request less its body.
+// And the most of each list its host copies out of a frame.
 constexpr uint32_t kMessageBytes = 4 << 20;
 // What an inbox may hold: an answer its host has yet to take, and the next.
-constexpr uint64_t kInboxBytes = 2 * uint64_t(kAnswerBytes);
+size_t inboxBytes() { return 2 * size_t(mostAnswerBytes); }
 // What may wait unread for a child past what its answers may: turns and
 // refusals, each small.
 constexpr uint64_t kQueuedBytes = 64 << 20;
@@ -247,7 +254,7 @@ uint64_t mostBytes(Kind kind)
 {
   if (kind == Kind::frame || kind == Kind::ack)
   {
-    return kAnswerBytes;
+    return mostAnswerBytes;
   }
 #ifdef WITH_RIVE_SCRIPTNET
   if (kind == Kind::fetch)
@@ -289,6 +296,13 @@ bool ProcessScene::makeRoom(Inbox& inbox, size_t most)
       most);
   return capacity >= inbox.size + kReadBytes && fit(inbox, capacity);
 }
+
+#ifdef TESTING
+void ProcessScene::testingAnswerBytes(uint32_t bytes)
+{
+  mostAnswerBytes = bytes != 0 ? bytes : kAnswerBytes;
+}
+#endif
 
 void ProcessScene::giveBack(Inbox& inbox, size_t spare)
 {
@@ -565,9 +579,10 @@ void ProcessScene::pump(bool frames)
     flushOutgoing();
     bool read = false;
     size_t before = m_incoming.size;
-    while (m_incoming.size - before < kPumpBytes &&
-           (got = receiveInto(*m_child, m_incoming, kInboxBytes + kReadBytes)) >
-               0)
+    while (
+        m_incoming.size - before < kPumpBytes &&
+        (got = receiveInto(*m_child, m_incoming, inboxBytes() + kReadBytes)) >
+            0)
     {
       read = true;
     }
@@ -802,10 +817,10 @@ void ProcessScene::receive(const uint8_t* at)
       std::vector<uint32_t> groups;
       if (answer.drew)
       {
-        reader.list(images);
-        reader.list(retired);
+        reader.list(images, kMessageBytes);
+        reader.list(retired, kMessageBytes);
         frame.canvasStarts = reader.bytes();
-        reader.list(groups);
+        reader.list(groups, kMessageBytes);
         uint32_t sizes[4];
         for (uint32_t& size : sizes)
         {
@@ -1335,6 +1350,17 @@ void SceneChildRun::fetched(const uint8_t* at)
 }
 #endif
 
+void SceneChildRun::holdBack(
+    std::vector<uint64_t>& retired,
+    std::vector<uint64_t>& held,
+    size_t most)
+{
+  held.insert(held.end(), retired.begin(), retired.end());
+  auto kept = held.begin() + std::min(held.size(), most);
+  retired.assign(held.begin(), kept);
+  held.erase(held.begin(), kept);
+}
+
 bool SceneChildRun::write(SceneFrame& frame)
 {
   m_head.clear();
@@ -1359,6 +1385,8 @@ bool SceneChildRun::write(SceneFrame& frame)
   }
   SplicedFrame& spliced = frame.frame;
   message.list(spliced.images);
+  // They gather while nothing is drawn, past what its host takes in one.
+  holdBack(spliced.retired, m_retiring, kMessageBytes / sizeof(uint64_t));
   message.list(spliced.retired);
   message.list(spliced.canvasStarts);
   message.list(spliced.groups);
