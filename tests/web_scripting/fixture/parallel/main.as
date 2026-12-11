@@ -106,11 +106,12 @@ const kTable: StaticArray<i32> = [0, 4, 0, 4];
 
 @parallel export function timed(part: Part, spans: SharedArray<f64>): void {
     let start = clock();
-    let x: f64 = 0;
-    for (let i = 0; i < 10000; i++) {
-        x += Math.sqrt(<f64>i);
+    let now = start;
+    // A page's clock can be coarser than any fixed work takes.
+    for (let i = 0; i < 100000000 && now == start; i++) {
+        now = clock();
     }
-    spans[part.index] = x > 0 ? clock() - start : -1;
+    spans[part.index] = now - start;
 }
 
 @parallel export function throwsOnLast(part: Part, out: SharedArray<i32>): void {
