@@ -473,7 +473,12 @@ static D3D12_PRIMITIVE_TOPOLOGY_TYPE oreTopologyTypeToD3D12(PrimitiveTopology t)
 // ore_context_d3d11_d3d12.cpp file provides these methods with dispatch.
 // ============================================================================
 
-ContextD3D12::~ContextD3D12() { m_dispatchBounds = {}; }
+ContextD3D12::~ContextD3D12()
+{
+  for (const D3D12WaitingRead& waiting : m_d3dWaitingReads)
+    waiting.read->fail();
+  m_dispatchBounds = {};
+}
 
 // ============================================================================
 // ContextD3D12::Make
@@ -626,6 +631,8 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
   }
   f.textureCopy = true;
   f.textureCopyPastLevelEdge = true;
+  f.bufferReadback = true;
+  f.textureReadback = true;
   f.bc = true;
   f.etc2 = false;
   f.astc = false;
@@ -696,6 +703,13 @@ void ContextD3D12::beginFrame(const FrameDescriptor& desc)
   // Set only once accepted, since buffers recycle backings by these.
   m_currentFrameNumber = desc.currentFrameNumber;
   m_safeFrameNumber = desc.safeFrameNumber;
+  d3d12SettleReads();
+  // This frame takes the copies queued with none open.
+  for (D3D12WaitingRead& waiting : m_d3dWaitingReads)
+  {
+    if (waiting.frame == kD3D12NoFrame)
+      waiting.frame = desc.currentFrameNumber;
+  }
 
   // Frames keep appending to these, and a heap is swapped only where it
   // fills, so a replay never gets less room than it needs.
@@ -751,6 +765,16 @@ void ContextD3D12::d3d12FlushPendingTextureUploads()
 
   for (auto& pu : m_d3dPendingUploads)
   {
+    if (pu.copyToBuffer != nullptr)
+    {
+      d3d12FlushPendingStorageCopies(pu.storageCopiesBefore);
+      d3d12CopyTextureToBuffer(
+          pu.copySource,
+          pu.copySize,
+          static_cast<BufferD3D12*>(pu.copyToBuffer.get()),
+          pu.copyLayout);
+      continue;
+    }
     if (pu.copyFrom != nullptr)
     {
       d3d12CopyTexture(pu.copySource, pu.copyDestination, pu.copySize);
@@ -898,16 +922,29 @@ void ContextD3D12::d3d12WriteStorageBuffer(
   d3d12QueueStorageCopy(buffer, data, size, offset);
 }
 
-void ContextD3D12::d3d12FlushPendingStorageCopies()
+void ContextD3D12::d3d12FlushPendingStorageCopies(size_t end)
 {
   if (m_d3dPendingStorageCopies.empty() || m_d3dCmdList == nullptr)
     return;
-  for (const D3D12PendingStorageCopy& copy : m_d3dPendingStorageCopies)
+  end = std::min(end, m_d3dPendingStorageCopies.size());
+  for (; m_d3dStorageCopiesFlushed < end; ++m_d3dStorageCopiesFlushed)
   {
+    const D3D12PendingStorageCopy&
+        copy = m_d3dPendingStorageCopies[m_d3dStorageCopiesFlushed];
     auto* buffer = lite_rtti_cast<BufferD3D12*>(copy.buffer.get());
     auto* staging = lite_rtti_cast<BufferD3D12*>(copy.staging.get());
     ID3D12Resource* resource = buffer->m_d3dBuffer.Get();
     const D3D12_RESOURCE_STATES before = buffer->m_d3dState;
+    // An upload heap's buffer has the one state, a storage buffer moves.
+    const D3D12_RESOURCE_STATES stagingBefore = staging->m_d3dState;
+    if (staging->gpuOwned())
+    {
+      d3d12MoveStorage(
+          m_d3dCmdList,
+          staging->m_d3dBuffer.Get(),
+          staging->m_d3dState,
+          D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
     d3d12MoveStorage(
         m_d3dCmdList,
         resource,
@@ -920,9 +957,21 @@ void ContextD3D12::d3d12FlushPendingStorageCopies()
         copy.stagingOffset,
         copy.size);
     d3d12MoveStorage(m_d3dCmdList, resource, buffer->m_d3dState, before);
+    if (staging->gpuOwned())
+    {
+      d3d12MoveStorage(
+          m_d3dCmdList,
+          staging->m_d3dBuffer.Get(),
+          staging->m_d3dState,
+          stagingBefore);
+    }
   }
-  // Purgatory keeps the staging buffers alive until safeFrameNumber.
-  m_d3dPendingStorageCopies.clear();
+  if (end == m_d3dPendingStorageCopies.size())
+  {
+    // Purgatory keeps the staging buffers alive until safeFrameNumber.
+    m_d3dPendingStorageCopies.clear();
+    m_d3dStorageCopiesFlushed = 0;
+  }
 }
 
 void ContextD3D12::d3d12UseStorage(
@@ -1051,8 +1100,7 @@ void ContextD3D12::d3d12StoreTo(TextureD3D12* texture, uint32_t subresource)
   m_d3dStoredTo.push_back({ref_rcp<Texture>(texture), subresource});
 }
 
-// One slice of a copy between a 3D texture and a 2D one as it lies in the
-// buffer between them. A 3D texture's largest slice is 64 MiB.
+// One slice of a copy as it lies in the buffer it goes through.
 struct D3D12CopySlice
 {
   UINT rowPitch;
@@ -1071,6 +1119,42 @@ static D3D12CopySlice d3d12CopySlice(
                           D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1) &
                          ~uint64_t(D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1);
   return {static_cast<UINT>(rowPitch), static_cast<uint32_t>(bytes)};
+}
+
+// How a texture's rows lie in a buffer a copy writes them to.
+struct D3D12BufferRows
+{
+  uint32_t rowBytes;
+  // From one row to the next as the script asked, and as Direct3D takes it.
+  uint32_t stride;
+  UINT pitch;
+  uint64_t imageBytes;
+
+  // Direct3D places a footprint only on a multiple of 512 bytes.
+  bool placed(uint32_t offset, uint32_t layers) const
+  {
+    constexpr uint64_t kPlacement = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT;
+    return offset % kPlacement == 0 &&
+           (layers == 1 || imageBytes % kPlacement == 0);
+  }
+};
+
+static D3D12BufferRows d3d12BufferRows(
+    TextureFormat format,
+    const TextureCopySize& size,
+    const TextureBufferLayout& layout)
+{
+  D3D12BufferRows rows;
+  rows.rowBytes = size.width * textureFormatBytesPerTexel(format);
+  // Zeros are tight, as in WebGPU, which asks a multiple of 256 of any copy
+  // of more than one row.
+  rows.stride = layout.bytesPerRow != 0 ? layout.bytesPerRow : rows.rowBytes;
+  rows.pitch = size.height > 1 ? rows.stride
+                               : d3d12CopySlice(format, size).rowPitch;
+  rows.imageBytes = uint64_t(rows.stride) * (layout.rowsPerImage != 0
+                                                 ? layout.rowsPerImage
+                                                 : size.height);
+  return rows;
 }
 
 ID3D12Resource* ContextD3D12::d3d12CopyScratch(uint32_t bytes)
@@ -1281,6 +1365,243 @@ void ContextD3D12::d3d12CopyTexture(
       to->m_d3dCurrentState);
 }
 
+bool ContextD3D12::copyTextureToBufferImpl(
+    const TextureCopySide& source,
+    const TextureCopySize& size,
+    Buffer* destination,
+    const TextureBufferLayout& layout,
+    std::string* outError)
+{
+  auto* from = static_cast<TextureD3D12*>(source.texture);
+  auto* to = static_cast<BufferD3D12*>(destination);
+  if (from->m_d3dIsExternal || from->m_d3dOreContext != this ||
+      to->m_ctx != this)
+  {
+    *outError = "GPUTexture.copyToBuffer: only a texture and a buffer made "
+                "here can be copied";
+    return false;
+  }
+  if (m_d3dPassOpen)
+  {
+    *outError = "GPUTexture.copyToBuffer: a texture cannot be copied while a "
+                "pass is open";
+    return false;
+  }
+  // Made here so that failing to is heard when the copy is written.
+  const D3D12BufferRows rows = d3d12BufferRows(from->format(), size, layout);
+  if (!rows.placed(layout.offset, size.depthOrArrayLayers) &&
+      d3d12CopyScratch(d3d12CopySlice(from->format(), size).bytes) == nullptr)
+  {
+    *outError = "GPUTexture.copyToBuffer: Direct3D made no buffer to copy "
+                "through";
+    return false;
+  }
+  if (m_d3dCmdList == nullptr)
+  {
+    D3D12PendingTextureUpload pending = {};
+    pending.copyToBuffer = ref_rcp(destination);
+    pending.copyFrom = ref_rcp(source.texture);
+    pending.copySource = source;
+    pending.copySize = size;
+    pending.copyLayout = layout;
+    pending.storageCopiesBefore = m_d3dPendingStorageCopies.size();
+    m_d3dPendingUploads.push_back(std::move(pending));
+    return true;
+  }
+  // The uploads and buffer copies written before the copy land before it.
+  d3d12FlushPendingTextureUploads();
+  d3d12FlushPendingStorageCopies();
+  d3d12CopyTextureToBuffer(source, size, to, layout);
+  return true;
+}
+
+void ContextD3D12::d3d12CopyTextureToBuffer(
+    const TextureCopySide& source,
+    const TextureCopySize& size,
+    BufferD3D12* destination,
+    const TextureBufferLayout& layout)
+{
+  auto* from = static_cast<TextureD3D12*>(source.texture);
+  const bool volume = from->type() == TextureType::texture3D;
+  const D3D12BufferRows rows = d3d12BufferRows(from->format(), size, layout);
+  const D3D12CopySlice slice = d3d12CopySlice(from->format(), size);
+  ID3D12Resource* scratch = nullptr;
+  if (!rows.placed(layout.offset, size.depthOrArrayLayers))
+  {
+    scratch = d3d12CopyScratch(slice.bytes);
+    if (scratch == nullptr)
+    {
+      setLastError("GPUTexture.copyToBuffer: Direct3D made no buffer to copy "
+                   "through");
+      return;
+    }
+  }
+  const D3D12AttachedRange range = {
+      source.mipLevel,
+      volume ? 0 : source.z,
+      volume ? 1 : size.depthOrArrayLayers};
+  from->d3dTransition(
+      m_d3dCmdList,
+      range,
+      from->m_d3dCurrentState,
+      D3D12_RESOURCE_STATE_COPY_SOURCE);
+  D3D12_TEXTURE_COPY_LOCATION fromLocation = {};
+  fromLocation.pResource = from->m_d3dTexture.Get();
+  fromLocation.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  D3D12_TEXTURE_COPY_LOCATION held = {};
+  held.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  held.PlacedFootprint.Footprint.Format = oreFormatInfoD3D12(from->format())
+                                              .resource;
+  held.PlacedFootprint.Footprint.Width = size.width;
+  held.PlacedFootprint.Footprint.Height = size.height;
+  held.PlacedFootprint.Footprint.Depth = 1;
+  for (uint32_t i = 0; i < size.depthOrArrayLayers; ++i)
+  {
+    fromLocation.SubresourceIndex = from->d3dSubresource(
+        source.mipLevel,
+        range.baseLayer + (volume ? 0 : i));
+    const UINT front = volume ? source.z + i : 0;
+    const D3D12_BOX box = {
+        source.x,
+        source.y,
+        front,
+        source.x + size.width,
+        source.y + size.height,
+        front + 1};
+    const uint64_t at = layout.offset + uint64_t(i) * rows.imageBytes;
+    if (scratch == nullptr)
+    {
+      held.pResource = destination->m_d3dBuffer.Get();
+      held.PlacedFootprint.Offset = at;
+      held.PlacedFootprint.Footprint.RowPitch = rows.pitch;
+      m_d3dCmdList->CopyTextureRegion(&held, 0, 0, 0, &fromLocation, &box);
+      continue;
+    }
+    // Row by row, so the bytes between rows stay as they were.
+    held.pResource = scratch;
+    held.PlacedFootprint.Offset = 0;
+    held.PlacedFootprint.Footprint.RowPitch = slice.rowPitch;
+    m_d3dCmdList->CopyTextureRegion(&held, 0, 0, 0, &fromLocation, &box);
+    d3d12MoveMip(
+        m_d3dCmdList,
+        scratch,
+        0,
+        D3D12_RESOURCE_STATE_COPY_DEST,
+        D3D12_RESOURCE_STATE_COPY_SOURCE);
+    for (uint32_t row = 0; row < size.height; ++row)
+    {
+      m_d3dCmdList->CopyBufferRegion(
+          destination->m_d3dBuffer.Get(),
+          at + uint64_t(row) * rows.stride,
+          scratch,
+          uint64_t(row) * slice.rowPitch,
+          rows.rowBytes);
+    }
+    d3d12MoveMip(
+        m_d3dCmdList,
+        scratch,
+        0,
+        D3D12_RESOURCE_STATE_COPY_SOURCE,
+        D3D12_RESOURCE_STATE_COPY_DEST);
+  }
+  from->d3dTransition(
+      m_d3dCmdList,
+      range,
+      D3D12_RESOURCE_STATE_COPY_SOURCE,
+      from->m_d3dCurrentState);
+}
+
+bool ContextD3D12::copyBufferImpl(
+    Buffer* source,
+    uint32_t sourceOffset,
+    Buffer* destination,
+    uint32_t destinationOffset,
+    uint32_t size,
+    std::string* outError)
+{
+  if (static_cast<BufferD3D12*>(source)->m_ctx != this ||
+      static_cast<BufferD3D12*>(destination)->m_ctx != this)
+  {
+    *outError = "GPUBuffer.copyTo: only a buffer made here can be copied";
+    return false;
+  }
+  // A copy here would land inside the open pass, or ahead of one still
+  // recording.
+  if (m_d3dPassOpen || hasOpenPasses())
+  {
+    *outError = "GPUBuffer.copyTo: a buffer cannot be copied while a pass is "
+                "open";
+    return false;
+  }
+  m_d3dPendingStorageCopies.push_back(
+      {ref_rcp(destination),
+       ref_rcp(source),
+       destinationOffset,
+       size,
+       sourceOffset});
+  d3d12FlushPendingStorageCopies();
+  return true;
+}
+
+bool ContextD3D12::readBufferImpl(
+    Buffer* buffer,
+    uint32_t offset,
+    uint32_t size,
+    const rcp<BufferRead>& read,
+    std::string* outError)
+{
+  if (static_cast<BufferD3D12*>(buffer)->m_ctx != this)
+  {
+    *outError = "GPUBuffer.read: only a buffer made here can be read";
+    return false;
+  }
+  // With nothing queued, the last frame begun holds every copy before this.
+  const bool framed = m_d3dCmdList != nullptr ||
+                      (m_d3dPendingStorageCopies.empty() &&
+                       m_d3dPendingUploads.empty());
+  m_d3dWaitingReads.push_back(
+      {ref_rcp(buffer),
+       offset,
+       size,
+       read,
+       framed ? m_currentFrameNumber : kD3D12NoFrame});
+  return true;
+}
+
+void ContextD3D12::d3d12SettleReads()
+{
+  const uint64_t safe = m_manager->safeFrameNumber();
+  size_t kept = 0;
+  for (D3D12WaitingRead& waiting : m_d3dWaitingReads)
+  {
+    if (waiting.frame == kD3D12NoFrame || waiting.frame > safe)
+    {
+      // Moved onto itself when nothing ahead of it has settled.
+      if (&m_d3dWaitingReads[kept] != &waiting)
+        m_d3dWaitingReads[kept] = std::move(waiting);
+      ++kept;
+      continue;
+    }
+    ID3D12Resource* from = static_cast<BufferD3D12*>(waiting.buffer.get())
+                               ->m_d3dBuffer.Get();
+    const D3D12_RANGE read = {waiting.offset, waiting.offset + waiting.size};
+    void* mapped = nullptr;
+    if (FAILED(from->Map(0, &read, &mapped)))
+    {
+      waiting.read->fail();
+      continue;
+    }
+    waiting.read->finish(
+        static_cast<const uint8_t*>(mapped) + waiting.offset,
+        waiting.size);
+    const D3D12_RANGE written = {0, 0};
+    from->Unmap(0, &written);
+  }
+  m_d3dWaitingReads.resize(kept);
+}
+
+void ContextD3D12::earlierFramesSubmitted() { d3d12SettleReads(); }
+
 void ContextD3D12::d3d12RestStorage()
 {
   for (const rcp<Buffer>& used : m_d3dStorageInUse)
@@ -1434,12 +1755,14 @@ rcp<Buffer> ContextD3D12::d3d12MakeBuffer(const BufferDesc& desc)
       new BufferD3D12(m_manager, desc.size, desc.usage));
   buffer->m_usages |= desc.extraUsage;
 
-  if (buffer->gpuOwned())
+  const bool readback = desc.usage == BufferUsage::readback;
+  if (buffer->gpuOwned() || readback)
   {
-    // A shader writes it, which an upload heap does not allow. Direct3D
-    // hands a committed resource over zeroed.
+    // A shader or a copy writes it, which an upload heap does not allow.
+    // Direct3D hands a committed resource over zeroed.
     D3D12_HEAP_PROPERTIES heapProps = {};
-    heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
+    heapProps.Type = readback ? D3D12_HEAP_TYPE_READBACK
+                              : D3D12_HEAP_TYPE_DEFAULT;
     D3D12_RESOURCE_DESC resDesc = {};
     resDesc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     resDesc.Width = desc.size;
@@ -1449,12 +1772,16 @@ rcp<Buffer> ContextD3D12::d3d12MakeBuffer(const BufferDesc& desc)
     resDesc.Format = DXGI_FORMAT_UNKNOWN;
     resDesc.SampleDesc.Count = 1;
     resDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    resDesc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    resDesc.Flags = readback ? D3D12_RESOURCE_FLAG_NONE
+                             : D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    // A readback heap's buffer is a copy's destination for good.
+    if (readback)
+      buffer->m_d3dState = D3D12_RESOURCE_STATE_COPY_DEST;
     if (FAILED(m_d3dDevice->CreateCommittedResource(
             &heapProps,
             D3D12_HEAP_FLAG_NONE,
             &resDesc,
-            D3D12_RESOURCE_STATE_COMMON,
+            buffer->m_d3dState,
             nullptr,
             IID_PPV_ARGS(buffer->m_d3dBuffer.GetAddressOf()))))
     {

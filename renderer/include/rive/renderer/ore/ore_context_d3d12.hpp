@@ -180,6 +180,26 @@ public:
       const TextureCopySide& destination,
       const TextureCopySize& size,
       std::string* outError) override;
+  bool copyTextureToBufferImpl(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      Buffer* destination,
+      const TextureBufferLayout& layout,
+      std::string* outError) override;
+  bool copyBufferImpl(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size,
+      std::string* outError) override;
+  bool readBufferImpl(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      const rcp<BufferRead>& read,
+      std::string* outError) override;
+  void earlierFramesSubmitted() override;
   rcp<Sampler> makeSampler(const SamplerDesc& desc) override;
   rcp<ShaderModule> makeShaderModule(const ShaderModuleDesc& desc) override;
   rcp<BindGroupLayout> makeBindGroupLayout(
@@ -279,6 +299,11 @@ private:
     TextureCopySide copySource;
     TextureCopySide copyDestination;
     TextureCopySize copySize;
+    // Set for a copy into a buffer, which the buffer copies written before
+    // it run ahead of.
+    rcp<Buffer> copyToBuffer;
+    TextureBufferLayout copyLayout;
+    size_t storageCopiesBefore;
   };
   void d3d12QueuePendingTextureUpload(D3D12PendingTextureUpload pending);
   void d3d12FlushPendingTextureUploads();
@@ -286,16 +311,21 @@ private:
       const TextureCopySide& source,
       const TextureCopySide& destination,
       const TextureCopySize& size);
-  // A buffer of at least `bytes` each slice of a copy between a 3D texture
-  // and a 2D one goes through, in the copy destination state. Null if none
-  // can be made.
+  void d3d12CopyTextureToBuffer(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      BufferD3D12* destination,
+      const TextureBufferLayout& layout);
+  // A buffer of at least `bytes` each slice of a copy goes through, in the
+  // copy destination state. Null if none can be made.
   ID3D12Resource* d3d12CopyScratch(uint32_t bytes);
   // Dropped at the end of a frame that made no such copy.
   rcp<Buffer> m_d3dCopyScratch;
   bool m_d3dCopyScratchUsed = false;
 
   // A storage buffer takes its bytes by a copy on the command list, staged
-  // the same way and recorded in the order the updates were made.
+  // the same way and recorded in the order the updates were made. A copy
+  // between buffers waits among them, with its source as the staging.
   struct D3D12PendingStorageCopy
   {
     rcp<Buffer> buffer;
@@ -314,7 +344,23 @@ private:
       const void* data,
       uint32_t size,
       uint32_t offset);
-  void d3d12FlushPendingStorageCopies();
+  // Records the first `end` of those waiting.
+  void d3d12FlushPendingStorageCopies(size_t end = SIZE_MAX);
+  size_t m_d3dStorageCopiesFlushed = 0;
+
+  // A read settles once the frame that holds the copies before it is done.
+  struct D3D12WaitingRead
+  {
+    rcp<Buffer> buffer;
+    uint32_t offset;
+    uint32_t size;
+    rcp<BufferRead> read;
+    // kD3D12NoFrame until a frame takes what was queued with none open.
+    uint64_t frame;
+  };
+  static constexpr uint64_t kD3D12NoFrame = UINT64_MAX;
+  std::vector<D3D12WaitingRead> m_d3dWaitingReads;
+  void d3d12SettleReads();
   // Moves a storage buffer to `state` for the open pass, after any copy
   // into it that is still waiting.
   void d3d12UseStorage(BufferD3D12* buffer, D3D12_RESOURCE_STATES state);

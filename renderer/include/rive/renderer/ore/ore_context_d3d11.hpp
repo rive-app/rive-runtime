@@ -15,6 +15,8 @@ namespace rive::ore
 
 // Defined in src/ore/d3d11/ore_shader_module_d3d11.hpp.
 class D3D11ShaderCache;
+class BufferD3D11;
+struct D3D11Arriving;
 
 class ContextD3D11 : public Context
 {
@@ -39,6 +41,26 @@ public:
       const TextureCopySide& destination,
       const TextureCopySize& size,
       std::string* outError);
+  bool copyTextureToBufferImpl(
+      const TextureCopySide& source,
+      const TextureCopySize& size,
+      Buffer* destination,
+      const TextureBufferLayout& layout,
+      std::string* outError) override;
+  bool copyBufferImpl(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size,
+      std::string* outError) override;
+  bool readBufferImpl(
+      Buffer* buffer,
+      uint32_t offset,
+      uint32_t size,
+      const rcp<BufferRead>& read,
+      std::string* outError) override;
+  void earlierFramesSubmitted() override;
   rcp<Sampler> makeSampler(const SamplerDesc& desc) override;
   rcp<ShaderModule> makeShaderModule(const ShaderModuleDesc& desc) override;
   rcp<BindGroupLayout> makeBindGroupLayout(
@@ -136,6 +158,28 @@ private:
   // The buffer those counts go in, bound. Null when Direct3D made none.
   ID3D11Buffer* d3d11WorkgroupCountsBuffer();
   Microsoft::WRL::ComPtr<ID3D11Buffer> m_d3d11WorkgroupCounts;
+
+  // A staging texture holding a copy's texels, since the immediate context
+  // copies no texture to a buffer. Null when Direct3D made none.
+  Microsoft::WRL::ComPtr<ID3D11Resource> d3d11StageTexels(
+      const TextureCopySide& source,
+      const TextureCopySize& size);
+  // Readback buffers with copies the GPU may not have run yet, and the reads
+  // that wait for them.
+  std::vector<rcp<Buffer>> m_d3d11Landing;
+  struct D3D11WaitingRead
+  {
+    rcp<Buffer> buffer;
+    uint32_t offset;
+    uint32_t size;
+    rcp<BufferRead> read;
+  };
+  std::vector<D3D11WaitingRead> m_d3d11WaitingReads;
+  void d3d11Arrives(BufferD3D11* buffer, D3D11Arriving&& copy);
+  // False while the GPU has yet to run a copy into it.
+  bool d3d11Land(BufferD3D11* buffer);
+  static bool d3d11Waits(const rcp<Buffer>& buffer);
+  void d3d11SettleReads();
 
   // Writes a storage buffer in place, in command order. Refused while a pass
   // is open.

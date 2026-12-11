@@ -485,6 +485,12 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
     buffer->m_shadow.assign(bytes, bytes + desc.size);
   }
 
+  if (desc.usage == BufferUsage::readback)
+  {
+    buffer->m_shadow.resize(desc.size);
+    return buffer;
+  }
+
   D3D11_BUFFER_DESC bd{};
   bd.ByteWidth = desc.size;
   if (desc.immutable)
@@ -526,7 +532,7 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
       bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
       break;
     case BufferUsage::readback:
-      // refusesBuffer turned it away.
+      // Returned above.
       break;
   }
   if (buffer->hasUsage(BufferUsage::indirect))
@@ -1474,18 +1480,13 @@ bool ContextD3D11::copyTextureImpl(
   return true;
 }
 
-bool ContextD3D11::d3d11CopyAcrossKinds(
+ComPtr<ID3D11Resource> ContextD3D11::d3d11StageTexels(
     const TextureCopySide& source,
-    const TextureCopySide& destination,
-    const TextureCopySize& size,
-    std::string* outError)
+    const TextureCopySize& size)
 {
   auto* from = static_cast<TextureD3D11*>(source.texture);
-  auto* to = static_cast<TextureD3D11*>(destination.texture);
   const bool fromVolume = from->type() == TextureType::texture3D;
   const UINT count = size.depthOrArrayLayers;
-  // The immediate context copies no texture to a buffer, so the texels pass
-  // through a staging texture of the source's kind, which waits for the GPU.
   ComPtr<ID3D11Resource> staging;
   HRESULT hr;
   if (fromVolume)
@@ -1518,10 +1519,7 @@ bool ContextD3D11::d3d11CopyAcrossKinds(
     staging = texture;
   }
   if (FAILED(hr))
-  {
-    *outError = "GPUTexture.copyTo: Direct3D made no texture to copy through";
-    return false;
-  }
+    return nullptr;
   // A volume's slices are one subresource, an array's layers one each.
   const UINT held = fromVolume ? 1 : count;
   for (UINT i = 0; i < held; ++i)
@@ -1546,6 +1544,26 @@ bool ContextD3D11::d3d11CopyAcrossKinds(
             from->numMipmaps()),
         &box);
   }
+  return staging;
+}
+
+bool ContextD3D11::d3d11CopyAcrossKinds(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size,
+    std::string* outError)
+{
+  auto* to = static_cast<TextureD3D11*>(destination.texture);
+  const bool fromVolume = source.texture->type() == TextureType::texture3D;
+  const UINT count = size.depthOrArrayLayers;
+  // Reading the staging texture waits for the GPU.
+  ComPtr<ID3D11Resource> staging = d3d11StageTexels(source, size);
+  if (staging == nullptr)
+  {
+    *outError = "GPUTexture.copyTo: Direct3D made no texture to copy through";
+    return false;
+  }
+  const UINT held = fromVolume ? 1 : count;
   for (UINT i = 0; i < held; ++i)
   {
     D3D11_MAPPED_SUBRESOURCE mapped;
@@ -1582,6 +1600,224 @@ bool ContextD3D11::d3d11CopyAcrossKinds(
   }
   return true;
 }
+
+bool ContextD3D11::copyTextureToBufferImpl(
+    const TextureCopySide& source,
+    const TextureCopySize& size,
+    Buffer* destination,
+    const TextureBufferLayout& layout,
+    std::string* outError)
+{
+  auto* from = static_cast<TextureD3D11*>(source.texture);
+  auto* to = static_cast<BufferD3D11*>(destination);
+  if (from->m_d3d11IsExternal || from->m_d3d11Context != m_d3d11Context.Get() ||
+      to->m_ctx != this)
+  {
+    *outError = "GPUTexture.copyToBuffer: only a texture and a buffer made "
+                "here can be copied";
+    return false;
+  }
+  if (m_d3d11PassOpen)
+  {
+    *outError = "GPUTexture.copyToBuffer: a texture cannot be copied while a "
+                "pass is open";
+    return false;
+  }
+  ComPtr<ID3D11Resource> staging = d3d11StageTexels(source, size);
+  if (staging == nullptr)
+  {
+    *outError = "GPUTexture.copyToBuffer: Direct3D made no texture to copy "
+                "through";
+    return false;
+  }
+  const bool volume = from->type() == TextureType::texture3D;
+  const uint32_t count = size.depthOrArrayLayers;
+  const uint32_t rowBytes = size.width *
+                            textureFormatBytesPerTexel(from->format());
+  // Zeros are tight, as in WebGPU.
+  const uint32_t stride = layout.bytesPerRow != 0 ? layout.bytesPerRow
+                                                  : rowBytes;
+  const uint32_t rows = layout.rowsPerImage != 0 ? layout.rowsPerImage
+                                                 : size.height;
+  d3d11Arrives(
+      to,
+      {std::move(staging),
+       volume ? 1 : count,
+       volume ? count : 1,
+       layout.offset,
+       rowBytes,
+       size.height,
+       stride,
+       uint64_t(stride) * rows});
+  return true;
+}
+
+bool ContextD3D11::copyBufferImpl(
+    Buffer* source,
+    uint32_t sourceOffset,
+    Buffer* destination,
+    uint32_t destinationOffset,
+    uint32_t size,
+    std::string* outError)
+{
+  auto* from = static_cast<BufferD3D11*>(source);
+  auto* to = static_cast<BufferD3D11*>(destination);
+  if (from->m_ctx != this || to->m_ctx != this)
+  {
+    *outError = "GPUBuffer.copyTo: only a buffer made here can be copied";
+    return false;
+  }
+  // A copy here would land inside the open pass, or ahead of one still
+  // recording.
+  if (m_d3d11PassOpen || hasOpenPasses())
+  {
+    *outError = "GPUBuffer.copyTo: a buffer cannot be copied while a pass is "
+                "open";
+    return false;
+  }
+  const D3D11_BOX box = {sourceOffset, 0, 0, sourceOffset + size, 1, 1};
+  if (!to->hasUsage(BufferUsage::readback))
+  {
+    m_d3d11Context->CopySubresourceRegion(
+        to->m_d3d11Buffer.Get(),
+        0,
+        destinationOffset,
+        0,
+        0,
+        from->m_d3d11Buffer.Get(),
+        0,
+        &box);
+    return true;
+  }
+  D3D11_BUFFER_DESC desc{};
+  desc.ByteWidth = size;
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Buffer> staging;
+  if (FAILED(
+          m_d3d11Device->CreateBuffer(&desc, nullptr, staging.GetAddressOf())))
+  {
+    *outError = "GPUBuffer.copyTo: Direct3D made no buffer to copy through";
+    return false;
+  }
+  m_d3d11Context->CopySubresourceRegion(
+      staging.Get(),
+      0,
+      0,
+      0,
+      0,
+      from->m_d3d11Buffer.Get(),
+      0,
+      &box);
+  d3d11Arrives(
+      to,
+      {std::move(staging), 1, 1, destinationOffset, size, 1, 0, 0});
+  return true;
+}
+
+void ContextD3D11::d3d11Arrives(BufferD3D11* buffer, D3D11Arriving&& copy)
+{
+  if (buffer->m_d3d11Arriving.empty())
+    m_d3d11Landing.push_back(ref_rcp<Buffer>(buffer));
+  buffer->m_d3d11Arriving.push_back(std::move(copy));
+}
+
+bool ContextD3D11::d3d11Land(BufferD3D11* buffer)
+{
+  auto& arriving = buffer->m_d3d11Arriving;
+  while (!arriving.empty())
+  {
+    D3D11Arriving& copy = arriving.front();
+    for (; copy.landed < copy.held; ++copy.landed)
+    {
+      D3D11_MAPPED_SUBRESOURCE mapped;
+      const HRESULT hr = m_d3d11Context->Map(
+          copy.staging.Get(),
+          copy.landed,
+          D3D11_MAP_READ,
+          D3D11_MAP_FLAG_DO_NOT_WAIT,
+          &mapped);
+      if (hr == DXGI_ERROR_WAS_STILL_DRAWING)
+        return false;
+      if (FAILED(hr))
+      {
+        buffer->m_d3d11Lost = true;
+        continue;
+      }
+      for (uint32_t slice = 0; slice < copy.slices; ++slice)
+      {
+        const uint8_t* from = static_cast<const uint8_t*>(mapped.pData) +
+                              size_t(slice) * mapped.DepthPitch;
+        uint8_t* to = buffer->m_shadow.data() + copy.offset +
+                      (copy.landed + slice) * copy.imageBytes;
+        for (uint32_t row = 0; row < copy.rows; ++row)
+        {
+          memcpy(
+              to + size_t(row) * copy.stride,
+              from + size_t(row) * mapped.RowPitch,
+              copy.rowBytes);
+        }
+      }
+      m_d3d11Context->Unmap(copy.staging.Get(), copy.landed);
+    }
+    arriving.erase(arriving.begin());
+  }
+  return true;
+}
+
+bool ContextD3D11::readBufferImpl(
+    Buffer* buffer,
+    uint32_t offset,
+    uint32_t size,
+    const rcp<BufferRead>& read,
+    std::string* outError)
+{
+  if (static_cast<BufferD3D11*>(buffer)->m_ctx != this)
+  {
+    *outError = "GPUBuffer.read: only a buffer made here can be read";
+    return false;
+  }
+  m_d3d11WaitingReads.push_back({ref_rcp(buffer), offset, size, read});
+  // A host that presents nothing would leave the copies unsent.
+  m_d3d11Context->Flush();
+  return true;
+}
+
+bool ContextD3D11::d3d11Waits(const rcp<Buffer>& buffer)
+{
+  return !static_cast<BufferD3D11*>(buffer.get())->m_d3d11Arriving.empty();
+}
+
+void ContextD3D11::d3d11SettleReads()
+{
+  for (const rcp<Buffer>& buffer : m_d3d11Landing)
+    d3d11Land(static_cast<BufferD3D11*>(buffer.get()));
+  m_d3d11Landing.erase(
+      std::partition(m_d3d11Landing.begin(), m_d3d11Landing.end(), d3d11Waits),
+      m_d3d11Landing.end());
+  size_t kept = 0;
+  for (D3D11WaitingRead& waiting : m_d3d11WaitingReads)
+  {
+    auto* from = static_cast<BufferD3D11*>(waiting.buffer.get());
+    if (!from->m_d3d11Arriving.empty())
+    {
+      // Moved onto itself when nothing ahead of it has settled.
+      if (&m_d3d11WaitingReads[kept] != &waiting)
+        m_d3d11WaitingReads[kept] = std::move(waiting);
+      ++kept;
+      continue;
+    }
+    if (std::exchange(from->m_d3d11Lost, false))
+      waiting.read->fail();
+    else
+      waiting.read->finish(
+          from->m_shadow.data() + waiting.offset,
+          waiting.size);
+  }
+  m_d3d11WaitingReads.resize(kept);
+}
+
+void ContextD3D11::earlierFramesSubmitted() { d3d11SettleReads(); }
 
 ID3D11Buffer* ContextD3D11::d3d11DrawBaseBuffer()
 {
@@ -2003,6 +2239,8 @@ rcp<TextureView> ContextD3D11::d3d11WrapRiveTexture(
 
 ContextD3D11::~ContextD3D11()
 {
+  for (const D3D11WaitingRead& waiting : m_d3d11WaitingReads)
+    waiting.read->fail();
   m_dispatchBounds = {};
   m_d3d11Context.Reset();
   m_d3d11Device.Reset();
@@ -2073,6 +2311,8 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
   }
   f.textureCopy = true;
   f.textureCopyPastLevelEdge = true;
+  f.bufferReadback = true;
+  f.textureReadback = true;
   f.bc = true;
   f.etc2 = false;
   f.astc = false;
@@ -2091,6 +2331,7 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
 // With no command buffer to open, a frame here only bounds compute passes.
 void ContextD3D11::beginFrame(const FrameDescriptor&)
 {
+  d3d11SettleReads();
   m_d3d11FrameOpen = true;
   ++m_d3d11FrameSerial;
   m_d3d11PassOpen = false;

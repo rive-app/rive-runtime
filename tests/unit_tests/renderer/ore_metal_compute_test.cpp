@@ -5789,6 +5789,11 @@ TEST_CASE("ore d3d11 reads buffers back", "[ore]")
   ore_test::runOnBackends(kD3D11, readBuffersBackRecorded);
 }
 
+TEST_CASE("ore d3d11 reads each format back as uploaded", "[ore]")
+{
+  ore_test::runOnBackends(kD3D11, readFormatsBack);
+}
+
 TEST_CASE("ore d3d11 reads textures back", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, readTexturesBackAtOnce) == 0)
@@ -5973,6 +5978,11 @@ TEST_CASE("ore d3d12 reads buffers back", "[ore]")
   if (ore_test::runOnBackends(kD3D12, readBuffersBackAtOnce) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
   ore_test::runOnBackends(kD3D12, readBuffersBackRecorded);
+}
+
+TEST_CASE("ore d3d12 reads each format back as uploaded", "[ore]")
+{
+  ore_test::runOnBackends(kD3D12, readFormatsBack);
 }
 
 TEST_CASE("ore d3d12 reads textures back", "[ore]")
