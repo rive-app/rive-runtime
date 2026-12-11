@@ -1310,35 +1310,44 @@ private:
 // Under a host that scopes its passes, the machines it hosts walk their own
 // passes as a root's does: no pass named, none covered by pass. The host
 // itself is hit in its own pass only, and wholly covered there it sends an
-// exit, as any host does.
+// exit, as any host does. Out of line, as every hit method of a host opens
+// one.
 class ScopedHostPasses
 {
 public:
-  explicit ScopedHostPasses(bool scopes)
-      : m_scopes(scopes)
-      , m_pass(s_hitPass)
-      , m_covered(s_captureCoveredPasses)
-  {
-    if (m_scopes)
-    {
-      s_hitPass = HitPass{};
-      s_captureCoveredPasses = 0;
-    }
-  }
-  ~ScopedHostPasses()
-  {
-    if (m_scopes)
-    {
-      s_hitPass = m_pass;
-      s_captureCoveredPasses = m_covered;
-    }
-  }
+  RIVE_NEVER_INLINE explicit ScopedHostPasses(ArtboardHost* host);
+  RIVE_NEVER_INLINE explicit ScopedHostPasses(bool scopes);
+  RIVE_NEVER_INLINE ~ScopedHostPasses();
 
 private:
   bool m_scopes;
   HitPass m_pass;
-  uint32_t m_covered;
+  uint32_t m_covered = 0;
 };
+
+ScopedHostPasses::ScopedHostPasses(ArtboardHost* host)
+    : ScopedHostPasses(host->scopesHostedDrawingPasses())
+{}
+
+ScopedHostPasses::ScopedHostPasses(bool scopes) : m_scopes(scopes)
+{
+  if (m_scopes)
+  {
+    m_pass = s_hitPass;
+    m_covered = s_captureCoveredPasses;
+    s_hitPass = HitPass{};
+    s_captureCoveredPasses = 0;
+  }
+}
+
+ScopedHostPasses::~ScopedHostPasses()
+{
+  if (m_scopes)
+  {
+    s_hitPass = m_pass;
+    s_captureCoveredPasses = m_covered;
+  }
+}
 
 // A row whose own artboard scopes its passes, in a list that doesn't: it is
 // hit in the list's own pass only, its machine walking its own passes there.
@@ -1346,23 +1355,7 @@ private:
 class RowPasses
 {
 public:
-  RowPasses(ArtboardComponentList* list, int index)
-  {
-    auto row = list->artboardInstance(index);
-    if (row == nullptr || list->scopesDrawingPasses() ||
-        !row->scopesDrawingPasses())
-    {
-      return;
-    }
-    const int8_t pass = list->resolvedDrawingPass();
-    if (s_hitPass.pass != drawing_pass::none && s_hitPass.pass != pass)
-    {
-      m_skips = true;
-      return;
-    }
-    m_covered = (s_captureCoveredPasses & drawing_pass::bit(pass)) != 0;
-    m_scope.emplace(true);
-  }
+  RIVE_NEVER_INLINE RowPasses(ArtboardComponentList* list, int index);
   // The walk is in another pass.
   bool skips() const { return m_skips; }
   bool covered() const { return m_covered; }
@@ -1372,6 +1365,24 @@ private:
   bool m_covered = false;
   std::optional<ScopedHostPasses> m_scope;
 };
+
+RowPasses::RowPasses(ArtboardComponentList* list, int index)
+{
+  auto row = list->artboardInstance(index);
+  if (row == nullptr || list->scopesDrawingPasses() ||
+      !row->scopesDrawingPasses())
+  {
+    return;
+  }
+  const int8_t pass = list->resolvedDrawingPass();
+  if (s_hitPass.pass != drawing_pass::none && s_hitPass.pass != pass)
+  {
+    m_skips = true;
+    return;
+  }
+  m_covered = (s_captureCoveredPasses & drawing_pass::bit(pass)) != 0;
+  m_scope.emplace(true);
+}
 
 // Whether `hit` takes part in walking `pass`: by the passes it draws in, or,
 // for one that isn't drawn, in the first pass walked.
@@ -1393,18 +1404,40 @@ enum class HitWalk
   blocked,
 };
 
-// Runs walk(pass, firstPass) a pass at a time, highest first, when `passes`
-// (the machine's) orders its hit components; otherwise once, over the pass a
-// host is walking or over every pass. Stops at the first pass that finds or
-// blocks.
-template <typename Walk>
-static HitWalk walkHitPasses(uint32_t passes, Walk&& walk)
+using HitComponents = std::vector<std::unique_ptr<HitComponent>>;
+using HitVisit = HitWalk (*)(void* context, HitComponent* hit);
+
+// Visits `hits` in the order everything draws in: a pass at a time, highest
+// first, when `passes` (the machine's) orders them; otherwise once, in the
+// pass a host is walking or in every pass. Stops at the first visit that
+// finds or blocks. One walk serves every query: it isn't a template, and
+// isn't inlined into each.
+RIVE_NEVER_INLINE static HitWalk walkHitComponents(
+    const HitComponents& hits,
+    uint32_t passes,
+    HitVisit visit,
+    void* context)
 {
   const int8_t first = passes != 0 ? drawing_pass::highest(passes)
                                    : drawing_pass::none;
+  auto walkPass = [&](int8_t pass) {
+    for (const auto& hit : hits)
+    {
+      if (!hitInPass(hit.get(), pass, first))
+      {
+        continue;
+      }
+      const HitWalk result = visit(context, hit.get());
+      if (result != HitWalk::next)
+      {
+        return result;
+      }
+    }
+    return HitWalk::next;
+  };
   if (s_hitPass.pass != drawing_pass::none || !drawing_pass::multiple(passes))
   {
-    return walk(s_hitPass.pass, first);
+    return walkPass(s_hitPass.pass);
   }
   const uint32_t dispatch = nextHitDispatch();
   for (uint32_t remaining = passes; remaining != 0;)
@@ -1412,13 +1445,30 @@ static HitWalk walkHitPasses(uint32_t passes, Walk&& walk)
     const int8_t pass = drawing_pass::highest(remaining);
     remaining &= ~drawing_pass::bit(pass);
     HitPassScope scope(pass, dispatch);
-    const HitWalk result = walk(pass, first);
+    const HitWalk result = walkPass(pass);
     if (result != HitWalk::next)
     {
       return result;
     }
   }
   return HitWalk::next;
+}
+
+// The same walk, visiting with visit(hit).
+template <typename Visit>
+static HitWalk walkHitComponents(
+    const HitComponents& hits,
+    uint32_t passes,
+    Visit&& visit)
+{
+  using VisitType = std::remove_reference_t<Visit>;
+  return walkHitComponents(
+      hits,
+      passes,
+      [](void* context, HitComponent* hit) {
+        return (*static_cast<VisitType*>(context))(hit);
+      },
+      &visit);
 }
 
 // An opaque hit under the pointer, in a pass it draws in.
@@ -1930,9 +1980,8 @@ public:
 
   bool hitTest(Vec2D position) const override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
     {
@@ -1961,9 +2010,8 @@ public:
   }
   bool hitTestBounded(Vec2D position) const override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
     {
@@ -2010,9 +2058,8 @@ public:
 
   bool wantsScroll(Vec2D position, const ScrollEvent& event) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     if (nestedArtboard->isCollapsed() || nestedArtboard->isPaused())
     {
       return false;
@@ -2040,9 +2087,8 @@ public:
 
   bool hasScrollTarget(Vec2D position) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     if (nestedArtboard->isCollapsed() || nestedArtboard->isPaused())
     {
       return false;
@@ -2066,9 +2112,8 @@ public:
 
   bool listensToButtonAt(Vec2D position, PointerButton button) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
     {
@@ -2094,9 +2139,8 @@ public:
 
   bool occludesScroll(Vec2D position) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     if (nestedArtboard->isCollapsed() || nestedArtboard->isPaused())
     {
       return false;
@@ -2151,9 +2195,8 @@ public:
       float timeStamp,
       int pointerId) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     Vec2D nestedPosition;
     bool offMesh;
     Mat2D toNested;
@@ -2231,9 +2274,8 @@ public:
       int pointerId,
       PointerButton button) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     HitResult hitResult = HitResult::none;
     // Something above covers the pointer, which hasn't left or lifted.
     const bool hover = hitType == ListenerType::exit &&
@@ -2454,9 +2496,8 @@ public:
 
   bool blocksCapture(Vec2D position) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
     {
@@ -2484,9 +2525,8 @@ public:
       float timeStamp,
       PointerButton button) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<NestedArtboard>()->scopesHostedDrawingPasses());
     auto nestedArtboard = m_component->as<NestedArtboard>();
+    ScopedHostPasses scoped(nestedArtboard);
     if (nestedArtboard->isCollapsed() || nestedArtboard->isHidden() ||
         nestedArtboard->isPaused())
     {
@@ -2565,9 +2605,8 @@ public:
 
   bool hitTest(Vec2D position) const override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
         !componentList->worldToList(position, &inList))
@@ -2599,9 +2638,8 @@ public:
   }
   bool hitTestBounded(Vec2D position) const override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
         !componentList->worldToList(position, &inList))
@@ -2654,9 +2692,8 @@ public:
   // the items behind it the way hitOpaque clears runningCanHit there.
   bool wantsScroll(Vec2D position, const ScrollEvent& event) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     Vec2D inList;
     ScrollEvent mapped = event;
     if (componentList->isCollapsed() ||
@@ -2698,9 +2735,8 @@ public:
 
   bool hasScrollTarget(Vec2D position) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     Vec2D inList;
     if (componentList->isCollapsed() ||
         !componentList->worldToList(position, &inList))
@@ -2740,9 +2776,8 @@ public:
 
   bool listensToButtonAt(Vec2D position, PointerButton button) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
         !componentList->worldToList(position, &inList))
@@ -2775,9 +2810,8 @@ public:
 
   bool occludesScroll(Vec2D position) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     Vec2D inList;
     if (componentList->isCollapsed() ||
         !componentList->worldToList(position, &inList))
@@ -2856,9 +2890,8 @@ public:
       float timeStamp,
       int pointerId) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     Vec2D inList;
     ScrollEvent mapped = event;
     if (componentList->isCollapsed() ||
@@ -2916,9 +2949,8 @@ public:
       int pointerId,
       PointerButton button) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     HitResult hitResult = HitResult::none;
     bool runningCanHit = canHit;
     // See HitNestedArtboard::processEvent.
@@ -3209,9 +3241,8 @@ public:
 
   bool blocksCapture(Vec2D position) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
         !componentList->worldToList(position, &inList))
@@ -3251,9 +3282,8 @@ public:
       float timeStamp,
       PointerButton button) override
   {
-    ScopedHostPasses scoped(
-        m_component->as<ArtboardComponentList>()->scopesDrawingPasses());
     auto componentList = m_component->as<ArtboardComponentList>();
+    ScopedHostPasses scoped(componentList);
     Vec2D inList;
     if (componentList->isCollapsed() || componentList->isHidden() ||
         !componentList->worldToList(position, &inList))
@@ -4979,30 +5009,26 @@ HitResult StateMachineInstance::pointerScroll(
     // One that declines, like a script that never calls hit, passes the
     // event on. An opaque hit that cannot scroll ends the walk, as it
     // would for a pointer: nothing behind it may take the event.
-    walkHitPasses(hitDrawingPasses(), [&](int8_t pass, int8_t first) {
-      for (const auto& hitShape : m_hitComponents)
-      {
-        if (!hitInPass(hitShape.get(), pass, first))
-        {
-          continue;
-        }
-        if (hitShape->wantsScroll(position, mapped))
-        {
-          result = hitShape
-                       ->processScroll(position, mapped, timeStamp, pointerId);
-          if (result != HitResult::none)
+    walkHitComponents(
+        m_hitComponents,
+        hitDrawingPasses(),
+        [&](HitComponent* hitShape) {
+          if (hitShape->wantsScroll(position, mapped))
           {
-            target = hitShape.get();
-            return HitWalk::found;
+            result = hitShape->processScroll(
+                position,
+                mapped,
+                timeStamp,
+                pointerId);
+            if (result != HitResult::none)
+            {
+              target = hitShape;
+              return HitWalk::found;
+            }
           }
-        }
-        if (hitShape->occludesScroll(position))
-        {
-          return HitWalk::blocked;
-        }
-      }
-      return HitWalk::next;
-    });
+          return hitShape->occludesScroll(position) ? HitWalk::blocked
+                                                    : HitWalk::next;
+        });
   }
   m_scrollLatch = target != nullptr && target->scrollGestureActive() ? target
                                                                      : nullptr;
@@ -5020,24 +5046,17 @@ bool StateMachineInstance::wantsScroll(Vec2D position, const ScrollEvent& event)
   {
     return false;
   }
-  return walkHitPasses(hitDrawingPasses(), [&](int8_t pass, int8_t first) {
-           for (const auto& hitShape : m_hitComponents)
-           {
-             if (!hitInPass(hitShape.get(), pass, first))
-             {
-               continue;
-             }
-             if (hitShape->wantsScroll(position, mapped))
-             {
-               return HitWalk::found;
-             }
-             if (hitShape->occludesScroll(position))
-             {
-               return HitWalk::blocked;
-             }
-           }
-           return HitWalk::next;
-         }) == HitWalk::found;
+  return walkHitComponents(
+             m_hitComponents,
+             hitDrawingPasses(),
+             [&](HitComponent* hitShape) {
+               if (hitShape->wantsScroll(position, mapped))
+               {
+                 return HitWalk::found;
+               }
+               return hitShape->occludesScroll(position) ? HitWalk::blocked
+                                                         : HitWalk::next;
+             }) == HitWalk::found;
 }
 
 bool StateMachineInstance::hasScrollTargetAt(Vec2D position)
@@ -5050,24 +5069,17 @@ bool StateMachineInstance::hasScrollTargetAt(Vec2D position)
   {
     return false;
   }
-  return walkHitPasses(hitDrawingPasses(), [&](int8_t pass, int8_t first) {
-           for (const auto& hitShape : m_hitComponents)
-           {
-             if (!hitInPass(hitShape.get(), pass, first))
-             {
-               continue;
-             }
-             if (hitShape->hasScrollTarget(position))
-             {
-               return HitWalk::found;
-             }
-             if (hitShape->occludesScroll(position))
-             {
-               return HitWalk::blocked;
-             }
-           }
-           return HitWalk::next;
-         }) == HitWalk::found;
+  return walkHitComponents(
+             m_hitComponents,
+             hitDrawingPasses(),
+             [&](HitComponent* hitShape) {
+               if (hitShape->hasScrollTarget(position))
+               {
+                 return HitWalk::found;
+               }
+               return hitShape->occludesScroll(position) ? HitWalk::blocked
+                                                         : HitWalk::next;
+             }) == HitWalk::found;
 }
 
 bool StateMachineInstance::listensToButtonAt(
@@ -5090,24 +5102,17 @@ bool StateMachineInstance::listensToButtonAt(
       }
     }
   }
-  return walkHitPasses(hitDrawingPasses(), [&](int8_t pass, int8_t first) {
-           for (const auto& hitShape : m_hitComponents)
-           {
-             if (!hitInPass(hitShape.get(), pass, first))
-             {
-               continue;
-             }
-             if (hitShape->listensToButtonAt(position, button))
-             {
-               return HitWalk::found;
-             }
-             if (hitShape->occludesPointer(position))
-             {
-               return HitWalk::blocked;
-             }
-           }
-           return HitWalk::next;
-         }) == HitWalk::found;
+  return walkHitComponents(
+             m_hitComponents,
+             hitDrawingPasses(),
+             [&](HitComponent* hitShape) {
+               if (hitShape->listensToButtonAt(position, button))
+               {
+                 return HitWalk::found;
+               }
+               return hitShape->occludesPointer(position) ? HitWalk::blocked
+                                                          : HitWalk::next;
+             }) == HitWalk::found;
 }
 
 bool StateMachineInstance::scrollOccludedAt(Vec2D position)
