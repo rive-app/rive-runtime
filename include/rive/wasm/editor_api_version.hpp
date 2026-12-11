@@ -7,7 +7,7 @@ namespace rive
 /// compiles in its own copy of them, so the CLI stamps this into the plugin's
 /// contributions.json and the editor checks it. Bump it when either changes:
 /// an older editor then refuses the plugin rather than ignore what it asks.
-constexpr int kEditorApiVersion = 9;
+constexpr int kEditorApiVersion = 10;
 
 /// The oldest version the editor still runs. Raise it only when a change
 /// breaks plugins already built.

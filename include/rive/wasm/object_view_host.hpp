@@ -220,6 +220,12 @@ public:
   /// snapFrom) since the last call. False when it asked for none.
   bool takeToolSnapFrom(double& x, double& y);
 
+  /// The ids of what is selected in the editor, whatever kind of object it
+  /// is (Selection.selected), for the view the next `open`, `openCommand`,
+  /// `openTool` or `setObjects` opens or tells. A host that never calls it
+  /// hands over none, and the view's list stays as it was.
+  void setSelected(const std::vector<std::string>& ids);
+
   /// The selection, or a property of it, changed; and so did the file, for
   /// a section that reads it (`file`).
   void setObjects(
@@ -236,8 +242,13 @@ private:
   void sendArtboard(const ActiveArtboard& artboard);
   // Hands over what a section reads of the file (host_object_file).
   void sendFile(const std::vector<Object>& file);
+  // Hands over the ids `setSelected` gave, once (host_object_selected).
+  void sendSelected();
 
   std::vector<Object> m_objects;
+  // The ids `setSelected` gave, one per line, until a view takes them.
+  std::string m_selected;
+  bool m_selectedPending = false;
 };
 } // namespace rive
 

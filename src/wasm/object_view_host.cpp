@@ -22,6 +22,37 @@ void ObjectViewHost::sendFile(const std::vector<Object>& file)
   m_vm->callModule("host_object_file", 0, nullptr);
 }
 
+void ObjectViewHost::setSelected(const std::vector<std::string>& ids)
+{
+  m_selected.clear();
+  for (const std::string& id : ids)
+  {
+    if (!m_selected.empty())
+    {
+      m_selected += '\n';
+    }
+    m_selected += id;
+  }
+  m_selectedPending = true;
+}
+
+// A module built before Selection.selected has no export to take them.
+void ObjectViewHost::sendSelected()
+{
+  if (!m_selectedPending)
+  {
+    return;
+  }
+  m_selectedPending = false;
+  if (!m_vm->hasExport("host_object_selected"))
+  {
+    return;
+  }
+  GuestBytes ids(*m_vm, moduleText(*m_vm, m_selected));
+  uint32_t args[2] = {ids.ptr, ids.size};
+  m_vm->callModule("host_object_selected", 2, args);
+}
+
 bool ObjectViewHost::open(
     const std::string& inspectorScriptId,
     std::vector<Object> objects,
@@ -49,6 +80,7 @@ bool ObjectViewHost::open(
     sendFile(*file);
   }
   sendObjects(m_objects);
+  sendSelected();
   uint32_t args[2] = {(uint32_t)index, 0u};
   adoptView(
       (int)m_vm->callModule("host_object_view_create", 2, args),
@@ -85,6 +117,7 @@ bool ObjectViewHost::openCommand(
     sendFile(file);
   }
   sendObjects(m_objects);
+  sendSelected();
   if (timeline != nullptr)
   {
     GuestBytes name(*m_vm, moduleText(*m_vm, timeline->name));
@@ -167,6 +200,7 @@ bool ObjectViewHost::openTool(
   handArtboards(artboards);
   sendSurfaces();
   sendObjects(m_objects);
+  sendSelected();
   if (artboard != nullptr)
   {
     sendArtboard(*artboard);
@@ -327,6 +361,7 @@ void ObjectViewHost::setObjects(
     sendFile(*file);
   }
   sendObjects(m_objects);
+  sendSelected();
   uint32_t args[1] = {(uint32_t)viewRef()};
   m_vm->callModule("host_object_view_changed", 1, args);
 }
