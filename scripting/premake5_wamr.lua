@@ -110,7 +110,7 @@ do
     filter({})
     -- Replicated per-handler dispatch is what makes the fast interpreter
     -- fast; default heuristics tail-merge the computed gotos into a single
-    -- indirect branch (+27% on box2d). Guarded by bench/check_dispatch_sites.
+    -- indirect branch (+27% on box2d). Guarded by check_dispatch_sites.sh.
     -- LTO would run codegen at link where these -mllvm knobs cannot reach,
     -- so this library opts out and keeps its dispatch replication.
     buildoptions({ '-fno-lto' })
