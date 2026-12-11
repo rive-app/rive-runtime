@@ -48,6 +48,7 @@ public:
 
   void activeComponentIdChanged() override;
   void listSourceChanged() override;
+  void displayScaleChanged() override;
   StatusCode onAddedClean(CoreContext* context) override;
   bool collapse(bool value) override;
   bool advanceComponent(

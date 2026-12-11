@@ -38,9 +38,11 @@ protected:
   virtual void disposeScriptInputs();
 
 public:
-  /// The backend announces display scale changes here; layouts re-run
-  /// their resize callback so scripts see the new scale.
+  /// The display scale its artboard or backend shows at changed; layouts
+  /// re-run their resize callback so scripts see the new scale.
   virtual void displayScaleChanged() {}
+  /// The display scale reported where its artboard shows, 0 with none.
+  float artboardDisplayScale() const;
   /// A promise this object's backend made settled from async work (see
   /// ScriptBackend::asyncWorkDelivered). Its continuation may have changed
   /// script state without raising any dirt, so an object that only runs on

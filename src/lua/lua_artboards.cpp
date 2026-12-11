@@ -594,6 +594,13 @@ static int artboard_advance(lua_State* L)
   auto scriptedArtboard = lua_torive<ScriptedArtboard>(L, 1);
   auto seconds = float(luaL_checknumber(L, 2));
 
+  // An artboard a script holds shows where the script does.
+  Artboard* shownIn = rive_lua_callerArtboard(L);
+  float scale = shownIn != nullptr ? shownIn->displayScale() : 0.0f;
+  if (scale != 0.0f)
+  {
+    scriptedArtboard->artboard()->displayScale(scale);
+  }
   bool advanced = scriptedArtboard->advance(seconds);
   lua_pushboolean(L, advanced ? 1 : 0);
 

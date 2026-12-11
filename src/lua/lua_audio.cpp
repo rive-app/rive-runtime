@@ -20,21 +20,6 @@ using namespace rive;
 #ifdef WITH_RIVE_AUDIO
 void ScriptedAudioSource::source(rcp<AudioSource> value) { m_source = value; }
 
-// The calling scripted object's artboard, which owns and stops its sounds. Null
-// in a value listener or promise handler, outside a hook, and for scripts that
-// aren't components (listener actions, transition conditions, converters,
-// interpolators).
-static Artboard* callerArtboard(lua_State* L)
-{
-  auto* context = static_cast<ScriptingContext*>(lua_getthreaddata(L));
-  auto* scriptedObject = context == nullptr || context->inCallback()
-                             ? nullptr
-                             : context->currentScriptedObject();
-  auto* component = scriptedObject == nullptr ? nullptr
-                                              : scriptedObject->component();
-  return component == nullptr ? nullptr : component->artboard();
-}
-
 // A script's sound plays at the volume the script gives it. The owning
 // artboard's volume does not scale it.
 int ScriptedAudioSource::initializeSound(lua_State* L, rcp<AudioSound> sound)
@@ -76,7 +61,7 @@ int ScriptedAudioSource::play(
       startTime,
       0,
       0,
-      callerArtboard(L),
+      rive_lua_callerArtboard(L),
       lua_mainthread(L));
   return initializeSound(L, audioSound);
 }
@@ -113,7 +98,7 @@ int ScriptedAudioSource::playFrame(
       startTime,
       0,
       0,
-      callerArtboard(L),
+      rive_lua_callerArtboard(L),
       lua_mainthread(L));
   return initializeSound(L, audioSound);
 }

@@ -327,6 +327,8 @@ public:
   virtual void playing(bool on) = 0;
   /// The host's display scale changed.
   virtual void displayScale(float scale) = 0;
+  /// Where its host shows one instance, which it then has over the lane's.
+  virtual void displayScale(Instance instance, float scale) = 0;
 
   /// A host frame's time for the instance. False once it has caught up and
   /// asked for no more frames, and its host has a frame of where it rests.

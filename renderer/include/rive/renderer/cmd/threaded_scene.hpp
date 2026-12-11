@@ -113,6 +113,8 @@ private:
     float seconds = 0;
     bool advanced = false;
     bool keepGoing = true;
+    // What its host reported for it alone, 0 while it has the lane's.
+    float displayScale = 0;
     ArtboardLane::Answers answers;
     // Set once the host mirrors it.
     std::unique_ptr<LaneData> data;
@@ -142,6 +144,8 @@ private:
   bool m_inTurn = false;
   std::chrono::steady_clock::time_point m_began;
   Target m_target{0, 0};
+  // What a root is told until its host reports one for it alone.
+  float m_displayScale;
 };
 
 // The host's side of a scene whose frames are spliced into the host's
@@ -186,6 +190,7 @@ public:
   void gamepads(Instance instance, Span<const uint8_t> batch) override;
   void playing(bool on) override;
   void displayScale(float scale) override;
+  void displayScale(Instance instance, float scale) override;
   bool advance(Instance instance, float seconds) override;
   void flush() override;
   void settle() override;
@@ -310,6 +315,7 @@ private:
     size_t artboard = 0;
     Vec2D size;
     bool frameOrigin = false;
+    float displayScale = 0;
     float seconds = 0;
     bool advanced = false;
     bool keepGoing = true;

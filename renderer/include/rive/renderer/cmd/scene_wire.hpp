@@ -38,6 +38,7 @@ enum class Kind : uint8_t
   gamepads,
   resize,
   frameOrigin,
+  instanceScale,
   set,
   advance,
   // From it: one answer a turn, a frame where one was asked for, else an

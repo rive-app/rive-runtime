@@ -79,6 +79,8 @@ public:
   // A continuation is a handler too: what it stored only advance() and
   // draw() can show.
   void asyncWorkDelivered() override { wakeAdvance(); }
+  // A parked advance runs again, to tell the artboards the script holds.
+  void displayScaleChanged() override { wakeAdvance(); }
   bool tracksReads() override { return true; }
   void readsWokeAdvance() override
   {

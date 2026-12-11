@@ -1510,6 +1510,11 @@ public:
   float volume() const;
   void volume(float value);
 
+  /// Device pixels per layout point where this shows, as its layout scripts
+  /// are told. A hosted artboard has its host's; 0 until a host reports one.
+  float displayScale() const;
+  void displayScale(float value);
+
   // Opacity imposed by a host (e.g. a NestedArtboard) that renders this
   // artboard as an instance. Kept separate from the `opacity` property so the
   // artboard's own opacity remains free to animate / data-bind; the two are
@@ -1599,8 +1604,10 @@ public:
   Mat2D compositeSelfTransform() const;
 
 private:
+  void displayScaleChanged();
   float m_volume = 1.0f;
   float m_hostOpacity = 1.0f;
+  float m_displayScale = 0.0f;
   bool m_skipSelfTransform = false;
   // In the padding above; see contentDrawingPasses. The last is the pass a
   // draw is filtered to, or none.

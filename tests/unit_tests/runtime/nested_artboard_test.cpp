@@ -13,6 +13,19 @@
 #include <cstdio>
 #include <iostream>
 
+TEST_CASE("a nested artboard has its host's display scale", "[nested]")
+{
+  auto file = ReadRiveFile("assets/solos_with_nested_artboards.riv");
+  auto artboard = file->artboard("main-artboard")->instance();
+  artboard->advance(0.0f);
+  auto nested = artboard->find<rive::NestedArtboard>("red-artboard");
+  REQUIRE(nested != nullptr);
+  REQUIRE(nested->artboardInstance() != nullptr);
+  CHECK(nested->artboardInstance()->displayScale() == 0.0f);
+  artboard->displayScale(2.0f);
+  CHECK(nested->artboardInstance()->displayScale() == 2.0f);
+}
+
 TEST_CASE("collapsed nested artboards do not advance", "[solo]")
 {
   auto file = ReadRiveFile("assets/solos_with_nested_artboards.riv");

@@ -307,6 +307,7 @@ ArtboardInstance* ScriptedTransition::ensureListInstance(int index)
         item->viewModelInstance(),
         artboard()->dataContext());
     raw->updateDataBinds();
+    raw->displayScale(artboard()->displayScale());
   }
   raw->frameOrigin(false);
   // Default state machine so the instanced artboard animates.
@@ -326,6 +327,17 @@ ArtboardInstance* ScriptedTransition::ensureListInstance(int index)
   }
   m_listInstancesByIndex[index] = raw;
   return raw;
+}
+
+// A list instance has no host: it shows where this does.
+void ScriptedTransition::displayScaleChanged()
+{
+  Super::displayScaleChanged();
+  float scale = artboard() != nullptr ? artboard()->displayScale() : 0.0f;
+  for (auto& listInstance : m_listInstances)
+  {
+    listInstance.second->displayScale(scale);
+  }
 }
 
 void ScriptedTransition::forgetInstance(ArtboardInstance* instance)

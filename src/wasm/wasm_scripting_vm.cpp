@@ -8440,6 +8440,22 @@ void artboardReleaseImpl(WasmScriptingVM* vm, uint32_t handle)
   host->unref();
 }
 
+// The display scale reported where the calling script shows, 0 with none.
+static float callerDisplayScale(WasmScriptingVM* vm)
+{
+  ScriptedObject* caller = vm->caller();
+  return caller != nullptr ? caller->artboardDisplayScale() : 0.0f;
+}
+
+// An artboard a script holds shows where the script does.
+static void showWithCaller(WasmScriptingVM* vm, Artboard& artboard)
+{
+  if (float scale = callerDisplayScale(vm); scale != 0.0f)
+  {
+    artboard.displayScale(scale);
+  }
+}
+
 uint32_t artboardAdvanceImpl(
     WasmScriptingVM* vm,
     uint32_t handle,
@@ -8456,10 +8472,20 @@ uint32_t artboardAdvanceImpl(
       lane.lane->playing(playing);
     }
 #endif
+    // An artboard a script holds shows where the script does.
+    if (float scale = callerDisplayScale(vm); scale != 0.0f)
+    {
+      lane.lane->displayScale(apart->instance, scale);
+    }
     return lane.lane->advance(apart->instance, seconds) ? 1 : 0;
   }
   auto host = resolveArtboard(vm, handle);
-  return host != nullptr && host->advance(seconds) ? 1 : 0;
+  if (host == nullptr)
+  {
+    return 0;
+  }
+  showWithCaller(vm, *host->artboard);
+  return host->advance(seconds) ? 1 : 0;
 }
 
 static std::chrono::microseconds patienceOf(const HostArtboardLane& lane)
@@ -8492,6 +8518,7 @@ void artboardUpdateImpl(WasmScriptingVM* vm, uint32_t handle)
   auto host = resolveArtboard(vm, handle);
   if (host != nullptr)
   {
+    showWithCaller(vm, *host->artboard);
     host->artboard->advance(0);
   }
 }
@@ -18352,7 +18379,7 @@ void WasmScriptingVM::callLayoutResize(
     return;
   }
   double args[5] =
-      {(double)m_L, (double)selfRef, size.x, size.y, displayScale()};
+      {(double)m_L, (double)selfRef, size.x, size.y, displayScaleFor(object)};
   double unused = 0;
   // Modules built before _v2 take no surface scale.
   if (m_layoutResizeV2)

@@ -480,14 +480,26 @@ end
   }
 }
 
-TEST_CASE("file display scale reaches its scripting vm", "[scripting]")
+TEST_CASE(
+    "instances of an artboard each tell their layouts their own display scale",
+    "[scripting]")
 {
   rive::SerializingFactory silver;
   auto file = ReadRiveFile("assets/script_layout_test.riv", &silver);
-  REQUIRE(file->scriptingVM() != nullptr);
-  CHECK(file->scriptingVM()->displayScale() == 1.0f);
-  file->displayScale(2.0f);
-  CHECK(file->scriptingVM()->displayScale() == 2.0f);
+  auto vm = file->scriptingVM();
+  REQUIRE(vm != nullptr);
+  auto first = file->artboardNamed("LayoutScript");
+  auto second = file->artboardNamed("LayoutScript");
+  auto firstLayouts = first->find<ScriptedLayout>();
+  auto secondLayouts = second->find<ScriptedLayout>();
+  REQUIRE(!firstLayouts.empty());
+  REQUIRE(!secondLayouts.empty());
+  // The backend's until a host reports where the artboard shows.
+  CHECK(vm->displayScaleFor(firstLayouts[0]) == 1.0f);
+  first->displayScale(2.0f);
+  second->displayScale(3.0f);
+  CHECK(vm->displayScaleFor(firstLayouts[0]) == 2.0f);
+  CHECK(vm->displayScaleFor(secondLayouts[0]) == 3.0f);
 }
 
 TEST_CASE("layout grid script", "[silver]")

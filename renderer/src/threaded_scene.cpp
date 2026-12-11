@@ -99,10 +99,10 @@ SceneBody::SceneBody(
           sizesFollow,
           m_importResult))
     , m_target(target)
+    , m_displayScale(options.displayScale)
 {
   if (m_file != nullptr)
   {
-    m_file->displayScale(options.displayScale);
     m_state = scriptsStopped(*m_file) ? State::stopped : State::ready;
     m_schema = LaneSchema::of(*m_file);
     m_renderer = m_recorder.makeScreenRenderer();
@@ -142,6 +142,7 @@ void SceneBody::open(uint32_t instance, size_t artboard, bool scene)
   {
     return;
   }
+  decoded.artboard->displayScale(m_displayScale);
   auto root = std::make_unique<Root>(std::move(decoded));
   root->viewModel = m_file->artboardHeader(artboard)->viewModelId();
   // Its first frame draws it, advanced or not.
@@ -229,7 +230,14 @@ void SceneBody::take(Reader& reader)
       scriptsPlaying(*m_file, reader.pod<uint8_t>() != 0);
       return;
     case Kind::scale:
-      m_file->displayScale(reader.pod<float>());
+      m_displayScale = reader.pod<float>();
+      for (auto& [id, root] : m_roots)
+      {
+        if (root->displayScale == 0.0f)
+        {
+          root->root.artboard->displayScale(m_displayScale);
+        }
+      }
       return;
     case Kind::sized:
     {
@@ -350,6 +358,10 @@ void SceneBody::take(Reader& reader)
     }
     case Kind::frameOrigin:
       artboard->frameOrigin(reader.pod<uint8_t>() != 0);
+      break;
+    case Kind::instanceScale:
+      root.displayScale = reader.pod<float>();
+      artboard->displayScale(root.displayScale);
       break;
     case Kind::set:
       if (root.data != nullptr)
@@ -799,6 +811,18 @@ void SplicedScene::displayScale(float scale)
   Writer message = say(Kind::scale);
   message.pod(scale);
   message.finish();
+}
+
+void SplicedScene::displayScale(Instance instance, float scale)
+{
+  Hosted* found = hosted(instance);
+  if (found != nullptr && found->displayScale != scale)
+  {
+    found->displayScale = scale;
+    Writer message = say(Kind::instanceScale, instance);
+    message.pod(scale);
+    message.finish();
+  }
 }
 
 void SplicedScene::sendWrites()

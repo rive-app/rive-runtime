@@ -22,6 +22,7 @@ public:
   void didHydrateScriptInputs() override;
   void displayScaleChanged() override
   {
+    ScriptedDrawable::displayScaleChanged();
     if (m_sizeKnown)
     {
       callScriptedResize(m_size);

@@ -887,7 +887,7 @@ void ScriptingVM::callLayoutResize(
   lua_pushvalue(L, -2);
   // Stack: [self, function, self]
   lua_pushvec2d(L, size);
-  lua_pushnumber(L, displayScale());
+  lua_pushnumber(L, displayScaleFor(object));
   // Stack: [self, function, self, size, scale]
   if (static_cast<lua_Status>(rive_lua_pcall_with_context(L, object, 3, 0)) !=
       LUA_OK)

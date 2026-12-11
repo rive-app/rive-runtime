@@ -549,6 +549,13 @@ TransformComponent* ScriptedObject::nodeRefTarget(uint32_t id) const
   return target->as<TransformComponent>();
 }
 
+float ScriptedObject::artboardDisplayScale() const
+{
+  auto self = const_cast<ScriptedObject*>(this)->component();
+  auto artboard = self != nullptr ? self->artboard() : nullptr;
+  return artboard != nullptr ? artboard->displayScale() : 0.0f;
+}
+
 void ScriptedObject::disposeScriptInputs()
 {
   for (auto prop : m_customProperties)

@@ -29,6 +29,12 @@ void ScriptBackend::displayScale(float scale)
   }
 }
 
+float ScriptBackend::displayScaleFor(const ScriptedObject* object) const
+{
+  float reported = object != nullptr ? object->artboardDisplayScale() : 0.0f;
+  return reported != 0.0f ? reported : m_displayScale;
+}
+
 void ScriptBackend::asyncWorkDelivered()
 {
   // Unlike displayScale, no script runs here, so the set can't change while

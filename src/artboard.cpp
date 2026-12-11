@@ -5858,6 +5858,46 @@ void Artboard::volume(float value)
   }
 }
 
+float Artboard::displayScale() const
+{
+  const Artboard* parent = parentArtboard();
+  return parent != nullptr ? parent->displayScale() : m_displayScale;
+}
+
+void Artboard::displayScale(float value)
+{
+  if (value == m_displayScale)
+  {
+    return;
+  }
+  m_displayScale = value;
+  // A hosted artboard shows at its host's.
+  if (parentArtboard() == nullptr)
+  {
+    displayScaleChanged();
+  }
+}
+
+void Artboard::displayScaleChanged()
+{
+  for (auto* scriptedObject : m_ScriptedObjects)
+  {
+    scriptedObject->displayScaleChanged();
+  }
+  for (auto artboardHost : m_ArtboardHosts)
+  {
+    // A resize callback can change what the host shows.
+    for (size_t i = 0; i < artboardHost->artboardCount(); i++)
+    {
+      auto artboard = artboardHost->artboardInstance((int)i);
+      if (artboard != nullptr)
+      {
+        artboard->displayScaleChanged();
+      }
+    }
+  }
+}
+
 void Artboard::hostOpacity(float value)
 {
   if (m_hostOpacity == value)

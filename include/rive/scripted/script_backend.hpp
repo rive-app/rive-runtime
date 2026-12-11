@@ -56,6 +56,9 @@ public:
   /// changes scale without reflowing anything.
   virtual void displayScale(float scale);
   float displayScale() const { return m_displayScale; }
+  /// What object's resize is told: its artboard's reported scale, else
+  /// this backend's.
+  float displayScaleFor(const ScriptedObject* object) const;
 
   /// Async work a script started on this backend (a fetch, an image decode,
   /// a lane's result) just settled its promise, outside any call into the

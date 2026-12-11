@@ -147,6 +147,17 @@ int rive_lua_pcall_with_context(
   return ret;
 }
 
+Artboard* rive_lua_callerArtboard(lua_State* L)
+{
+  auto* context = static_cast<ScriptingContext*>(lua_getthreaddata(L));
+  auto* scriptedObject = context == nullptr || context->inCallback()
+                             ? nullptr
+                             : context->currentScriptedObject();
+  auto* component = scriptedObject == nullptr ? nullptr
+                                              : scriptedObject->component();
+  return component == nullptr ? nullptr : component->artboard();
+}
+
 int rive_lua_pushRef(lua_State* state, int ref)
 {
   lua_checkstack(state, 1);

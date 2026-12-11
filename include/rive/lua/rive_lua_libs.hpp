@@ -1995,6 +1995,11 @@ int rive_lua_pcall_with_context(
     ScriptedObject* scriptedObject,
     int nargs,
     int nresults);
+// The calling scripted object's artboard, which owns and stops its sounds. Null
+// in a value listener or promise handler, outside a hook, and for scripts that
+// aren't components (listener actions, transition conditions, converters,
+// interpolators).
+Artboard* rive_lua_callerArtboard(lua_State* L);
 int rive_lua_pushRef(lua_State* state, int ref);
 void rive_lua_pop(lua_State* state, int count);
 /// LuaAtoms lookup for the state's useratom callback; lua_atoms.cpp, shared
