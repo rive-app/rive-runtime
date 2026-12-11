@@ -4893,6 +4893,30 @@ std::unique_ptr<RenderContext> RenderContextVulkanImpl::MakeContext(
     return nullptr;
   }
 
+  if (vk->physicalDeviceProperties.vendorID == vkutil::vendors::Huawei)
+  {
+    PRINT_ERROR_LINE(
+        "ERROR: Rive Vulkan renderer is not supported on Huawei Maleoon GPU "
+        "drivers.");
+    // ~GPUResourceManager expects a shutdown cycle and the
+    // RenderContextVulkanImpl hasn't taken ownership of the context yet.
+    vk->shutdown();
+    return nullptr;
+  }
+
+  if (vk->physicalDeviceProperties.vendorID == vkutil::vendors::Imagination &&
+      (strstr(vk->physicalDeviceProperties.deviceName, "GE8300") != nullptr ||
+       strstr(vk->physicalDeviceProperties.deviceName, "GE8320") != nullptr))
+  {
+    PRINT_ERROR_LINE(
+        "ERROR: Rive Vulkan renderer is not supported on PowerVR GE8300/GE8320 "
+        "drivers.");
+    // ~GPUResourceManager expects a shutdown cycle and the
+    // RenderContextVulkanImpl hasn't taken ownership of the context yet.
+    vk->shutdown();
+    return nullptr;
+  }
+
   vk->initPipelineCache(contextOptions.pipelineCacheData);
 
   std::unique_ptr<RenderContextVulkanImpl> impl(
