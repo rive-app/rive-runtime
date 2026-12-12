@@ -10,7 +10,7 @@
 namespace rive
 {
 class ImageAsset : public ImageAssetBase
-#if defined(__EMSCRIPTEN__)
+#ifdef RIVE_ASYNC_IMAGE_DECODE
     ,
                    public RenderImageDelegate
 #endif
@@ -29,7 +29,7 @@ public:
   std::string fileExtension() const override;
   RenderImage* renderImage() const { return m_RenderImage.get(); }
   void renderImage(rcp<RenderImage> renderImage);
-#if defined(__EMSCRIPTEN__)
+#ifdef RIVE_ASYNC_IMAGE_DECODE
   void decodedAsync() override;
 #endif
 };

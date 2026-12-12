@@ -11,6 +11,84 @@
 #include <catch.hpp>
 #include <cstdio>
 
+namespace
+{
+class PendingImage : public rive::RenderImage
+{
+public:
+  void finishDecode()
+  {
+    m_Width = 64;
+    m_Height = 64;
+    decodedAsync();
+  }
+};
+
+class ImageUpdates : public rive::FileAssetReferencer
+{
+public:
+  uint32_t assetId() override { return 0; }
+  void assetUpdated() override { ++updates; }
+  int updates = 0;
+};
+} // namespace
+
+TEST_CASE("shared image decode updates each bound asset", "[image-decode]")
+{
+  auto image = rive::make_rcp<PendingImage>();
+  auto a = rive::make_rcp<rive::ImageAsset>();
+  auto b = rive::make_rcp<rive::ImageAsset>();
+  ImageUpdates first, second;
+  first.setAsset(a);
+  second.setAsset(b);
+
+  SECTION("forward")
+  {
+    a->renderImage(image);
+    b->renderImage(image);
+  }
+  SECTION("reverse")
+  {
+    b->renderImage(image);
+    a->renderImage(image);
+  }
+  REQUIRE(first.updates == 1);
+  REQUIRE(second.updates == 1);
+  image->finishDecode();
+  CHECK(first.updates == 2);
+  CHECK(second.updates == 2);
+}
+
+TEST_CASE("shared image decode skips detached assets", "[image-decode]")
+{
+  auto image = rive::make_rcp<PendingImage>();
+  auto a = rive::make_rcp<rive::ImageAsset>();
+  auto b = rive::make_rcp<rive::ImageAsset>();
+  ImageUpdates first, second;
+  first.setAsset(a);
+  second.setAsset(b);
+  a->renderImage(image);
+  b->renderImage(image);
+
+  SECTION("destroyed before decode")
+  {
+    second.setAsset(nullptr);
+    b = nullptr;
+    image->finishDecode();
+    CHECK(second.updates == 1);
+  }
+  SECTION("rebound before decode")
+  {
+    auto replacement = rive::make_rcp<PendingImage>();
+    b->renderImage(replacement);
+    image->finishDecode();
+    CHECK(second.updates == 2);
+    replacement->finishDecode();
+    CHECK(second.updates == 3);
+  }
+  CHECK(first.updates == 2);
+}
+
 TEST_CASE("image assets loads correctly", "[assets]")
 {
   auto file = ReadRiveFile("assets/walle.riv");

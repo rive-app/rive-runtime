@@ -1,5 +1,6 @@
 #include "rive/math/mat2d.hpp"
 #include "rive/renderer.hpp"
+#include <algorithm>
 
 using namespace rive;
 
@@ -202,6 +203,25 @@ RenderImage::RenderImage(const Mat2D& uvTransform) : m_uvTransform(uvTransform)
 {}
 RenderImage::RenderImage() {}
 RenderImage::~RenderImage() {}
+
+#ifdef RIVE_ASYNC_IMAGE_DECODE
+void RenderImage::removeDelegate(RenderImageDelegate* delegate)
+{
+  m_delegates.erase(
+      std::remove(m_delegates.begin(), m_delegates.end(), delegate),
+      m_delegates.end());
+}
+
+void RenderImage::decodedAsync()
+{
+  // No delegate can bind or unbind here: each runs under the global
+  // referencers lock, which renderImage() and referencer teardown also take.
+  for (auto* delegate : m_delegates)
+  {
+    delegate->decodedAsync();
+  }
+}
+#endif
 
 RenderPath::RenderPath() {}
 RenderPath::~RenderPath() {}

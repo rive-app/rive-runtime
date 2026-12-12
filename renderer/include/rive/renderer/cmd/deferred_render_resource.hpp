@@ -628,7 +628,7 @@ public:
   {
     m_Width = width;
     m_Height = height;
-#ifdef __EMSCRIPTEN__
+#ifdef RIVE_ASYNC_IMAGE_DECODE
     decodedAsync();
 #endif
   }

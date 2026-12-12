@@ -217,7 +217,11 @@ public:
   }
 };
 
-#if defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__) || defined(TESTING)
+#define RIVE_ASYNC_IMAGE_DECODE
+#endif
+
+#ifdef RIVE_ASYNC_IMAGE_DECODE
 class RenderImageDelegate
 {
 public:
@@ -242,18 +246,16 @@ public:
   int height() const { return m_Height; }
   const Mat2D& uvTransform() const { return m_uvTransform; }
 
-#if defined(__EMSCRIPTEN__)
-  void delegate(RenderImageDelegate* delegate) { m_delegate = delegate; }
-  void decodedAsync() const
+#ifdef RIVE_ASYNC_IMAGE_DECODE
+  void addDelegate(RenderImageDelegate* delegate)
   {
-    if (m_delegate != nullptr)
-    {
-      m_delegate->decodedAsync();
-    }
+    m_delegates.push_back(delegate);
   }
+  void removeDelegate(RenderImageDelegate* delegate);
+  void decodedAsync();
 
 private:
-  RenderImageDelegate* m_delegate = nullptr;
+  std::vector<RenderImageDelegate*> m_delegates;
 #endif
 
 #ifdef WITH_RIVE_TOOLS
