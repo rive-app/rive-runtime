@@ -141,8 +141,7 @@ public:
     bool wireframe = false;
     bool fillsDisabled = false;
     bool strokesDisabled = false;
-    // Override all paths' fill rules (winding or even/odd) to emulate
-    // clockwiseAtomic mode.
+    // Override all paths' fill rules (winding or even/odd) with "clockwise".
     bool clockwiseFillOverride = false;
     // Alternate minimum inkbleed amount.
     // NOTE: All inkbleed is ignored unless enableInkbleed is selected.
@@ -431,7 +430,11 @@ private:
   // LogicalFlush::LayoutCounters.
   struct ResourceAllocationCounts
   {
+#if RIVE_USE_COVERAGE_BUFFER
     constexpr static int NUM_ELEMENTS = 19;
+#else
+    constexpr static int NUM_ELEMENTS = 18;
+#endif
     using VecType = simd::gvec<size_t, NUM_ELEMENTS>;
 
     RIVE_ALWAYS_INLINE VecType toVec() const
@@ -471,7 +474,9 @@ private:
     size_t plsTransientBackingPlaneCount = 0;
     size_t plsAtomicCoverageBackingWidth = 0;  // atomic mode only.
     size_t plsAtomicCoverageBackingHeight = 0; // atomic mode only.
-    size_t coverageBufferLength = 0;           // clockwiseAtomic mode only.
+#if RIVE_USE_COVERAGE_BUFFER
+    size_t coverageBufferLength = 0;
+#endif
   };
 
   // Reallocates GPU resources and updates m_currentResourceAllocations.
@@ -482,11 +487,13 @@ private:
   [[nodiscard]] bool mapResourceBuffers(const ResourceAllocationCounts&);
   void unmapResourceBuffers(const ResourceAllocationCounts&);
 
+#if RIVE_USE_COVERAGE_BUFFER
   // Returns the next coverage buffer prefix to use in a logical flush.
   // Sets needsCoverageBufferClear if the coverage buffer must be cleared in
   // order to support the returned coverage buffer prefix.
-  // (clockwiseAtomic mode only.)
   uint32_t incrementCoverageBufferPrefix(bool* needsCoverageBufferClear);
+#endif
+
   const std::unique_ptr<RenderContextImpl> m_impl;
   const size_t m_maxPathID;
 
@@ -510,15 +517,15 @@ private:
   uint32_t m_clipContentID = 0;
   uint32_t m_clipEpoch = 0;
 
+#if RIVE_USE_COVERAGE_BUFFER
   // Monotonically increasing prefix that gets appended to the most
   // significant "32 - CLOCKWISE_COVERAGE_BIT_COUNT" bits of coverage buffer
   // values.
   //
   // Increasing this prefix implicitly clears the entire coverage buffer to
   // zero.
-  //
-  // (clockwiseAtomic mode only.)
   uint32_t m_coverageBufferPrefix = 0;
+#endif
 
   struct DrawSortEntry
   {
@@ -736,7 +743,9 @@ private:
       uint32_t maxFeatherAtlasWidth = 0;
       uint32_t maxFeatherAtlasHeight = 0;
       uint32_t maxPLSTransientBackingPlaneCount = 0;
+#if RIVE_USE_COVERAGE_BUFFER
       size_t maxCoverageBufferLength = 0;
+#endif
     };
 
     // Allocates a horizontal span of texels in the gradient texture and
@@ -769,8 +778,8 @@ private:
         uint16_t* y,
         AABBu16* paddedRegion);
 
-    // Reserves a range within the coverage buffer for a path to use in
-    // clockwiseAtomic mode.
+#if RIVE_USE_COVERAGE_BUFFER
+    // Reserves a range within the coverage buffer.
     //
     // "length" is the length in pixels of this allocation and must be a
     // multiple of BUFFER_IMAGE_TILE_SIZE^2, in order to support internal
@@ -779,6 +788,7 @@ private:
     // Returns the offset of the allocated range within the coverage buffer,
     // or -1 if there was not room.
     size_t allocateCoverageBufferRange(size_t length);
+#endif
 
     // Carves out space for this specific flush within the total frame's
     // resource buffers and lays out the flush-specific resource textures.
@@ -1047,9 +1057,10 @@ private:
     uint32_t m_featherAtlasMaxY = 0;
     std::vector<PathDraw*> m_pendingFeatherAtlasDraws;
 
+#if RIVE_USE_COVERAGE_BUFFER
     // Total coverage allocated via allocateCoverageBufferRange().
-    // (clockwiseAtomic mode only.)
     uint32_t m_coverageBufferLength = 0;
+#endif
 
     // Barriers that must execute before pushing the next DrawBatch
     // (pushPathDraw()/pushDraw()). If any barriers are pending, this also

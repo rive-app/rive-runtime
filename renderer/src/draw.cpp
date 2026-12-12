@@ -778,8 +778,6 @@ PathDraw::CoverageType PathDraw::SelectCoverageType(
       return CoverageType::pixelLocalStorage;
     case gpu::InterlockMode::clockwise:
       return CoverageType::clockwise;
-    case gpu::InterlockMode::clockwiseAtomic:
-      return CoverageType::clockwiseAtomic;
     case gpu::InterlockMode::depthStencil:
       return msaaSampleCount == 0 &&
                      paint->getType() != gpu::PaintType::clipUpdate
@@ -2075,12 +2073,8 @@ bool PathDraw::allocateResources(RenderContext::LogicalFlush* flush)
     }
   }
 
-  // Allocate a coverage buffer range or feather atlas region if needed.
-  if (m_coverageType == CoverageType::featherAtlas ||
-      (m_coverageType == CoverageType::clockwiseAtomic &&
-       // Outermost (i.e., non-nested) clockwiseAtomic clips render directly
-       // to the clip buffer without using the coverage buffer.
-       !isOutermostClipUpdate()))
+  // Allocate a feather atlas region if needed.
+  if (m_coverageType == CoverageType::featherAtlas)
   {
     constexpr static int PADDING = 2;
 
@@ -2094,55 +2088,27 @@ bool PathDraw::allocateResources(RenderContext::LogicalFlush* flush)
     };
     IAABB visibleBounds = renderTargetBounds.intersect(m_pixelBounds);
 
-    if (m_coverageType == CoverageType::featherAtlas)
+    const float scaleFactor = find_atlas_feather_scale_factor(
+        m_featherRadius,
+        m_strokeMatrixMaxScale);
+    auto w = static_cast<uint16_t>(ceilf(visibleBounds.width() * scaleFactor));
+    auto h = static_cast<uint16_t>(ceilf(visibleBounds.height() * scaleFactor));
+    uint16_t x, y;
+    if (!flush->allocateFeatherAtlasDraw(
+            this,
+            w,
+            h,
+            PADDING,
+            &x,
+            &y,
+            &m_featherAtlasScissor))
     {
-      const float scaleFactor = find_atlas_feather_scale_factor(
-          m_featherRadius,
-          m_strokeMatrixMaxScale);
-      auto w = static_cast<uint16_t>(
-          ceilf(visibleBounds.width() * scaleFactor));
-      auto h = static_cast<uint16_t>(
-          ceilf(visibleBounds.height() * scaleFactor));
-      uint16_t x, y;
-      if (!flush->allocateFeatherAtlasDraw(
-              this,
-              w,
-              h,
-              PADDING,
-              &x,
-              &y,
-              &m_featherAtlasScissor))
-      {
-        return false; // There wasn't room for our path in the atlas.
-      }
-      m_featherAtlasTransform.scaleFactor = scaleFactor;
-      m_featherAtlasTransform.translateX = x - visibleBounds.left * scaleFactor;
-      m_featherAtlasTransform.translateY = y - visibleBounds.top * scaleFactor;
-      m_featherAtlasScissorEnabled = visibleBounds != m_pixelBounds;
+      return false; // There wasn't room for our path in the atlas.
     }
-    else
-    {
-      // Round up width and height to multiples of BUFFER_IMAGE_TILE_SIZE
-      // for tiling.
-      uint32_t
-          coverageWidth = math::round_up_to_multiple_of<BUFFER_IMAGE_TILE_SIZE>(
-              visibleBounds.width() + PADDING * 2);
-      uint32_t coverageHeight = math::round_up_to_multiple_of<
-          BUFFER_IMAGE_TILE_SIZE>(visibleBounds.height() + PADDING * 2);
-
-      // Get our coverage allocation.
-      size_t offset = flush->allocateCoverageBufferRange(
-          coverageHeight * coverageWidth);
-      if (offset == -1)
-      {
-        return false; // There wasn't room for our coverage buffer.
-      }
-      m_coverageBufferRange.offset = math::lossless_numeric_cast<uint32_t>(
-          offset);
-      m_coverageBufferRange.pitch = coverageWidth;
-      m_coverageBufferRange.offsetX = -visibleBounds.left + PADDING;
-      m_coverageBufferRange.offsetY = -visibleBounds.top + PADDING;
-    }
+    m_featherAtlasTransform.scaleFactor = scaleFactor;
+    m_featherAtlasTransform.translateX = x - visibleBounds.left * scaleFactor;
+    m_featherAtlasTransform.translateY = y - visibleBounds.top * scaleFactor;
+    m_featherAtlasScissorEnabled = visibleBounds != m_pixelBounds;
   }
   return true;
 }
@@ -2171,15 +2137,6 @@ void PathDraw::countSubpasses(const gpu::PlatformFeatures& platformFeatures)
                            ? 3 // ccw interior tris, outer cubics, cw interior
                                // tris
                            : 1;
-      break;
-
-    case CoverageType::clockwiseAtomic:
-      m_subpassCount = (m_triangulator != nullptr) ? 2 : 1;
-      if (needsBorrowedCoveragePrepass())
-      {
-        // Add prepasses for borrowed coverage.
-        m_prepassCount = m_subpassCount;
-      }
       break;
 
     case CoverageType::depthStencil:
@@ -2338,63 +2295,6 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
       RIVE_UNREACHABLE();
     }
 
-    case CoverageType::clockwiseAtomic:
-    {
-      if (m_prepassCount != 0)
-      {
-        // The subpass and prepass each emit half the vertices.
-        assert(m_prepassCount == m_subpassCount);
-        assert(tessVertexCount % 2 == 0);
-        assert(needsBorrowedCoveragePrepass());
-        tessVertexCount /= 2;
-      }
-      switch (signedSubpassIdx)
-      {
-        case -1: // Tessellation (borrowed, midpointFan or outerCubic).
-          assert(!isStroke());
-          m_prepassTessLocation = allocateTessellationVertices(
-              flush,
-              tessVertexCount);
-          return &pushTessellationDraw(
-              flush,
-              tessVertexCount,
-              m_prepassTessLocation,
-              gpu::ShaderMiscFlags::borrowedCoveragePass);
-
-        case 0: // Tessellation (midpointFan or outerCubic).
-        {
-          uint32_t tessLocation = allocateTessellationVertices(
-              flush,
-              tessVertexCount);
-          pushTessellationData(flush, tessVertexCount, tessLocation);
-          return &pushTessellationDraw(flush, tessVertexCount, tessLocation);
-        }
-
-        case -2: // Interior triangles (borrowed).
-        case 1:  // Interior triangles.
-        {
-          assert(!isStroke());
-          assert(m_triangulator != nullptr);
-          gpu::DrawBatch* batch = flush->pushInteriorTriangulationDraw(
-              this,
-              subpassDrawContents,
-              m_pathID,
-              m_prepassCount == 0    ? gpu::WindingFaces::all
-              : signedSubpassIdx < 0 ? gpu::WindingFaces::negative
-                                     : gpu::WindingFaces::positive,
-              signedSubpassIdx < 0 ? gpu::ShaderMiscFlags::borrowedCoveragePass
-                                   : gpu::ShaderMiscFlags::none RIVE_DEBUG_CODE(
-                                         ,
-                                         &m_numInteriorTriangleVerticesPushed));
-          assert(
-              m_numInteriorTriangleVerticesPushed <=
-              m_triangulator->maxVertexCount(m_pathFillRule));
-          return batch;
-        }
-      }
-      RIVE_UNREACHABLE();
-    }
-
     case CoverageType::depthStencil:
     case CoverageType::inkbleed:
     {
@@ -2540,8 +2440,7 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
 gpu::DrawBatch& PathDraw::pushTessellationDraw(
     RenderContext::LogicalFlush* flush,
     uint32_t tessVertexCount,
-    uint32_t tessLocation,
-    gpu::ShaderMiscFlags shaderMiscFlags)
+    uint32_t tessLocation)
 {
   if (m_triangulator != nullptr)
   {
@@ -2551,8 +2450,7 @@ gpu::DrawBatch& PathDraw::pushTessellationDraw(
         gpu::DrawType::outerCurvePatches,
         m_combinedDrawContents,
         tessVertexCount,
-        tessLocation,
-        shaderMiscFlags);
+        tessLocation);
   }
   else
   {
@@ -2562,8 +2460,7 @@ gpu::DrawBatch& PathDraw::pushTessellationDraw(
                           : gpu::DrawType::midpointFanPatches,
         m_combinedDrawContents,
         tessVertexCount,
-        tessLocation,
-        shaderMiscFlags);
+        tessLocation);
   }
 }
 
@@ -2609,52 +2506,22 @@ void PathDraw::pushTessellationData(
       mirroredTessLocation = tessLocation + tessVertexCount;
       break;
     case gpu::ContourDirections::reverseThenForward:
-      if (m_coverageType == CoverageType::clockwiseAtomic &&
-          m_prepassTessLocation != 0) // With padding, this will only be
-                                      // zero if it's not needed.
-      {
-        // The tessellation for borrowed coverage was allocated at a
-        // different location than the forward tessellation, both with
-        // "tessVertexCount" vertices.
-        assert(needsBorrowedCoveragePrepass());
-        forwardTessVertexCount = mirroredTessVertexCount = tessVertexCount;
-        forwardTessLocation = tessLocation;
-        mirroredTessLocation = m_prepassTessLocation + tessVertexCount;
-      }
-      else
-      {
-        // The reverse and forward tessellations are allocated
-        // contiguously, with a combined vertex count of
-        // "tessVertexCount". (tessVertexCount/2 vertices each.)
-        assert(tessVertexCount % 2 == 0);
-        forwardTessVertexCount = mirroredTessVertexCount = tessVertexCount / 2;
-        forwardTessLocation = mirroredTessLocation = tessLocation +
-                                                     tessVertexCount / 2;
-      }
+      // The reverse and forward tessellations are allocated contiguously,
+      // with a combined vertex count of "tessVertexCount".
+      // (tessVertexCount/2 vertices each.)
+      assert(tessVertexCount % 2 == 0);
+      forwardTessVertexCount = mirroredTessVertexCount = tessVertexCount / 2;
+      forwardTessLocation = mirroredTessLocation = tessLocation +
+                                                   tessVertexCount / 2;
       break;
     case gpu::ContourDirections::forwardThenReverse:
-      if (m_coverageType == CoverageType::clockwiseAtomic &&
-          m_prepassTessLocation != 0) // With padding, this will only be
-                                      // zero if it's not needed.
-      {
-        // The tessellation for borrowed coverage was allocated at a
-        // different location than the forward tessellation, both with
-        // "tessVertexCount" vertices.
-        assert(needsBorrowedCoveragePrepass());
-        forwardTessVertexCount = mirroredTessVertexCount = tessVertexCount;
-        forwardTessLocation = m_prepassTessLocation;
-        mirroredTessLocation = tessLocation + tessVertexCount;
-      }
-      else
-      {
-        // The reverse and forward tessellations are allocated
-        // contiguously, with a combined vertex count of
-        // "tessVertexCount". (tessVertexCount/2 vertices each.)
-        assert(tessVertexCount % 2 == 0);
-        forwardTessVertexCount = mirroredTessVertexCount = tessVertexCount / 2;
-        forwardTessLocation = tessLocation;
-        mirroredTessLocation = tessLocation + tessVertexCount;
-      }
+      // The reverse and forward tessellations are allocated contiguously,
+      // with a combined vertex count of "tessVertexCount".
+      // (tessVertexCount/2 vertices each.)
+      assert(tessVertexCount % 2 == 0);
+      forwardTessVertexCount = mirroredTessVertexCount = tessVertexCount / 2;
+      forwardTessLocation = tessLocation;
+      mirroredTessLocation = tessLocation + tessVertexCount;
       break;
   }
 

@@ -380,7 +380,6 @@ TEST_CASE("shader_unique_keys_do_not_collide", "[gpu]")
        {gpu::InterlockMode::rasterOrdering,
         gpu::InterlockMode::atomics,
         gpu::InterlockMode::clockwise,
-        gpu::InterlockMode::clockwiseAtomic,
         gpu::InterlockMode::depthStencil})
   {
     // Two draws may share a key only if they compile to the same shader,

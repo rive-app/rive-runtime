@@ -1896,7 +1896,6 @@ void RenderContextD3DImpl::applyDepthStencilPipelineState(
 void RenderContextD3DImpl::flush(const FlushDescriptor& desc)
 {
   RIVE_PROF_GPUNAME_L(0, "RiveFlush");
-  assert(desc.interlockMode != gpu::InterlockMode::clockwiseAtomic);
   auto renderTarget = static_cast<RenderTargetD3D*>(desc.renderTarget);
 
   m_gpuContext->ClearState();

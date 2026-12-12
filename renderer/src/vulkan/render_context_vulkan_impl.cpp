@@ -1421,7 +1421,7 @@ RenderContextVulkanImpl::RenderContextVulkanImpl(
       !contextOptions.forceAtomicMode &&
       m_vk->features.rasterizationOrderColorAttachmentAccess;
 #if !defined(WITH_VULKAN_ATOMICS)
-  // The atomic and clockwiseAtomic SPIR-V isn't compiled in.
+  // The atomic SPIR-V isn't compiled in.
   m_platformFeatures.supportsAtomicMode = false;
 #elif defined(RIVE_ANDROID)
   m_platformFeatures
@@ -1451,8 +1451,6 @@ RenderContextVulkanImpl::RenderContextVulkanImpl(
       m_platformFeatures.supportsClockwiseMode &&
       !contextOptions.disableClockwiseFixedFunctionMode;
 #endif
-  m_platformFeatures.supportsClockwiseAtomicMode = m_platformFeatures
-                                                       .supportsAtomicMode;
   m_platformFeatures
       .supportsClipPlanes = m_vk->features.shaderClipDistance &&
                             // The Vulkan spec mandates that the minimum value
@@ -1486,11 +1484,13 @@ RenderContextVulkanImpl::RenderContextVulkanImpl(
                                             .textureCompressionASTC_LDR;
   m_platformFeatures
       .supportsTextureCompressionETC2 = m_vk->features.textureCompressionETC2;
+#if RIVE_USE_COVERAGE_BUFFER
   m_platformFeatures.maxCoverageBufferLength = std::min(
                                                    physicalDeviceProps.limits
                                                        .maxStorageBufferRange,
                                                    1u << 28) /
                                                sizeof(uint32_t);
+#endif
 
   switch (physicalDeviceProps.vendorID)
   {
@@ -1498,11 +1498,6 @@ RenderContextVulkanImpl::RenderContextVulkanImpl(
       // Qualcomm advertises EXT_rasterization_order_attachment_access,
       // but it's slow. Use atomics instead on this platform.
       m_platformFeatures.supportsRasterOrderingMode = false;
-      // Framebuffer reads on Qualcomm seem to not work in clockwiseAtomic
-      // mode unless we issue a simple, 1-pixel draw that reads the
-      // framebuffer between borrowed coverage and the main draws.
-      m_platformFeatures
-          .clockwiseAtomicBorrowedCoverageBarrierNeedsRenderPassInit = true;
       // Pixel4 struggles with fine-grained fp16 path IDs.
       m_platformFeatures.pathIDGranularity = 2;
       break;
@@ -1904,7 +1899,6 @@ void RenderContextVulkanImpl::resizeTransientPLSBacking(
   m_plsTransientClipView.reset();
   m_plsTransientScratchColorTexture.reset();
   m_plsBlendStorageTexture_RGB10_A2.reset();
-  m_plsTransientClipTexture_R16F.reset();
   m_plsOffscreenColorTexture.reset();
 }
 
@@ -1928,6 +1922,7 @@ void RenderContextVulkanImpl::resizeAtomicCoverageBacking(
   }
 }
 
+#if RIVE_USE_COVERAGE_BUFFER
 void RenderContextVulkanImpl::resizeCoverageBuffer(size_t sizeInBytes)
 {
   if (sizeInBytes == 0)
@@ -1945,6 +1940,7 @@ void RenderContextVulkanImpl::resizeCoverageBuffer(size_t sizeInBytes)
         vkutil::Mappability::none);
   }
 }
+#endif
 
 vkutil::Image* RenderContextVulkanImpl::plsTransientImageArray()
 {
@@ -2058,22 +2054,6 @@ vkutil::Texture2D* RenderContextVulkanImpl::plsBlendStorageTexture_RGB10_A2()
   }
 
   return m_plsBlendStorageTexture_RGB10_A2.get();
-}
-
-vkutil::Texture2D* RenderContextVulkanImpl::plsTransientClipTexture_R16F()
-{
-  if (m_plsTransientClipTexture_R16F == nullptr)
-  {
-    m_plsTransientClipTexture_R16F = m_vk->makeTexture2D(
-        {
-            .format = VK_FORMAT_R16_SFLOAT,
-            .extent = m_plsExtent,
-            .usage = m_plsTransientUsageFlags,
-        },
-        "plsTransientClipTexture_R16F");
-  }
-
-  return m_plsTransientClipTexture_R16F.get();
 }
 
 vkutil::Texture2D* RenderContextVulkanImpl::accessPLSOffscreenColorTexture(
@@ -2396,8 +2376,10 @@ constexpr static uint32_t
                               1;  // tess texture in compute tessellation
 constexpr static uint32_t
     kMaxStorageBufferUpdates = 7 + // path/contour/patch/uniform buffers
-                               1 + // coverage buffer in clockwiseAtomic mode
-                               1;  // tess spans in compute tessellation
+#if RIVE_USE_COVERAGE_BUFFER
+                               1 + // coverage buffer
+#endif
+                               1; // tess spans in compute tessellation
 constexpr static uint32_t kMaxDescriptorSets = 1 + // per-flush
                                                1 + // PLS
                                                1 + // compute tessellation
@@ -2659,13 +2641,6 @@ const DrawPipelineLayoutVulkan& RenderContextVulkanImpl::DrawRenderPass::begin(
 
     case gpu::InterlockMode::clockwise:
       // clockwise uses storage textures exclusively instead of MRT.
-      break;
-
-    case gpu::InterlockMode::clockwiseAtomic:
-      assert(framebufferViews.size() == CLIP_PLANE_IDX);
-      framebufferViews.push_back(
-          m_impl->plsTransientClipTexture_R16F()->vkImageView());
-      clearValues.push_back({});
       break;
 
     case gpu::InterlockMode::depthStencil:
@@ -2982,10 +2957,9 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
         }});
   }
 
-  if (desc.interlockMode == gpu::InterlockMode::clockwiseAtomic &&
-      m_coverageBuffer != nullptr)
+#if RIVE_USE_COVERAGE_BUFFER
+  if (m_coverageBuffer != nullptr)
   {
-#ifdef WITH_VULKAN_ATOMICS
     m_vk->updateBufferDescriptorSets(
         descriptorSetAllocator.perFlushDescriptorSet(),
         {
@@ -2997,10 +2971,8 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
             .offset = 0,
             .range = VK_WHOLE_SIZE,
         }});
-#else
-    RIVE_UNREACHABLE();
-#endif
   }
+#endif
 
   m_vk->updateImageDescriptorSets(
       descriptorSetAllocator.perFlushDescriptorSet(),
@@ -3827,13 +3799,12 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
         !m_platformFeatures.supportsClockwiseMode);
   }
 
-  if ((desc.interlockMode == gpu::InterlockMode::clockwise ||
-       desc.interlockMode == gpu::InterlockMode::clockwiseAtomic) &&
+  if (desc.interlockMode == gpu::InterlockMode::clockwise &&
       !enums::is_flag_set(
           renderPassOptions,
           RenderPassOptionsVulkan::fixedFunctionColorOutput))
   {
-    // Clockwise modes use an extra storage texture for a blendColor when
+    // Clockwise mode uses an extra storage texture for a blendColor when
     // advanced blend is active. Wait for any memory transactions on the
     // blend texture before beginning.
     plsBlendStorageTexture_RGB10_A2()->barrier(
@@ -3846,17 +3817,15 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
         vkutil::ImageAccessAction::invalidateContents);
   }
 
-  if (desc.interlockMode == gpu::InterlockMode::clockwiseAtomic)
+#if RIVE_USE_COVERAGE_BUFFER
+  if (m_coverageBuffer != nullptr)
   {
-#ifdef WITH_VULKAN_ATOMICS
     VkPipelineStageFlags
         lastCoverageBufferStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     VkAccessFlags lastCoverageBufferAccess = VK_ACCESS_SHADER_WRITE_BIT;
 
     if (desc.needsCoverageBufferClear)
     {
-      assert(m_coverageBuffer != nullptr);
-
       // Don't clear the coverage buffer until shaders in the previous
       // flush have finished accessing it.
       m_vk->bufferMemoryBarrier(
@@ -3881,25 +3850,21 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
       lastCoverageBufferAccess = VK_ACCESS_TRANSFER_WRITE_BIT;
     }
 
-    if (m_coverageBuffer != nullptr)
-    {
-      // Don't use the coverage buffer until prior clears/accesses
-      // have completed.
-      m_vk->bufferMemoryBarrier(
-          commandBuffer,
-          lastCoverageBufferStage,
-          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-          0,
-          {
-              .srcAccessMask = lastCoverageBufferAccess,
-              .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
-              .buffer = *m_coverageBuffer,
-          });
-    }
-#else
-    RIVE_UNREACHABLE();
-#endif
+    // Don't use the coverage buffer until prior clears/accesses have
+    // completed.
+    m_vk->bufferMemoryBarrier(
+        commandBuffer,
+        lastCoverageBufferStage,
+        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,
+        {
+            .srcAccessMask = lastCoverageBufferAccess,
+            .dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                             VK_ACCESS_SHADER_WRITE_BIT,
+            .buffer = *m_coverageBuffer,
+        });
   }
+#endif
 
   // If requested, split the frame up into virtual tiles. As of now, each tile
   // gets drawn in a separate render pass. The purpose of these virtual tiles,
@@ -3977,17 +3942,13 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
               .imageView = (desc.interlockMode == gpu::InterlockMode::atomics)
                                ? plsTransientScratchColorTexture()
                                      ->vkImageView()
-                           : (desc.interlockMode ==
-                              gpu::InterlockMode::clockwiseAtomic)
-                               ? plsTransientClipTexture_R16F()->vkImageView()
                                : *plsTransientClipView(),
               .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
           }});
     }
 
     if (desc.interlockMode == gpu::InterlockMode::rasterOrdering ||
-        ((desc.interlockMode == gpu::InterlockMode::clockwise ||
-          desc.interlockMode == gpu::InterlockMode::clockwiseAtomic) &&
+        (desc.interlockMode == gpu::InterlockMode::clockwise &&
          !enums::is_flag_set(
              renderPassOptions,
              RenderPassOptionsVulkan::fixedFunctionColorOutput)))
@@ -3996,16 +3957,10 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
           inputAttachmentDescriptorSet,
           {
               .dstBinding = SCRATCH_COLOR_PLANE_IDX,
-              .descriptorType = (desc.interlockMode ==
-                                 gpu::InterlockMode::clockwiseAtomic)
-                                    ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-                                    : plsDescriptorType,
+              .descriptorType = plsDescriptorType,
           },
           {{
-              .imageView = (desc.interlockMode ==
-                                gpu::InterlockMode::clockwise ||
-                            desc.interlockMode ==
-                                gpu::InterlockMode::clockwiseAtomic)
+              .imageView = (desc.interlockMode == gpu::InterlockMode::clockwise)
                                ? plsBlendStorageTexture_RGB10_A2()
                                      ->vkImageView()
                                : plsTransientScratchColorTexture()
@@ -4398,8 +4353,7 @@ void RenderContextVulkanImpl::submitDrawList(
             batch.barriers,
             gpu::BarrierFlags::plsAtomicPreResolve |
                 gpu::BarrierFlags::msaaPostInit |
-                gpu::BarrierFlags::preManualResolve |
-                BarrierFlags::clockwiseBorrowedCoverage))
+                gpu::BarrierFlags::preManualResolve))
     {
       m_vk->CmdNextSubpass(commandBuffer, VK_SUBPASS_CONTENTS_INLINE);
     }
@@ -4410,9 +4364,6 @@ void RenderContextVulkanImpl::submitDrawList(
     {
       assert(
           desc.interlockMode == gpu::InterlockMode::atomics ||
-          (desc.interlockMode == gpu::InterlockMode::clockwiseAtomic &&
-           (!desc.fixedFunctionColorOutput ||
-            enums::is_flag_set(batch.barriers, BarrierFlags::plsAtomic))) ||
           (desc.interlockMode == gpu::InterlockMode::depthStencil &&
            (!desc.fixedFunctionColorOutput ||
             // The MSAA init also reads the framebuffer.
@@ -4458,36 +4409,12 @@ void RenderContextVulkanImpl::submitDrawList(
 
     if (drawPipeline != nullptr)
     {
-      IAABB desiredScissorRect;
-      switch (drawType)
-      {
-        case DrawType::renderPassInitialize:
-        case DrawType::renderPassResolve:
-          if (desc.interlockMode == gpu::InterlockMode::clockwiseAtomic)
-          {
-            // clockwiseAtomic's renderPassInitialize is just a
-            // workaround for Qualcomm, and only needs to touch one
-            // pixel.
-            desiredScissorRect = {
-                renderPassScissorRect.left,
-                renderPassScissorRect.top,
-                1,
-                1,
-            };
-
-            break;
-          }
-
-          [[fallthrough]];
-
-        default:
-          // Default behavior is to use the batch's scissor rect,
-          // intersected with the render pass' rect.
-          desiredScissorRect = batch.scissorRect.has_value()
-                                   ? renderPassScissorRect.intersectOrEmpty(
-                                         batch.scissorRect.value())
-                                   : renderPassScissorRect;
-      }
+      // Use the batch's scissor rect, intersected with the render pass' rect.
+      const IAABB desiredScissorRect = batch.scissorRect.has_value()
+                                           ? renderPassScissorRect
+                                                 .intersectOrEmpty(
+                                                     batch.scissorRect.value())
+                                           : renderPassScissorRect;
 
       pipelineBinder.bind(commandBuffer, *drawPipeline, desiredScissorRect);
     }
@@ -4724,16 +4651,6 @@ void RenderContextVulkanImpl::submitDrawList(
         break;
       }
     }
-  }
-
-  if (enums::is_flag_set(
-          desc.unresolvedBarriers,
-          gpu::BarrierFlags::clockwiseBorrowedCoverage))
-  {
-    // clockwiseAtomic render passes need to call vkCmdNextSubpass(), even
-    // if we didn't draw anything. Vulkan requires render passes to always
-    // reach the final subpass before calling vkCmdEndRenderPass().
-    m_vk->CmdNextSubpass(commandBuffer, VK_SUBPASS_CONTENTS_INLINE);
   }
 
   assert(pendingInstanceCount == 0);

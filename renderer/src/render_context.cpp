@@ -427,7 +427,9 @@ void RenderContext::LogicalFlush::rewind()
   m_featherAtlasMaxY = 0;
   m_pendingFeatherAtlasDraws.clear();
 
+#if RIVE_USE_COVERAGE_BUFFER
   m_coverageBufferLength = 0;
+#endif
 
   m_pendingBarriers = BarrierFlags::none;
 
@@ -469,17 +471,11 @@ gpu::InterlockMode RenderContext::selectInterlockMode(
   {
     return gpu::InterlockMode::depthStencil;
   }
-  if (frameDescriptor.clockwiseFillOverride)
+  if (frameDescriptor.clockwiseFillOverride &&
+      platformFeatures().supportsClockwiseMode &&
+      !frameDescriptor.disableRasterOrdering)
   {
-    if (platformFeatures().supportsClockwiseMode &&
-        !frameDescriptor.disableRasterOrdering)
-    {
-      return gpu::InterlockMode::clockwise;
-    }
-    if (platformFeatures().supportsClockwiseAtomicMode)
-    {
-      return gpu::InterlockMode::clockwiseAtomic;
-    }
+    return gpu::InterlockMode::clockwise;
   }
   if (platformFeatures().supportsRasterOrderingMode &&
       (!frameDescriptor.disableRasterOrdering ||
@@ -859,10 +855,10 @@ bool RenderContext::LogicalFlush::allocateFeatherAtlasDraw(
   return true;
 }
 
+#if RIVE_USE_COVERAGE_BUFFER
 size_t RenderContext::LogicalFlush::allocateCoverageBufferRange(size_t length)
 {
   RIVE_PROF_SCOPE_L(2)
-  assert(m_ctx->frameInterlockMode() == gpu::InterlockMode::clockwiseAtomic);
   // Allocations must be aligned to the tile size.
   assert(length % (BUFFER_IMAGE_TILE_SIZE * BUFFER_IMAGE_TILE_SIZE) == 0u);
   uint32_t offset = m_coverageBufferLength;
@@ -873,6 +869,7 @@ size_t RenderContext::LogicalFlush::allocateCoverageBufferRange(size_t length)
   m_coverageBufferLength += length;
   return offset;
 }
+#endif
 
 void RenderContext::logicalFlush()
 {
@@ -968,7 +965,9 @@ void RenderContext::flush(const FlushResources& flushResources)
                                                   m_frameDescriptor
                                                       .renderTargetHeight)
                                             : 0,
+#if RIVE_USE_COVERAGE_BUFFER
       .coverageBufferLength = layoutCounts.maxCoverageBufferLength,
+#endif
   };
 
   // Ensure we're within hardware limits.
@@ -988,9 +987,11 @@ void RenderContext::flush(const FlushResources& flushResources)
   assert(
       resourceRequirements.plsTransientBackingHeight <=
       m_frameDescriptor.renderTargetHeight);
+#if RIVE_USE_COVERAGE_BUFFER
   assert(
       resourceRequirements.coverageBufferLength <=
       platformFeatures().maxCoverageBufferLength);
+#endif
 
   PUSH_DISABLE_CLANG_SIMD_ABI_WARNING()
 
@@ -1024,7 +1025,9 @@ void RenderContext::flush(const FlushResources& flushResources)
       .plsTransientBackingPlaneCount = 4,  // 100% (i.e., don't overallocate)
       .plsAtomicCoverageBackingWidth = 4,  // 100% (i.e., don't overallocate)
       .plsAtomicCoverageBackingHeight = 4, // 100% (i.e., don't overallocate)
-      .coverageBufferLength = 5,           // 125%
+#if RIVE_USE_COVERAGE_BUFFER
+      .coverageBufferLength = 5, // 125%
+#endif
   };
   ResourceAllocationCounts allocs = ResourceAllocationCounts::FromVec(
       simd::if_then_else(
@@ -1045,9 +1048,11 @@ void RenderContext::flush(const FlushResources& flushResources)
   allocs.featherAtlasTextureHeight = std::min<size_t>(
       allocs.featherAtlasTextureHeight,
       std::max(featherAtlasMaxSize(), frameDescriptor().renderTargetHeight));
+#if RIVE_USE_COVERAGE_BUFFER
   allocs.coverageBufferLength = std::min(
       allocs.coverageBufferLength,
       platformFeatures().maxCoverageBufferLength);
+#endif
 
   // Additionally, every 5 seconds, trim resources down to the most recent
   // steady-state usage.
@@ -1077,7 +1082,9 @@ void RenderContext::flush(const FlushResources& flushResources)
         .plsTransientBackingPlaneCount = 3,  // 100% (i.e., always shrink)
         .plsAtomicCoverageBackingWidth = 3,  // 100% (i.e., always shrink)
         .plsAtomicCoverageBackingHeight = 3, // 100% (i.e., always shrink)
-        .coverageBufferLength = 2,           // 66.7%
+#if RIVE_USE_COVERAGE_BUFFER
+        .coverageBufferLength = 2, // 66.7%
+#endif
     };
     allocs = ResourceAllocationCounts::FromVec(simd::if_then_else(
         m_maxRecentResourceRequirements.toVec() <=
@@ -1097,9 +1104,11 @@ void RenderContext::flush(const FlushResources& flushResources)
         allocs.featherAtlasTextureHeight <= featherAtlasMaxSize() ||
         allocs.featherAtlasTextureHeight <=
             frameDescriptor().renderTargetHeight);
+#if RIVE_USE_COVERAGE_BUFFER
     assert(
         allocs.coverageBufferLength <=
         platformFeatures().maxCoverageBufferLength);
+#endif
 
     // Zero out m_maxRecentResourceRequirements for the next interval.
     m_maxRecentResourceRequirements = ResourceAllocationCounts();
@@ -1210,7 +1219,6 @@ static uint32_t pls_transient_backing_plane_count(
     case gpu::InterlockMode::rasterOrdering:
       return 3; // clip, scratch, coverage
     case gpu::InterlockMode::atomics:
-    case gpu::InterlockMode::clockwiseAtomic:
       return 1; // only clip (coverage is atomic)
     case gpu::InterlockMode::clockwise:
     {
@@ -1250,7 +1258,6 @@ static bool wants_fixed_function_color_output(
       return false;
 
     case gpu::InterlockMode::atomics:
-    case gpu::InterlockMode::clockwiseAtomic:
       return !enums::is_flag_set(
           combinedDrawContents,
           gpu::DrawContents::advancedBlend);
@@ -1550,9 +1557,11 @@ void RenderContext::LogicalFlush::layoutResources(
           m_flushDesc.interlockMode,
           m_combinedDrawContents),
       runningFrameLayoutCounts->maxPLSTransientBackingPlaneCount);
+#if RIVE_USE_COVERAGE_BUFFER
   runningFrameLayoutCounts->maxCoverageBufferLength = std::max<size_t>(
       m_coverageBufferLength,
       runningFrameLayoutCounts->maxCoverageBufferLength);
+#endif
 
   assert(m_flushDesc.firstPath % gpu::kPathBufferAlignmentInElements == 0);
   assert(
@@ -1564,34 +1573,6 @@ void RenderContext::LogicalFlush::layoutResources(
 
 void RenderContext::LogicalFlush::pushBarriers(BarrierFlags barrierFlags)
 {
-  if (m_ctx->platformFeatures()
-          .clockwiseAtomicBorrowedCoverageBarrierNeedsRenderPassInit &&
-      enums::is_flag_set(
-          barrierFlags,
-          gpu::BarrierFlags::clockwiseBorrowedCoverage))
-  {
-    // We need a workaround in order for input attachments to work.
-    BarrierFlags workaroundBarriers = BarrierFlags::clockwiseBorrowedCoverage |
-                                      BarrierFlags::plsAtomic;
-    if (enums::is_flag_set(
-            m_combinedDrawContents,
-            gpu::DrawContents::advancedBlend))
-    {
-      workaroundBarriers |= BarrierFlags::dstBlend;
-    }
-    m_drawList.emplace_back(
-        m_ctx->perFrameAllocator(),
-        gpu::DrawType::renderPassInitialize,
-        m_baselineShaderMiscFlags,
-        gpu::DrawContents::none,
-        1,
-        0,
-        BlendMode::overlay,
-        ImageSampler::LinearClamp(),
-        workaroundBarriers);
-    barrierFlags &= ~gpu::BarrierFlags::clockwiseBorrowedCoverage;
-  }
-
   m_pendingBarriers |= barrierFlags;
 }
 
@@ -1798,47 +1779,6 @@ void RenderContext::LogicalFlush::writeResources()
     indirectDrawList.clear();
     indirectDrawList.reserve(m_drawPassCount);
 
-    // TODO: For clockwiseAtomic, these next values aren't constant (they're
-    // constants now just to have stand-in values representing the default
-    // case). Instead:
-    //  - There would be (at least) three relevant "overlap bits":
-    //    - color buffer write
-    //    - clip buffer read
-    //    - clip buffer write
-    //  - groupingType should be GroupingType::overlapAllowed (unless there
-    //    is some reason the current draw could *never* overlap anything
-    //    else)
-    //  - Any draws that write to the color buffer (which may include draws
-    //    that also use the *clip* buffer) would set the "color buffer
-    //    write" bit in its overlap bits
-    //  - Draws that are using advanced blending would set the "color buffer
-    //    write" bit in its disallow mask, so that they are not allowed to
-    //    overlap things that write to the color buffer (there is nothing
-    //    extra for advanced blending that goes into the overlap bits -
-    //    advanced blending has no bearing on whether or not things can
-    //    overlap on top of it!)
-    //  - Any draws that read from the clip buffer:
-    //    - set the "clip buffer read" bit in `overlapBits` - this gets
-    //      stored with the rectangle and signifies that the rectangle is
-    //      involved in a clip buffer read
-    //    - sets the "clip buffer write" bit in `disallowOverlapMask` - this
-    //      tells the intersection board that if this draw overlaps a clip
-    //      buffer write, it needs to go in the next draw group (there needs
-    //      to be a barrier)
-    //  - Any draws that write to the clip buffer:
-    //    - set the "clip buffer write" bit in `overlapBits`
-    //    - sets *both* the "clip buffer read/write" bits in
-    //      `disallowOverlapMask` - this means that these draws would need a
-    //      barrier between any previous overlapping clip buffer reads or
-    //      writes.
-    //  - Similarly, the ordering of the bits in the sort key would likely
-    //    want to change for this mode to ensure that the sorting preserves
-    //    proper ordering within a given draw group, since now there are
-    //    overlaps and thus draw ordering can matter.
-    //    (it also might be worth double checking that there aren't other
-    //    modes where a different sort ordering could be more efficient, to
-    //    perhaps better group like things together that don't cause
-    //    barriers)
     constexpr static uint16_t kOverlapBits = 0;
     constexpr static uint16_t kDisallowOverlapMask = 0;
     constexpr static GroupingType kGroupingType = GroupingType::disjoint;
@@ -1901,12 +1841,9 @@ void RenderContext::LogicalFlush::writeResources()
     const bool hasDstBlend = enums::is_flag_set(
                                  m_combinedDrawContents,
                                  gpu::DrawContents::advancedBlend) &&
-                             (m_ctx->frameInterlockMode() ==
-                                  gpu::InterlockMode::clockwiseAtomic ||
-                              (m_ctx->frameInterlockMode() ==
-                                   gpu::InterlockMode::depthStencil &&
-                               !platformFeatures
-                                    .supportsBlendAdvancedCoherentKHR));
+                             m_ctx->frameInterlockMode() ==
+                                 gpu::InterlockMode::depthStencil &&
+                             !platformFeatures.supportsBlendAdvancedCoherentKHR;
     const bool hasDstBlendBarriers = hasDstBlend &&
                                      !(m_ctx->frameInterlockMode() ==
                                            gpu::InterlockMode::depthStencil &&
@@ -2002,19 +1939,6 @@ void RenderContext::LogicalFlush::writeResources()
           drawBounds != int4{Min32i, Min32i, Max32i, Max32i},
           drawBounds + int4{-1, -1, 1, 1},
           drawBounds);
-      if (m_ctx->frameInterlockMode() == gpu::InterlockMode::clockwiseAtomic &&
-          draw->isClipUpdate())
-      {
-        // ***FIXME***: until we implement scissors for clipping,
-        // clockwiseAtomic clip updates can't be reordered. Expand their
-        // pixel bounds to block reordering.
-        drawBounds = {
-            0,
-            0,
-            static_cast<int32_t>(m_ctx->frameDescriptor().renderTargetWidth),
-            static_cast<int32_t>(m_ctx->frameDescriptor().renderTargetHeight),
-        };
-      }
 
       // Our top priority in re-ordering is to group non-overlapping draws
       // together, in order to maximize batching while preserving
@@ -2202,32 +2126,6 @@ void RenderContext::LogicalFlush::writeResources()
         // we still reorder in order to improve batching.
         break;
 
-      case gpu::InterlockMode::clockwiseAtomic:
-      {
-        // In clockwiseAtomic mode, we only need a barrier between the
-        // borrowedCoverage prepasses and the main rendering. Prepasses
-        // have a negative key, so just insert a barrier when the sign
-        // changes.
-        constexpr static int64_t SIGN_BIT = (1ll << 63);
-        barriersForKeyDiffs.push_back(
-            {SIGN_BIT,
-             BarrierFlags::clockwiseBorrowedCoverage |
-                 BarrierFlags::drawBatchBreak});
-        // Just break batching between draw groups. If we also need a
-        // dstBlend or "clip read" (plsAtomic) barrier, that will be
-        // handled with more sophisticated logic later on.
-        barriersForKeyDiffs.push_back(
-            {keyBuilder.mask(SortEntry::drawGroup),
-             BarrierFlags::drawBatchBreak});
-        if (indirectDrawList.empty() || indirectDrawList[0].sortKey >= 0)
-        {
-          // There are no borrowed coverage passes. Initiate the
-          // transition to the main subpass immediately.
-          pushBarriers(BarrierFlags::clockwiseBorrowedCoverage);
-        }
-        break;
-      }
-
       case gpu::InterlockMode::depthStencil:
       {
         // depthStencil can't splice draws that overlap because they rely on the
@@ -2305,14 +2203,6 @@ void RenderContext::LogicalFlush::writeResources()
     int16_t lastDrawGroupWithDstBlendBarrier = 0;
     DrawBatch* firstBatchInCurrentDstBlend = nullptr;
     bool needsFirstBatchInCurrentDstBlend = false;
-
-    int16_t cwaClipDrawGroup = -1;
-    DrawBatch* firstBatchInCWAClipDrawGroup = nullptr;
-
-    // clockwiseAtomic (CWA) needs more sophisticated barrier logic for
-    // clips.
-    bool hasCWAClipReadBarrier = false;
-    bool currentDrawGroupHasCWAClipUpdate = false;
 
     for (const auto& sortEntry : indirectDrawList)
     {
@@ -2467,50 +2357,6 @@ void RenderContext::LogicalFlush::writeResources()
         assert(
             !m_ctx->platformFeatures().supportsBlendAdvancedKHR ||
             batch->firstBlendMode == draw->blendMode());
-      }
-
-      // clockwiseAtomic (CWA) needs more sophisticated barrier logic for clips.
-      if (m_ctx->frameInterlockMode() == gpu::InterlockMode::clockwiseAtomic)
-      {
-        if (cwaClipDrawGroup != drawGroup)
-        {
-          if (currentDrawGroupHasCWAClipUpdate)
-          {
-            // Now that we're moving on to a new drawGroup, reset
-            // hasCWAClipReadBarrier if the clip got written, since
-            // any future clip reads may overlap what was written.
-            hasCWAClipReadBarrier = false;
-            currentDrawGroupHasCWAClipUpdate = false;
-          }
-          firstBatchInCWAClipDrawGroup = batch;
-          cwaClipDrawGroup = drawGroup;
-        }
-        assert(firstBatchInCWAClipDrawGroup != nullptr);
-
-        if (draw->isClipUpdate())
-        {
-          // Once the clip gets written, it needs a barrier before it can be
-          // read again from fragment shaders.
-          //
-          // NOTE: This won't immediately reset "hasCWAClipReadBarrier" because
-          // clip reads and writes in the same drawGroup don't overlap. Instead,
-          // we defer resetting hasCWAClipReadBarrier until we begin the next
-          // drawGroup.
-          //
-          // NOTE2: It's ok of activeClip is also set here (i.e., nested clip
-          // updates, or "clipUpdate | activeClip"). Those don't need a barrier.
-          // Nested clips use hardware blend to apply the existing clip, rather
-          // than reading it in the fragment shader.
-          currentDrawGroupHasCWAClipUpdate = true;
-        }
-        else if (draw->hasActiveClip() && !hasCWAClipReadBarrier)
-        {
-          // Clipped path draws need a barrier because they access the clip
-          // buffer via input attachment in the fragment shader.
-          firstBatchInCWAClipDrawGroup
-              ->barriers |= gpu::BarrierFlags::plsAtomic;
-          hasCWAClipReadBarrier = true;
-        }
       }
     }
   }
@@ -2759,14 +2605,15 @@ void RenderContext::LogicalFlush::writeResources()
   // writeResources(). Update it now that it's known.
   m_flushDesc.combinedShaderFeatures = m_combinedShaderFeatures;
 
+#if RIVE_USE_COVERAGE_BUFFER
   if (m_coverageBufferLength > 0)
   {
-    assert(m_flushDesc.interlockMode == gpu::InterlockMode::clockwiseAtomic);
     // The coverage buffer prefix gets reset to zero when the buffer is
     // reallocated, so wait until here to get the prefix.
     m_flushDesc.coverageBufferPrefix = m_ctx->incrementCoverageBufferPrefix(
         &m_flushDesc.needsCoverageBufferClear);
   }
+#endif
 
   m_flushDesc.tessVertexSpanCount = math::lossless_numeric_cast<uint32_t>(
       m_ctx->m_tessSpanData.elementsWritten() -
@@ -2778,7 +2625,6 @@ void RenderContext::LogicalFlush::writeResources()
 
   m_flushDesc.drawList = &m_drawList;
   m_flushDesc.firstDstBlendBarrier = m_firstDstBlendBarrier;
-  m_flushDesc.unresolvedBarriers = m_pendingBarriers;
   // Write out the uniforms for this flush now that the flushDescriptor is
   // complete.
   m_ctx->m_flushUniformData.emplace_back(m_flushDesc, platformFeatures);
@@ -3211,6 +3057,7 @@ void RenderContext::setResourceSizes(
             allocs.plsAtomicCoverageBackingHeight));
   }
 
+#if RIVE_USE_COVERAGE_BUFFER
   assert(
       allocs.coverageBufferLength <=
       platformFeatures().maxCoverageBufferLength);
@@ -3221,11 +3068,12 @@ void RenderContext::setResourceSizes(
   {
     m_impl->resizeCoverageBuffer(
         allocs.coverageBufferLength * sizeof(uint32_t));
-    // Start the coverageBufferPrefix over at zero. This ensure the new
-    // buffer gets cleared because the only criteria for clearing it is when
+    // Start the coverageBufferPrefix over at zero. This ensures the new
+    // buffer gets cleared, since the only trigger for clearing it is when
     // the prefix wraps around to 0.
     m_coverageBufferPrefix = 0;
   }
+#endif
 
   m_currentResourceAllocations = allocs;
 }
@@ -3401,12 +3249,12 @@ void RenderContext::unmapResourceBuffers(
   }
 }
 
+#if RIVE_USE_COVERAGE_BUFFER
 uint32_t RenderContext::incrementCoverageBufferPrefix(
     bool* needsCoverageBufferClear)
 {
   RIVE_PROF_SCOPE_L(1)
   assert(m_didBeginFrame);
-  assert(frameInterlockMode() == gpu::InterlockMode::clockwiseAtomic);
   do
   {
     if (m_coverageBufferPrefix == 0)
@@ -3421,6 +3269,7 @@ uint32_t RenderContext::incrementCoverageBufferPrefix(
 
   return m_coverageBufferPrefix;
 }
+#endif
 
 uint32_t RenderContext::LogicalFlush::allocateMidpointFanTessVertices(
     uint32_t count)
@@ -4617,39 +4466,17 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushDraw(
 
   shaderMiscFlags |= m_baselineShaderMiscFlags;
 
-  if ((m_ctx->frameInterlockMode() == gpu::InterlockMode::clockwise ||
-       (m_ctx->frameInterlockMode() == gpu::InterlockMode::clockwiseAtomic &&
-        !enums::is_flag_set(
-            shaderMiscFlags,
-            gpu::ShaderMiscFlags::borrowedCoveragePass))) &&
+  if (m_ctx->frameInterlockMode() == gpu::InterlockMode::clockwise &&
       enums::is_flag_set(drawContents, gpu::DrawContents::clipUpdate))
   {
-    // Clockwise modes give clip updates a dedicated draw by setting
+    // Clockwise mode gives clip updates a dedicated draw by setting
     // gpu::ShaderMiscFlags::clipUpdateOnly.
     shaderMiscFlags |= gpu::ShaderMiscFlags::clipUpdateOnly;
-    if (m_ctx->frameInterlockMode() == gpu::InterlockMode::clockwiseAtomic &&
-        enums::is_flag_set(drawContents, gpu::DrawContents::activeClip))
-    {
-      // clockwiseAtomic takes it a step futher and separates out nested
-      // clip updates into their own draw type.
-      shaderMiscFlags |= gpu::ShaderMiscFlags::nestedClipUpdateOnly;
-    }
   }
 
-  // In clockwiseAtomic and depthStencil modes, individual draws can use
-  // fixedFunctionColorOutput even if the render pass as a whole does not.
-  if (m_ctx->frameInterlockMode() == gpu::InterlockMode::clockwiseAtomic)
-  {
-    if (enums::is_flag_set(
-            shaderMiscFlags,
-            gpu::ShaderMiscFlags::borrowedCoveragePass) ||
-        draw->blendMode() == BlendMode::srcOver)
-    {
-      shaderMiscFlags |= gpu::ShaderMiscFlags::fixedFunctionColorOutput;
-    }
-  }
-  else if (
-      m_ctx->frameInterlockMode() == gpu::InterlockMode::depthStencil &&
+  // In depthStencil mode, individual draws can use fixedFunctionColorOutput
+  // even if the render pass as a whole does not.
+  if (m_ctx->frameInterlockMode() == gpu::InterlockMode::depthStencil &&
       draw->blendMode() == BlendMode::srcOver)
   {
     shaderMiscFlags |= gpu::ShaderMiscFlags::fixedFunctionColorOutput;

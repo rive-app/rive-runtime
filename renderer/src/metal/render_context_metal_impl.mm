@@ -512,7 +512,6 @@ public:
         break;
 
       case gpu::InterlockMode::clockwise:
-      case gpu::InterlockMode::clockwiseAtomic:
         RIVE_UNREACHABLE();
     }
     m_pipelineState = make_pipeline_state(gpu, desc);
@@ -1844,7 +1843,6 @@ id<MTLRenderCommandEncoder> RenderContextMetalImpl::issuePipelineBarrier(
 void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
 {
   assert(desc.interlockMode != gpu::InterlockMode::clockwise);
-  assert(desc.interlockMode != gpu::InterlockMode::clockwiseAtomic);
 
   auto* renderTarget = static_cast<RenderTargetMetal*>(desc.renderTarget);
   id<MTLCommandBuffer> commandBuffer = (__bridge id<MTLCommandBuffer>)

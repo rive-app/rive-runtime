@@ -1165,7 +1165,7 @@ void RiveRenderer::clipAndPushDraw(gpu::DrawUniquePtr draw)
       "are too complex.\n");
 }
 
-// Used by clipping in clockwiseAtomic mode, as well as outer strokes.
+// Used by outer strokes.
 //
 // Returns the inverse of a path, meaning, regions that were filled in the old
 // path are now empty, and empty regions in the old path are now filled.
@@ -1284,8 +1284,7 @@ RiveRenderer::ApplyClipResult RiveRenderer::applyClip(gpu::Draw* draw)
                               ? 0 // The next clip to be drawn is not nested.
                               : m_clipStack[clipIdxCurrentlyInClipBuffer]
                                     .clipID;
-  if (m_context->frameInterlockMode() == gpu::InterlockMode::clockwiseAtomic ||
-      m_context->frameInterlockMode() == gpu::InterlockMode::depthStencil)
+  if (m_context->frameInterlockMode() == gpu::InterlockMode::depthStencil)
   {
     if (parentClipID == 0 && m_context->getClipContentID() != 0)
     {
@@ -1321,41 +1320,16 @@ RiveRenderer::ApplyClipResult RiveRenderer::applyClip(gpu::Draw* draw)
 
     clipUpdatePaint.forceClosed(clip.forceClosed);
 
-    rcp clipPath = clip.path;
-    FillRule clipFillRule = clip.fillRule;
-    std::optional pixelBounds = clip.pixelBounds;
-
-    if (m_context->frameInterlockMode() ==
-            gpu::InterlockMode::clockwiseAtomic &&
-        parentClipID != 0)
-    {
-      // clockwiseAtomic implements nested clips by erasing the inverse
-      // of the inner path from the outer clip.
-      clipPath = invertClockwisePath(
-          clipPath.get(),
-          clipFillRule,
-          clip.matrix,
-          m_context->getClipContentBounds(parentClipID));
-      if (clipPath == nullptr)
-        return ApplyClipResult::fullyClipped;
-      clipFillRule = FillRule::clockwise;
-
-      // Clear this because the inverted path has different pixel bounds
-      // (as it now contains the clip content bounds as a box around the
-      // path)
-      pixelBounds = std::nullopt;
-    }
-
     gpu::DrawUniquePtr clipDraw = gpu::PathDraw::Make(
         m_context,
         clip.matrix,
         nullptr, // imageMatrix, unneeded for clips
-        std::move(clipPath),
-        clipFillRule,
+        clip.path,
+        clip.fillRule,
         &clipUpdatePaint,
         1.0f, // no modulation for clips
         0xFFFFFFFF,
-        pixelBounds);
+        clip.pixelBounds);
 
     // We have already validated that the clip path is within the screen
     // bounds, so null means the clip path is empty and clips out everything.

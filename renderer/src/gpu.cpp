@@ -134,20 +134,6 @@ static Span<const DrawType> get_valid_draw_types(InterlockMode mode)
       };
       return make_span(types);
     }
-    case InterlockMode::clockwiseAtomic:
-    {
-      static constexpr DrawType types[] = {
-          DrawType::midpointFanPatches,
-          DrawType::midpointFanCenterAAPatches,
-          DrawType::outerCurvePatches,
-          DrawType::interiorTriangulation,
-          DrawType::featherAtlasBlit,
-          DrawType::imageMesh,
-          DrawType::clipReset,
-          DrawType::renderPassInitialize,
-      };
-      return make_span(types);
-    }
     case InterlockMode::depthStencil:
     {
       static constexpr DrawType types[] = {
@@ -192,13 +178,11 @@ static ShaderMiscFlags get_valid_shader_misc_flags(
     case DrawType::outerCurvePatches:
     case DrawType::interiorTriangulation:
     case DrawType::clipReset:
-      // Clockwise modes introduce borrowed coverage and dedicated clip
+      // Clockwise mode introduces borrowed coverage and dedicated clip
       // draws for paths.
-      if (mode == InterlockMode::clockwise ||
-          mode == InterlockMode::clockwiseAtomic)
+      if (mode == InterlockMode::clockwise)
       {
-        if (drawType == DrawType::interiorTriangulation ||
-            mode == InterlockMode::clockwiseAtomic)
+        if (drawType == DrawType::interiorTriangulation)
         {
           outFlags |= ShaderMiscFlags::borrowedCoveragePass;
         }
@@ -208,10 +192,6 @@ static ShaderMiscFlags get_valid_shader_misc_flags(
         if (drawType != DrawType::midpointFanCenterAAPatches)
         {
           outFlags |= ShaderMiscFlags::clipUpdateOnly;
-          if (mode == InterlockMode::clockwiseAtomic)
-          {
-            outFlags |= ShaderMiscFlags::nestedClipUpdateOnly;
-          }
         }
       }
       break;
@@ -263,7 +243,6 @@ static ShaderMiscFlags get_valid_shader_misc_flags(
 
     case InterlockMode::atomics:
     case InterlockMode::clockwise:
-    case InterlockMode::clockwiseAtomic:
       outFlags |= ShaderMiscFlags::fixedFunctionColorOutput;
       break;
 
@@ -307,12 +286,6 @@ constexpr static ShaderMiscFlags shaderMiscFlagKeyMask(InterlockMode mode)
              ShaderMiscFlags::clipUpdateOnly |
              ShaderMiscFlags::borrowedCoveragePass;
 
-    case InterlockMode::clockwiseAtomic:
-      return ShaderMiscFlags::fixedFunctionColorOutput |
-             ShaderMiscFlags::clipUpdateOnly |
-             ShaderMiscFlags::nestedClipUpdateOnly |
-             ShaderMiscFlags::borrowedCoveragePass;
-
     case InterlockMode::depthStencil:
       return ShaderMiscFlags::fixedFunctionColorOutput |
              ShaderMiscFlags::msaaDstRead;
@@ -342,14 +315,12 @@ void ForEachUbershaderPermutation(
 {
   // RenderPassInitialize is only needed in these two specific scenarios, and
   // should be skipped otherwise.
-  const bool allowRenderPassInitialize =
-      (interlockMode == InterlockMode::atomics &&
-       platformFeatures.atomicPLSInitNeedsDraw) ||
-      (interlockMode == InterlockMode::clockwiseAtomic &&
-       platformFeatures
-           .clockwiseAtomicBorrowedCoverageBarrierNeedsRenderPassInit) ||
-      (interlockMode == InterlockMode::depthStencil &&
-       platformFeatures.msaaColorPreserveNeedsDraw);
+  const bool
+      allowRenderPassInitialize = (interlockMode == InterlockMode::atomics &&
+                                   platformFeatures.atomicPLSInitNeedsDraw) ||
+                                  (interlockMode ==
+                                       InterlockMode::depthStencil &&
+                                   platformFeatures.msaaColorPreserveNeedsDraw);
 
   for (auto drawType : get_valid_draw_types(interlockMode))
   {
@@ -384,32 +355,6 @@ void ForEachUbershaderPermutation(
             if (enums::is_flag_set(
                     curMiscFlags,
                     ShaderMiscFlags::fixedFunctionColorOutput))
-            {
-              continue;
-            }
-          }
-          break;
-
-        case InterlockMode::clockwiseAtomic:
-          if (enums::is_flag_set(
-                  curMiscFlags,
-                  ShaderMiscFlags::borrowedCoveragePass))
-          {
-            // Borrowed coverage clockwiseAtomic passes always set
-            // fixedFunctionColorOutput because they never read (or
-            // even write, for that matter) the color buffer.
-            if (!enums::is_flag_set(
-                    curMiscFlags,
-                    ShaderMiscFlags::fixedFunctionColorOutput))
-            {
-              continue;
-            }
-            // Borrowed coverage clockwiseAtomic passes never update
-            // clip.
-            if (enums::any_flag_set(
-                    curMiscFlags,
-                    ShaderMiscFlags::clipUpdateOnly |
-                        ShaderMiscFlags::nestedClipUpdateOnly))
             {
               continue;
             }
@@ -511,15 +456,12 @@ static uint32_t drawTypeKey(DrawType drawType, InterlockMode interlockMode)
     case DrawType::imageMesh:
       return 6;
     case DrawType::clipReset:
-      assert(
-          interlockMode == InterlockMode::clockwiseAtomic ||
-          interlockMode == InterlockMode::depthStencil);
+      assert(interlockMode == InterlockMode::depthStencil);
       return 7;
     case DrawType::renderPassInitialize:
       assert(
           interlockMode == InterlockMode::atomics ||
-          interlockMode == InterlockMode::depthStencil ||
-          interlockMode == InterlockMode::clockwiseAtomic);
+          interlockMode == InterlockMode::depthStencil);
       return 8;
     case DrawType::renderPassResolve:
       assert(
@@ -1152,7 +1094,11 @@ FlushUniforms::FlushUniforms(
                ? -2.f
                : 2.f) /
               flushDesc.featherAtlasContentHeight)
+#if RIVE_USE_COVERAGE_BUFFER
     , m_coverageBufferPrefix(flushDesc.coverageBufferPrefix)
+#else
+    , m_coverageBufferPrefix(0)
+#endif
     , m_epsilonForPseudoMemoryBarrier(1e-9f)
     , m_pathIDGranularity(platformFeatures.pathIDGranularity)
     , m_vertexDiscardValue(std::numeric_limits<float>::quiet_NaN())
@@ -1325,17 +1271,8 @@ PathData::PathData(
   m_params = pathParams.params;
   m_shaderPaintValue = math::bit_cast<uint32_t>(pathParams.paint);
 
-  // Third uint32x4. A draw may allocate either a coverage buffer range or a
-  // feather atlas region.
-  if (draw.coverageType() == PathDraw::CoverageType::clockwiseAtomic)
-  {
-    const CoverageBufferRange& range = draw.coverageBufferRange();
-    m_coverageBufferRange.offset = range.offset;
-    m_coverageBufferRange.pitch = range.pitch;
-    m_coverageBufferRange.offsetX = range.offsetX;
-    m_coverageBufferRange.offsetY = range.offsetY;
-  }
-  else if (draw.coverageType() == PathDraw::CoverageType::featherAtlas)
+  // Third uint32x4. Only used by draws that allocate a feather atlas region.
+  if (draw.coverageType() == PathDraw::CoverageType::featherAtlas)
   {
     const AtlasTransform& atlasTransform = draw.featherAtlasTransform();
     m_featherAtlasTransform.scaleFactor = atlasTransform.scaleFactor;
@@ -2249,7 +2186,6 @@ CullFace get_cull_face(DrawType drawType)
 static BlendEquation get_blend_equation(
     DrawType drawType,
     InterlockMode interlockMode,
-    ShaderMiscFlags shaderMiscFlags,
     DrawContents drawContents,
     BlendMode blendMode,
     bool fixedFunctionColorOutput,
@@ -2262,59 +2198,6 @@ static BlendEquation get_blend_equation(
     case InterlockMode::clockwise:
       return fixedFunctionColorOutput ? BlendEquation::srcOver
                                       : BlendEquation::none;
-
-    case InterlockMode::clockwiseAtomic:
-      if (drawType == DrawType::renderPassInitialize)
-      {
-        // This draw is a seeming workaround for Qualcomm. Basically,
-        // input attachment reads of the clip and color buffers don't
-        // work unless we first draw these buffers into themselves
-        // between borrowed coverage and the main subpass.
-        return fixedFunctionColorOutput
-                   // When using fixedFunctionColorOutput, this
-                   // workaround doesn't apply to the color buffer, but
-                   // we still need to make sure the existing color
-                   // content doesn't change. To do this, we use srcOver
-                   // blend and emit a color of 0.
-                   ? BlendEquation::srcOver
-                   // Otherwise, the workaround draws both color and
-                   // clip into themselves. Blend needs to be disabled
-                   // in this case because the existing color value
-                   // might have transparency.
-                   : BlendEquation::none;
-      }
-      else if (enums::is_flag_set(
-                   shaderMiscFlags,
-                   gpu::ShaderMiscFlags::borrowedCoveragePass))
-      {
-        // Borrowed coverage passes don't emit color. They only update
-        // the coverage buffer.
-        return BlendEquation::none;
-      }
-      else if (enums::is_flag_set(
-                   shaderMiscFlags,
-                   gpu::ShaderMiscFlags::nestedClipUpdateOnly))
-      {
-        // The coverage of two intersecting clips is
-        // "min(clipCoverageA, clipCoverageB)".
-        return BlendEquation::min;
-      }
-      else if (
-          enums::is_flag_set(
-              shaderMiscFlags,
-              gpu::ShaderMiscFlags::clipUpdateOnly) &&
-          drawType != gpu::DrawType::clipReset)
-      {
-        // clockwiseAtomic clips render coverage count directly to the
-        // clip buffer.
-        return BlendEquation::plus;
-      }
-      else
-      {
-        // For normal paths, clockwiseAtomic uses src-over to accumulate
-        // coverage, even with advanced blend.
-        return BlendEquation::srcOver;
-      }
 
     case InterlockMode::depthStencil:
       if (enums::is_flag_set(drawContents, DrawContents::opaquePaint))
@@ -2581,8 +2464,7 @@ PipelineState get_pipeline_state(
     case DrawType::renderPassInitialize:
       assert(
           interlockMode == InterlockMode::atomics ||
-          interlockMode == InterlockMode::depthStencil ||
-          interlockMode == InterlockMode::clockwiseAtomic);
+          interlockMode == InterlockMode::depthStencil);
       break;
 
     case DrawType::stencilDynamicMidpointFans:
@@ -2603,9 +2485,7 @@ PipelineState get_pipeline_state(
       break;
 
     case DrawType::clipReset:
-      assert(
-          interlockMode == InterlockMode::clockwiseAtomic ||
-          interlockMode == InterlockMode::depthStencil);
+      assert(interlockMode == InterlockMode::depthStencil);
       break;
   }
 #endif
@@ -2619,7 +2499,6 @@ PipelineState get_pipeline_state(
   pipelineState.blendEquation = get_blend_equation(
       drawType,
       interlockMode,
-      shaderMiscFlags,
       drawContents,
       blendMode,
       fixedFunctionColorOutput,

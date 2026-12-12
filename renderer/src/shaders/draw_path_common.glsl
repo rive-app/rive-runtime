@@ -927,7 +927,7 @@ INLINE float2 unpack_atlas_coverage_vertex(
 // been blended into the framebuffer with coverage "c1".
 //
 // NOTE: c1 must be > c0, which is why this is only applicable in clockwise
-// modes.
+// mode.
 INLINE half incremental_clockwise_coverage(half c0, half c1, half paintAlpha)
 {
   // NOTE: "max(, eps)" is just to avoid a divide by zero. When the
@@ -937,7 +937,7 @@ INLINE half incremental_clockwise_coverage(half c0, half c1, half paintAlpha)
   return (c1 - c0) / max(1. - c0 * paintAlpha, EPSILON_FP16_NON_DENORM);
 }
 
-#if defined(@RENDER_MODE_CLOCKWISE_ATOMIC) || defined(@PLS_IMPL_STORAGE_BUFFER)
+#ifdef @PLS_IMPL_STORAGE_BUFFER
 // Converts an x,y image coordinate into a buffer index, swizzling into
 // BUFFER_IMAGE_TILE_SIZE x BUFFER_IMAGE_TILE_SIZE tiles for better cache
 // performance.
@@ -955,38 +955,4 @@ INLINE uint swizzle_image_buffer_idx(uint2 imageCoord, uint imageWidth)
   idx += ((imageCoord.y & 0x3u) << 2) + (imageCoord.x & 0x3u);
   return idx;
 }
-#endif // @RENDER_MODE_CLOCKWISE_ATOMIC || @PLS_IMPL_STORAGE_BUFFER
-
-#ifdef @RENDER_MODE_CLOCKWISE_ATOMIC
-
-  #ifdef @FIXED_FUNCTION_COLOR_OUTPUT
-    #define CLOCKWISE_ATOMIC_PLS_MAIN PLS_FRAG_COLOR_MAIN
-    #define EMIT_CLOCKWISE_ATOMIC_PLS(FRAG_COLOR)                              \
-      _fragColor = FRAG_COLOR;                                                 \
-      EMIT_PLS_AND_FRAG_COLOR
-  #else
-    #define CLOCKWISE_ATOMIC_PLS_MAIN PLS_MAIN
-    #define EMIT_CLOCKWISE_ATOMIC_PLS(FRAG_COLOR)                              \
-      PLS_STORE4F(colorBuffer, FRAG_COLOR);                                    \
-      EMIT_PLS;
-  #endif
-
-// Extracts coverage from its fixed-point encoding in a coverage buffer value.
-INLINE half clockwise_atomic_fixed_to_coverage(uint coverageFixed)
-{
-  return cast_int_to_half(
-             int((coverageFixed & CLOCKWISE_COVERAGE_MASK) -
-                 CLOCKWISE_FILL_ZERO_VALUE)) *
-         CLOCKWISE_COVERAGE_INVERSE_PRECISION;
-}
-
-// Converts a coverage to a fixed point delta that may be added to a coverage
-// buffer value.
-// NOTE: This is not the same as converting it to a plain coverage value, since
-// those must be biased by CLOCKWISE_FILL_ZERO_VALUE.
-INLINE uint clockwise_atomic_coverage_delta_to_fixed(half coverage)
-{
-  return uint(coverage * CLOCKWISE_COVERAGE_PRECISION + .5);
-}
-
-#endif // @RENDER_MODE_CLOCKWISE_ATOMIC
+#endif // @PLS_IMPL_STORAGE_BUFFER

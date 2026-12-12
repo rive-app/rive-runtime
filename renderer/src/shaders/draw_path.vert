@@ -52,12 +52,8 @@ NO_PERSPECTIVE VARYING(5, float4, v_clipRect);
 #ifdef @ENABLE_ADVANCED_BLEND
 @OPTIONALLY_FLAT VARYING(6, half, v_blendMode);
 #endif
-#ifdef @RENDER_MODE_CLOCKWISE_ATOMIC
-FLAT VARYING(7, uint2, v_coveragePlacement);
-VARYING(8, float2, v_coverageCoord);
-#endif
 #ifdef @ENABLE_MODULATED_IMAGE
-NO_PERSPECTIVE VARYING(9, float3, v_image);
+NO_PERSPECTIVE VARYING(7, float3, v_image);
 #endif
 
 VARYING_BLOCK_END
@@ -101,10 +97,6 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexID, _instanceID)
   #endif
   #ifdef @ENABLE_ADVANCED_BLEND
   VARYING_INIT(v_blendMode, half);
-  #endif
-  #ifdef @RENDER_MODE_CLOCKWISE_ATOMIC
-  VARYING_INIT(v_coveragePlacement, uint2);
-  VARYING_INIT(v_coverageCoord, float2);
   #endif
 
   bool shouldDiscardVertex = false;
@@ -303,12 +295,6 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexID, _instanceID)
   #endif
   #ifdef @RENDER_MODE_DEPTH_STENCIL
     pos.z = packNormalizedDepth(pathZIndex, 0xffu);
-  #elif defined(@RENDER_MODE_CLOCKWISE_ATOMIC)
-    uint4 coverageData = STORAGE_BUFFER_LOAD4(
-        @pathBuffer,
-        pathID * PATH_DATA_ELEMENT_COUNT + 2u);
-    v_coveragePlacement = coverageData.xy;
-    v_coverageCoord = vertexPosition + uintBitsToFloat(coverageData.zw);
   #endif
   }
   else
@@ -347,10 +333,6 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexID, _instanceID)
   #endif
   #ifdef @ENABLE_ADVANCED_BLEND
   VARYING_PACK(v_blendMode);
-  #endif
-  #ifdef @RENDER_MODE_CLOCKWISE_ATOMIC
-  VARYING_PACK(v_coveragePlacement);
-  VARYING_PACK(v_coverageCoord);
   #endif
   EMIT_VERTEX(pos);
 }

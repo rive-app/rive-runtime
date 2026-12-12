@@ -299,7 +299,6 @@ static bool using_pls(rive::gpu::InterlockMode interlockMode)
     case rive::gpu::InterlockMode::clockwise:
       return true;
     case rive::gpu::InterlockMode::atomics:
-    case rive::gpu::InterlockMode::clockwiseAtomic:
     case rive::gpu::InterlockMode::depthStencil:
       return false;
   }
@@ -1706,9 +1705,6 @@ public:
         }
         break;
       }
-
-      case gpu::InterlockMode::clockwiseAtomic:
-        RIVE_UNREACHABLE();
     }
 
     // rasterOrdering and clockwise modes compile raw GLSL directly to
@@ -3553,9 +3549,6 @@ wgpu::RenderPipeline RenderContextWebGPUImpl::makeDrawPipeline(
           gpu::ShaderMiscFlags::clockwiseFill)),
       static_cast<double>(enums::is_flag_set(
           shaderMiscFlags,
-          gpu::ShaderMiscFlags::nestedClipUpdateOnly)),
-      static_cast<double>(enums::is_flag_set(
-          shaderMiscFlags,
           gpu::ShaderMiscFlags::borrowedCoveragePass)),
       static_cast<double>(enums::is_flag_set(
           shaderMiscFlags,
@@ -3580,13 +3573,12 @@ wgpu::RenderPipeline RenderContextWebGPUImpl::makeDrawPipeline(
   static_assert(DITHER_SPECIALIZATION_IDX == 8);
   static_assert(ANGULAR_GRADIENT_SPECIALIZATION_IDX == 9);
   static_assert(CLOCKWISE_FILL_SPECIALIZATION_IDX == 10);
-  static_assert(NESTED_CLIP_UPDATE_ONLY_SPECIALIZATION_IDX == 11);
-  static_assert(BORROWED_COVERAGE_PASS_SPECIALIZATION_IDX == 12);
-  static_assert(STORE_COLOR_CLEAR_SPECIALIZATION_IDX == 13);
-  static_assert(LOAD_COLOR_FROM_DST_TEXTURE_SPECIALIZATION_IDX == 14);
-  static_assert(VULKAN_VENDOR_ARM_SPECIALIZATION_IDX == 15);
-  static_assert(DS_STROKE_SPECIALIZATION_IDX == 16);
-  static_assert(SPECIALIZATION_COUNT == 17);
+  static_assert(BORROWED_COVERAGE_PASS_SPECIALIZATION_IDX == 11);
+  static_assert(STORE_COLOR_CLEAR_SPECIALIZATION_IDX == 12);
+  static_assert(LOAD_COLOR_FROM_DST_TEXTURE_SPECIALIZATION_IDX == 13);
+  static_assert(VULKAN_VENDOR_ARM_SPECIALIZATION_IDX == 14);
+  static_assert(DS_STROKE_SPECIALIZATION_IDX == 15);
+  static_assert(SPECIALIZATION_COUNT == 16);
 
   // Build a per-stage WGPUConstantEntry[] from the shader's own override
   // list.
@@ -3614,7 +3606,6 @@ wgpu::RenderPipeline RenderContextWebGPUImpl::makeDrawPipeline(
         "13",
         "14",
         "15",
-        "16",
     };
     static_assert(std::size(SpecializationIdxIDs) == SPECIALIZATION_COUNT);
 
@@ -3815,8 +3806,8 @@ protected:
   wgpu::RenderPassEncoder m_encoder;
 };
 
-// A Rive render pass that uses pixel local storage (the rasterOrdering,
-// clockwise, and clockwiseAtomic modes). These modes resolve PLS dependencies
+// A Rive render pass that uses pixel local storage (the rasterOrdering and
+// clockwise modes). These modes resolve PLS dependencies
 // in hardware, so the pass is begun once and never restarted: barrier() falls
 // through to the no-op base implementation.
 class RenderContextWebGPUImpl::PLSDrawRenderPass : public DrawRenderPass

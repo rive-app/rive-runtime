@@ -10,7 +10,7 @@ newoption({
 
 newoption({
     trigger = 'with_android_vulkan_atomics',
-    description = 'compile in support and embed SPIR-V for atomic and clockwiseAtomic shaders on android',
+    description = 'compile in support and embed SPIR-V for atomic shaders on android',
 })
 
 -- Internal capability flag opted into by platform packages.
@@ -31,8 +31,8 @@ if _OPTIONS['with_vulkan'] then
         'VMA_STATIC_VULKAN_FUNCTIONS=0',
         'VMA_DYNAMIC_VULKAN_FUNCTIONS=1',
     })
-    -- The atomic and clockwiseAtomic SPIR-V is large, and android doesn't use
-    -- those modes by default. Make them opt-in only.
+    -- The atomic SPIR-V is large, and android doesn't use atomic mode by
+    -- default. Make it opt-in only.
     if rive_target_os ~= 'android' or _OPTIONS['with_android_vulkan_atomics'] then
         defines({ 'WITH_VULKAN_ATOMICS' })
     end

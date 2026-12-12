@@ -188,7 +188,7 @@ public:
   }
 
   // Allocates any remaining resources necessary for the draw (gradients,
-  // coverage buffer ranges, atlas slots, etc.).
+  // atlas slots, etc.).
   //
   // Returns false if any allocation failed due to resource constraints, at
   // which point the caller will have to issue a logical flush and try again.
@@ -318,7 +318,6 @@ public:
   {
     pixelLocalStorage, // InterlockMode::rasterOrdering and atomics
     clockwise,         // InterlockMode::clockwise
-    clockwiseAtomic,   // InterlockMode::clockwiseAtomic
     depthStencil,      // InterlockMode::depthStencil
     inkbleed,          // (InterlockMode::depthStencil && msaaSampleCount == 0)
     featherAtlas,      // Any InterlockMode may opt to use atlas coverage for
@@ -335,7 +334,6 @@ public:
         return true;
       case CoverageType::pixelLocalStorage:
       case CoverageType::clockwise:
-      case CoverageType::clockwiseAtomic:
       case CoverageType::featherAtlas:
         return false;
     }
@@ -382,16 +380,6 @@ public:
     return m_contourDirections;
   }
 
-  // Is the draw an "outermost" (i.e., non-nested) clip update?
-  // Outermost clip updates reset the clip buffer entirely, rather than
-  // subtracting coverage from what's already there.
-  bool isOutermostClipUpdate() const
-  {
-    return (m_combinedDrawContents &
-            (gpu::DrawContents::clipUpdate | gpu::DrawContents::activeClip)) ==
-           gpu::DrawContents::clipUpdate;
-  }
-
   // Only used when rendering coverage via the atlas.
   const gpu::AtlasTransform& featherAtlasTransform() const
   {
@@ -403,26 +391,12 @@ public:
     return m_featherAtlasScissorEnabled;
   }
 
-  // clockwiseAtomic only.
+#if RIVE_USE_COVERAGE_BUFFER
   const gpu::CoverageBufferRange& coverageBufferRange() const
   {
     return m_coverageBufferRange;
   }
-  // Returns true if this path will need borrowed coverage prepass(es) in
-  // clockwiseAtomic mode.
-  // NOTE: Since the interlock mode isn't known at this level, the
-  // responsibility is on the caller to only use this method in
-  // clockwiseAtomic mode. Otherwise, there are never borrowed coverage
-  // prepasses.
-  bool needsBorrowedCoveragePrepass() const
-  {
-    assert(m_coverageType == CoverageType::clockwiseAtomic);
-    return !isStroke() &&            // Strokes don't have negative coverage.
-           !isOutermostClipUpdate(); // Outermost (i.e., non-nested)
-                                     // clockwiseAtomic clips render
-                                     // directly to the clip buffer in a
-                                     // single pass.
-  }
+#endif
 
   GrInnerFanTriangulator* triangulator() const { return m_triangulator; }
 
@@ -540,8 +514,7 @@ protected:
   gpu::DrawBatch& pushTessellationDraw(
       RenderContext::LogicalFlush*,
       uint32_t tessVertexCount,
-      uint32_t tessLocation,
-      gpu::ShaderMiscFlags = gpu::ShaderMiscFlags::none);
+      uint32_t tessLocation);
 
   // Pushes TessVertexSpans that will tessellate this PathDraw at the given
   // location.
@@ -593,8 +566,10 @@ protected:
   AABBu16 m_featherAtlasScissor; // Scissor rect when rendering to the atlas.
   bool m_featherAtlasScissorEnabled;
 
-  // clockwiseAtomic only.
-  gpu::CoverageBufferRange m_coverageBufferRange;
+#if RIVE_USE_COVERAGE_BUFFER
+  // Only used when rendering coverage via the coverage buffer.
+  gpu::CoverageBufferRange m_coverageBufferRange{};
+#endif
 
   GrInnerFanTriangulator* m_triangulator = nullptr;
   // Whether it is one the path keeps, which the path must not free under us.
@@ -626,17 +601,9 @@ protected:
   // Copied into each of our contour records.
   gpu::ContourPathParams m_contourPathParams;
 
-  union
-  {
-    // Used in clockwiseAtomic mode. The negative triangles get rendered in
-    // a separate prepass, and their tessellations need to be allocated
-    // before the main subpass pushes the path to the renderContext.
-    uint32_t m_prepassTessLocation = 0;
-
-    // Used in depthStencil mode. Multiple subpasses use the same
-    // tessellation data.
-    uint32_t m_depthStencilTessLocation;
-  };
+  // Used in depthStencil mode. Multiple subpasses use the same tessellation
+  // data.
+  uint32_t m_depthStencilTessLocation = 0;
 
   // Used to guarantee m_pathRef doesn't change for the entire time we hold
   // it.

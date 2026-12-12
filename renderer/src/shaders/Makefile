@@ -178,14 +178,6 @@ SPIRV_CLOCKWISE_INPUTS := \
     spirv/draw_clockwise_clip_interior_triangles.main \
     spirv/draw_clockwise_atlas_blit.main \
     spirv/draw_clockwise_image_mesh.main \
-    spirv/draw_clockwise_atomic_path.main \
-    spirv/draw_clockwise_atomic_interior_triangles.main \
-    spirv/draw_clockwise_atomic_atlas_blit.main \
-    spirv/draw_clockwise_atomic_image_mesh.main \
-    spirv/init_clockwise_atomic_workaround.frag \
-    spirv/draw_clockwise_atomic_clip.frag \
-    spirv/draw_clockwise_atomic_clip_interior_triangles.frag \
-    spirv/clear_clockwise_atomic_clip.main \
 
 # Atomic shaders need separate builds with FIXED_FUNCTION_COLOR_OUTPUT, as well
 # as builds for WebGPU.
@@ -233,9 +225,8 @@ spirv_type = $(lastword $(subst _, ,$2))
 spirv_is_vert = $(findstring vert,$(spirv_type))
 spirv_is_comp = $(findstring comp,$(spirv_type))
 spirv_is_webgpu = $(findstring webgpu,$2)
-spirv_is_atomic_or_clockwise_atomic = $(findstring atomic,$1)
-spirv_is_not_clockwise_atomic = $(if $(findstring clockwise_atomic,$1),,1)
-spirv_is_clockwise = $(and $(findstring clockwise,$1), $(call spirv_is_not_clockwise_atomic,$1))
+spirv_is_atomic = $(findstring atomic,$1)
+spirv_is_clockwise = $(findstring clockwise,$1)
 
 ## SPIR-V Optimizer settings
 
@@ -267,7 +258,7 @@ SPIRV_STANDARD_OPT_PARAMS = -O
 ## to get consistent fragment shader optimizations.
 spirv_frag_opt_params = \
 	$(if $(spirv_is_webgpu),-O, \
-		$(if $(spirv_is_atomic_or_clockwise_atomic), \
+		$(if $(spirv_is_atomic), \
 			--preserve-bindings \
 			--preserve-interface \
 			--wrap-opkill \

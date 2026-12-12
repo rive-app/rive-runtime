@@ -305,8 +305,7 @@ RenderPassVulkan::RenderPassVulkan(
   }
 
   if (interlockMode == gpu::InterlockMode::rasterOrdering ||
-      interlockMode == gpu::InterlockMode::atomics ||
-      interlockMode == gpu::InterlockMode::clockwiseAtomic)
+      interlockMode == gpu::InterlockMode::atomics)
   {
     // CLIP attachment.
     assert(attachments.size() == CLIP_PLANE_IDX);
@@ -316,9 +315,7 @@ RenderPassVulkan::RenderPassVulkan(
                       // The clip buffer is encoded as RGBA8 in atomic mode so
                       // we can block writes by emitting alpha=0.
                       ? VK_FORMAT_R8G8B8A8_UNORM
-                      : (interlockMode == gpu::InterlockMode::clockwiseAtomic)
-                            ? VK_FORMAT_R16_SFLOAT
-                            : VK_FORMAT_R32_UINT,
+                      : VK_FORMAT_R32_UINT,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = enums::is_flag_set(
                       renderPassOptions,
@@ -733,36 +730,6 @@ RenderPassVulkan::RenderPassVulkan(
     subpassDeps.push_back(externalInDep);
   }
 
-  if (interlockMode == gpu::InterlockMode::clockwiseAtomic)
-  {
-#ifdef WITH_VULKAN_ATOMICS
-    // Borrowed coverage subpass. (This only writes to the coverage buffer,
-    // not color attachments.)
-    subpassDescs.push_back({
-        .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-        // Even though we don't write to attachments in the borrowed
-        // coverage subpass, we need to include them because it's subpass 0
-        // and they get loaded/cleared.
-        .colorAttachmentCount = colorAttachmentRefs.size(),
-        .pColorAttachments = colorAttachmentRefs.data(),
-    });
-
-    // Add an input attachment dependency between borrowed coverage and the
-    // main subpass because the clear of clip and color occur in subpass 0.
-    //
-    // Furthermore, *don't* add SHADER_READ/SHADER_WRITE dependencies, even
-    // though that's what we're doing with the coverage buffer. Since the
-    // coverage buffer is atomic and we only access pixel-local locations in
-    // it, all we need is the pipeline stage barrier plus
-    // VK_DEPENDENCY_BY_REGION_BIT. SHADER_READ/SHADER_WRITE have
-    // catastrophic effects on performance for tilers since they cause a
-    // flush.
-    addStandardColorDependencyToNextSubpass(subpassDescs.size());
-#else
-    RIVE_UNREACHABLE();
-#endif
-  }
-
   // Main subpass.
   const uint32_t mainSubpassIdx = subpassDescs.size();
   assert(
@@ -794,7 +761,6 @@ RenderPassVulkan::RenderPassVulkan(
   if ((interlockMode == gpu::InterlockMode::rasterOrdering &&
        !rasterOrderedAttachmentAccess) ||
       interlockMode == gpu::InterlockMode::atomics ||
-      interlockMode == gpu::InterlockMode::clockwiseAtomic ||
       (interlockMode == gpu::InterlockMode::depthStencil &&
        !enums::is_flag_set(
            renderPassOptions,

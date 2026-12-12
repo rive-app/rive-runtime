@@ -9,8 +9,7 @@
 // These objects are simple in that they can write their fragments out directly,
 // without having to cooperate with overlapping fragments to work out coverage.
 
-  #if (defined(@FIXED_FUNCTION_COLOR_OUTPUT) && !defined(@ENABLE_CLIPPING)) || \
-      defined(@RENDER_MODE_CLOCKWISE_ATOMIC)
+  #if defined(@FIXED_FUNCTION_COLOR_OUTPUT) && !defined(@ENABLE_CLIPPING)
     // @FIXED_FUNCTION_COLOR_OUTPUT without clipping can skip the interlock.
     #undef NEEDS_INTERLOCK
   #else
@@ -21,15 +20,11 @@ PLS_BLOCK_BEGIN
   #ifndef @FIXED_FUNCTION_COLOR_OUTPUT
 PLS_DECL4F(COLOR_PLANE_IDX, colorBuffer);
   #endif
-  #ifndef @RENDER_MODE_CLOCKWISE_ATOMIC
 PLS_DECLUI(CLIP_PLANE_IDX, clipBuffer);
-    #ifndef @FIXED_FUNCTION_COLOR_OUTPUT
+  #ifndef @FIXED_FUNCTION_COLOR_OUTPUT
 PLS_DECL4F(SCRATCH_COLOR_PLANE_IDX, scratchColorBuffer);
-    #endif
-PLS_DECLUI(COVERAGE_PLANE_IDX, coverageBuffer);
-  #else // @RENDER_MODE_CLOCKWISE_ATOMIC
-PLS_DECL4F(CLIP_PLANE_IDX, clipBuffer);
   #endif
+PLS_DECLUI(COVERAGE_PLANE_IDX, coverageBuffer);
 PLS_BLOCK_END
 
   // FEATHER_ATLAS_BLIT includes draw_path_common.glsl, which declares the
@@ -132,17 +127,11 @@ PLS_MAIN(@drawFragmentMain)
   #if defined(@ENABLE_CLIPPING)
   if (@ENABLE_CLIPPING && v_clipID != .0)
   {
-    half clipCoverage;
-    #ifndef @RENDER_MODE_CLOCKWISE_ATOMIC
     half2 clipData = unpackHalf2x16(PLS_LOADUI(clipBuffer));
     half clipContentID = clipData.g;
-    clipCoverage = max(
+    half clipCoverage = max(
         clipContentID == v_clipID ? clipData.r : make_half(.0),
         make_half(.0));
-    #else
-    clipCoverage = PLS_LOAD4F(clipBuffer).r;
-    #endif
-    clipCoverage = max(clipCoverage, make_half(.0));
     coverage = min(coverage, clipCoverage);
   }
   #endif
@@ -179,21 +168,13 @@ PLS_MAIN(@drawFragmentMain)
       uniforms.ditherScale,
       uniforms.ditherBias);
 
-    #ifndef @RENDER_MODE_CLOCKWISE_ATOMIC
   color = dstColorPremul * (1. - color.a) + color;
-    #endif
 
   PLS_STORE4F(colorBuffer, color);
   #endif // !@FIXED_FUNCTION_COLOR_OUTPUT
 
-  #ifndef @RENDER_MODE_CLOCKWISE_ATOMIC
   PLS_PRESERVE_UI(clipBuffer);
   PLS_PRESERVE_UI(coverageBuffer);
-  #else
-  // Since blend is enabled, storing 0 to the clip will ensure it remains
-  // unchanged.
-  PLS_STORE4F(clipBuffer, make_half4(.0));
-  #endif
   #ifdef NEEDS_INTERLOCK
   PLS_INTERLOCK_END;
   #endif

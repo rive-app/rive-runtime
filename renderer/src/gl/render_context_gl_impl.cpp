@@ -1773,9 +1773,6 @@ RenderContextGLImpl::DrawShader::DrawShader(
           RIVE_UNREACHABLE();
       }
       break;
-
-    case gpu::InterlockMode::clockwiseAtomic:
-      RIVE_UNREACHABLE();
   }
 
   m_id = glutils::CompileShader(
@@ -2281,7 +2278,6 @@ void RenderContextGLImpl::preBeginFrame(RenderContext* ctx)
 
 void RenderContextGLImpl::flush(const FlushDescriptor& desc)
 {
-  assert(desc.interlockMode != gpu::InterlockMode::clockwiseAtomic);
   auto renderTarget = static_cast<RenderTargetGL*>(desc.renderTarget);
 
   // This context is current on its own thread here, the only place names it

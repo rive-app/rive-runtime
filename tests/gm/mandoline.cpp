@@ -18,9 +18,8 @@ using namespace rivegm;
 using namespace rive;
 using namespace rive::math;
 
-// Atomic mode uses 6:11 fixed point and clockwiseAtomic uses 7:8, so the
-// winding number breaks if a shape has more than +/-32 [ == +/-2^(6-1)] levels
-// of self overlap at any point.
+// Atomic mode uses 6:11 fixed point, so the winding number breaks if a shape
+// has more than +/-32 [ == +/-2^(6-1)] levels of self overlap at any point.
 constexpr static float SLICE_LENGTH = 2;
 
 // Slices paths into sliver-size contours shaped like ice cream cones.

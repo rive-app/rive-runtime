@@ -131,21 +131,8 @@ uint64_t DrawPipelineVulkan::PipelineProps::createKey(
 uint32_t subpass_index(
     gpu::DrawType drawType,
     gpu::LoadAction colorLoadAction,
-    gpu::InterlockMode interlockMode,
-    gpu::ShaderMiscFlags shaderMiscFlags,
     RenderPassOptionsVulkan renderPassOptions)
 {
-  if (interlockMode == gpu::InterlockMode::clockwiseAtomic)
-  {
-    // In clockwiseAtomic mode, borrowed coverage is rendered in a separate
-    // subpass prior to the main one.
-    return enums::is_flag_set(
-               shaderMiscFlags,
-               gpu::ShaderMiscFlags::borrowedCoveragePass)
-               ? 0
-               : 1;
-  }
-
   // Preserving the render target costs msaa an extra subpass upfront, to seed
   // the transient MSAA color attachment.
   const uint32_t mainSubpassIdx = (enums::is_flag_set(
@@ -228,8 +215,6 @@ DrawPipelineVulkan::DrawPipelineVulkan(
   uint32_t subpassIndex = subpass_index(
       props.drawType,
       props.colorLoadAction,
-      interlockMode,
-      props.shaderMiscFlags,
       pipelineLayout.renderPassOptions());
 
   auto& vertShader = pipelineManager->getVertexShaderSynchronous(
@@ -287,9 +272,6 @@ DrawPipelineVulkan::DrawPipelineVulkan(
           gpu::ShaderMiscFlags::clockwiseFill),
       enums::is_flag_set(
           props.shaderMiscFlags,
-          gpu::ShaderMiscFlags::nestedClipUpdateOnly),
-      enums::is_flag_set(
-          props.shaderMiscFlags,
           gpu::ShaderMiscFlags::borrowedCoveragePass),
       enums::is_flag_set(
           props.shaderMiscFlags,
@@ -312,13 +294,12 @@ DrawPipelineVulkan::DrawPipelineVulkan(
   static_assert(DITHER_SPECIALIZATION_IDX == 8);
   static_assert(ANGULAR_GRADIENT_SPECIALIZATION_IDX == 9);
   static_assert(CLOCKWISE_FILL_SPECIALIZATION_IDX == 10);
-  static_assert(NESTED_CLIP_UPDATE_ONLY_SPECIALIZATION_IDX == 11);
-  static_assert(BORROWED_COVERAGE_PASS_SPECIALIZATION_IDX == 12);
-  static_assert(STORE_COLOR_CLEAR_SPECIALIZATION_IDX == 13);
-  static_assert(LOAD_COLOR_FROM_DST_TEXTURE_SPECIALIZATION_IDX == 14);
-  static_assert(VULKAN_VENDOR_ARM_SPECIALIZATION_IDX == 15);
-  static_assert(DS_STROKE_SPECIALIZATION_IDX == 16);
-  static_assert(SPECIALIZATION_COUNT == 17);
+  static_assert(BORROWED_COVERAGE_PASS_SPECIALIZATION_IDX == 11);
+  static_assert(STORE_COLOR_CLEAR_SPECIALIZATION_IDX == 12);
+  static_assert(LOAD_COLOR_FROM_DST_TEXTURE_SPECIALIZATION_IDX == 13);
+  static_assert(VULKAN_VENDOR_ARM_SPECIALIZATION_IDX == 14);
+  static_assert(DS_STROKE_SPECIALIZATION_IDX == 15);
+  static_assert(SPECIALIZATION_COUNT == 16);
 
   VkSpecializationMapEntry permutationMapEntries[SPECIALIZATION_COUNT];
   for (uint32_t i = 0; i < SPECIALIZATION_COUNT; ++i)
@@ -378,11 +359,7 @@ DrawPipelineVulkan::DrawPipelineVulkan(
   gpu::BlendEquation blendEquation = pipelineState.blendEquation;
   bool colorWriteEnabled = pipelineState.colorWriteEnabled;
   if (interlockMode == gpu::InterlockMode::rasterOrdering ||
-      interlockMode == gpu::InterlockMode::atomics ||
-      (interlockMode == gpu::InterlockMode::clockwiseAtomic &&
-       !enums::is_flag_set(
-           props.shaderMiscFlags,
-           gpu::ShaderMiscFlags::borrowedCoveragePass)))
+      interlockMode == gpu::InterlockMode::atomics)
   {
     // The pipeline state gets generated under the assumption that pixel
     // local storage can still be written when colorWriteEnabled is false.
@@ -436,29 +413,6 @@ DrawPipelineVulkan::DrawPipelineVulkan(
           .colorWriteMask = colorWriteEnabled ? vkutil::kColorWriteMaskRGBA
                                               : vkutil::kColorWriteMaskNone,
       });
-
-  if (m_vk->features.independentBlend &&
-      interlockMode == gpu::InterlockMode::clockwiseAtomic)
-  {
-    // Since we support independentBlend, it will hopefully give us a perf
-    // boost to disable color writes to clip/color when not being updated.
-    // Otherwise, we will rely on the shader emitting no-op values for the
-    // non-updated planes.
-    if (enums::is_flag_set(
-            props.shaderMiscFlags,
-            gpu::ShaderMiscFlags::clipUpdateOnly))
-    {
-      blendStates[COLOR_PLANE_IDX].colorWriteMask = vkutil::kColorWriteMaskNone;
-    }
-    else if (props.drawType != gpu::DrawType::renderPassInitialize)
-    {
-      assert(props.drawType != gpu::DrawType::clipReset);
-      assert(!enums::is_flag_set(
-          props.shaderMiscFlags,
-          gpu::ShaderMiscFlags::nestedClipUpdateOnly));
-      blendStates[CLIP_PLANE_IDX].colorWriteMask = vkutil::kColorWriteMaskNone;
-    }
-  }
 
   VkPipelineColorBlendStateCreateInfo pipelineColorBlendStateCreateInfo = {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,

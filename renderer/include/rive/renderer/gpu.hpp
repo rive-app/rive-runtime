@@ -27,6 +27,10 @@
 // Use the define to run the feather LUT code
 // #define RIVE_GENERATE_FEATHER_LUT
 
+// Enables the coverage buffer which was part of clockwiseAtomic but currently
+// has no uses. This may be repurposed for clipping in the future.
+#define RIVE_USE_COVERAGE_BUFFER 0
+
 namespace rive
 {
 class GrInnerFanTriangulator;
@@ -141,7 +145,6 @@ struct PlatformFeatures
   // InterlockMode::Clockwise with fixedFunctionColorOutput and srcOver blend.
   // (Only viable for frames that don't use advanced blend.)
   bool supportsClockwiseFixedFunctionMode = false;
-  bool supportsClockwiseAtomicMode = false;
   // Use KHR_blend_equation_advanced in depthStencil mode?
   bool supportsBlendAdvancedKHR = false;
   bool supportsBlendAdvancedCoherentKHR = false;
@@ -232,19 +235,17 @@ struct PlatformFeatures
   // DrawType::renderPassInitialize when LoadAction::preserveRenderTarget is
   // specified.
   bool msaaColorPreserveNeedsDraw = false;
-  // Workaround for Qualcomm. Framebuffer reads on Qualcomm seem to not work
-  // in clockwiseAtomic mode unless we issue a simple, 1-pixel draw that reads
-  // the framebuffer between borrowed coverage and the main draws.
-  bool clockwiseAtomicBorrowedCoverageBarrierNeedsRenderPassInit = false;
   // Workaround for precision issues. Determines how far apart we space unique
   // path IDs when they will be bit-casted to fp16.
   uint8_t pathIDGranularity = 1;
   // Maximum size (width or height) of a texture.
   uint32_t maxTextureSize = 2048;
-  // Maximum length (in 32-bit uints) of the coverage buffer used for paths in
-  // clockwiseFill/atomic mode. 2^27 bytes is the minimum storage buffer size
-  // requirement in the Vulkan, GL, and D3D11 specs. Metal guarantees 256 MB.
+#if RIVE_USE_COVERAGE_BUFFER
+  // Maximum length (in 32-bit uints) of the coverage buffer. 2^27 bytes is the
+  // minimum storage buffer size requirement in the Vulkan, GL, and D3D11
+  // specs. Metal guarantees 256 MB.
   size_t maxCoverageBufferLength = (1 << 27) / sizeof(uint32_t);
+#endif
 
   // True when the backend supports using the scissor rectangle for reducing
   // the draw bounds of clip reads and writes.
@@ -1070,16 +1071,11 @@ enum class InterlockMode
   // TODO: Once polished, this mode can be mixed into "rasterOrdering" and
   // used selectively for clockwise paths.
   clockwise,
-  // Use an experimental path rendering algorithm that utilizes atomics
-  // without barriers. This requires that we override all paths' fill rules
-  // (winding or even/odd) with a "clockwise" fill rule, where only regions
-  // with a positive winding number get filled.
-  clockwiseAtomic,
   depthStencil,
 };
-constexpr static size_t INTERLOCK_MODE_COUNT = 5;
+constexpr static size_t INTERLOCK_MODE_COUNT = 4;
 // # of bits required to contain an InterlockMode.
-constexpr static size_t InterlockModeBitCount = 3;
+constexpr static size_t InterlockModeBitCount = 2;
 static_assert(INTERLOCK_MODE_COUNT <= (1 << InterlockModeBitCount));
 static_assert(INTERLOCK_MODE_COUNT > (1 << (InterlockModeBitCount - 1)));
 
@@ -1144,14 +1140,6 @@ constexpr static ShaderFeatures ShaderFeaturesMaskFor(
                                     ShaderFeatures::ENABLE_MODULATED_IMAGE);
     case InterlockMode::clockwise:
       return kAllShaderFeatures & ~ShaderFeatures::ENABLE_EVEN_ODD;
-    case InterlockMode::clockwiseAtomic:
-      return kAllShaderFeatures &
-             // clockwiseAtomic never supports even/odd fill rule.
-             ~ShaderFeatures::ENABLE_EVEN_ODD &
-             // clockwiseAtomic requires special blend state for nested
-             // clip updates, so they need their own draw anyway and the
-             // ENABLE_NESTED_CLIPPING feature isn't necessary.
-             ~ShaderFeatures::ENABLE_NESTED_CLIPPING;
     case InterlockMode::depthStencil:
       return ShaderFeatures::ENABLE_CLIP_RECT |
              ShaderFeatures::ENABLE_ADVANCED_BLEND |
@@ -1175,7 +1163,7 @@ enum class ShaderMiscFlags : uint32_t
   // reads or in-shader blending). The draw pipeline sets the appropriate
   // fixed-function hardware blend state.
   // NOTE: This can be a whole-flush decision (atomics, clockwise), or
-  // decided per draw (clockwiseAtomic, depthStencil).
+  // decided per draw (depthStencil).
   fixedFunctionColorOutput = 1 << 0,
 
   // Override all paths' fill rules (winding or even/odd) with an experimental
@@ -1183,44 +1171,39 @@ enum class ShaderMiscFlags : uint32_t
   // get filled.
   clockwiseFill = 1 << 1,
 
-  // clockwise and clockwiseAtomic only: This is a specialized shader that
-  // only renders to the clip buffer. It doesn't output color.
+  // InterlockMode::clockwise only: This is a specialized shader that only
+  // renders to the clip buffer. It doesn't output color.
   clipUpdateOnly = 1 << 2,
 
-  // clockwiseAtomic only: This is a specialized shader that only subtracts
-  // coverage from the existing clip contents (i.e., nested clip updates).
-  // It doesn't output color.
-  nestedClipUpdateOnly = 1 << 3,
-
-  // clockwise and clockwiseAtomic modes only. This shader renders a pass that
-  // only subtracts (counterclockwise) borrowed coverage from the coverage
-  // buffer. It doesn't output color or clip.
+  // InterlockMode::clockwise only. This shader renders a pass that only
+  // subtracts (counterclockwise) borrowed coverage from the coverage buffer.
+  // It doesn't output color or clip.
   // If drawing interior triangulations, every fragment will be the first of
   // the path at its pixel, so it can blindly overwrite coverage without
   // reading the buffer and subtracting.
-  borrowedCoveragePass = 1 << 4,
+  borrowedCoveragePass = 1 << 3,
 
   // InterlockMode::depthStencil only. The shader determines dstColor for
   // advanced blend by fetching every sample the fragment covers and
   // averaging them.
-  msaaDstRead = 1 << 5,
+  msaaDstRead = 1 << 4,
 
   // InterlockMode::atomics, DrawType::renderPassInitialize only. Also store
   // the color clear value to PLS when drawing a clear, in addition to
   // clearing the other PLS planes.
-  storeColorClear = 1 << 6,
+  storeColorClear = 1 << 5,
 
   // InterlockMode::atomics, DrawType::renderPassInitialize only. Seed the
   // color PLS plane by sampling the framebuffer contents (previously copied
   // into a dst color texture bound at IMAGE_TEXTURE_IDX). Used for
   // LoadAction::preserveRenderTarget on backends that can't directly copy
   // a texture into a storage buffer (e.g. WebGPU).
-  loadColorFromDstTexture = 1 << 7,
+  loadColorFromDstTexture = 1 << 6,
 
   // InterlockMode::atomics, DrawType::renderPassInitialize only. Swizzle the
   // existing framebuffer contents from BGRA to RGBA. (For when this data had
   // to get copied from a BGRA target.)
-  swizzleColorBGRAToRGBA = 1 << 8,
+  swizzleColorBGRAToRGBA = 1 << 7,
 
   // InterlockMode::atomics, DrawType::renderPassResolve only. Optimization
   // for when rendering to an offscreen texture.
@@ -1228,10 +1211,10 @@ enum class ShaderMiscFlags : uint32_t
   // It renders the final "resolve" operation directly to the renderTarget in
   // a single pass, instead of (1) resolving the offscreen texture, and then
   // (2) copying the offscreen texture to back the renderTarget.
-  coalescedResolveAndTransfer = 1 << 9,
+  coalescedResolveAndTransfer = 1 << 8,
 };
 
-constexpr static size_t ShaderMiscFlagCount = 10;
+constexpr static size_t ShaderMiscFlagCount = 9;
 static_assert(
     static_cast<uint32_t>(ShaderMiscFlags::coalescedResolveAndTransfer) ==
     1 << (ShaderMiscFlagCount - 1));
@@ -1304,20 +1287,13 @@ constexpr static ShaderFeatures ShaderFeaturesMaskFor(
                ShaderFeatures::ENABLE_ADVANCED_BLEND |
                ShaderFeatures::ENABLE_DITHER;
       }
-      else if (interlockMode == InterlockMode::depthStencil)
+      else
       {
         // depthStencil mode only needs to initialize color, and only
         // when preserving the render target but using a transient MSAA
         // attachment.
+        assert(interlockMode == InterlockMode::depthStencil);
         mask = ShaderFeatures::ENABLE_DITHER;
-      }
-      else
-      {
-        // The renderPassInitialize draw in clockwiseAtomic mode is just
-        // a simple workaround that draws a single pixel. No Rive
-        // ShaderFeatures needed.
-        assert(interlockMode == InterlockMode::clockwiseAtomic);
-        mask = ShaderFeatures::NONE;
       }
       break;
     case DrawType::renderPassResolve:
@@ -1397,7 +1373,7 @@ uint32_t ShaderUniqueKey(
     InterlockMode,
     ShaderMiscFlags);
 
-// ShaderUniqueKey() is currently 22 bits. Be careful when adding to it because
+// ShaderUniqueKey() is currently 21 bits. Be careful when adding to it because
 // some backends pack their own private state into keys, and still need to fit
 // in 64 bits.
 constexpr static uint32_t DrawTypeKeyBitCount = 4;
@@ -1405,7 +1381,7 @@ constexpr static uint32_t ShaderUniqueKeyBitCount = ShaderMiscFlagKeyBitCount +
                                                     InterlockModeBitCount +
                                                     ShaderFeatureCount +
                                                     DrawTypeKeyBitCount;
-static_assert(ShaderUniqueKeyBitCount == 22);
+static_assert(ShaderUniqueKeyBitCount == 21);
 
 extern const char* GetShaderFeatureGLSLName(ShaderFeatures feature);
 
@@ -1491,31 +1467,26 @@ enum class BarrierFlags : uint8_t
   // loading the render target into the transient MSAA attachment.
   msaaPostInit = 1 << 2,
 
-  // Pixel-local dependency in the coverage buffer. (clockwiseAtomic mode only.)
-  // All "borrowed coverage" draws have now been issued. Ensure they complete at
-  // each pixel before beginning the "forward coverage" draws.
-  clockwiseBorrowedCoverage = 1 << 3,
-
   // The next DrawBatch needs to perform an advanced blend, but the current
   // hardware requires an implementation-dependent barrier before reading the
   // dstColor (pipeline barrier for input attachments, KHR blend barrier, or
   // even a full MSAA resolve & blit into a separate texture.)
-  dstBlend = 1 << 4,
+  dstBlend = 1 << 3,
 
   // Special barrier (e.g., subpass transition) issued prior to a manual render
   // pass resolve. (Only applicable with FlushDescriptor::manuallyResolved.)
-  preManualResolve = 1 << 5,
+  preManualResolve = 1 << 4,
 
   // Only prevent future DrawBatches from being combined with the current
   // drawList. (No GPU dependencies.)
-  drawBatchBreak = 1 << 6,
+  drawBatchBreak = 1 << 5,
 
   // The next draw can be merged into the current DrawBatch, but only as a new
   // ElementRange. (Not by splicing elementCount/baseElement.)
   // Used for non-contiguous ranges as well as overlapping multi-pass draws,
   // which can't just splice their ranges because each range has to run all of
   // its subpasses before moving on to the next one.
-  elementRangeBreak = 1 << 7,
+  elementRangeBreak = 1 << 6,
 };
 
 // Low-level batch of geometry to submit to the GPU.
@@ -1718,20 +1689,20 @@ struct FlushDescriptor
   uint16_t featherAtlasContentWidth;
   uint16_t featherAtlasContentHeight;
 
+#if RIVE_USE_COVERAGE_BUFFER
   // Monotonically increasing prefix that gets appended to the most
   // significant "32 - CLOCKWISE_COVERAGE_BIT_COUNT" bits of coverage buffer
   // values.
-  //
-  // The coverage buffer is used in clockwiseAtomic mode.
   //
   // Increasing this prefix implicitly clears the entire coverage buffer to
   // zero.
   uint32_t coverageBufferPrefix = 0;
 
-  // (clockwiseAtomic mode only.) We usually don't have to clear the coverage
-  // buffer because of coverageBufferPrefix, but when this value is true, the
-  // entire coverage buffer must be cleared to zero before rendering.
+  // We usually don't have to clear the coverage buffer because of
+  // coverageBufferPrefix, but when this value is true, the entire coverage
+  // buffer must be cleared to zero before rendering.
   bool needsCoverageBufferClear = false;
+#endif
 
   size_t flushUniformDataOffsetInBytes = 0;
   uint32_t pathCount = 0;
@@ -1780,12 +1751,6 @@ struct FlushDescriptor
   // renderTarget.
   const BlockAllocatedLinkedList<DrawBatch>* drawList = nullptr;
   const DrawBatch* firstDstBlendBarrier = nullptr;
-
-  // This tracks any barriers that will not be handled by DrawBatches (e.g.,
-  // renderpass-specific barriers that won't be handled because the batch list
-  // is empty). The backend may need to issue these barriers before finishing
-  // the render pass.
-  BarrierFlags unresolvedBarriers = BarrierFlags::none;
 };
 
 // Returns the area of the (potentially non-rectangular) quadrilateral that
@@ -1862,7 +1827,9 @@ private:
       m_featherAtlasContentInverseViewport; // 2 / atlasContentBounds
   // Monotonically increasing prefix that gets appended to the most
   // significant "32 - CLOCKWISE_COVERAGE_BIT_COUNT" bits of coverage buffer
-  // values. (clockwiseAtomic mode only.)
+  // values. Note: for simplicity, this field is always declared so this
+  // structure stays aligned with the uniforms declared in flush_uniforms.glsl
+  // without needing to pull in RIVE_USE_COVERAGE_BUFFER.
   WRITEONLY uint32_t m_coverageBufferPrefix;
   // GLSL doesn't appear to provide a lightweight, region-local barrier for
   // memory ordering outside of memoryBarrier*(), which have severe
@@ -1979,8 +1946,9 @@ struct AtlasTransform
   float translateY;
 };
 
+#if RIVE_USE_COVERAGE_BUFFER
 // Defines a sub-allocation for a path's coverage data within the
-// renderContext's coverage buffer. (clockwiseAtomic mode only.)
+// renderContext's coverage buffer.
 struct CoverageBufferRange
 {
   // Index of the first pixel of this allocation within the coverage buffer.
@@ -1993,6 +1961,7 @@ struct CoverageBufferRange
   float offsetX;
   float offsetY;
 };
+#endif
 
 // High level structure of the "path" storage buffer. Each path has a unique
 // data record on the GPU that is accessed from the vertex shader.
@@ -2022,12 +1991,19 @@ private:
   WRITEONLY uint32_t m_params; // ContourPathParams::params.
   WRITEONLY uint32_t m_shaderPaintValue;
 
-  // Third uint32x4. Only loaded for @FEATHER_ATLAS_BLIT or clockwiseAtomic.
+#if RIVE_USE_COVERAGE_BUFFER
+  // Third uint32x4. Only loaded for @FEATHER_ATLAS_BLIT or by draws that use
+  // the coverage buffer.
   union
   {
     WRITEONLY AtlasTransform m_featherAtlasTransform;
     WRITEONLY CoverageBufferRange m_coverageBufferRange;
   };
+#else
+  // Third uint32x4. Only loaded for @FEATHER_ATLAS_BLIT.
+  WRITEONLY AtlasTransform m_featherAtlasTransform;
+  WRITEONLY float m_featherAtlasTransformPadding;
+#endif
 
   // Paint data, starting at the fourth uint32x4.
   WRITEONLY float m_paintMatrix[6]; // Maps _fragCoord to paint coordinates.
@@ -2662,7 +2638,7 @@ constexpr static uint32_t
                                 BLEND_MODE_BIT_COUNT + StencilTypeBitCount +
                                 3 /*colorWrite, depthTest, depthWrite*/ +
                                 CullFaceBitCount;
-static_assert(PipelineUniqueKeyBitCount == 41);
+static_assert(PipelineUniqueKeyBitCount == 40);
 
 PipelineState get_pipeline_state(
     DrawType,

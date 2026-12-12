@@ -206,7 +206,9 @@ private:
       uint32_t height,
       uint32_t planeCount) override;
   void resizeAtomicCoverageBacking(uint32_t width, uint32_t height) override;
+#if RIVE_USE_COVERAGE_BUFFER
   void resizeCoverageBuffer(size_t sizeInBytes) override;
+#endif
 
   // Lazy accessors for PLS backing resources. These are lazy because our
   // Vulkan backend needs different allocations based on interlock mode and
@@ -221,11 +223,9 @@ private:
   // Used by rasterOrdering to stash the original dst color before overwriting
   // it, and by atomic as the clip buffer.
   vkutil::Texture2D* plsTransientScratchColorTexture();
-  // Used by clockwise and clockwiseAtomic to save an intermediate RGB blend
-  // color across overlapping fragments.
+  // Used by clockwise to save an intermediate RGB blend color across
+  // overlapping fragments.
   vkutil::Texture2D* plsBlendStorageTexture_RGB10_A2();
-  // Used by clockwiseAtomic as the clip buffer.
-  vkutil::Texture2D* plsTransientClipTexture_R16F();
 
   // The offscreen color texture is not transient and supports PLS. It is used
   // in place of the renderTarget (via copying in and out) when the
@@ -491,12 +491,12 @@ private:
   rcp<vkutil::ImageView> m_plsTransientClipView;
   rcp<vkutil::Texture2D> m_plsTransientScratchColorTexture;
   rcp<vkutil::Texture2D> m_plsBlendStorageTexture_RGB10_A2;
-  rcp<vkutil::Texture2D> m_plsTransientClipTexture_R16F;
   rcp<vkutil::Texture2D> m_plsOffscreenColorTexture;
   rcp<vkutil::Texture2D> m_plsAtomicCoverageTexture;
 
-  // Coverage buffer used by shaders in clockwiseAtomic mode.
+#if RIVE_USE_COVERAGE_BUFFER
   rcp<vkutil::Buffer> m_coverageBuffer;
+#endif
 
   // Gaussian integral table for feathering.
   rcp<vkutil::Texture2D> m_gaussianIntegralTexture;

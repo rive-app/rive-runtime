@@ -19,8 +19,6 @@ layout(constant_id = ANGULAR_GRADIENT_SPECIALIZATION_IDX) const
     bool EnableAngularGradient = true;
 layout(constant_id = CLOCKWISE_FILL_SPECIALIZATION_IDX) const
     bool ClockwiseFill = true;
-layout(constant_id = NESTED_CLIP_UPDATE_ONLY_SPECIALIZATION_IDX) const
-    bool NestedClipUpdateOnly = false;
 layout(constant_id = BORROWED_COVERAGE_PASS_SPECIALIZATION_IDX) const
     bool BorrowedCoveragePrepass = false;
 layout(constant_id = STORE_COLOR_CLEAR_SPECIALIZATION_IDX) const
@@ -43,7 +41,6 @@ layout(constant_id = DS_STROKE_SPECIALIZATION_IDX) const bool DSStroke = false;
 #define @ENABLE_DITHER EnableDither
 #define @ENABLE_ANGULAR_GRADIENT EnableAngularGradient
 #define @CLOCKWISE_FILL ClockwiseFill
-#define @NESTED_CLIP_UPDATE_ONLY NestedClipUpdateOnly
 #define @BORROWED_COVERAGE_PASS BorrowedCoveragePrepass
 #define @STORE_COLOR_CLEAR StoreColorClear
 #define @LOAD_COLOR_FROM_DST_TEXTURE LoadColorFromDstTexture

@@ -140,12 +140,14 @@ bool PipelineManagerVulkan::init(
           .descriptorCount = 1,
           .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
       },
+#if RIVE_USE_COVERAGE_BUFFER
       {
           .binding = COVERAGE_BUFFER_IDX,
           .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
           .descriptorCount = 1,
           .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
       },
+#endif
       {
           .binding = TESS_VERTEX_TEXTURE_IDX,
           .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
@@ -443,7 +445,6 @@ static Span<const BlendMode> get_relevant_blend_modes_for_pipeline_creation(
     case InterlockMode::rasterOrdering:
     case InterlockMode::atomics:
     case InterlockMode::clockwise:
-    case InterlockMode::clockwiseAtomic:
       return make_span(SRC_OVER_ONLY);
 
     case InterlockMode::depthStencil:
@@ -518,15 +519,13 @@ void PipelineManagerVulkan::forEachUbershaderPermutation(
         RenderPassOptionsVulkan
             fixedPassOptions = RenderPassOptionsVulkan::none;
 
-        if (interlockMode != InterlockMode::clockwiseAtomic &&
-            interlockMode != InterlockMode::depthStencil &&
+        if (interlockMode != InterlockMode::depthStencil &&
             enums::is_flag_set(
                 shaderMiscFlags,
                 ShaderMiscFlags::fixedFunctionColorOutput))
         {
-          // In non-clockwiseAtomic mode, the render pass
-          // fixedFunctionColorOutput should match the one in
-          // shaderMiscFlags
+          // Outside depthStencil, the render pass fixedFunctionColorOutput
+          // must match the one in shaderMiscFlags.
           fixedPassOptions |= RenderPassOptionsVulkan::fixedFunctionColorOutput;
         }
 
@@ -554,24 +553,6 @@ void PipelineManagerVulkan::forEachUbershaderPermutation(
           case InterlockMode::clockwise:
             // no additional options
             break;
-          case InterlockMode::clockwiseAtomic:
-#ifdef WITH_VULKAN_ATOMICS
-            // Clockwise atomic render passes are allowed to (not) have
-            // this flag even if the shader has it specified (a shader
-            // is allowed to say "I don't read from the framebuffer"
-            // even if something else in the pipleine does)
-            if (enums::is_flag_set(
-                    shaderMiscFlags,
-                    ShaderMiscFlags::fixedFunctionColorOutput))
-            {
-              validPassOptions |= RenderPassOptionsVulkan::
-                  fixedFunctionColorOutput;
-            }
-            break;
-#else
-            RIVE_UNREACHABLE();
-#endif
-
           case InterlockMode::depthStencil:
             validPassOptions |= RenderPassOptionsVulkan::manuallyResolved |
                                 RenderPassOptionsVulkan::
@@ -582,9 +563,10 @@ void PipelineManagerVulkan::forEachUbershaderPermutation(
                     shaderMiscFlags,
                     ShaderMiscFlags::fixedFunctionColorOutput))
             {
-              // Like clockwiseAtomic, depthStencil render passes are
-              // allowed to not have this flag even if a specific
-              // shader specifies it.
+              // depthStencil render passes are allowed to not have this
+              // flag even if a specific shader specifies it, since a shader
+              // that doesn't read the framebuffer can still run in a pass
+              // where other draws do.
               validPassOptions |= RenderPassOptionsVulkan::
                   fixedFunctionColorOutput;
             }

@@ -126,35 +126,6 @@ rive::Span<const uint32_t> loadNewShaderFileData()
       riveSpirvPath / "draw_clockwise_image_mesh.fixedcolor_frag.spv",
 #endif
 
-#ifdef WITH_VULKAN_ATOMICS
-      riveSpirvPath / "draw_clockwise_atomic_path.vert.spv",
-      riveSpirvPath / "draw_clockwise_atomic_path.frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_path.fixedcolor_frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_clip.frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_clip.fixedcolor_frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_borrowed_coverage.frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_interior_triangles.vert.spv",
-      riveSpirvPath / "draw_clockwise_atomic_interior_triangles.frag.spv",
-      riveSpirvPath /
-          "draw_clockwise_atomic_interior_triangles.fixedcolor_frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_clip_interior_triangles.frag.spv",
-      riveSpirvPath /
-          "draw_clockwise_atomic_clip_interior_triangles.fixedcolor_frag.spv",
-      riveSpirvPath /
-          "draw_clockwise_atomic_borrowed_coverage_interior_triangles.frag.spv",
-      riveSpirvPath / "clear_clockwise_atomic_clip.vert.spv",
-      riveSpirvPath / "clear_clockwise_atomic_clip.frag.spv",
-      riveSpirvPath / "clear_clockwise_atomic_clip.fixedcolor_frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_atlas_blit.vert.spv",
-      riveSpirvPath / "draw_clockwise_atomic_atlas_blit.frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_atlas_blit.fixedcolor_frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_image_mesh.vert.spv",
-      riveSpirvPath / "draw_clockwise_atomic_image_mesh.frag.spv",
-      riveSpirvPath / "draw_clockwise_atomic_image_mesh.fixedcolor_frag.spv",
-      riveSpirvPath / "init_clockwise_atomic_workaround.frag.spv",
-      riveSpirvPath / "init_clockwise_atomic_workaround.fixedcolor_frag.spv",
-#endif
-
       riveSpirvPath / "draw_depthstencil_path.vert.spv",
       riveSpirvPath / "draw_depthstencil_path.noclipdistance_vert.spv",
       riveSpirvPath / "draw_depthstencil_path.frag.spv",

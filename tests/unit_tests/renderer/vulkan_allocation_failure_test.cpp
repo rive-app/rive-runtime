@@ -407,7 +407,6 @@ TEST_CASE("Vulkan warmup shader stages", "[vulkan][vulkan_warmup]")
     {
       PlatformFeatures features;
       features.msaaColorPreserveNeedsDraw = true;
-      features.clockwiseAtomicBorrowedCoverageBarrierNeedsRenderPassInit = true;
       features.supportsClipPlanes = clipPlanes;
       features.supportsPipelineDynamicState = dynamicState;
       for (auto mode :
@@ -417,7 +416,6 @@ TEST_CASE("Vulkan warmup shader stages", "[vulkan][vulkan_warmup]")
 #endif
 #ifdef WITH_VULKAN_ATOMICS
             InterlockMode::atomics,
-            InterlockMode::clockwiseAtomic,
 #endif
             InterlockMode::depthStencil})
       {

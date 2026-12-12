@@ -76,41 +76,6 @@ extern rive::Span<const uint32_t> draw_clockwise_image_mesh_frag;
 extern rive::Span<const uint32_t> draw_clockwise_image_mesh_fixedcolor_frag;
 #endif
 
-#ifdef WITH_VULKAN_ATOMICS
-// InterlockMode::clockwiseAtomic shaders.
-extern rive::Span<const uint32_t> draw_clockwise_atomic_path_vert;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_path_frag;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_path_fixedcolor_frag;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_clip_frag;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_clip_fixedcolor_frag;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_borrowed_coverage_frag;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_interior_triangles_vert;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_interior_triangles_frag;
-extern rive::Span<const uint32_t>
-    draw_clockwise_atomic_interior_triangles_fixedcolor_frag;
-extern rive::Span<const uint32_t>
-    draw_clockwise_atomic_clip_interior_triangles_frag;
-extern rive::Span<const uint32_t>
-    draw_clockwise_atomic_clip_interior_triangles_fixedcolor_frag;
-extern rive::Span<const uint32_t>
-    draw_clockwise_atomic_borrowed_coverage_interior_triangles_frag;
-extern rive::Span<const uint32_t> clear_clockwise_atomic_clip_vert;
-extern rive::Span<const uint32_t> clear_clockwise_atomic_clip_frag;
-extern rive::Span<const uint32_t> clear_clockwise_atomic_clip_fixedcolor_frag;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_atlas_blit_vert;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_atlas_blit_frag;
-extern rive::Span<const uint32_t>
-    draw_clockwise_atomic_atlas_blit_fixedcolor_frag;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_image_mesh_vert;
-extern rive::Span<const uint32_t> draw_clockwise_atomic_image_mesh_frag;
-extern rive::Span<const uint32_t>
-    draw_clockwise_atomic_image_mesh_fixedcolor_frag;
-extern rive::Span<const uint32_t> init_clockwise_atomic_workaround_vert;
-extern rive::Span<const uint32_t> init_clockwise_atomic_workaround_frag;
-extern rive::Span<const uint32_t>
-    init_clockwise_atomic_workaround_fixedcolor_frag;
-#endif
-
 // InterlockMode::depthStencil shaders.
 extern rive::Span<const uint32_t> draw_depthstencil_path_vert;
 extern rive::Span<const uint32_t> draw_depthstencil_path_noclipdistance_vert;

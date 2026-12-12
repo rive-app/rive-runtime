@@ -213,12 +213,14 @@ public:
   // Used in atomic mode. Similar to transient PLS backing, except it's a
   // single 2D resource that also supports atomic operations.
   virtual void resizeAtomicCoverageBacking(uint32_t width, uint32_t height) {}
+#if RIVE_USE_COVERAGE_BUFFER
+  // A storage buffer sized by LogicalFlush::allocateCoverageBufferRange().
   virtual void resizeCoverageBuffer(size_t sizeInBytes)
   {
-    // Override this method to support the experimental clockwiseAtomic
-    // mode.
+    // Override this method on backends that support the coverage buffer.
     assert(sizeInBytes == 0);
   }
+#endif
 
   // Perform rendering in three steps:
   //

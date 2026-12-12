@@ -315,12 +315,6 @@ TestingWindow::Backend TestingWindow::TryParseBackend(
     params->clockwise = true;
     return Backend::vk;
   }
-  if (nameStr == "vkcwatomic" || nameStr == "vkcwa")
-  {
-    params->clockwise = true;
-    params->atomic = true;
-    return Backend::vk;
-  }
   if (nameStr == "vkcwmsaa1")
   {
     params->clockwise = true;

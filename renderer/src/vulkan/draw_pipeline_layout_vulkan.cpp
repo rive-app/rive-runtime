@@ -56,15 +56,12 @@ DrawPipelineLayoutVulkan::DrawPipelineLayoutVulkan(
   }
 
   if (interlockMode == gpu::InterlockMode::rasterOrdering ||
-      ((interlockMode == gpu::InterlockMode::clockwise ||
-        interlockMode == gpu::InterlockMode::clockwiseAtomic) &&
+      (interlockMode == gpu::InterlockMode::clockwise &&
        !fixedFunctionColorOutput))
   {
     plsLayoutBindings.push_back({
         .binding = SCRATCH_COLOR_PLANE_IDX,
-        .descriptorType = (interlockMode == gpu::InterlockMode::clockwiseAtomic)
-                              ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
-                              : plsDescriptorType,
+        .descriptorType = plsDescriptorType,
         .descriptorCount = 1,
         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
     });
@@ -167,9 +164,6 @@ uint32_t DrawPipelineLayoutVulkan::colorAttachmentCount(
                  RenderPassOptionsVulkan::fixedFunctionColorOutput)
                  ? 1u
                  : 0u;
-    case gpu::InterlockMode::clockwiseAtomic:
-      assert(subpassIndex == 0 || subpassIndex == 1);
-      return 2; // color & clip.
     case gpu::InterlockMode::depthStencil:
       assert(0 <= subpassIndex && subpassIndex <= 2);
       return 1u;
