@@ -20,6 +20,8 @@ WORKGROUP_SHARED_ARRAY(uint, spokeCountPrefixes, TESS_WORKGROUP_SIZE);
 WORKGROUP_SHARED_ARRAY(float4, setupP0P1s, TESS_WORKGROUP_SIZE);
 WORKGROUP_SHARED_ARRAY(float4, setupP2P3s, TESS_WORKGROUP_SIZE);
 // [joinTangent, radsPerJoinSegment, dsStrokeOutsetScale]
+// Fills with a bisector spoke repurpose setupJoinArgs.xy for the bisector dir.
+// Shrinkbleed fills repurpose setupDSViewMatrices for inset corners at p0 & p3.
 WORKGROUP_SHARED_ARRAY(float4, setupJoinArgs, TESS_WORKGROUP_SIZE);
 WORKGROUP_SHARED_ARRAY(float4, setupDSViewMatrices, TESS_WORKGROUP_SIZE);
 // [totalVertexCount, parametricSegmentCount | joinSegmentCount << 16,
@@ -91,6 +93,13 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
     float dsStrokeOutsetScale;
     float4 dsViewMatrix;
     uint dsInsets;
+    int2 x0x1 = unpack_x0x1(args.x);
+    int2 reflectionX0X1 = unpack_x0x1(args.y);
+    // The only spans that care about "isBackwards" are depthStencil fills.
+    // NOTE: Backward and forward spans both use x0x1, with x1 < x0 denoting the
+    // backward case. depthStencil mode never uses reflectionX0X1, which is only
+    // used by double-sided tessellations.
+    bool isBackwards = x0x1.y < x0x1.x;
     tessSpanSetup(
         p0,
         p1,
@@ -100,6 +109,7 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
         args.z,
         args.w,
         uniforms.tessellationMode,
+        isBackwards,
         totalVertexCount,
         parametricSegmentCount,
         joinSegmentCount,
@@ -123,8 +133,8 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
         parametricSegmentCount | (joinSegmentCount << 16),
         floatBitsToUint(radsPerPolarSegment),
         dsInsets);
-    spokeCount = clipped_texel_count(unpack_x0x1(args.x)) +
-                 clipped_texel_count(unpack_x0x1(args.y));
+    spokeCount = clipped_texel_count(x0x1) +
+                 clipped_texel_count(reflectionX0X1);
   }
   WORKGROUP_SHARED(spokeCountPrefixes)[_localIndex] = spokeCount;
   WORKGROUP_BARRIER;

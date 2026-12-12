@@ -689,9 +689,44 @@ public:
             .visibility = wgpu::ShaderStage::Fragment,
             .sampler = {.type = wgpu::SamplerBindingType::Filtering},
         },
+        // The remaining textures are only accessed via texelFetch(), but GL
+        // always requires filter state in order for a texture to be considered
+        // "complete". This workaround is specifically for "glslRaw" shaders,
+        // where the WebGPU driver doesn't get any shader introspection to know
+        // which textures need that state. Assign non-filtering samplers.
+        {
+            .binding = TESS_VERTEX_TEXTURE_IDX,
+            .visibility = wgpu::ShaderStage::Vertex,
+            .sampler = {.type = wgpu::SamplerBindingType::NonFiltering},
+        },
+        {
+            .binding = DST_COLOR_TEXTURE_IDX,
+            .visibility = wgpu::ShaderStage::Fragment,
+            .sampler = {.type = wgpu::SamplerBindingType::NonFiltering},
+        },
+        // Storage buffer polyfill textures. (Only bound when polyfilling.)
+        {
+            .binding = PATH_BUFFER_IDX,
+            .visibility = pathStorageVisibility,
+            .sampler = {.type = wgpu::SamplerBindingType::NonFiltering},
+        },
+        {
+            .binding = CONTOUR_BUFFER_IDX,
+            .visibility = wgpu::ShaderStage::Vertex,
+            .sampler = {.type = wgpu::SamplerBindingType::NonFiltering},
+        },
+        {
+            .binding = VIRTUAL_PATCH_BUFFER_IDX,
+            .visibility = wgpu::ShaderStage::Vertex,
+            .sampler = {.type = wgpu::SamplerBindingType::NonFiltering},
+        },
     };
     wgpu::BindGroupLayoutDescriptor samplerBindingsDesc = {
-        .entryCount = std::size(drawBindingSamplerLayouts),
+        .entryCount = impl->m_capabilities.polyfillVertexStorageBuffers
+                          // Capture the workaround samplers for storage buffer
+                          // polyfills (workaround for the workaround!)
+                          ? std::size(drawBindingSamplerLayouts)
+                          : std::size(drawBindingSamplerLayouts) - 3,
         .entries = drawBindingSamplerLayouts,
     };
     m_bindGroupLayouts
@@ -2043,6 +2078,9 @@ void RenderContextWebGPUImpl::initGPUObjects()
     m_imageSamplers[i] = m_device.CreateSampler(&samplerDesc);
   }
 
+  const auto nearestClampKey = ImageSampler::makeKey(
+      ImageFilter::nearest,
+      ImageWrap::clamp);
   wgpu::BindGroupEntry samplerBindingEntries[] = {
       {
           .binding = GRAD_TEXTURE_IDX,
@@ -2056,12 +2094,42 @@ void RenderContextWebGPUImpl::initGPUObjects()
           .binding = FEATHER_ATLAS_TEXTURE_IDX,
           .sampler = m_imageSamplers[BilinearClampImageSamplerKey],
       },
+      // The remaining textures are only accessed via texelFetch(), but GL
+      // always requires filter state in order for a texture to be considered
+      // "complete". This workaround is specifically for "glslRaw" shaders,
+      // where the WebGPU driver doesn't get any shader introspection to know
+      // which textures need that state. Assign non-filtering samplers.
+      {
+          .binding = TESS_VERTEX_TEXTURE_IDX,
+          .sampler = m_imageSamplers[nearestClampKey],
+      },
+      {
+          .binding = DST_COLOR_TEXTURE_IDX,
+          .sampler = m_imageSamplers[nearestClampKey],
+      },
+      // Storage buffer polyfill textures. (Only bound when polyfilling.)
+      {
+          .binding = PATH_BUFFER_IDX,
+          .sampler = m_imageSamplers[nearestClampKey],
+      },
+      {
+          .binding = CONTOUR_BUFFER_IDX,
+          .sampler = m_imageSamplers[nearestClampKey],
+      },
+      {
+          .binding = VIRTUAL_PATCH_BUFFER_IDX,
+          .sampler = m_imageSamplers[nearestClampKey],
+      },
   };
 
   wgpu::BindGroupDescriptor samplerBindGroupDesc = {
       .layout = drawPipelineLayout(gpu::InterlockMode::rasterOrdering)
                     .bindGroupLayout(WEBGPU_SAMPLER_BINDINGS_SET),
-      .entryCount = std::size(samplerBindingEntries),
+      .entryCount = m_capabilities.polyfillVertexStorageBuffers
+                        // Capture the workaround samplers for storage buffer
+                        // polyfills (workaround for the workaround!)
+                        ? std::size(samplerBindingEntries)
+                        : std::size(samplerBindingEntries) - 3,
       .entries = samplerBindingEntries,
   };
 

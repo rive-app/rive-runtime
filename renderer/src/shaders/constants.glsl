@@ -168,10 +168,30 @@
   (TESS_FLAG_CULL_EXCESS_TESSELLATION_SEGMENTS | TESS_MASK_JOIN_TYPE |         \
    TESS_FLAG_EMULATED_STROKE_CAP)
 
-// This pair of bits selects which 45 degree screen-space corner inkbleed AA
-// outsets into. (Named after their input aliases. See TESS_MASK_DS_INPUT_ONLY.)
+// These four bits select the screen-space direction inkbleed AA outsets into.
+// A 45 degree corner sets two of them. A near axis-aligned normal outsets
+// straight along its axis and only sets one.
+// (Named after their input aliases. See TESS_MASK_DS_INPUT_ONLY.)
 #define TESS_FLAG_DS_OUT_AA_LEFT TESS_FLAG_BEVEL_JOIN
 #define TESS_FLAG_DS_OUT_AA_UP TESS_FLAG_CUSP_JOIN
+#define TESS_FLAG_DS_OUT_AA_RIGHT TESS_FLAG_CULL_EXCESS_TESSELLATION_SEGMENTS
+#define TESS_FLAG_DS_OUT_AA_DOWN TESS_FLAG_EMULATED_STROKE_CAP
+
+// A screen-space normal outsets AA straight along an axis, instead of into a 45
+// degree corner, when its other component is within this ratio. (~0.6 degrees.)
+// Wide enough to catch axis-aligned normals that picked up float noise.
+#define AA_AXIS_TOLERANCE 1e-2
+
+// The furthest a shrinkbleed fill corner can inset from its original point, as
+// a multiple of the shrink amount. (2px at the full 1/2px shrink.)
+//
+// NOTE: This only applies when insetting a convex corner, where we find the
+// intersection with our neighbor's inset edge. Most spokes just inset directly
+// by the normal in isolation.
+//
+// (A 1px limit fattened too much, and 4px turned sub-pixel paths into inside
+// out outlines. So 2px is the compromise.)
+#define SHRINKBLEED_MAX_CORNER_INSET_MULTIPLE float(4)
 
 // Special case for MSAA bevels to bleed out by 1/2px in order to visually match
 // other modes. (Named after its input alias. See TESS_MASK_DS_INPUT_ONLY.)

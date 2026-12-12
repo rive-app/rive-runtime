@@ -14,6 +14,11 @@
 
 #define MAX_PARAMETRIC_SEGMENTS_LOG2 10 // Max 1024 segments.
 
+// Two tangents count as parallel when the sine of the angle between them is
+// within this. (~0.06 degrees.) Neighbor tangents arrive manhattan-encoded, so
+// they are rarely exactly parallel to ours.
+#define PARALLEL_TANGENT_TOLERANCE 1e-3
+
 INLINE void swap(INOUT(bool) a, INOUT(bool) b)
 {
   bool c = a;
@@ -52,6 +57,20 @@ INLINE uint resolveContourBoundaryFlags(
   if (isContourLast)
     contourIDWithFlags |= TESS_FLAG_LAST_IN_MEMORY;
   return contourIDWithFlags;
+}
+
+// AA outsets in screen space toward one of 8 directions: a 45-degree corner,
+// or straight along an axis when norm is near axis-aligned.
+// Returns the signs of that direction, with 0 for an axis that doesn't outset.
+INLINE float2 aaOutsetSigns(float2 norm)
+{
+  // Snap a near axis-aligned norm onto its axis.
+  float2 absNorm = abs(norm);
+  if (absNorm.x <= AA_AXIS_TOLERANCE * absNorm.y)
+    norm.x = .0;
+  if (absNorm.y <= AA_AXIS_TOLERANCE * absNorm.x)
+    norm.y = .0;
+  return sign(norm);
 }
 
 #ifdef @VERTEX
@@ -113,9 +132,94 @@ COMPUTE_STORAGE_BUFFER_BLOCK_END
 #if defined(@VERTEX) || defined(@COMPUTE)
 SAMPLER_LINEAR(GAUSSIAN_INTEGRAL_TEXTURE_IDX, gaussianIntegralSampler)
 
+// Inverse of manhattanEncode() from draw.cpp.
+// (Manhattan-normalized: |x| + |y| == 1, not unit length.)
+INLINE float2 manhattanDecode(float d)
+{
+  float x = abs(d) - 1.;
+  float y = 1. - abs(x);
+  return float2(x, d >= .0 ? y : -y);
+}
+
+// Signs of the screen-space direction that a fill edge insets away from.
+INLINE float2 fillInsetSigns(float2 tangent, bool isBackwards)
+{
+  float2 aaDir = float2(tangent.y, -tangent.x);
+  if (isBackwards)
+    aaDir = -aaDir;
+  return aaOutsetSigns(aaDir);
+}
+
+// Returns the inset endpoint of a shrinkbleed fill edge.
+//
+// If the neighboring edge's inset crosses ours (convex corner), returns the
+// intersection instead (up to SHRINKBLEED_MAX_CORNER_INSET_MULTIPLE times the
+// inset), so both edges weld there and the corner doesn't leave a
+// counterclockwise loop for the hairline to follow.
+INLINE float2 insetFillCorner(
+    float2 corner,
+    float2 tangent,
+    float2 neighborTangent,
+    bool isTan0,
+    float inset,
+    bool isBackwards)
+{
+  float2 signs = fillInsetSigns(tangent, isBackwards);
+  float2 insetPoint = corner - signs * inset;
+  if (dot(tangent, tangent) == .0 ||
+      dot(neighborTangent, neighborTangent) == .0)
+    return insetPoint;
+  float2 t = normalize(tangent);
+  float2 nt = normalize(neighborTangent);
+  float sinTurn = determinant(float2x2(t, nt));
+  // Smooth join. The inset lines are too parallel to intersect, and close
+  // enough that each edge can just inset on its own.
+  if (abs(sinTurn) <= AA_AXIS_TOLERANCE && dot(t, nt) > .0)
+    return insetPoint;
+  // Our neighbor's inset point, relative to ours. (Our neighbor's spoke at this
+  // corner is on the other end of its edge.)
+  float2 d = (signs - fillInsetSigns(neighborTangent, isBackwards)) * inset;
+  // Very acute corners intersect arbitrarily far away. Don't let the corner
+  // move further than SHRINKBLEED_MAX_CORNER_INSET_MULTIPLE times the inset.
+  //
+  // In this case, both edges pull the intersection back toward the corner. This
+  // drags the edges off their inset lines, which fattens razor thin spikes. It
+  // isn't how they're "supposed" to look, but it acts as an accidental,
+  // selective inkbleed that makes them look more antialiased.
+  //
+  // (Keeping each edge on its own inset line and stopping short of the
+  // intersection doesn't fatten them, but they look jagged instead, and the
+  // leftover loop at the tip can still burr.)
+  float maxCornerInset = SHRINKBLEED_MAX_CORNER_INSET_MULTIPLE * inset;
+  // How far to travel along our edge to reach the neighbor's inset line.
+  float travel;
+  if (abs(sinTurn) > PARALLEL_TANGENT_TOLERANCE)
+    travel = determinant(float2x2(d, nt)) / sinTurn;
+  else
+    travel = isTan0 ? maxCornerInset : -maxCornerInset; // 180 degree cusp.
+  if (abs(sinTurn) <= PARALLEL_TANGENT_TOLERANCE && dot(t, nt) <= .0)
+  {
+    // 180 degree cusp. The tangents can't tell a tip from a reflex cusp (fill
+    // all the way around) because the signs are noise at this point. So one of
+    // the two has to pop relative to what it does right before the threshold.
+    // Treat it as a tip. Either way, cusps are a strange real-world design
+    // decision, but a reflex cusp seems even weirder.
+    return corner + t * travel;
+  }
+  // Only travel inward. (Outward means the insets don't cross.)
+  if ((isTan0 ? travel : -travel) <= .0)
+    return insetPoint;
+  // Both edges arrive at this same intersection. If it's too far away, they
+  // both pull it back toward the corner, so the corner still welds.
+  float2 reach = insetPoint + t * travel - corner;
+  return corner + reach * min(maxCornerInset / length(reach), 1.);
+}
+
 // Computes the values that are the same for every vertex of a TessVertexSpan.
 // For feathered fills, also softens p1 and p2 in place. For depthStencil, also
 // transforms the points and join tangent in place.
+// (Fills with a bisector spoke repurpose joinTangent for the bisector dir.
+// Shrinkbleed fills repurpose outDSViewMatrix for inset corners at p0 & p3.)
 INLINE void tessSpanSetup(
     INOUT(float2) p0,
     INOUT(float2) p1,
@@ -125,6 +229,7 @@ INLINE void tessSpanSetup(
     uint segmentCounts,
     uint contourIDWithFlags,
     uint tessellationMode,
+    bool isBackwards,
     OUT(uint) outTotalVertexCount,
     OUT(uint) outParametricSegmentCount,
     OUT(uint) outJoinSegmentCount,
@@ -233,6 +338,7 @@ INLINE void tessSpanSetup(
                                    // (non-depthStencil flush or feather).
   float2x2 dsViewMatrix = float2x2(1., .0, .0, 1.);
   float dsInset = .0;
+  float4 dsFillNeighborTangents = float4(.0, .0, .0, .0);
   if (tessellationMode != 0u && featherRadius == .0)
   {
     // We are a depthStencil spoke. dsStrokeOutsetScale >= 0 indicates this to
@@ -288,11 +394,24 @@ INLINE void tessSpanSetup(
         p1 = MUL(M, p1) + translate;
         p2 = MUL(M, p2) + translate;
         p3 = MUL(M, p3) + translate;
-        joinTangent = MUL(M, joinTangent);
-        if ((contourIDWithFlags & TESS_FLAG_RETROFIT_TRI_STRIP) != 0u)
+        if (inkbleedInset != .0 || joinSegmentCount > 1u)
         {
-          // Retrofit tri strips actually use joinTangent as a 5th point.
-          joinTangent += translate;
+          // Shrinkbleed fills send the manhattan-encoded tangents arriving at
+          // p0 and departing p3 in joinTangent instead.
+          // (So do full-inkbleed fills, which don't inset, but we only need to
+          // decode theirs for a bisector spoke.)
+          dsFillNeighborTangents = float4(
+              MUL(M, manhattanDecode(joinTangent.x)),
+              MUL(M, manhattanDecode(joinTangent.y)));
+        }
+        else
+        {
+          joinTangent = MUL(M, joinTangent);
+          if ((contourIDWithFlags & TESS_FLAG_RETROFIT_TRI_STRIP) != 0u)
+          {
+            // Retrofit tri strips actually use joinTangent as a 5th point.
+            joinTangent += translate;
+          }
         }
         dsInset = inkbleedInset;
       }
@@ -321,7 +440,37 @@ INLINE void tessSpanSetup(
     radsPerPolarSegment = -radsPerPolarSegment;
 
   float radsPerJoinSegment = .0;
-  if (joinSegmentCount > 1u)
+  bool isDepthStencilFill = dsStrokeOutsetScale == .0;
+  if (isDepthStencilFill && joinSegmentCount > 1u)
+  {
+    // depthStencil fills normally have no join spokes (a single join segment).
+    // The only time there is a join spoke is when we added a bisector spoke to
+    // get full AA sweep between AA edges whose outsets skip a corner.
+    // Find the bisector for this spoke.
+    float2 n0 = float2(tangents[1].y, -tangents[1].x);
+    float2 n1 = float2(dsFillNeighborTangents.w, -dsFillNeighborTangents.z);
+    if (dot(n0, n0) > .0)
+      n0 = normalize(n0);
+    if (dot(n1, n1) > .0)
+      n1 = normalize(n1);
+    float2 bisector = n0 + n1;
+    if (isBackwards)
+      bisector = -bisector;
+    float joinTurn = determinant(float2x2(n0, n1));
+    bool isCusp = abs(joinTurn) <= PARALLEL_TANGENT_TOLERANCE &&
+                  dot(n0, n1) < .0;
+    if (isCusp)
+      bisector = tangents[1]; // 180 degree spike. AA out past the tip.
+    // A fill is done with joinTangent and doesn't use radsPerJoinSegment, so
+    // smuggle the bisector and reflex flag to processTessSpoke() through these
+    // values instead.
+    joinTangent = bisector;
+    // Reflex corners don't weld. Flag them so the spoke insets along its own
+    // bisector, instead of onto one edge's corner1.
+    bool isReflex = !isCusp && (isBackwards ? joinTurn : -joinTurn) > .0;
+    radsPerJoinSegment = isReflex ? 1. : .0;
+  }
+  else if (joinSegmentCount > 1u)
   {
     // We only need to compute angle per join segment if the join has multiple
     // segments (otherwise a single segment just covers the whole thing).
@@ -351,6 +500,25 @@ INLINE void tessSpanSetup(
   outRadsPerJoinSegment = radsPerJoinSegment;
   outDSStrokeOutsetScale = dsStrokeOutsetScale;
   outDSViewMatrix = float4(dsViewMatrix[0], dsViewMatrix[1]);
+  if (dsInset != .0 && !isStroke)
+  {
+    // Shrinkbleed fill. Find the corners here, once per span.
+    float2 corner0 = insetFillCorner(
+        p0,
+        tangents[0],
+        dsFillNeighborTangents.xy,
+        true, // isTan0
+        dsInset,
+        isBackwards);
+    float2 corner1 = insetFillCorner(
+        p3,
+        tangents[1],
+        dsFillNeighborTangents.zw,
+        false, // isTan0
+        dsInset,
+        isBackwards);
+    outDSViewMatrix = float4(corner0, corner1);
+  }
   outDSInsets = (floatBitsToUint(dsInset) & 0xffffff00u) |
                 (contourData.z >> CONTOUR_INKBLEED_COMPLEMENT_SHIFT);
 }
@@ -409,10 +577,20 @@ INLINE uint4 processTessSpoke(
   // Begin with the assumption that we belong to the curve section.
   float mergedSegmentCount = totalVertexCount - joinSegmentCount;
   float mergedVertexID = vertexIdx;
+  bool isDSFillBisectorSpoke = false;
+  bool isReflexBisectorSpoke = false;
   if (mergedVertexID <= mergedSegmentCount)
   {
     // We do belong to the curve section. Clear out any stroke join flags.
     contourIDWithFlags &= ~TESS_MASK_JOIN_TYPE;
+  }
+  else if (dsStrokeOutsetScale == .0)
+  {
+    // depthStencil fills only have joins for a bisector spoke. It sits on the
+    // same corner as the curve's final spoke, so place it there, then swap in
+    // the bisector's AA direction below.
+    mergedVertexID = mergedSegmentCount;
+    isDSFillBisectorSpoke = true;
   }
   else
   {
@@ -706,9 +884,11 @@ INLINE uint4 processTessSpoke(
   }
   else
   {
-    float2 norm = dot(spokeTangent, spokeTangent) > .0
-                      ? normalize(float2(spokeTangent.y, -spokeTangent.x))
-                      : float2(.0, -1.); // atan2(0, 0), matching legacy modes.
+    float2 norm = float2(.0, .0);
+    if (dot(spokeTangent, spokeTangent) > .0)
+      norm = normalize(float2(spokeTangent.y, -spokeTangent.x));
+    else if (isDepthStencilPolarStroke(dsStrokeOutsetScale))
+      norm = float2(.0, -1.); // atan2(0, 0), matching legacy modes.
     float2 aaDir = norm;
     float2x2 M = make_float2x2(dsViewMatrix);
     float dsInset = uintBitsToFloat(dsInsets & 0xffffff00u);
@@ -721,7 +901,8 @@ INLINE uint4 processTessSpoke(
     {
       // Normals go to screen space as: M^-T * norm
       float2x2 inverseM = inverse(M);
-      aaDir = MUL(norm, inverseM);
+      float2 screenNorm = MUL(norm, inverseM);
+      aaDir = screenNorm;
 
       // Inset the stroke when inkbleed isn't fully on, to counteract the
       // thickening effect. Each edge is inset proportionally to the Manhattan
@@ -807,10 +988,37 @@ INLINE uint4 processTessSpoke(
           // spur.) Reflect norm across the bisector to find the other side's
           // normal.
           float2 neighborNorm = (2. * miterRatio) * bisector - norm;
-          shrink = (shrink +
-                    dsInset * manhattan_width(MUL(neighborNorm, inverseM))) *
-                   .5;
+          float neighborShrink = dsInset *
+                                 manhattan_width(MUL(neighborNorm, inverseM));
+          float averageShrink = (shrink + neighborShrink) * .5;
+          // The average only lands the corner on the bisector. When the sides
+          // shrink by different amounts, their shrunk edges intersect off to
+          // one side of it. Slide the corner there, perpendicular to the
+          // bisector, by: (difference in widths) / (2 * sin(joinAngle/2)).
+          // ("norm - miterRatio * bisector" is that perpendicular, with length
+          // sin(joinAngle/2).) A collapsed side stops at the centerline.
+          if (averageShrink < 1.)
+          {
+            float clampedShrink = min(shrink, 1.);
+            float clampedNeighborShrink = min(neighborShrink, 1.);
+            averageShrink = (clampedShrink + clampedNeighborShrink) * .5;
+            float sinJoinAngleOver2Pow2 = max(1. - miterRatioPow2, 1e-4);
+            float slide = (clampedNeighborShrink - clampedShrink) /
+                          (2. * sinJoinAngleOver2Pow2);
+            // strokeOutset gets scaled by "1 - shrink" when we pack it.
+            strokeOutset += (norm - miterRatio * bisector) *
+                            (slide / (1. - averageShrink));
+          }
+          shrink = averageShrink;
         }
+        // An axis-aligned bisector would outset straight along its axis and
+        // chamfer the AA at the corner. Lean toward our own side of the join
+        // instead, so the corner stays square.
+        float2 absAADir = abs(aaDir);
+        if (absAADir.x <= AA_AXIS_TOLERANCE * absAADir.y)
+          aaDir.x = screenNorm.x;
+        if (absAADir.y <= AA_AXIS_TOLERANCE * absAADir.x)
+          aaDir.y = screenNorm.y;
       }
 
       // Now that the strokes have been outset in path space, finish
@@ -847,33 +1055,46 @@ INLINE uint4 processTessSpoke(
     }
     else
     {
-      // Fill (and hairline) path. We rotated the screen-space tangent 90 deg
-      // with [y, -x], which should have been [-y, x] for a mirrored contour.
-      if ((contourIDWithFlags & TESS_FLAG_MIRRORED) != 0u)
-        aaDir = -aaDir;
+      // Fill (and hairline) path.
+      if (isDSFillBisectorSpoke)
+      {
+        // tessSpanSetup() sent the bisector (already flipped for a backwards
+        // contour) in joinTangent, and whether the corner is reflex in
+        // radsPerJoinSegment.
+        aaDir = joinTangent;
+        isReflexBisectorSpoke = radsPerJoinSegment != .0;
+      }
+      else
+      {
+        // We rotated the screen-space tangent 90 deg with [y, -x], which
+        // should have been [-y, x] for a mirrored contour.
+        if ((contourIDWithFlags & TESS_FLAG_MIRRORED) != 0u)
+          aaDir = -aaDir;
+      }
     }
 
-    // AA always outsets to a 45 degree corner in screen space. When x or y are
-    // 0, we therefore have to arbitrarily pick a corner. Picking the sign of
-    // the other component seems like a reasonable-enough rule that renders
-    // deterministically and evenly splits which side we pick.
-    if (aaDir.x == .0)
-      aaDir.x = aaDir.y;
-    if (aaDir.y == .0)
-      aaDir.y = aaDir.x;
-
-    // The vertex shader only needs to know which of 4 screen-space corners to
-    // outset AA into. (2 bits.)
-    if (aaDir.x < .0)
+    // The vertex shader only needs to know which of 8 screen-space directions
+    // to outset AA into. (4 bits.)
+    float2 aaSigns = aaOutsetSigns(aaDir);
+    if (aaSigns.x < .0)
       outContourIDWithFlags |= TESS_FLAG_DS_OUT_AA_LEFT;
-    if (aaDir.y < .0)
+    if (aaSigns.x > .0)
+      outContourIDWithFlags |= TESS_FLAG_DS_OUT_AA_RIGHT;
+    if (aaSigns.y < .0)
       outContourIDWithFlags |= TESS_FLAG_DS_OUT_AA_UP;
+    if (aaSigns.y > .0)
+      outContourIDWithFlags |= TESS_FLAG_DS_OUT_AA_DOWN;
 
     if (!isDepthStencilPolarStroke(dsStrokeOutsetScale))
     {
       // Inset fills (and their hairlines) when inkbleed isn't fully on, to
       // counteract the thickening effect.
-      tessCoord -= sign(aaDir) * dsInset;
+      if (dsInset == .0 || isReflexBisectorSpoke ||
+          (mergedVertexID != .0 && mergedVertexID != mergedSegmentCount))
+        tessCoord -= aaSigns * dsInset;
+      else
+        // Corner. tessSpanSetup() already inset these.
+        tessCoord = mergedVertexID == .0 ? dsViewMatrix.xy : dsViewMatrix.zw;
     }
   }
   return uint4(floatBitsToUint(tessCoord), tessData, outContourIDWithFlags);

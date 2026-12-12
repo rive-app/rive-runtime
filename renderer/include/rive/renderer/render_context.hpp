@@ -153,6 +153,11 @@ public:
     // device is pressed for resources or in a bad state.
     gpu::SynthesizedFailureType
         synthesizedFailureType = gpu::SynthesizedFailureType::none;
+    // Draws as if the render target were this many times smaller, stretched
+    // over the real one. This magnifies everything sized in pixels, including
+    // AA ramps. (Only vertex positions are magnified. Paints, clips, and
+    // anything else that reads the fragment coordinate won't follow.)
+    float testingOnly_magnification = 1;
 #endif
   };
 

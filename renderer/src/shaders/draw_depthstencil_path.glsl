@@ -300,17 +300,18 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
 
     if (aaOutsetPx != .0)
     {
-      // AA outsets are always diagonal in screen space. This offsets the AA
-      // edge in "Manhattan" distance instead of Euclidean, which is exactly
-      // what we want for square pixels. The tessellator already decided which
-      // quadrant we should outset into.
+      // AA outsets are diagonal in screen space, or straight along an axis for
+      // a near axis-aligned normal. This offsets the AA edge in "Manhattan"
+      // distance instead of Euclidean, which is exactly what we want for square
+      // pixels. The tessellator already decided which of the 8 directions we
+      // should outset into.
       if ((contourIDWithFlags & TESS_FLAG_DS_OUT_AA_LEFT) != 0u)
         screenCoord.x -= aaOutsetPx;
-      else
+      if ((contourIDWithFlags & TESS_FLAG_DS_OUT_AA_RIGHT) != 0u)
         screenCoord.x += aaOutsetPx;
       if ((contourIDWithFlags & TESS_FLAG_DS_OUT_AA_UP) != 0u)
         screenCoord.y -= aaOutsetPx;
-      else
+      if ((contourIDWithFlags & TESS_FLAG_DS_OUT_AA_DOWN) != 0u)
         screenCoord.y += aaOutsetPx;
     }
   }

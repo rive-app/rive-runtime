@@ -381,15 +381,20 @@ struct TessVertexSpan
 #endif
   }
 
-  Vec2D pts[4];      // Cubic bezier curve.
-  Vec2D joinTangent; // Ending tangent of the join that follows the cubic.
+  // Cubic bezier curve.
+  Vec2D pts[4];
+  // Strokes & feathers: Ending tangent of the join that follows the cubic.
+  // Shrinkbleed fills: Arriving & departing tans (manhattan-encoded in x & y).
+  // Retrofit tri strips: 5th point of the strip.
+  Vec2D joinTangent;
   float y;
   float reflectionY;
   int32_t x0x1;
   int32_t reflectionX0X1;
-  uint32_t segmentCounts;      // [joinSegmentCount, polarSegmentCount,
-                               // parametricSegmentCount]
-  uint32_t contourIDWithFlags; // flags | contourID
+  // [joinSegmentCount, polarSegmentCount, parametricSegmentCount]
+  uint32_t segmentCounts;
+  // TESS_FLAG_* | contourID
+  uint32_t contourIDWithFlags;
 };
 static_assert(sizeof(TessVertexSpan) == sizeof(float) * 16);
 // This buffer alignment requirement is due to:
@@ -1729,6 +1734,9 @@ struct FlushDescriptor
   // crashing.) Valid compilations may fail in the real world if the device is
   // pressed for resources or in a bad state.
   SynthesizedFailureType synthesizedFailureType = SynthesizedFailureType::none;
+  // Draws as if the render target were this many times smaller, stretched over
+  // the real one. (See RenderContext::FrameDescriptor.)
+  float testingOnly_magnification = 1;
 #endif
 
   // Command buffer that rendering commands will be added to.

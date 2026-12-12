@@ -90,13 +90,18 @@ constexpr static int numSegmentsInMiterClipJoin(
 
 constexpr static int STROKE_OR_FEATHER_STYLE_FLAG = 8;
 constexpr static int ROUND_JOIN_STYLE_FLAG = STROKE_OR_FEATHER_STYLE_FLAG << 1;
+constexpr static int HAIRLINE_STYLE_FLAG = ROUND_JOIN_STYLE_FLAG << 1;
 RIVE_ALWAYS_INLINE constexpr int style_flags(
     bool isStrokeOrFeather,
-    bool roundJoinStroked)
+    bool roundJoinStroked,
+    bool hairlineFilled)
 {
-  int styleFlags = (isStrokeOrFeather << 3) | (roundJoinStroked << 4);
+  int styleFlags = (isStrokeOrFeather << 3) | (roundJoinStroked << 4) |
+                   (hairlineFilled << 5);
   assert(bool(styleFlags & STROKE_OR_FEATHER_STYLE_FLAG) == isStrokeOrFeather);
   assert(bool(styleFlags & ROUND_JOIN_STYLE_FLAG) == roundJoinStroked);
+  assert(bool(styleFlags & HAIRLINE_STYLE_FLAG) == hairlineFilled);
+  assert(!hairlineFilled || !isStrokeOrFeather);
   return styleFlags;
 }
 
@@ -108,28 +113,33 @@ enum class StyledVerb
   strokedMove = STROKE_OR_FEATHER_STYLE_FLAG | static_cast<int>(PathVerb::move),
   roundJoinStrokedMove = STROKE_OR_FEATHER_STYLE_FLAG | ROUND_JOIN_STYLE_FLAG |
                          static_cast<int>(PathVerb::move),
+  hairlineFilledMove = HAIRLINE_STYLE_FLAG | static_cast<int>(PathVerb::move),
 
   filledLine = static_cast<int>(PathVerb::line),
   strokedLine = STROKE_OR_FEATHER_STYLE_FLAG | static_cast<int>(PathVerb::line),
   roundJoinStrokedLine = STROKE_OR_FEATHER_STYLE_FLAG | ROUND_JOIN_STYLE_FLAG |
                          static_cast<int>(PathVerb::line),
+  hairlineFilledLine = HAIRLINE_STYLE_FLAG | static_cast<int>(PathVerb::line),
 
   filledQuad = static_cast<int>(PathVerb::quad),
   strokedQuad = STROKE_OR_FEATHER_STYLE_FLAG | static_cast<int>(PathVerb::quad),
   roundJoinStrokedQuad = STROKE_OR_FEATHER_STYLE_FLAG | ROUND_JOIN_STYLE_FLAG |
                          static_cast<int>(PathVerb::quad),
+  hairlineFilledQuad = HAIRLINE_STYLE_FLAG | static_cast<int>(PathVerb::quad),
 
   filledCubic = static_cast<int>(PathVerb::cubic),
   strokedCubic = STROKE_OR_FEATHER_STYLE_FLAG |
                  static_cast<int>(PathVerb::cubic),
   roundJoinStrokedCubic = STROKE_OR_FEATHER_STYLE_FLAG | ROUND_JOIN_STYLE_FLAG |
                           static_cast<int>(PathVerb::cubic),
+  hairlineFilledCubic = HAIRLINE_STYLE_FLAG | static_cast<int>(PathVerb::cubic),
 
   filledClose = static_cast<int>(PathVerb::close),
   strokedClose = STROKE_OR_FEATHER_STYLE_FLAG |
                  static_cast<int>(PathVerb::close),
   roundJoinStrokedClose = STROKE_OR_FEATHER_STYLE_FLAG | ROUND_JOIN_STYLE_FLAG |
                           static_cast<int>(PathVerb::close),
+  hairlineFilledClose = HAIRLINE_STYLE_FLAG | static_cast<int>(PathVerb::close),
 };
 RIVE_ALWAYS_INLINE constexpr StyledVerb styled_verb(
     PathVerb verb,
@@ -295,7 +305,7 @@ static Vec2D find_ending_tangent(const Vec2D pts[], const Vec2D* end)
   return {-1, 0};
 }
 
-static Vec2D find_join_tangent_full_impl(
+static Vec2D findDepartingTangentFullImpl(
     const Vec2D* joinPoint,
     const Vec2D* end,
     bool closed,
@@ -325,7 +335,9 @@ static Vec2D find_join_tangent_full_impl(
   RIVE_UNREACHABLE();
 }
 
-RIVE_ALWAYS_INLINE Vec2D find_join_tangent(
+// Finds the tangent departing from "joinPoint" in the contour [p0, end).
+// Wraps back around to p0 if "closed".
+RIVE_ALWAYS_INLINE Vec2D findDepartingTangent(
     const Vec2D* joinPoint,
     const Vec2D* end,
     bool closed,
@@ -335,11 +347,116 @@ RIVE_ALWAYS_INLINE Vec2D find_join_tangent(
   // contour is almost always the point that determines the join tangent.
   const Vec2D* nextPoint = joinPoint + 1;
   nextPoint = nextPoint != end ? nextPoint : p0;
-  Vec2D tangent = *nextPoint - *joinPoint;
-  return tangent != Vec2D{0, 0}
-             ? tangent
-             : find_join_tangent_full_impl(joinPoint, end, closed, p0);
+  // Compare the points, not their difference, so we pick the same point as
+  // findCubicTangents() even when they aren't finite (e.g., inf - inf).
+  return *nextPoint != *joinPoint
+             ? *nextPoint - *joinPoint
+             : findDepartingTangentFullImpl(joinPoint, end, closed, p0);
 }
+
+// Finds the tangent arriving at "joinPoint" in the closed contour [p0, end).
+static Vec2D findArrivingTangent(
+    const Vec2D* joinPoint,
+    const Vec2D* end,
+    const Vec2D* p0)
+{
+  for (const Vec2D* p = joinPoint; p != p0;)
+  {
+    if (*--p != *joinPoint)
+      return *joinPoint - *p;
+  }
+  for (const Vec2D* p = end; --p != joinPoint;)
+  {
+    if (*p != *joinPoint)
+      return *joinPoint - *p;
+  }
+  return {1, 0};
+}
+
+// Packs a manhattan-normalized direction into a single float (|x| + |y| == 1).
+// (See manhattanDecode() in tessellate_common.glsl.)
+static float manhattanEncode(Vec2D dir)
+{
+  if (const float manhattanLength = fabsf(dir.x) + fabsf(dir.y);
+      manhattanLength > 0)
+  {
+    // Once |x| + |y| == 1, we can define the entire direction with x, apart
+    // from whether y is positive or negative.
+    const float x = dir.x / manhattanLength;
+    // Return an encoded direction whose sign is equal to the sign of y.
+    //   y >= 0:  return 1 + x, which runs from 0 to 2.
+    //   y <= -0: return -(1 + x), which runs from -2 to 0.
+    return copysignf(1 + x, dir.y);
+  }
+  return 0;
+}
+
+// Shrinkbleed fills repurpose "joinTangent" as the manhattan-encoded tangents
+// arriving at p0 and departing from p3, so the tessellator can account for
+// neighboring edges when insetting.
+static Vec2D packArrivingAndDepartingTangents(
+    Vec2D tangentArrivingAtP0,
+    Vec2D tangentDepartingP3)
+{
+  return {
+      manhattanEncode(tangentArrivingAtP0),
+      manhattanEncode(tangentDepartingP3),
+  };
+}
+
+// Hairline AA outsets in screen space toward one of 8 directions: a 45 degree
+// corner, or straight along an axis for a near axis-aligned edge. When the
+// outsets of the two edges at a join skip over a corner (e.g., an acute or
+// axis-aligned right angle), we lose AA in the outward direction.
+// This class detects those joins from the signs of the screen-space
+// tangents, and requests an extra join spoke in the direction of the
+// bisector. This way, AA also sweeps the corner in between.
+class HairlineBisectorSpokeTest
+{
+public:
+  explicit HairlineBisectorSpokeTest(const Mat2D& m)
+      : m_xAxis(simd::load2f(m.values()).xyxy)
+      , m_yAxis(simd::load2f(m.values() + 2).xyxy)
+  {}
+
+  // Returns 0 for joins whose arriving and departing edges outset to AA
+  // directions with no corner between them. (No extra join spoke; just use the
+  // shared spokes from both edges.)
+  // Returns 1 for joins whose arriving and departing edges outset to AA
+  // directions that skip a corner. (1 extra join spoke in addition to the
+  // shared spokes from both edges, in the direction of the bisector.)
+  uint32_t needsBisectorSpoke(Vec2D arrivingTangent, Vec2D departingTangent)
+      const
+  {
+    // Screen-space tangents, in pixels. Transform both at once.
+    Vec2D t0 = arrivingTangent, t1 = departingTangent;
+    float4 ab = m_xAxis * float4{t0.x, t0.x, t1.x, t1.x} +
+                m_yAxis * float4{t0.y, t0.y, t1.y, t1.y};
+    // The edges skip a corner when both x and y change sign.
+    int4 bits = math::bit_cast<int4>(ab);
+    int2 signsDiffer = (bits.xy ^ bits.zw) >> 31; // Smear sign bit.
+    // The GPU outsets near axis-aligned edges straight along their axis, rather
+    // than to a corner. So for the sake of erring on false positives when
+    // detecting when we need a bisector spoke, double our tolerance on the CPU
+    // side. (An extra spoke is harmless and just lands on or between its
+    // neighbors' directions.)
+    constexpr float axisTolerance = static_cast<float>(2 * AA_AXIS_TOLERANCE);
+    float4 absAB = simd::abs(ab);
+    // The GPU finds these tangents with different math, so any component within
+    // 1/64px of zero also counts as changing.
+    // (Negative logic so we also count NaN as changing. The count and push
+    // passes can find different NaN tangents for the same join, and they have
+    // to agree.)
+    int4 isNearZero = ~(
+        absAB > simd::max(absAB.yxwz * axisTolerance, float4(1.f / 64)));
+    return simd::all(signsDiffer | isNearZero.xy | isNearZero.zw) ? 1 : 0;
+  }
+
+private:
+  // The view matrix's x and y axes, each repeated as [x, y, x, y]. (No
+  // translation.)
+  float4 m_xAxis, m_yAxis;
+};
 
 // Should an empty stroke emit round caps, square caps, or none?
 //
@@ -842,7 +959,7 @@ IAABB PathDraw::calculatePixelBounds(
     const Mat2D& viewMatrix,
     const RiveRenderPath* path,
     const RiveRenderPaint* paint,
-    uint8_t inkbleed)
+    std::optional<uint8_t> inkbleed)
 {
   std::optional<StrokeParams> stroke;
   if (paint->getIsStroked())
@@ -868,7 +985,7 @@ IAABB PathDraw::calculatePixelBounds(
       viewMatrix,
       stroke,
       paint->getFeather(),
-      paint->getType() != gpu::PaintType::clipUpdate ? inkbleed : uint8_t(0));
+      paint->getType() != gpu::PaintType::clipUpdate ? inkbleed : std::nullopt);
 }
 
 DrawUniquePtr PathDraw::Make(
@@ -922,10 +1039,10 @@ DrawUniquePtr PathDraw::Make(
         path.get(),
         paint,
         coverageType == CoverageType::inkbleed
-            ? std::max(
+            ? std::optional<uint8_t>(std::max(
                   context->frameDescriptor().inkbleedOverride,
-                  paint->getInkbleed())
-            : uint8_t(0));
+                  paint->getInkbleed()))
+            : std::nullopt);
   }
 
   // In debug mode, we always compute the pixel bounds, so validate that the
@@ -1498,6 +1615,24 @@ void PathDraw::initForMidpointFan(
     }
     m_polarSegmentsPerRadian = math::calcPolarSegmentsPerRadian<
         kPolarPrecision>(r_);
+    if (usesDepthStencil())
+    {
+      // depthStencil outsets stroke AA toward 45 degree corners (or straight
+      // along an axis). Neighboring spokes ~90 degrees or more apart can skip a
+      // corner and flatten the AA between them, so cap each segment at 85
+      // degrees.
+      // NOTE: This only kicks in below a ~.48px radius at max scale. Above
+      // that, the 1/8px error tolerance of kPolarPrecision already keeps
+      // segments under 85 degrees.
+      // NOTE: The cap is in path space, so spokes can still land more than 90
+      // degrees apart on screen under an anisotropic transform. (Polar segments
+      // already degrade under anisotropy.)
+      assert(isStroke() && m_featherRadius == 0);
+      constexpr static float DSMaxRadiansPerPolarSegment = math::PI * 85 / 180;
+      m_polarSegmentsPerRadian = std::max(
+          m_polarSegmentsPerRadian,
+          1 / DSMaxRadiansPerPolarSegment);
+    }
 
     m_strokeJoin = paint->getJoin();
     m_strokeCap = paint->getCap();
@@ -1616,6 +1751,8 @@ void PathDraw::initForMidpointFan(
   Vec2D lastTangent = {0, 1};
   Vec2D firstTangent = {0, 1};
   size_t roundJoinCount = 0;
+  uint32_t hairlineBisectorSpokeCount = 0;
+  const HairlineBisectorSpokeTest hairlineBisectorSpokeTest(m_viewMatrix);
   size_t contourFirstCurveIdx = curveIdx;
   size_t contourFirstRotationIdx = rotationIdx;
   // Inlined so the counters it shares with the loop can stay in registers.
@@ -1626,8 +1763,10 @@ void PathDraw::initForMidpointFan(
       // Bit-cast to uint64_t because we don't want the special equality
       // rules for NaN. If we're empty or otherwise return back to p0, we
       // want to detect this, regardless of whether there are NaN values.
+      // (But +0 == -0, so also compare as floats.)
       if (math::bit_cast<uint64_t>(startOfContour.movePt()) !=
-          math::bit_cast<uint64_t>(finalPtInContour))
+              math::bit_cast<uint64_t>(finalPtInContour) &&
+          startOfContour.movePt() != finalPtInContour)
       {
         assert(preChopVerbCount > 0);
         if (roundJoinStroked)
@@ -1638,6 +1777,17 @@ void PathDraw::initForMidpointFan(
           m_tangentPairs[rotationIdx++] = {lastTangent, tangent};
           lastTangent = tangent;
           ++roundJoinCount;
+        }
+        else if (m_hasHairlinePass)
+        {
+          // Bisector spoke before implicit closing line.
+          Vec2D tangent = startOfContour.movePt() - finalPtInContour;
+          assert(tangent != (Vec2D{0, 0}));
+          hairlineBisectorSpokeCount += hairlineBisectorSpokeTest
+                                            .needsBisectorSpoke(
+                                                lastTangent,
+                                                tangent);
+          lastTangent = tangent;
         }
         ++lineCount; // Implicit closing line.
                      // The first point in the contour hasn't gotten
@@ -1651,6 +1801,14 @@ void PathDraw::initForMidpointFan(
         assert(rotationIdx < maxPaddedRotations);
         m_tangentPairs[rotationIdx++] = {lastTangent, firstTangent};
         ++roundJoinCount;
+      }
+      else if (m_hasHairlinePass && preChopVerbCount != 0)
+      {
+        // Bisector spoke back at the beginning of the contour.
+        hairlineBisectorSpokeCount += hairlineBisectorSpokeTest
+                                          .needsBisectorSpoke(
+                                              lastTangent,
+                                              firstTangent);
       }
     }
     size_t strokeJoinCount = preChopVerbCount;
@@ -1669,23 +1827,28 @@ void PathDraw::initForMidpointFan(
         isStroke() ? Vec2D() : endpointsSum * (1.f / preChopVerbCount),
         closed,
         strokeJoinCount,
-        0,                 // cuspJoinCount (see appendChoppedPieces())
-        0,                 // extraCurveCount
-        0,                 // extraRotationCount
-        0,                 // strokeCapSegmentCount
+        0, // cuspJoinCount (see appendChoppedPieces())
+        0, // extraCurveCount
+        0, // extraRotationCount
+        0, // strokeCapSegmentCount
+        hairlineBisectorSpokeCount,
         0,                 // paddingVertexCount
         RIVE_DEBUG_CODE(0) // tessVertexCount
     };
     contourFirstCurveIdx = curveIdx;
     contourFirstRotationIdx = rotationIdx;
   };
-  const int styleFlags = style_flags(isStrokeOrFeather(), roundJoinStroked);
+  const int styleFlags = style_flags(
+      isStrokeOrFeather(),
+      roundJoinStroked,
+      m_hasHairlinePass);
   for (RawPath::Iter iter = startOfContour; iter != end; ++iter)
   {
     switch (styled_verb(iter.verb(), styleFlags))
     {
       case StyledVerb::roundJoinStrokedMove:
       case StyledVerb::strokedMove:
+      case StyledVerb::hairlineFilledMove:
       case StyledVerb::filledMove:
         if (iter != startOfContour)
         {
@@ -1698,13 +1861,35 @@ void PathDraw::initForMidpointFan(
         lastTangent = {0, 1};
         firstTangent = {0, 1};
         roundJoinCount = 0;
+        hairlineBisectorSpokeCount = 0;
         break;
       case StyledVerb::roundJoinStrokedClose:
       case StyledVerb::strokedClose:
+      case StyledVerb::hairlineFilledClose:
       case StyledVerb::filledClose:
         assert(iter != startOfContour);
         closed = true;
         break;
+      case StyledVerb::hairlineFilledLine:
+      {
+        const Vec2D* p = iter.linePts();
+        Vec2D tangent = p[1] - p[0];
+        // RawPath prunes empty segments.
+        assert(tangent != (Vec2D{0, 0}));
+        if (preChopVerbCount == 0)
+        {
+          firstTangent = tangent;
+        }
+        else
+        {
+          hairlineBisectorSpokeCount += hairlineBisectorSpokeTest
+                                            .needsBisectorSpoke(
+                                                lastTangent,
+                                                tangent);
+        }
+        lastTangent = tangent;
+        goto line_common;
+      }
       case StyledVerb::roundJoinStrokedLine:
       {
         const Vec2D* p = iter.linePts();
@@ -1724,6 +1909,7 @@ void PathDraw::initForMidpointFan(
       }
       case StyledVerb::strokedLine:
       case StyledVerb::filledLine:
+      line_common:
       {
         const Vec2D* p = iter.linePts();
         ++preChopVerbCount;
@@ -1733,6 +1919,7 @@ void PathDraw::initForMidpointFan(
       }
       case StyledVerb::roundJoinStrokedQuad:
       case StyledVerb::strokedQuad:
+      case StyledVerb::hairlineFilledQuad:
       case StyledVerb::filledQuad:
         RIVE_UNREACHABLE();
         break;
@@ -1782,6 +1969,26 @@ void PathDraw::initForMidpointFan(
         gatherCubic(p);
         ++rotationIdx;
         break;
+      }
+      case StyledVerb::hairlineFilledCubic:
+      {
+        Vec2D tangents[2];
+        math::findCubicTangents(iter.cubicPts(), tangents);
+        // RawPath prunes empty segments.
+        assert(tangents[0] != (Vec2D{0, 0}) && tangents[1] != (Vec2D{0, 0}));
+        if (preChopVerbCount == 0)
+        {
+          firstTangent = tangents[0];
+        }
+        else
+        {
+          hairlineBisectorSpokeCount += hairlineBisectorSpokeTest
+                                            .needsBisectorSpoke(
+                                                lastTangent,
+                                                tangents[0]);
+        }
+        lastTangent = tangents[1];
+        [[fallthrough]];
       }
       case StyledVerb::filledCubic:
       {
@@ -1950,6 +2157,7 @@ void PathDraw::initForMidpointFan(
       // Just collect the +1 for each non-stroked curve.
       size_t contourCurveCount = contour->endCurveIdx - contour->firstCurveIdx;
       contourVertexCount += contourCurveCount;
+      contourVertexCount += contour->hairlineBisectorSpokeCount;
     }
 
     // Add padding vertices until the number of tessellation vertices in the
@@ -2317,8 +2525,8 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
       if (m_hasHairlinePass && passIdx == fillPassCount)
       {
         // Hairline pass: unlike polar strokes, hairlines have no polar
-        // spokes, no join spokes, and tessellate identically to
-        // midpointFans.
+        // spokes, no join spokes (other than bisector spokes), and tessellate
+        // identically to midpointFans.
         assert(m_triangulator == nullptr);
         return &flush->pushMidpointFanDraw(
             this,
@@ -2666,9 +2874,36 @@ void PathDraw::pushMidpointFanTessellationData(
     }
 
     // Convert all curves in the contour to cubics and push them to the GPU.
-    const int styleFlags = style_flags(isStrokeOrFeather(), roundJoinStroked);
+    const int styleFlags = style_flags(
+        isStrokeOrFeather(),
+        roundJoinStroked,
+        m_hasHairlinePass);
     Vec2D joinTangent = {0, 1};
     int joinSegmentCount = 1;
+    const HairlineBisectorSpokeTest hairlineBisectorSpokeTest(m_viewMatrix);
+    // The tangent arriving at one segment's p3 is also the tangent arriving at
+    // the next segment's p0, so find each one once and carry it forward.
+    Vec2D tangentArrivingAtP0 = m_hasHairlinePass ? findArrivingTangent(
+                                                        pts,
+                                                        end.rawPtsPtr(),
+                                                        pts)
+                                                  : Vec2D{};
+    const auto packHairlineJoin = [&](const Vec2D* p3,
+                                      Vec2D* joinTangentOut) -> uint32_t {
+      Vec2D tangentArrivingAtP3 = findArrivingTangent(p3, end.rawPtsPtr(), pts);
+      Vec2D tangentDepartingP3 = findDepartingTangent(
+          p3,
+          end.rawPtsPtr(),
+          /*closed=*/true,
+          pts);
+      *joinTangentOut = packArrivingAndDepartingTangents(
+          tangentArrivingAtP0,
+          tangentDepartingP3);
+      tangentArrivingAtP0 = tangentArrivingAtP3;
+      return 1 + hairlineBisectorSpokeTest.needsBisectorSpoke(
+                     tangentArrivingAtP3,
+                     tangentDepartingP3);
+    };
     Vec2D implicitClose[2]; // In case we need an implicit closing line.
     for (auto iter = startOfContour; iter != end; ++iter)
     {
@@ -2676,16 +2911,24 @@ void PathDraw::pushMidpointFanTessellationData(
       switch (styledVerb)
       {
         case StyledVerb::filledMove:
+        case StyledVerb::hairlineFilledMove:
         case StyledVerb::strokedMove:
         case StyledVerb::roundJoinStrokedMove:
           implicitClose[1] = iter.movePt(); // In case we need an
                                             // implicit closing line.
           break;
         case StyledVerb::filledClose:
+        case StyledVerb::hairlineFilledClose:
         case StyledVerb::strokedClose:
         case StyledVerb::roundJoinStrokedClose:
           assert(contour.closed);
           break;
+        case StyledVerb::hairlineFilledLine:
+        {
+          const Vec2D* p = iter.linePts();
+          joinSegmentCount = packHairlineJoin(p + 1, &joinTangent);
+          goto line_common;
+        }
         case StyledVerb::roundJoinStrokedLine:
         {
           if (contour.closed || !is_final_verb_of_contour(iter, end))
@@ -2710,7 +2953,7 @@ void PathDraw::pushMidpointFanTessellationData(
         case StyledVerb::strokedLine:
           if (contour.closed || !is_final_verb_of_contour(iter, end))
           {
-            joinTangent = find_join_tangent(
+            joinTangent = findDepartingTangent(
                 iter.linePts() + 1,
                 end.rawPtsPtr(),
                 contour.closed,
@@ -2756,6 +2999,7 @@ void PathDraw::pushMidpointFanTessellationData(
         }
         case StyledVerb::roundJoinStrokedQuad:
         case StyledVerb::strokedQuad:
+        case StyledVerb::hairlineFilledQuad:
         case StyledVerb::filledQuad:
           RIVE_UNREACHABLE();
           break;
@@ -2846,7 +3090,7 @@ void PathDraw::pushMidpointFanTessellationData(
             }
             else
             {
-              joinTangent = find_join_tangent(
+              joinTangent = findDepartingTangent(
                   iter.cubicPts() + 3,
                   end.rawPtsPtr(),
                   contour.closed,
@@ -2872,6 +3116,23 @@ void PathDraw::pushMidpointFanTessellationData(
               polarSegmentCount,
               joinSegmentCount,
               contourIDWithFlags | joinTypeFlags);
+          RIVE_DEBUG_CODE(--m_pendingCurveCount;)
+          break;
+        }
+        case StyledVerb::hairlineFilledCubic:
+        {
+          const Vec2D* p = iter.cubicPts();
+          uint32_t
+              parametricSegmentCount = m_parametricSegmentCounts[curveIdx++];
+          joinSegmentCount = packHairlineJoin(p + 3, &joinTangent);
+          tessWriter->pushCubic(
+              p,
+              m_contourDirections,
+              joinTangent,
+              parametricSegmentCount,
+              1,
+              joinSegmentCount,
+              contourIDWithFlags);
           RIVE_DEBUG_CODE(--m_pendingCurveCount;)
           break;
         }
@@ -2914,8 +3175,10 @@ void PathDraw::pushMidpointFanTessellationData(
       // Bit-cast to uint64_t because we don't want the special equality
       // rules for NaN. If we're empty or otherwise return back to p0, we
       // want to detect this, regardless of whether there are NaN values.
+      // (But +0 == -0, so also compare as floats.)
       if (math::bit_cast<uint64_t>(implicitClose[0]) !=
-          math::bit_cast<uint64_t>(implicitClose[1]))
+              math::bit_cast<uint64_t>(implicitClose[1]) &&
+          implicitClose[0] != implicitClose[1])
       {
         // Draw a line back to the beginning of the contour.
         std::array<Vec2D, 4> cubic = convertLineToCubic(implicitClose);
@@ -2933,6 +3196,10 @@ void PathDraw::pushMidpointFanTessellationData(
           joinTangent = find_starting_tangent(pts, end.rawPtsPtr());
           joinSegmentCount = fixedJoinSegmentCount;
           RIVE_DEBUG_CODE(--m_pendingStrokeJoinCount;)
+        }
+        else if (m_hasHairlinePass)
+        {
+          joinSegmentCount = packHairlineJoin(pts, &joinTangent);
         }
         tessWriter->pushCubic(
             cubic.data(),

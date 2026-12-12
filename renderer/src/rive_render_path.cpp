@@ -525,7 +525,7 @@ IAABB RiveRenderPath::calculatePixelBounds(
     const Mat2D& matrix,
     const std::optional<StrokeParams>& stroke,
     float feather,
-    uint8_t inkbleed) const
+    std::optional<uint8_t> inkbleed) const
 {
   // If the matrix contains only translate and scale, we can simply map the
   // cached untransformed AABB. Otherwise, map all points to get tight bounds.
@@ -561,9 +561,26 @@ IAABB RiveRenderPath::calculatePixelBounds(
         strokePixelOutset.height() + 1);
   }
 
-  if (inkbleed != 0)
+  if (inkbleed.has_value())
   {
-    const float inkbleedOutsetPx = inkbleed * (.5f / 0xff); // 0xff => 1/2px.
+    float inkbleedOutsetPx = *inkbleed * (.5f / 0xff); // 0xff => 1/2px.
+    if (!stroke.has_value() && feather == 0.0f)
+    {
+      // A shrinkbleed fill can weld a corner as far as
+      // SHRINKBLEED_MAX_CORNER_INSET_MULTIPLE times the shrink (Euclidean
+      // distance) away from the true corner. On an extreme edge of the bounding
+      // box, that could land outside.
+      const float shrinkPx = .5f - inkbleedOutsetPx;
+      const float
+          shrinkbleedMaxInsetPx = SHRINKBLEED_MAX_CORNER_INSET_MULTIPLE *
+                                  shrinkPx;
+      // Inkbleed then places the hairline's outer vertex 1/2px from the weld
+      // point on each axis (Manhattan). On a tilted tip (a sharp corner that
+      // doesn't point along an axis), the two edges outset AA across the tip
+      // toward opposite 45 degree corners, so one of them lands its vertex
+      // 1/2px further along the weld's travel.
+      inkbleedOutsetPx = shrinkbleedMaxInsetPx + .5f;
+    }
     mappedBounds = mappedBounds.outset(inkbleedOutsetPx, inkbleedOutsetPx);
   }
 

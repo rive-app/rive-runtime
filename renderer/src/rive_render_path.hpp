@@ -115,7 +115,8 @@ public:
       const Mat2D& matrix,
       const std::optional<StrokeParams>& strokeParams,
       float feather,
-      uint8_t inkbleed = 0) const; // 0xff => 1/2px.
+      // 0xff => 1/2px. nullopt if not an inkbleed draw.
+      std::optional<uint8_t> inkbleed = std::nullopt) const;
 
 private:
   // The copy makeSoftenedCopyForFeathering() last made, and the rotation

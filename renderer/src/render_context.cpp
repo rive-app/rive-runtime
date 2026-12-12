@@ -1525,6 +1525,8 @@ void RenderContext::LogicalFlush::layoutResources(
   m_flushDesc.ditherMode = m_ctx->frameDescriptor().ditherMode;
 #ifdef WITH_RIVE_TOOLS
   m_flushDesc.synthesizedFailureType = frameDescriptor.synthesizedFailureType;
+  m_flushDesc.testingOnly_magnification = frameDescriptor
+                                              .testingOnly_magnification;
 #endif
 
   m_flushDesc.externalCommandBuffer = flushResources.externalCommandBuffer;

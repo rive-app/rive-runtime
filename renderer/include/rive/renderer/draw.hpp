@@ -308,7 +308,8 @@ public:
       const Mat2D& viewMatrix,
       const RiveRenderPath* path,
       const RiveRenderPaint* paint,
-      uint8_t inkbleed = 0); // 0xff => 1/2px.
+      // 0xff => 1/2px. nullopt if not an inkbleed draw.
+      std::optional<uint8_t> inkbleed = std::nullopt);
 
   // Determines how coverage is calculated for antialiasing and feathers.
   // CoverageType is mostly decided by the InterlockMode, but we keep these
@@ -462,6 +463,7 @@ protected:
     size_t extraCurveCount; // Curves from appendChoppedPieces()
     size_t extraRotationCount; // Rotations from appendChoppedPieces()
     uint32_t strokeCapSegmentCount;
+    uint32_t hairlineBisectorSpokeCount; // Extra AA spokes at sharp corners.
     uint32_t paddingVertexCount;
     uint32_t tessVertexCount; // Including padding.
   };

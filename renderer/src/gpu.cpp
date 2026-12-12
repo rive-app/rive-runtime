@@ -1063,6 +1063,10 @@ FlushUniforms::InverseViewports::InverseViewports(
   {
     numerators.w = -numerators.w;
   }
+#ifdef WITH_RIVE_TOOLS
+  // A smaller render target is a larger pixel.
+  numerators.zw = numerators.zw * flushDesc.testingOnly_magnification;
+#endif
   float4 vals = numerators /
                 float4{
                     static_cast<float>(flushDesc.gradDataHeight),

@@ -41,6 +41,8 @@ NO_PERSPECTIVE VARYING(1, float4, v_p2p3);
 NO_PERSPECTIVE VARYING(2, float4, v_args);
 // [joinTangent, radsPerJoinSegment,
 //  dsStrokeOutsetScale (if depthStencil, else -1)]
+// Fills with a bisector spoke repurpose v_joinArgs.xy for the bisector dir.
+// Shrinkbleed fills repurpose v_dsViewMatrix for inset corners at p0 & p3.
 NO_PERSPECTIVE VARYING(3, float4, v_joinArgs);
 NO_PERSPECTIVE VARYING(4, float4, v_dsViewMatrix); // (depthStencil only)
 // [contourIDWithFlags, dsInsets]
@@ -137,6 +139,7 @@ VERTEX_MAIN(@tessellateVertexMain, Attrs, attrs, _vertexID, _instanceID)
       @a_args.z,
       @a_args.w,
       uniforms.tessellationMode,
+      x1 < x0, // isBackwards
       totalVertexCount,
       parametricSegmentCount,
       joinSegmentCount,
