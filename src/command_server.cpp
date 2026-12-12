@@ -4315,8 +4315,10 @@ bool CommandServer::processCommands()
         break;
       }
 
+      case CommandQueue::Command::pointerCancel:
       case CommandQueue::Command::pointerExit:
       {
+        const bool cancel = command == CommandQueue::Command::pointerCancel;
         StateMachineHandle handle;
         uint64_t requestId;
         CommandQueue::PointerEvent pointerEvent;
@@ -4331,9 +4333,18 @@ bool CommandServer::processCommands()
               pointerEvent);
           std::unique_lock<std::mutex> stateMachineLock(
               stateMachineWrapper->m_mutex);
-          stateMachineWrapper->instance->pointerExit(
-              position,
-              pointerEvent.pointerId);
+          if (cancel)
+          {
+            stateMachineWrapper->instance->pointerCancel(
+                position,
+                pointerEvent.pointerId);
+          }
+          else
+          {
+            stateMachineWrapper->instance->pointerExit(
+                position,
+                pointerEvent.pointerId);
+          }
         }
         else
         {
@@ -4342,8 +4353,8 @@ bool CommandServer::processCommands()
               handle,
               requestId,
               CommandQueue::Message::stateMachineError)
-              << "State machine \"" << handle
-              << "\" not found for pointerExit.";
+              << "State machine \"" << handle << "\" not found for "
+              << (cancel ? "pointerCancel." : "pointerExit.");
         }
         break;
       }

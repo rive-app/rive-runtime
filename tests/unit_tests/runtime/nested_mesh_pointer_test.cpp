@@ -125,6 +125,23 @@ TEST_CASE("a pointer past a nested mesh's edge hits nothing", "[hittest][mesh]")
 }
 
 TEST_CASE(
+    "a cancelled pointer stops dragging inside a nested mesh",
+    "[hittest][mesh]")
+{
+  NestedMeshScene scene;
+  auto follower = scene.inner("Card")->artboard()->find<Node>("Follower");
+  REQUIRE(follower != nullptr);
+  scene.stateMachine->pointerDown(Vec2D(130.0f, 100.0f));
+  scene.stateMachine->pointerMove(Vec2D(140.0f, 100.0f));
+  CHECK(follower->x() == Approx(40.0f));
+  scene.stateMachine->pointerCancel(Vec2D(140.0f, 100.0f));
+  scene.stateMachine->advanceAndApply(0.0f);
+  CHECK(scene.input("Card", "Exited"));
+  scene.stateMachine->pointerMove(Vec2D(135.0f, 100.0f));
+  CHECK(follower->x() == Approx(40.0f));
+}
+
+TEST_CASE(
     "a drag keeps following the pointer past a nested mesh's edge",
     "[hittest][mesh]")
 {

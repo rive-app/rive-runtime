@@ -512,6 +512,142 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "cancelling an unknown pointer does not notify scripts",
+    "[scripting][hittest]")
+{
+  for (auto name : {"Game", "LayoutGame", "Host", "LayoutHost"})
+  {
+    CAPTURE(name);
+    TouchScene s(name);
+    s.down(150, 150);
+    s.machine->pointerCancel(Vec2D(150, 150), 7);
+    s.advance();
+    CHECK(s.count("exits") == 0);
+    CHECK(s.count("ups") == 0);
+    s.up(150, 150);
+    CHECK(s.count("ups") == 1);
+  }
+}
+
+TEST_CASE(
+    "hover alone cannot be cancelled and temporary cover keeps a press",
+    "[scripting][hittest]")
+{
+  TouchScene s("Game");
+  const Vec2D at(150, 150);
+  s.move(150, 150);
+  s.machine->pointerCancel(at);
+  CHECK(s.count("exits") == 0);
+  s.down(150, 150);
+  s.machine->hoverExit(at);
+  const int exits = s.count("exits");
+  s.machine->pointerCancel(at);
+  CHECK(s.count("exits") == exits + 1);
+}
+
+TEST_CASE(
+    "cancellation ignores a press that already ended",
+    "[scripting][hittest]")
+{
+  TouchScene s("Game");
+  const Vec2D at(150, 150);
+  s.down(150, 150);
+  SECTION("normal release") { s.up(150, 150); }
+  SECTION("missed release") { s.machine->pointerMiss(at, ListenerType::up); }
+  SECTION("terminal exit") { s.machine->pointerExit(at); }
+  SECTION("state machine reset") { s.machine->resetState(); }
+  SECTION("duplicate down is one press")
+  {
+    s.down(150, 150);
+    s.up(150, 150);
+  }
+  const int exits = s.count("exits");
+  s.machine->pointerCancel(at);
+  CHECK(s.count("exits") == exits);
+}
+
+TEST_CASE(
+    "cancellation ends all remaining buttons on one pointer",
+    "[scripting][hittest][pointer_button]")
+{
+  TouchScene s("Game");
+  const Vec2D at(150, 150);
+  s.down(150, 150);
+  s.down(150, 150, PointerButton::secondary);
+  SECTION("both buttons held") {}
+  SECTION("only secondary held") { s.up(150, 150); }
+  SECTION("only primary held") { s.up(150, 150, PointerButton::secondary); }
+  s.machine->pointerCancel(at);
+  REQUIRE(s.count("exits") == 1);
+  s.machine->pointerCancel(at);
+  CHECK(s.count("exits") == 1);
+  s.down(150, 150);
+  s.machine->pointerCancel(at);
+  CHECK(s.count("exits") == 2);
+}
+
+TEST_CASE(
+    "cancelling over another target does not release it",
+    "[scripting][hittest]")
+{
+  TouchScene s("Host");
+  s.down(150, 150);
+  REQUIRE(s.count("downs") == 1);
+  s.machine->pointerCancel(Vec2D(500, 150));
+  s.advance();
+  CHECK_FALSE(s.flag("released"));
+  CHECK(s.count("exits") == 1);
+  s.up(500, 150);
+  s.advance();
+  CHECK(s.flag("released"));
+}
+
+TEST_CASE(
+    "cancelling a button leaves a separate scripted drag held",
+    "[scripting][hittest]")
+{
+  TouchScene s("Host");
+  s.down(150, 150);
+  s.machine->pointerDown(Vec2D(500, 150), 1);
+  s.advance();
+  REQUIRE(s.count("downs") == 1);
+  REQUIRE(s.flag("pressed"));
+  s.machine->pointerCancel(Vec2D(500, 150), 1);
+  s.advance();
+  CHECK_FALSE(s.flag("released"));
+  CHECK(s.count("exits") == 0);
+  // Only a held press can deliver a release outside the nested artboard.
+  s.up(350, 150);
+  CHECK(s.count("ups") == 1);
+}
+
+TEST_CASE(
+    "a cancelled pointer exits scripts without a release or extra move",
+    "[scripting][hittest]")
+{
+  for (auto name : {"Game", "LayoutGame", "Host", "LayoutHost"})
+  {
+    CAPTURE(name);
+    TouchScene s(name);
+    s.down(150, 150);
+    s.machine->pointerCancel(Vec2D(150, 150));
+    s.advance();
+    CHECK(s.count("downs") == 1);
+    CHECK(s.count("ups") == 0);
+    CHECK(s.count("exits") == 1);
+    CHECK(s.count("moves") == 0);
+    s.machine->pointerCancel(Vec2D(150, 150));
+    s.advance();
+    CHECK(s.count("exits") == 1);
+    s.down(150, 150);
+    s.up(150, 150);
+    s.advance();
+    CHECK(s.count("downs") == 2);
+    CHECK(s.count("ups") == 1);
+  }
+}
+
+TEST_CASE(
     "a nested script node gets one exit when the pointer leaves the host",
     "[scripting][hittest]")
 {

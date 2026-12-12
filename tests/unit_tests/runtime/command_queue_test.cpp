@@ -6103,6 +6103,14 @@ TEST_CASE("pointer input", "[CommandQueue]")
   commandQueue->pointerUp(smHandle, {.position = toggleOnDownOrUpCorner});
   checkStateMachineBool(commandQueue, smHandle, "isDown", false);
 
+  // Cancellation over an Up listener must leave the Down action unchanged.
+  commandQueue->pointerDown(smHandle, {.position = toggleOnDownOrUpCorner});
+  commandQueue->pointerCancel(smHandle, {.position = toggleOnDownOrUpCorner});
+  checkStateMachineBool(commandQueue, smHandle, "isDown", true);
+  commandQueue->pointerDown(smHandle, {.position = toggleOnDownOrUpCorner});
+  commandQueue->pointerUp(smHandle, {.position = toggleOnDownOrUpCorner});
+  checkStateMachineBool(commandQueue, smHandle, "isDown", false);
+
   // The listener object in the top-right corner,
   // which toggles `isDown` when hovered.
   Vec2D toggleOnHoverCorner(425.0f, 75.0f);

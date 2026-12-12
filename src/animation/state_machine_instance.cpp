@@ -1566,6 +1566,7 @@ static bool isDragPass(ListenerType hitType)
 static HitResult forwardExit(
     const StateMachineInstance* host,
     StateMachineInstance* nested,
+    ListenerType hitType,
     Vec2D position,
     int pointerId)
 {
@@ -1573,8 +1574,31 @@ static HitResult forwardExit(
   {
     return HitResult::none;
   }
+  if (hitType == ListenerType::cancel)
+  {
+    nested->pointerCancel(position, pointerId);
+    return HitResult::none;
+  }
   return host->inHoverExit() ? nested->hoverExit(position, pointerId)
                              : nested->pointerExit(position, pointerId);
+}
+
+/// Finish a forwarded press when the hosted content is hidden or unmappable.
+/// The host's capture traversal skipped this subtree. On cancel, run its
+/// capture phase before normal dispatch clears the outstanding hover records.
+static void finishSkippedHostPress(
+    const StateMachineInstance* host,
+    StateMachineInstance* nested,
+    ListenerType hitType,
+    Vec2D position,
+    int pointerId)
+{
+  HostDispatchScope dispatch(nested);
+  if (hitType == ListenerType::cancel && nested != nullptr)
+  {
+    nested->capturePointer(position, hitType, pointerId);
+  }
+  forwardExit(host, nested, hitType, position, pointerId);
 }
 
 class HitDrawable : public HitComponent
@@ -1968,6 +1992,31 @@ public:
   }
 };
 
+/// Tracks which forwarded presses still need a release even if the hosted
+/// content is no longer visible. Buttons may share the same pointer id.
+class HostedPresses
+{
+public:
+  void add(int id, PointerButton button) { m_buttons.pushUnique({id, button}); }
+  /// Retire one button, or the entire contact for terminal exit or cancel.
+  bool lift(int id, PointerButton button, bool terminal)
+  {
+    const auto before = m_buttons.size();
+    if (terminal)
+    {
+      m_buttons.eraseIf([id](const auto& press) { return press.first == id; });
+    }
+    else
+    {
+      m_buttons.eraseAll({id, button});
+    }
+    return before != m_buttons.size();
+  }
+
+private:
+  LazyVector<std::pair<int, PointerButton>> m_buttons;
+};
+
 class HitNestedArtboard : public HitComponent
 {
 public:
@@ -2280,20 +2329,18 @@ public:
     // Something above covers the pointer, which hasn't left or lifted.
     const bool hover = hitType == ListenerType::exit &&
                        m_stateMachineInstance->inHoverExit();
-    if (hitType == ListenerType::exit && !hover)
+    const bool terminal = hitType == ListenerType::cancel ||
+                          (hitType == ListenerType::exit && !hover);
+    if (terminal)
     {
       // The pointer left: the machines below forget it, and so does this.
       m_pointersOff.remove(pointerId);
     }
     // A lift for a press this host passed down has to reach the machines
     // below, or the press stays behind in their listener groups.
-    const bool lifted = hitType == ListenerType::up ||
-                        (hitType == ListenerType::exit && !hover);
-    const bool liftsPress = lifted && m_pressed.has(pointerId);
-    if (lifted)
-    {
-      m_pressed.remove(pointerId);
-    }
+    const bool lifted = hitType == ListenerType::up || terminal;
+    const bool liftsPress = lifted &&
+                            m_pressed.lift(pointerId, button, terminal);
     const bool shown = !nestedArtboard->isCollapsed() &&
                        !nestedArtboard->isHidden() &&
                        !nestedArtboard->isPaused();
@@ -2314,15 +2361,19 @@ public:
       if (liftsPress)
       {
         forEachStateMachine([&](StateMachineInstance* smi) {
-          HostDispatchScope dispatch(smi);
-          smi->pointerExit(mapped ? nestedPosition : position, pointerId);
+          finishSkippedHostPress(
+              m_stateMachineInstance,
+              smi,
+              hitType,
+              mapped ? nestedPosition : position,
+              pointerId);
         });
       }
       return hitResult;
     }
     if (hitType == ListenerType::down)
     {
-      m_pressed.add(pointerId);
+      m_pressed.add(pointerId, button);
     }
     // Past the edge of the mesh it's drawn through, or while this machine
     // misses the pointer itself, nothing in the artboard can be hit, but a
@@ -2393,10 +2444,12 @@ public:
                     ->dragEnd(nestedPosition, timeStamp, pointerId, button);
               }
               break;
+            case ListenerType::cancel:
             case ListenerType::exit:
               hitResult = forwardExit(
                   m_stateMachineInstance,
                   nestedStateMachine->stateMachineInstance(),
+                  hitType,
                   nestedPosition,
                   pointerId);
               break;
@@ -2432,10 +2485,12 @@ public:
                     hitType == ListenerType::up);
               }
               break;
+            case ListenerType::cancel:
             case ListenerType::exit:
               forwardExit(
                   m_stateMachineInstance,
                   nestedStateMachine->stateMachineInstance(),
+                  hitType,
                   nestedPosition,
                   pointerId);
               break;
@@ -2567,7 +2622,7 @@ public:
 private:
   HostedPointersOff m_pointersOff;
   // Pointers pressed through this host and not yet lifted.
-  HostedPointers m_pressed;
+  HostedPresses m_pressed;
 
   template <typename F> void forEachStateMachine(F&& visit)
   {
@@ -2956,7 +3011,9 @@ public:
     // See HitNestedArtboard::processEvent.
     const bool hover = hitType == ListenerType::exit &&
                        m_stateMachineInstance->inHoverExit();
-    if (hitType == ListenerType::exit)
+    const bool leaving = hitType == ListenerType::exit ||
+                         hitType == ListenerType::cancel;
+    if (leaving)
     {
       if (!hover)
       {
@@ -2969,13 +3026,9 @@ public:
       // For a row the list stops showing, which gets its exit then.
       componentList->notePointer(pointerId, position);
     }
-    const bool lifted = hitType == ListenerType::up ||
-                        (hitType == ListenerType::exit && !hover);
-    const bool liftsPress = lifted && m_pressed.has(pointerId);
-    if (lifted)
-    {
-      m_pressed.remove(pointerId);
-    }
+    const bool lifted = hitType == ListenerType::up || (leaving && !hover);
+    const bool liftsPress = lifted &&
+                            m_pressed.lift(pointerId, button, leaving);
     const bool hidden = componentList->isCollapsed() ||
                         componentList->isHidden();
     if (hidden && !liftsPress)
@@ -2984,7 +3037,7 @@ public:
     }
     if (hitType == ListenerType::down && !hidden)
     {
-      m_pressed.add(pointerId);
+      m_pressed.add(pointerId, button);
     }
     Vec2D inList;
     const bool listMapped = componentList->worldToList(position, &inList);
@@ -3005,8 +3058,10 @@ public:
       {
         if (liftsPress && stateMachine != nullptr)
         {
-          HostDispatchScope dispatch(stateMachine);
-          stateMachine->pointerExit(
+          finishSkippedHostPress(
+              m_stateMachineInstance,
+              stateMachine,
+              hitType,
               mapped ? listPosition : position,
               pointerId);
         }
@@ -3039,10 +3094,12 @@ public:
                   timeStamp,
                   pointerId);
               break;
+            case ListenerType::cancel:
             case ListenerType::exit:
               itemHitResult = forwardExit(
                   m_stateMachineInstance,
                   stateMachine,
+                  hitType,
                   listPosition,
                   pointerId);
               break;
@@ -3099,10 +3156,12 @@ public:
                   pointerId,
                   hitType == ListenerType::up);
               break;
+            case ListenerType::cancel:
             case ListenerType::exit:
               forwardExit(
                   m_stateMachineInstance,
                   stateMachine,
+                  hitType,
                   listPosition,
                   pointerId);
               break;
@@ -3331,7 +3390,10 @@ public:
           result,
           stateMachine->capturePointer(
               listPosition,
-              occluded || rowPasses.covered() ? ListenerType::exit : hitType,
+              (occluded || rowPasses.covered()) &&
+                      hitType != ListenerType::cancel
+                  ? ListenerType::exit
+                  : hitType,
               pointerId,
               timeStamp,
               button));
@@ -3342,7 +3404,7 @@ public:
 private:
   HostedPointersOff m_pointersOff;
   // See HitNestedArtboard.
-  HostedPointers m_pressed;
+  HostedPresses m_pressed;
 };
 
 #ifdef WITH_RIVE_TEXT
@@ -3425,7 +3487,11 @@ public:
     for (auto stateMachine : m_stateMachines)
     {
       HitResult styleHitResult = HitResult::none;
-      if (runningCanHit)
+      if (hitType == ListenerType::cancel)
+      {
+        stateMachine->pointerCancel(position, pointerId);
+      }
+      else if (runningCanHit)
       {
         switch (hitType)
         {
@@ -3819,6 +3885,32 @@ HitResult StateMachineInstance::updateListeners(
     float timeStamp,
     PointerButton button)
 {
+  const bool cancelling = hitType == ListenerType::cancel;
+  // Check once at the input boundary. Hosted machines still need the terminal
+  // pass to unwind hover and claims even when a press never reached them.
+  if (!m_hostDispatching)
+  {
+    if (hitType == ListenerType::down && !m_inPointerMiss)
+    {
+      m_pressedButtons.pushUnique({pointerId, button});
+    }
+    else if (hitType == ListenerType::up)
+    {
+      m_pressedButtons.eraseAll({pointerId, button});
+    }
+    else if (cancelling || (hitType == ListenerType::exit && !m_inHoverExit))
+    {
+      // Retire every button before a callback can cancel the same pointer.
+      const auto before = m_pressedButtons.size();
+      m_pressedButtons.eraseIf(
+          [pointerId](const auto& press) { return press.first == pointerId; });
+      if (cancelling && m_pressedButtons.size() == before)
+      {
+        return HitResult::none;
+      }
+    }
+  }
+
   // A down, up or move walks the hit components in the order everything
   // draws in: a pass at a time when passes order them, highest first, or
   // the pass a host is walking.
@@ -3867,6 +3959,7 @@ HitResult StateMachineInstance::updateListeners(
 
 void StateMachineInstance::beginListeners(ListenerEvent& event)
 {
+  const bool cancelling = event.hitType == ListenerType::cancel;
   // A primary press may take focus from the focused component when it lands
   // outside it (FocusManager::pressEnded). Only the root sees every press in
   // root space; a nested instance gets a press in its own space, and only
@@ -3918,10 +4011,31 @@ void StateMachineInstance::beginListeners(ListenerEvent& event)
   // press held across the collapse can't resume when the scale comes back.
   event.contentsCollapsed = !mapToContentSpace(event.position);
 
+  // Release claims before nested machines forget this pointer. Re-enabling
+  // their listeners after cleanup would create fresh pointer records.
+  if (cancelling)
+  {
+    releasePointerClaims(event.pointerId, event.button, true);
+  }
   // First reset all listener groups before processing the events
   for (const auto& listenerGroup : m_listenerGroups)
   {
+    // Thaw the hover a disabled group last reported before reset computes
+    // its Exit. Leave active groups alone so cancelPointer can end their drag.
+    if (cancelling && listenerGroup->isPointerDisabled(event.pointerId))
+    {
+      listenerGroup->enable(event.pointerId);
+    }
     listenerGroup.get()->reset(event.pointerId);
+    if (cancelling)
+    {
+      // Cancel only this contact. Unlike a release, there is no hover to
+      // restore with dragEnd's synthetic move. Terminal cleanup forgets it.
+      listenerGroup->cancelPointer(
+          event.pointerId,
+          event.position,
+          event.timeStamp);
+    }
   }
   if (event.contentsCollapsed)
   {
@@ -3946,7 +4060,7 @@ void StateMachineInstance::beginListeners(ListenerEvent& event)
           event.dragEnded);
     }
   }
-  else
+  else if (!cancelling)
   {
     // Next prepare the event to set the common hover status for each group.
     // Skipped when collapsed so every group stays unhovered.
@@ -3975,8 +4089,8 @@ HitResult StateMachineInstance::processListeners(
     HitResult hitResult = hitShape->processEvent(
         event.position,
         event.hitType,
-        !m_inPointerMiss && !event.hitOpaque && !event.contentsCollapsed &&
-            !covered,
+        event.hitType != ListenerType::cancel && !m_inPointerMiss &&
+            !event.hitOpaque && !event.contentsCollapsed && !covered,
         event.timeStamp,
         event.pointerId,
         event.button);
@@ -4018,11 +4132,18 @@ HitResult StateMachineInstance::endListeners(ListenerEvent& event)
     event.pressFocusManager->pressEnded(event.position);
   }
   // Finally release events that are complete
-  if (event.hitType == ListenerType::exit)
+  if (event.hitType == ListenerType::exit ||
+      event.hitType == ListenerType::cancel)
   {
     for (const auto& listenerGroup : m_listenerGroups)
     {
-      listenerGroup.get()->releaseEvent(event.pointerId);
+      // During a drag an occluding move can arrive here as hoverExit. The
+      // pointer hasn't left: keep the hover a disabled listener last saw
+      // until the drag ends or the contact is cancelled.
+      if (!m_inHoverExit || !listenerGroup->isPointerDisabled(event.pointerId))
+      {
+        listenerGroup->releaseEvent(event.pointerId);
+      }
     }
     // A pointer that left is forgotten everywhere here: the capture groups
     // too, which a host's capture pass reached first, and whatever turned
@@ -4032,7 +4153,10 @@ HitResult StateMachineInstance::endListeners(ListenerEvent& event)
     {
       for (const auto& group : extras->captureGroups)
       {
-        group->releaseEvent(event.pointerId);
+        if (!m_inHoverExit || !group->isPointerDisabled(event.pointerId))
+        {
+          group->releaseEvent(event.pointerId);
+        }
       }
     }
     m_disabledPointerIds.eraseAll(event.pointerId);
@@ -4241,7 +4365,9 @@ HitResult StateMachineInstance::capturePointer(
       CaptureCoveredScope scope(covered);
       HitResult nested = hitComponent->capturePointer(
           position,
-          covered == hitPasses ? ListenerType::exit : hitType,
+          covered == hitPasses && hitType != ListenerType::cancel
+              ? ListenerType::exit
+              : hitType,
           pointerId,
           timeStamp,
           button);
@@ -4285,7 +4411,8 @@ HitResult StateMachineInstance::capturePointer(
     }
     HitResult nested = hitComponent->capturePointer(
         position,
-        occluded ? ListenerType::exit : hitType,
+        occluded && hitType != ListenerType::cancel ? ListenerType::exit
+                                                    : hitType,
         pointerId,
         timeStamp,
         button);
@@ -4320,7 +4447,16 @@ HitResult StateMachineInstance::captureLocalPointer(
   }
   for (const auto& group : extras.captureGroups)
   {
+    if (hitType == ListenerType::cancel && group->isPointerDisabled(pointerId))
+    {
+      group->enable(pointerId);
+    }
     group->reset(pointerId);
+  }
+  // Capture listeners observe cancellation as a terminal Exit, never a hit.
+  if (hitType == ListenerType::cancel)
+  {
+    hitType = ListenerType::exit;
   }
   std::vector<std::pair<int, PointerButton>> dragEnded;
   if (collapsed)
@@ -4514,7 +4650,12 @@ HitResult StateMachineInstance::captureLocalPointer(
   {
     for (const auto& group : extras.captureGroups)
     {
-      group->releaseEvent(pointerId);
+      // Capture also sees occlusion as Exit. The normal terminal pass
+      // releases disabled groups if the pointer really left.
+      if (!group->isPointerDisabled(pointerId))
+      {
+        group->releaseEvent(pointerId);
+      }
     }
   }
   return result;
@@ -4868,6 +5009,11 @@ HitResult StateMachineInstance::pointerExit(Vec2D position, int id)
 {
   return updateListeners(position, ListenerType::exit, id);
 }
+void StateMachineInstance::pointerCancel(Vec2D position, int pointerId)
+{
+  updateListeners(position, ListenerType::cancel, pointerId);
+}
+
 HitResult StateMachineInstance::pointerMiss(
     Vec2D position,
     ListenerType hitType,
@@ -6858,6 +7004,7 @@ void StateMachineInstance::resetState()
   }
   // So would a gesture still in flight: a press on the previous item would
   // complete as a click on the next one.
+  m_pressedButtons.clear();
   for (auto& listenerGroup : m_listenerGroups)
   {
     listenerGroup->releaseAllPointers();

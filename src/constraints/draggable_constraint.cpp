@@ -33,7 +33,7 @@ std::vector<ListenerGroupWithTargets*> DraggableConstraint::listenerGroups()
 }
 
 // Cancellation clears the phase before processEvent sees the release, so the
-// drag ends here. No hand-off: cancelPointers cancels every pointer at once.
+// drag ends here. A remaining finger can take over on its next move.
 bool DraggableConstraintListenerGroup::cancelPointer(
     int pointerId,
     Vec2D position,
@@ -48,6 +48,8 @@ bool DraggableConstraintListenerGroup::cancelPointer(
       timeStamp);
   if (wasDown && isDragPointer(pointerId))
   {
+    // Discard release velocity, but let bounds and snap physics settle.
+    m_draggable->restartDrag(position, timeStamp);
     m_draggable->endDrag(position, timeStamp);
     m_hasDragPointer = false;
   }

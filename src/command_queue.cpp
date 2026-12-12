@@ -693,6 +693,18 @@ void CommandQueue::pointerUp(
   m_pointerEvents << std::move(pointerEvent);
 }
 
+void CommandQueue::pointerCancel(
+    StateMachineHandle stateMachineHandle,
+    PointerEvent pointerEvent,
+    uint64_t requestId)
+{
+  AutoLockAndNotify lock(m_commandMutex, m_commandConditionVariable);
+  m_commandStream << Command::pointerCancel;
+  m_commandStream << stateMachineHandle;
+  m_commandStream << requestId;
+  m_pointerEvents << std::move(pointerEvent);
+}
+
 void CommandQueue::pointerExit(
     StateMachineHandle stateMachineHandle,
     PointerEvent pointerEvent,

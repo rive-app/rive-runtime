@@ -345,6 +345,21 @@ TEST_CASE("primary click listener ignores other buttons", "[pointer_button]")
   REQUIRE(scene.events() == 2);
 }
 
+TEST_CASE("cancellation clears a secondary click", "[pointer_button]")
+{
+  DownScene scene({{ListenerType::click, PointerButton::secondary}});
+  const Vec2D at(120.0f, 310.0f);
+  scene.down(PointerButton::secondary, at);
+  scene.stateMachine->pointerCancel(at);
+  scene.advance();
+  CHECK(scene.px() == 0.0f);
+  scene.up(PointerButton::secondary, at);
+  CHECK(scene.px() == 0.0f);
+  scene.down(PointerButton::secondary, at);
+  scene.up(PointerButton::secondary, at);
+  CHECK(scene.px() == at.x);
+}
+
 TEST_CASE("a click needs the same button down and up", "[pointer_button]")
 {
   ClickScene scene;

@@ -393,7 +393,7 @@ TEST_CASE("text input selectWord and selectLine wrappers", "[text_input]")
 // the click phase go from down to out. Collapsing the artboard cancels the
 // phase before processEvent runs, so the group has to end the drag as part of
 // cancelling -- otherwise the input stays in its dragging state for good.
-TEST_CASE("collapsing an artboard ends a text input drag", "[text_input]")
+TEST_CASE("cancellation ends a text input drag", "[text_input]")
 {
   auto file = ReadRiveFile("assets/text_input.riv");
   auto artboard = file->artboardNamed("Text Input - Multiline");
@@ -411,10 +411,17 @@ TEST_CASE("collapsing an artboard ends a text input drag", "[text_input]")
   stateMachine->pointerDown(Vec2D(8.0f, 8.0f));
   REQUIRE(textInput->isDragging() == true);
 
-  artboard->scaleX(0.0f);
-  artboard->scaleY(0.0f);
-  artboard->advance(0.0f);
-  stateMachine->pointerMove(Vec2D(20.0f, 8.0f));
+  SECTION("artboard collapses")
+  {
+    artboard->scaleX(0.0f);
+    artboard->scaleY(0.0f);
+    artboard->advance(0.0f);
+    stateMachine->pointerMove(Vec2D(20.0f, 8.0f));
+  }
+  SECTION("host cancels the pointer")
+  {
+    stateMachine->pointerCancel(Vec2D(8.0f, 8.0f));
+  }
   REQUIRE(textInput->isDragging() == false);
 }
 

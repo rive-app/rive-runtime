@@ -199,6 +199,37 @@ TEST_CASE("ScrollConstraint list", "[layoutscroll]")
   REQUIRE(scroll->maxOffsetY() == -460.0f);
 }
 
+TEST_CASE("cancelling a short carousel drag snaps back", "[layoutscroll]")
+{
+  rive::SerializingFactory factory;
+  auto file = ReadRiveFile("assets/layout/layout_scroll_snap.riv", &factory);
+  auto artboard = file->artboardNamed("main");
+  REQUIRE(artboard != nullptr);
+  artboard->bindViewModelInstance(
+      file->createDefaultViewModelInstance(artboard.get()));
+  auto machine = artboard->defaultStateMachine();
+  REQUIRE(machine != nullptr);
+  machine->advanceAndApply(0.0f);
+  auto scrolls = artboard->find<rive::ScrollConstraint>();
+  REQUIRE(scrolls.size() == 1);
+  auto scroll = scrolls[0];
+  REQUIRE(scroll->snap());
+  const float initial = scroll->scrollOffsetX();
+  const rive::Vec2D center(artboard->width() / 2, artboard->height() / 2);
+  const rive::Vec2D end(center.x - 30.0f, center.y);
+  machine->pointerDown(center);
+  machine->pointerMove(end, 0.016f);
+  machine->advanceAndApply(0.016f);
+  REQUIRE(scroll->scrollOffsetX() != Approx(initial));
+  machine->pointerCancel(end);
+  for (int i = 0; i < 300; ++i)
+  {
+    machine->advanceAndApply(0.016f);
+  }
+  CHECK_FALSE(scroll->scrollActive());
+  CHECK(scroll->scrollOffsetX() == Approx(initial).margin(0.01f));
+}
+
 TEST_CASE("Carousel snap swipe right settles past index 0", "[silver]")
 {
   rive::File::deterministicMode = true;

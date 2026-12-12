@@ -769,6 +769,22 @@ TEST_CASE(
   CHECK(scene.flag("slotBPressed"));
 }
 
+TEST_CASE("cancelling a capture claim does not synthesize hover", "[capture]")
+{
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  capture(file.get(), "Host", "Slot B Press");
+  stopPropagation(file.get(), "Host", "Slot B Press");
+  HostScene scene(file.get());
+  scene.machine->pointerDown(kOnFieldBText, 1);
+  scene.machine->advanceAndApply(0.0f);
+  REQUIRE(scene.flag("slotBPressed"));
+  scene.b.flag("fieldHovered", false);
+  scene.machine->pointerCancel(kOnFieldBViewport, 1);
+  CHECK_FALSE(scene.b.flag("fieldHovered"));
+  scene.machine->pointerMove(kOnFieldBViewport, 0, 1);
+  CHECK(scene.b.flag("fieldHovered"));
+}
+
 TEST_CASE("a capture claim holds one pointer only", "[capture]")
 {
   auto file = ReadRiveFile("assets/capture_listeners.riv");

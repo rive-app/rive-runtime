@@ -3,6 +3,7 @@
 
 #include <string>
 #include <stddef.h>
+#include <utility>
 #include <vector>
 #include <unordered_map>
 #include "rive/advancing_component.hpp"
@@ -276,6 +277,10 @@ public:
       int pointerId = 0,
       PointerButton button = PointerButton::primary) override;
   HitResult pointerExit(Vec2D position, int pointerId = 0) override;
+  /// End all presses for this pointer without releasing on a target.
+  /// Existing listeners receive exit at the last known position.
+  /// Does nothing if the pointer has no outstanding press.
+  void pointerCancel(Vec2D position, int pointerId = 0);
   /// A down, up or move at `position` that can't land on anything here, as
   /// when a host draws this artboard through a mesh and the pointer is past
   /// its edge. Hover unwinds and presses miss, but a drag in progress keeps
@@ -787,6 +792,12 @@ private:
   // Pointers disablePointerEvents turned off. A hover exit keeps them off;
   // a real exit forgets them, as it does every other per-pointer state.
   LazyVector<int> m_disabledPointerIds;
+  // Tracks outstanding presses by pointer ID and button so pointerCancel
+  // is a no-op unless the pointer still has at least one button down.
+  // Track presses where the high-level runtime delivers input, not in each
+  // nested state machine. A state machine with only scripted drawables may
+  // have no listener groups to track them.
+  LazyVector<std::pair<int, PointerButton>> m_pressedButtons;
   StateMachineInstance* m_parentStateMachineInstance = nullptr;
   NestedArtboard* m_parentNestedArtboard = nullptr;
 

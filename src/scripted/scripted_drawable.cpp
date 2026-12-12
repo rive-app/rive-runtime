@@ -127,6 +127,12 @@ HitResult HitScriptedDrawable::processEvent(
   {
     return HitResult::none;
   }
+  // Scripts have no cancel callback. Deliver a single terminal exit.
+  if (hitType == ListenerType::cancel)
+  {
+    hitType = ListenerType::exit;
+    canHit = false;
+  }
   // Drag passes reach no handler, so they don't put a pointer inside.
   if (canHit &&
       (hitType == ListenerType::dragStart || hitType == ListenerType::dragEnd))

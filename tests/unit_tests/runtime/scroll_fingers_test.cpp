@@ -1,10 +1,15 @@
 #include "rive/animation/state_machine_instance.hpp"
+#include "rive/animation/state_machine.hpp"
+#include "rive/animation/state_machine_listener.hpp"
+#include "rive/animation/listener_fire_event.hpp"
+#include "rive/animation/listener_types/listener_input_type.hpp"
 #include "rive/artboard.hpp"
 #include "rive/artboard_component_list.hpp"
 #include "rive/constraints/scrolling/scroll_constraint.hpp"
 #include "rive/constraints/scrolling/scroll_physics.hpp"
 #include "rive/animation/nested_state_machine.hpp"
 #include "rive/file.hpp"
+#include "rive/listener_phase.hpp"
 #include "rive/nested_artboard.hpp"
 #include "rive/node.hpp"
 #include "deterministic_clock.hpp"
@@ -30,8 +35,10 @@ const Vec2D kSecondAt(100.0f, 100.0f);
 class Scroller
 {
 public:
-  explicit Scroller(const std::string& name)
-      : m_file(ReadRiveFile("assets/scroll_fingers.riv"))
+  explicit Scroller(
+      const std::string& name,
+      rcp<File> file = ReadRiveFile("assets/scroll_fingers.riv"))
+      : m_file(std::move(file))
       , m_artboard(m_file->artboardNamed(name))
       , m_machine(m_artboard->stateMachineAt(0))
   {
@@ -45,22 +52,33 @@ public:
     frames(1);
   }
 
-  void down(Vec2D position, int pointerId)
+  void down(
+      Vec2D position,
+      int pointerId,
+      PointerButton button = PointerButton::primary)
   {
-    m_machine->pointerDown(position, pointerId);
+    m_machine->pointerDown(position, pointerId, button);
   }
   void move(Vec2D position, int pointerId)
   {
     m_machine->pointerMove(position, m_clock.next(), pointerId);
     frames(1);
   }
-  void up(Vec2D position, int pointerId)
+  void up(
+      Vec2D position,
+      int pointerId,
+      PointerButton button = PointerButton::primary)
   {
-    m_machine->pointerUp(position, pointerId);
+    m_machine->pointerUp(position, pointerId, button);
   }
   void exit(Vec2D position, int pointerId)
   {
     m_machine->pointerExit(position, pointerId);
+  }
+  /** Cancel a held contact at its last surface position. */
+  void cancel(Vec2D position, int pointerId)
+  {
+    m_machine->pointerCancel(position, pointerId);
   }
   void collapse()
   {
@@ -123,6 +141,37 @@ void dragBothUp(Scroller& view, Vec2D& first, Vec2D& second, int rounds)
   }
 }
 } // namespace
+
+TEST_CASE(
+    "a cancelled pointer releases a scroll and ignores later hover",
+    "[scroll_fingers]")
+{
+  Scroller view(GENERATE("Elastic", "Clamped"));
+  view.down(kFirstAt, kFirst);
+  view.move(kSecondAt, kFirst);
+  REQUIRE(view.isActive());
+  REQUIRE(view.offset() < 0.0f);
+  const float beforeCancel = view.offset();
+  view.cancel(kSecondAt, kFirst);
+  view.frames(240);
+  REQUIRE_FALSE(view.isActive());
+  CHECK(view.offset() == Approx(beforeCancel));
+  const float settled = view.offset();
+  view.move(kFirstAt, kFirst);
+  CHECK(view.offset() == Approx(settled));
+}
+
+TEST_CASE("cancelling elastic overscroll returns to bounds", "[scroll_fingers]")
+{
+  Scroller view("Elastic");
+  view.down(kSecondAt, kFirst);
+  view.move(kFirstAt, kFirst);
+  REQUIRE(view.offset() > 0.0f);
+  view.cancel(kFirstAt, kFirst);
+  view.frames(240);
+  CHECK_FALSE(view.isActive());
+  CHECK(view.offset() == Approx(0.0f).margin(0.01f));
+}
 
 TEST_CASE(
     "a finger resting on the view does not block scrolling",
@@ -272,9 +321,10 @@ TEST_CASE("the drag passes to the finger left down", "[scroll_fingers]")
     view.up(second, kSecond);
     view.exit(second, kSecond);
   }
+  SECTION("when the driving finger exits") { view.exit(second, kSecond); }
   SECTION("when the driving finger is cancelled")
   {
-    view.exit(second, kSecond);
+    view.cancel(second, kSecond);
   }
 
   view.frames(10);
@@ -450,10 +500,11 @@ enum class Lift
   up,
   exit,
   upThenExit,
+  cancel,
 };
 
 // Presses, hides what holds the scroll view, lifts, then shows it again. Hosts
-// lift with an up, an exit (a cancel), or both.
+// lift with an up, an exit, both, or an explicit cancellation.
 void loseAPress(
     Scroller& host,
     const std::function<void(bool)>& hide,
@@ -462,13 +513,20 @@ void loseAPress(
   host.down(kFirstAt, kFirst);
   hide(true);
   host.frames(1);
-  if (lift != Lift::exit)
+  if (lift == Lift::cancel)
   {
-    host.up(kFirstAt, kFirst);
+    host.cancel(kFirstAt, kFirst);
   }
-  if (lift != Lift::up)
+  else
   {
-    host.exit(kFirstAt, kFirst);
+    if (lift != Lift::exit)
+    {
+      host.up(kFirstAt, kFirst);
+    }
+    if (lift != Lift::up)
+    {
+      host.exit(kFirstAt, kFirst);
+    }
   }
   hide(false);
   host.frames(1);
@@ -498,13 +556,145 @@ void requireExitAt(ArtboardInstance* artboard, Vec2D local)
   REQUIRE(mark->x() == Approx(local.x));
   REQUIRE(mark->y() == Approx(local.y));
 }
+
+/// Count individual invocations even when two Exits would put Mark in the
+/// same place.
+class CountExit : public ListenerFireEvent
+{
+public:
+  mutable int count = 0;
+  void perform(StateMachineInstance*, const ListenerInvocation&) const override
+  {
+    ++count;
+  }
+};
+
+/// Exercise the fixture's Exit action in the capture phase.
+void checkHostedCaptureExit(bool listRow)
+{
+  auto file = ReadRiveFile("assets/scroll_fingers.riv");
+  auto definition = file->artboard(listRow ? "Row" : "Elastic");
+  REQUIRE(definition != nullptr);
+  auto listener = definition->stateMachine(0)->listener(0);
+  REQUIRE(listener->name() == "Exit");
+  auto capture = const_cast<StateMachineListener*>(listener);
+  capture->phaseValue((uint32_t)ListenerPhase::capture);
+  auto counter = std::make_unique<CountExit>();
+  auto* exits = counter.get();
+  capture->addActionForTesting(std::move(counter));
+
+  Scroller host(listRow ? "List Host" : "Nest", std::move(file));
+  ArtboardInstance* child;
+  Vec2D local;
+  if (listRow)
+  {
+    auto list = host.artboard()->find<ArtboardComponentList>("Rows");
+    REQUIRE(list != nullptr);
+    REQUIRE(list->worldToLocal(kFirstAt, &local, 0));
+    child = list->artboardInstance(0);
+  }
+  else
+  {
+    auto nested = host.artboard()->find<NestedArtboard>("List");
+    REQUIRE(nested != nullptr);
+    REQUIRE(nested->worldToLocal(kFirstAt, &local));
+    child = nested->artboardInstance();
+  }
+  REQUIRE(child != nullptr);
+  auto mark = child->find<Node>("Mark");
+  REQUIRE(mark != nullptr);
+  host.down(kFirstAt, kFirst);
+  bool mapped = true;
+  SECTION("still visible") {}
+  SECTION("collapsed before cancel")
+  {
+    host.collapse(listRow ? "Rows" : "List", true);
+    host.frames(1);
+  }
+  SECTION("scaled to zero before cancel")
+  {
+    host.scale("List", 0.0f);
+    host.frames(1);
+    mapped = false;
+  }
+  REQUIRE(exits->count == 0);
+  REQUIRE(mark->x() == 0.0f);
+  REQUIRE(mark->y() == 0.0f);
+  host.cancel(kFirstAt, kFirst);
+  REQUIRE(exits->count == 1);
+  if (mapped)
+  {
+    requireExitAt(child, local);
+  }
+  host.cancel(kFirstAt, kFirst);
+  CHECK(exits->count == 1);
+}
 } // namespace
+
+TEST_CASE(
+    "cancelling a scroll notifies the disabled nested button of exit",
+    "[scroll_fingers]")
+{
+  auto file = ReadRiveFile("assets/scroll_fingers.riv");
+  // Reuse the button's authored bool action as an observable Exit listener.
+  auto listener = file->artboard("Button")->stateMachine(0)->listener(0);
+  auto input = std::make_unique<ListenerInputType>();
+  input->listenerTypeValue((uint32_t)ListenerType::exit);
+  auto mutableListener = const_cast<StateMachineListener*>(listener);
+  mutableListener->replaceListenerInputTypeForTesting(0, std::move(input));
+  if (GENERATE(false, true))
+  {
+    mutableListener->phaseValue((uint32_t)ListenerPhase::capture);
+  }
+  Scroller host("Rows", std::move(file));
+  auto button = host.nested("Button");
+  auto exited = button->getBool("Clicked");
+  REQUIRE(exited != nullptr);
+  const Vec2D press(100, 60);
+  const Vec2D drag(100, 40);
+  SECTION("moving off the button without a drag delivers Exit")
+  {
+    host.move(press, kFirst);
+    REQUIRE_FALSE(exited->value());
+    host.move(kFirstAt, kFirst);
+  }
+  SECTION("ending the drag delivers the outstanding Exit")
+  {
+    host.down(press, kFirst);
+    host.move(drag, kFirst);
+    REQUIRE(host.offset() < 0);
+    REQUIRE(button->isPointerDisabled(kFirst));
+    REQUIRE_FALSE(exited->value());
+    SECTION("cancel over the button") { host.cancel(drag, kFirst); }
+    SECTION("release outside the button") { host.up(kFirstAt, kFirst); }
+  }
+  host.frames(1);
+  REQUIRE(exited->value());
+  exited->value(false);
+  host.cancel(drag, kFirst);
+  host.frames(1);
+  CHECK_FALSE(exited->value());
+}
+
+TEST_CASE(
+    "a nested artboard receives its hosted capture Exit on cancel",
+    "[scroll_fingers]")
+{
+  checkHostedCaptureExit(false);
+}
+
+TEST_CASE(
+    "a component-list row receives its hosted capture Exit on cancel",
+    "[scroll_fingers]")
+{
+  checkHostedCaptureExit(true);
+}
 
 TEST_CASE(
     "a press lost in a hidden nested artboard does not hold its scroll",
     "[scroll_fingers]")
 {
-  Lift lift = GENERATE(Lift::up, Lift::exit, Lift::upThenExit);
+  Lift lift = GENERATE(Lift::up, Lift::exit, Lift::upThenExit, Lift::cancel);
   Scroller host("Nest");
   auto nestedArtboard = host.artboard()->find<NestedArtboard>("List");
   auto scroll = nestedArtboard->artboardInstance()->find<ScrollConstraint>()[0];
@@ -527,10 +717,41 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a secondary release does not prevent cancelling a hidden primary drag",
+    "[scroll_fingers]")
+{
+  const bool inList = GENERATE(false, true);
+  CAPTURE(inList);
+  Scroller host(inList ? "List Host" : "Nest");
+  auto content = inList ? host.artboard()
+                              ->find<ArtboardComponentList>("Rows")
+                              ->artboardInstance(0)
+                        : host.nested("List")->artboard();
+  REQUIRE(content != nullptr);
+  auto scroll = content->find<ScrollConstraint>()[0];
+  const Vec2D drag(100, 220);
+  host.down(kFirstAt, kFirst);
+  host.move(drag, kFirst);
+  REQUIRE(scroll->scrollOffsetY() < 0);
+  const bool releaseSecondary = GENERATE(false, true);
+  CAPTURE(releaseSecondary);
+  if (releaseSecondary)
+  {
+    host.down(drag, kFirst, PointerButton::secondary);
+    host.up(drag, kFirst, PointerButton::secondary);
+  }
+  REQUIRE(scroll->isDragging());
+  host.collapse(inList ? "Rows" : "List", true);
+  host.frames(1);
+  host.cancel(drag, kFirst);
+  CHECK_FALSE(scroll->isDragging());
+}
+
+TEST_CASE(
     "a press lost in a hidden list does not hold its rows' scroll",
     "[scroll_fingers]")
 {
-  Lift lift = GENERATE(Lift::up, Lift::exit, Lift::upThenExit);
+  Lift lift = GENERATE(Lift::up, Lift::exit, Lift::upThenExit, Lift::cancel);
   Scroller host("List Host");
   auto list = host.artboard()->find<ArtboardComponentList>("Rows");
   auto row = list->artboardInstance(0);

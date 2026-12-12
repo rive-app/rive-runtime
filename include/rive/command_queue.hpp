@@ -1085,6 +1085,8 @@ public:
   void pointerMove(StateMachineHandle, PointerEvent, uint64_t requestId = 0);
   void pointerDown(StateMachineHandle, PointerEvent, uint64_t requestId = 0);
   void pointerUp(StateMachineHandle, PointerEvent, uint64_t requestId = 0);
+  /// End a press without activating a target, then exit at the last position.
+  void pointerCancel(StateMachineHandle, PointerEvent, uint64_t requestId = 0);
   void pointerExit(StateMachineHandle, PointerEvent, uint64_t requestId = 0);
 
   /**
@@ -1600,6 +1602,7 @@ private:
     pointerMove,
     pointerDown,
     pointerUp,
+    pointerCancel,
     pointerExit,
     keyInput,
     textInput,

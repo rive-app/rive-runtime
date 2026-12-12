@@ -22,6 +22,8 @@ enum class ListenerType : int
   keyboard = 15,
   semanticAction = 16,
   gamepad = 17,
+  // Runtime-only gesture termination. Authored listeners still receive exit.
+  cancel = 18,
 };
 }
 #endif
