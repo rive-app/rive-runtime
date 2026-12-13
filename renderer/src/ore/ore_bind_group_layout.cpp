@@ -2423,6 +2423,33 @@ static bool formatHasAspect(TextureFormat format, TextureAspect aspect);
 
 bool validateTextureDesc(const TextureDesc& desc, std::string* outError)
 {
+  if (desc.width == 0 || desc.height == 0)
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: a texture is at least one texel wide and high",
+        outError);
+  }
+  const bool layered = desc.type == TextureType::array2D ||
+                       desc.type == TextureType::texture3D;
+  if (layered && desc.depthOrArrayLayers == 0)
+  {
+    return scriptGuardFailed(
+        "GPUTexture.new: an array or 3D texture has at least one layer or "
+        "slice",
+        outError);
+  }
+  if (desc.type == TextureType::array2D &&
+      desc.depthOrArrayLayers > kMaxTextureArrayLayers)
+  {
+    char message[96];
+    snprintf(
+        message,
+        sizeof(message),
+        "GPUTexture.new: %u layers are more than the %u WebGPU allows",
+        desc.depthOrArrayLayers,
+        kMaxTextureArrayLayers);
+    return scriptGuardFailed(message, outError);
+  }
   if (desc.renderTarget && !formatIsRenderable(desc.format))
   {
     return scriptGuardFailed(
@@ -2495,6 +2522,38 @@ bool validateTextureDesc(const TextureDesc& desc, std::string* outError)
             "multisamples, which rgba32float and rg32float are not"
           : nullptr;
   return problem == nullptr || scriptGuardFailed(problem, outError);
+}
+
+bool validateTextureSize(
+    const Context* context,
+    const TextureDesc& desc,
+    std::string* outError)
+{
+  if (context == nullptr || !context->featuresKnown())
+    return true;
+  const Features& features = context->features();
+  const bool volume = desc.type == TextureType::texture3D;
+  const uint32_t limit = volume ? features.maxTextureSize3D
+                         : desc.type == TextureType::cube
+                             ? features.maxTextureSizeCube
+                             : features.maxTextureSize2D;
+  uint32_t side = std::max(desc.width, desc.height);
+  if (volume)
+    side = std::max(side, desc.depthOrArrayLayers);
+  if (side <= limit)
+    return true;
+  char message[192];
+  snprintf(
+      message,
+      sizeof(message),
+      "GPUTexture.new: a side of %u is past the device's %u for this kind of "
+      "texture; query features().maxTextureSize%s before making one",
+      side,
+      limit,
+      volume                           ? "3D"
+      : desc.type == TextureType::cube ? "Cube"
+                                       : "2D");
+  return scriptGuardFailed(message, outError);
 }
 
 // The layers a view of `dimension` spans, zero for as many as it is given.

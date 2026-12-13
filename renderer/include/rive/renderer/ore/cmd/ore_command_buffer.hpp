@@ -183,6 +183,11 @@ public:
     }
   }
 
+  static bool holds(Span<const ResourceHandle> handles, ResourceHandle handle)
+  {
+    return std::find(handles.begin(), handles.end(), handle) != handles.end();
+  }
+
   // True when the commands from `from` up to `to` make the buffer `handle`.
   bool makesBuffer(size_t from, size_t to, ResourceHandle handle) const
   {
@@ -219,8 +224,14 @@ public:
   }
 
   // A pass that finished inside another moves ahead of it, lifecycle
-  // commands between their begins stay put. Returns the enclosing begin.
-  size_t hoistNestedPass(size_t outerBegin, size_t innerBegin)
+  // commands between their begins stay put. An update of a buffer in
+  // `updated` keeps its place among the enclosing pass's draws unless the
+  // nested pass `reads` it. Returns the enclosing begin.
+  size_t hoistNestedPass(
+      size_t outerBegin,
+      size_t innerBegin,
+      Span<const ResourceHandle> updated = {},
+      Span<const ResourceHandle> reads = {})
   {
     m_recordingThread.check();
     assert(outerBegin < innerBegin && innerBegin <= m_commands.size());
@@ -247,6 +258,12 @@ public:
         {
           depth--;
         }
+      }
+      else if (type == CommandType::bufferUpdate && depth == 0)
+      {
+        BufferUpdatePOD update;
+        memcpy(&update, m_commands.data() + pos + sizeof(type), sizeof(update));
+        own = holds(updated, update.handle) && !holds(reads, update.handle);
       }
       appendBytes(own ? outer : kept, m_commands.data() + pos, size);
       pos += size;

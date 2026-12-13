@@ -466,6 +466,7 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
          props.limits.maxComputeWorkGroupCount[0],
          props.limits.maxComputeWorkGroupCount[1],
          props.limits.maxComputeWorkGroupCount[2]});
+    clampComputeLimits(f);
   }
   // Compressed format support via format properties.
   f.bc = enabled.textureCompressionBC;

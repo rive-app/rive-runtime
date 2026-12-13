@@ -662,6 +662,21 @@ TEST_CASE("an index buffer written since it was set is set again", "[ore]")
   CHECK(pass.indexBuffersSet == 1);
 }
 
+static std::vector<ore::cmd::CommandType> typesOf(
+    const ore::cmd::OreCommandBuffer& stream)
+{
+  using namespace rive::ore::cmd;
+  std::vector<CommandType> types;
+  OreCommandReader reader(stream.commandBytes(), stream.blobBytes());
+  CommandType type;
+  while (reader.next(type))
+  {
+    types.push_back(type);
+    reader.skip(orePayloadSizeOf(type));
+  }
+  return types;
+}
+
 TEST_CASE(
     "a shader's draw arguments are checked ahead of the pass that draws",
     "[ore]")
@@ -679,17 +694,6 @@ TEST_CASE(
   REQUIRE(args != nullptr);
   const DrawLimits limits;
 
-  auto typesOf = [](const OreCommandBuffer& stream) {
-    std::vector<CommandType> types;
-    OreCommandReader reader(stream.commandBytes(), stream.blobBytes());
-    CommandType type;
-    while (reader.next(type))
-    {
-      types.push_back(type);
-      reader.skip(orePayloadSizeOf(type));
-    }
-    return types;
-  };
   auto positionsOf = [](const std::vector<CommandType>& types,
                         CommandType type) {
     std::vector<size_t> positions;
@@ -797,4 +801,198 @@ TEST_CASE("a pass draws from buffers made for it, inside them", "[ore]")
   CHECK(
       !validateGeometryBuffer(indices.get(), BufferUsage::index, 2, 4, &error));
   CHECK(contains(error, "offset 2 is not a multiple of 4"));
+}
+
+TEST_CASE(
+    "a pass keeps its buffer updates between its draws around a nested pass",
+    "[ore]")
+{
+  using namespace rive::ore::cmd;
+  using Types = std::vector<CommandType>;
+  ReplayCaps caps;
+  caps.shaderTarget = ShaderTarget::wgsl;
+  DeferredOreContext recorder(caps);
+  BufferDesc desc{};
+  desc.usage = BufferUsage::uniform;
+  desc.size = 16;
+  rcp<Buffer> tint = recorder.makeBuffer(desc);
+  rcp<Buffer> shade = recorder.makeBuffer(desc);
+  rcp<Buffer> spare = recorder.makeBuffer(desc);
+  desc.usage = BufferUsage::vertex;
+  rcp<Buffer> corners = recorder.makeBuffer(desc);
+  desc.usage = BufferUsage::storage;
+  desc.extraUsage = bufferUsageBit(BufferUsage::indirect);
+  desc.size = 40;
+  rcp<Buffer> args = recorder.makeBuffer(desc);
+  REQUIRE(args != nullptr);
+  recorder.resetFrame();
+  const uint32_t word[4] = {};
+
+  // The pass's own commands of a frame, from its first update on.
+  auto recorded = [&]() {
+    Types types = typesOf(recorder.stream());
+    recorder.resetFrame();
+    Types own;
+    for (CommandType type : types)
+    {
+      if (type == CommandType::bufferUpdate || isPassCommand(type))
+        own.push_back(type);
+    }
+    return own;
+  };
+  const Types kTwoDraws = {
+      CommandType::beginRenderPass,
+      CommandType::bufferUpdate,
+      CommandType::draw,
+      CommandType::bufferUpdate,
+      CommandType::draw,
+      CommandType::finish};
+  auto drawTwice = [&](RenderPass& pass) {
+    tint->update(word, sizeof(word), 0);
+    pass.draw(3);
+    tint->update(word, sizeof(word), 0);
+    pass.draw(3);
+  };
+
+  SECTION("that reads none of them")
+  {
+    auto pass = recorder.beginRenderPass({});
+    drawTwice(*pass);
+    auto inside = recorder.beginComputePass({});
+    REQUIRE(inside != nullptr);
+    inside->finish();
+    pass->finish();
+    Types expected = {CommandType::beginComputePass, CommandType::finish};
+    expected.insert(expected.end(), kTwoDraws.begin(), kTwoDraws.end());
+    CHECK(recorded() == expected);
+  }
+  SECTION("that checks a shader's draw arguments")
+  {
+    auto pass = recorder.beginRenderPass({});
+    drawTwice(*pass);
+    const IndirectDrawBounds::Checked checked = recorder.boundIndirectDraw(
+        pass.get(),
+        args.get(),
+        0,
+        DrawLimits());
+    REQUIRE(checked.buffer != nullptr);
+    pass->drawIndirect(checked.buffer, checked.offset);
+    pass->finish();
+    const Types own = recorded();
+    // The kernel's pass, with its own updates, then the script's as called.
+    const auto begin = std::find(
+        own.begin(),
+        own.end(),
+        CommandType::beginRenderPass);
+    REQUIRE(own.end() - begin == 7);
+    CHECK(std::equal(kTwoDraws.begin(), kTwoDraws.end() - 1, begin));
+    CHECK(begin[5] == CommandType::drawIndirect);
+  }
+  SECTION("and gives the nested pass the updates of what it reads")
+  {
+    auto pass = recorder.beginRenderPass({});
+    corners->update(word, sizeof(word), 0);
+    drawTwice(*pass);
+    auto inside = recorder.beginRenderPass({});
+    inside->setVertexBuffer(0, corners.get());
+    inside->draw(3);
+    inside->finish();
+    // One made after the nested pass stays where it was called.
+    corners->update(word, sizeof(word), 0);
+    pass->draw(3);
+    pass->finish();
+    Types expected = {
+        CommandType::bufferUpdate,
+        CommandType::beginRenderPass,
+        CommandType::setVertexBuffer,
+        CommandType::draw,
+        CommandType::finish};
+    expected.insert(expected.end(), kTwoDraws.begin(), kTwoDraws.end() - 1);
+    expected.insert(
+        expected.end(),
+        {CommandType::bufferUpdate, CommandType::draw, CommandType::finish});
+    CHECK(recorded() == expected);
+  }
+  SECTION("and those of a uniform buffer it binds in a group")
+  {
+    const BindGroupDesc::UBOEntry uniforms[] = {{0, shade.get(), 0, 16}};
+    BindGroupDesc groupDesc;
+    groupDesc.ubos = uniforms;
+    groupDesc.uboCount = 1;
+    rcp<BindGroup> group = recorder.makeBindGroup(groupDesc);
+    INFO(recorder.lastError());
+    REQUIRE(group != nullptr);
+    recorder.resetFrame();
+    auto pass = recorder.beginRenderPass({});
+    shade->update(word, sizeof(word), 0);
+    drawTwice(*pass);
+    auto inside = recorder.beginRenderPass({});
+    inside->setBindGroup(0, group.get());
+    inside->finish();
+    pass->finish();
+    Types expected = {
+        CommandType::bufferUpdate,
+        CommandType::beginRenderPass,
+        CommandType::setBindGroup,
+        CommandType::finish};
+    expected.insert(expected.end(), kTwoDraws.begin(), kTwoDraws.end());
+    CHECK(recorded() == expected);
+  }
+  SECTION("and no destroy lands in it, whose handle a make could retake")
+  {
+    auto pass = recorder.beginRenderPass({});
+    spare = nullptr;
+    recorder.drainPendingDestroys();
+    pass->finish();
+    Types types = typesOf(recorder.stream());
+    CHECK(
+        std::count(types.begin(), types.end(), CommandType::destroyResource) ==
+        0);
+    recorder.drainPendingDestroys();
+    types = typesOf(recorder.stream());
+    CHECK(
+        std::count(types.begin(), types.end(), CommandType::destroyResource) ==
+        1);
+  }
+  SECTION("and its own updates of a buffer follow the earlier ones")
+  {
+    auto pass = recorder.beginRenderPass({});
+    drawTwice(*pass);
+    auto inside = recorder.beginRenderPass({});
+    tint->update(word, sizeof(word), 0);
+    inside->finish();
+    pass->finish();
+    const Types expected = {
+        CommandType::bufferUpdate,
+        CommandType::bufferUpdate,
+        CommandType::beginRenderPass,
+        CommandType::bufferUpdate,
+        CommandType::finish,
+        CommandType::beginRenderPass,
+        CommandType::draw,
+        CommandType::draw,
+        CommandType::finish};
+    CHECK(recorded() == expected);
+  }
+  SECTION("through a pass between them")
+  {
+    auto pass = recorder.beginRenderPass({});
+    corners->update(word, sizeof(word), 0);
+    drawTwice(*pass);
+    auto middle = recorder.beginRenderPass({});
+    auto inside = recorder.beginRenderPass({});
+    inside->setVertexBuffer(0, corners.get());
+    inside->finish();
+    middle->finish();
+    pass->finish();
+    Types expected = {
+        CommandType::bufferUpdate,
+        CommandType::beginRenderPass,
+        CommandType::setVertexBuffer,
+        CommandType::finish,
+        CommandType::beginRenderPass,
+        CommandType::finish};
+    expected.insert(expected.end(), kTwoDraws.begin(), kTwoDraws.end());
+    CHECK(recorded() == expected);
+  }
 }

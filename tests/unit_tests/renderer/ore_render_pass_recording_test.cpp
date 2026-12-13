@@ -308,11 +308,11 @@ TEST_CASE(
   CHECK_FALSE(ctx.hasOpenPasses());
 }
 
-// Only the enclosing pass's own commands move past the nested pass. A
-// resource made or written in between keeps its place, so a create still
-// precedes every use and a write still lands before the passes after it.
+// Only the enclosing pass's own commands move past the nested pass, and with
+// them its updates of buffers the nested pass does not read. A resource made
+// in between keeps its place, so a create still precedes every use.
 TEST_CASE(
-    "lifecycle commands between the two begins keep their place",
+    "a make between the two begins keeps its place and an update its pass",
     "[ore][cmd][nested]")
 {
   DeferredOreContext ctx(nullptr);
@@ -331,12 +331,12 @@ TEST_CASE(
   CHECK(
       opsOf(ctx.stream()) == std::vector<Op>{
                                  {CommandType::makeBuffer, 0},
-                                 {CommandType::bufferUpdate, 8},
                                  begin(),
                                  draw(2),
                                  finish(),
                                  begin(),
                                  draw(1),
+                                 {CommandType::bufferUpdate, 8},
                                  finish(),
                              });
 }
@@ -446,12 +446,10 @@ TEST_CASE(
       std::vector<Op>{begin(), draw(2), finish(), begin(), draw(1), finish()});
 }
 
-// The enclosing pass's own commands settle after the nested pass, so a write
-// it made after binding a buffer reaches its earlier draws too, the way a
-// whole WebGPU pass sees a queue write. Pinning those draws to the old
-// contents would take versioned binds.
+// The enclosing pass's own commands settle after the nested pass, and a write
+// it made between two draws settles between them, as with nothing nested.
 TEST_CASE(
-    "a write during the enclosing pass reaches its earlier draws",
+    "a write during the enclosing pass stays after its earlier draws",
     "[ore][cmd][nested]")
 {
   DeferredOreContext ctx(nullptr);
@@ -472,13 +470,13 @@ TEST_CASE(
   CHECK(
       opsOf(ctx.stream()) == std::vector<Op>{
                                  {CommandType::makeBuffer, 0},
-                                 {CommandType::bufferUpdate, 8},
                                  begin(),
                                  draw(2),
                                  finish(),
                                  begin(),
                                  {CommandType::setVertexBuffer, 0},
                                  draw(1),
+                                 {CommandType::bufferUpdate, 8},
                                  draw(3),
                                  finish(),
                              });

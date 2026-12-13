@@ -10,6 +10,7 @@
 #include "rive/renderer/ore/ore_rstb_entry_bindings.hpp"
 #include "rive/renderer/ore/ore_context.hpp"
 #include "rive/renderer/ore/ore_draw_bindings.hpp"
+#include "rive/renderer/ore/ore_script_guards.hpp"
 #include <catch.hpp>
 #include <algorithm>
 #include <cstring>
@@ -481,6 +482,13 @@ TEST_CASE("a compute pass refuses what it cannot dispatch", "[ore][compute]")
   CHECK(ctx.lastError().empty());
   CHECK(pass.dispatched.size() == 2);
 
+  // A pipeline that was never built takes the place of the one set.
+  pass.setPipeline(nullptr);
+  pass.dispatchWorkgroups(1);
+  CHECK(contains(ctx.lastError(), "no pipeline is set"));
+  ctx.clearLastError();
+  CHECK(pass.dispatched.size() == 2);
+
   pass.finish();
   pass.finish();
   CHECK(pass.ended == 1);
@@ -493,6 +501,42 @@ TEST_CASE("a compute pass refuses what it cannot dispatch", "[ore][compute]")
   orphan.setPipeline(pipeline.get());
   orphan.dispatchWorkgroups(1);
   CHECK(orphan.dispatched.empty());
+}
+
+TEST_CASE("a texture's sides are held to the device's", "[ore][compute]")
+{
+  ComputeContext ctx;
+  Features& features = ctx.editableFeatures();
+  features.maxTextureSize2D = 64;
+  features.maxTextureSizeCube = 32;
+  features.maxTextureSize3D = 16;
+  std::string error;
+  TextureDesc desc{};
+  desc.width = 64;
+  desc.height = 8;
+  // An array's layers are no side.
+  desc.type = TextureType::array2D;
+  desc.depthOrArrayLayers = 200;
+  CHECK(validateTextureSize(&ctx, desc, &error));
+  desc.height = 65;
+  CHECK_FALSE(validateTextureSize(&ctx, desc, &error));
+  CHECK(contains(error, "a side of 65 is past the device's 64"));
+  CHECK(contains(error, "maxTextureSize2D"));
+  desc.type = TextureType::cube;
+  desc.width = desc.height = 33;
+  CHECK_FALSE(validateTextureSize(&ctx, desc, &error));
+  CHECK(contains(error, "maxTextureSizeCube"));
+  desc.type = TextureType::texture3D;
+  desc.width = desc.height = 16;
+  desc.depthOrArrayLayers = 16;
+  CHECK(validateTextureSize(&ctx, desc, &error));
+  desc.depthOrArrayLayers = 17;
+  CHECK_FALSE(validateTextureSize(&ctx, desc, &error));
+  CHECK(contains(error, "a side of 17 is past the device's 16"));
+  // A recorder holds it to nothing until it meets its device.
+  ctx.deviceKnown = false;
+  CHECK(validateTextureSize(&ctx, desc, &error));
+  CHECK(validateTextureSize(nullptr, desc, &error));
 }
 
 namespace
@@ -1914,7 +1958,7 @@ TEST_CASE(
   }
 
   // As when a nested pass finishes there, the pass's uniform updates so far
-  // go ahead with the make.
+  // stay between its draws.
   SECTION("after a uniform update of the pass it was made inside")
   {
     auto draw = scene.ctx.beginRenderPass(RenderPassDesc{});
@@ -1925,11 +1969,11 @@ TEST_CASE(
     draw->draw(3);
     draw->finish();
     commands = {
-        Command::bufferUpdate,
         Command::makeBuffer,
         Command::bufferUpdate,
         Command::beginRenderPass,
         Command::draw,
+        Command::bufferUpdate,
         Command::draw,
         Command::finish};
     calls = {"copy 64:7", "render"};

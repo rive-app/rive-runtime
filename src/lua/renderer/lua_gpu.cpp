@@ -994,6 +994,9 @@ static int gputexture_construct(lua_State* L)
   });
 
   auto* ctx = getOreContext(L);
+  lua_checkguard(L, [&](std::string* err) {
+    return ore::validateTextureSize(ctx, desc, err);
+  });
   // Gate float render targets: without the matching capability they make an
   // incomplete FBO that renders black. Sampled-only float textures are fine.
   // 16-bit floats need half-float, 32-bit and packed need full float.

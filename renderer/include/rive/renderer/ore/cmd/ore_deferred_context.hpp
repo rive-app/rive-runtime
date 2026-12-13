@@ -364,8 +364,13 @@ public:
         checked = m_drawBounds.reserve(*this, pass, args, offset, limits);
     // Still the buffer the pass draws from, which holds its updates back.
     if (checked.buffer != nullptr)
-      noteIndirectBuffer(pass, args);
+      noteReadBuffer(pass, args);
     return checked;
+  }
+
+  ResourceHandle recordedHandle(Buffer* buffer) override
+  {
+    return recordsHere(buffer) ? handleFor(buffer) : kInvalidHandle;
   }
 
   std::unique_ptr<ComputePass> beginComputePass(
@@ -862,8 +867,15 @@ public:
     return handleForAs<DeferredBindGroup>(g);
   }
 
-  // Drain queued destroys into the stream without ending the frame.
-  void drainPendingDestroys() { m_render.drainDestroys(); }
+  // Drain queued destroys into the stream without ending the frame. They
+  // wait out an open pass, which reorders as if no handle is retaken in it.
+  void drainPendingDestroys()
+  {
+    if (m_openPasses.empty())
+    {
+      m_render.drainDestroys();
+    }
+  }
 
   // The consumer keeps its resident table. Real bindings are re-captured
   // each frame, keeping the retained set bounded by what one frame binds.

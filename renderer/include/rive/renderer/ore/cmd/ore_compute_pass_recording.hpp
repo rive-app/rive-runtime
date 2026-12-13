@@ -79,7 +79,7 @@ protected:
   {
     settlePass(m_context, this, *m_cmd);
     // Held from an update until the pass finishes, like a storage buffer.
-    m_context->noteIndirectBuffer(this, counts);
+    m_context->noteReadBuffer(this, counts);
     m_cmd->append(
         CommandType::dispatchWorkgroupsIndirect,
         DispatchIndirectCmd{

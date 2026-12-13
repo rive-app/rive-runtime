@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -1105,5 +1106,22 @@ struct Features
   uint32_t maxComputeWorkgroupStorageSize = 0;
   uint32_t maxComputeWorkgroupsPerDimension = 0;
 };
+
+// WebGPU's defaults at most, so no device takes a workgroup the lint refuses.
+inline void clampComputeLimits(Features& f)
+{
+  f.maxComputeWorkgroupSizeX = std::min(f.maxComputeWorkgroupSizeX, 256u);
+  f.maxComputeWorkgroupSizeY = std::min(f.maxComputeWorkgroupSizeY, 256u);
+  f.maxComputeWorkgroupSizeZ = std::min(f.maxComputeWorkgroupSizeZ, 64u);
+  f.maxComputeInvocationsPerWorkgroup = std::min(
+      f.maxComputeInvocationsPerWorkgroup,
+      256u);
+  f.maxComputeWorkgroupStorageSize = std::min(
+      f.maxComputeWorkgroupStorageSize,
+      16384u);
+  f.maxComputeWorkgroupsPerDimension = std::min(
+      f.maxComputeWorkgroupsPerDimension,
+      65535u);
+}
 
 } // namespace rive::ore

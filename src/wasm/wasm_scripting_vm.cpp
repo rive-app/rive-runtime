@@ -3519,9 +3519,15 @@ void gpuPassSetPipelineImpl(
   auto pipeline = static_cast<HostGpuPipeline*>(vm->handles().resolve(
       pipelineHandle,
       WasmScriptingVM::HandleTable::Tag::gpuPipeline));
-  if (host->pass == nullptr || pipeline == nullptr ||
-      pipeline->pipeline == nullptr)
+  if (host->pass == nullptr)
   {
+    return;
+  }
+  // An empty pipeline leaves the pass with none, so a draw raises.
+  if (pipeline == nullptr || pipeline->pipeline == nullptr)
+  {
+    host->drawBindings.setPipeline(static_cast<ore::Pipeline*>(nullptr));
+    host->pipelineSet = false;
     return;
   }
   // An attachment compat failure no-ops the backend and later draws crash
@@ -4355,7 +4361,11 @@ uint32_t gpuTextureNewImpl(
   desc.storageBinding = storageBinding;
   desc.numMipmaps = podDesc->numMipmaps;
   desc.sampleCount = podDesc->sampleCount;
-  if (!guardPassed(vm, ore::validateTextureDesc(desc, &error), error))
+  if (!guardPassed(vm, ore::validateTextureDesc(desc, &error), error) ||
+      !guardPassed(
+          vm,
+          ore::validateTextureSize(oreContext, desc, &error),
+          error))
   {
     return 0;
   }
@@ -5830,12 +5840,11 @@ void gpuComputePassSetPipelineImpl(
   auto pipeline = static_cast<HostGpuPipeline*>(vm->handles().resolve(
       pipelineHandle,
       WasmScriptingVM::HandleTable::Tag::gpuPipeline));
-  if (pipeline == nullptr || pipeline->compute == nullptr)
-  {
-    return;
-  }
-  host->compute->setPipeline(pipeline->compute.get());
-  host->drawBindings.setPipeline(pipeline->compute.get());
+  // An empty pipeline leaves the pass with none, so a dispatch raises.
+  ore::ComputePipeline* compute = pipeline != nullptr ? pipeline->compute.get()
+                                                      : nullptr;
+  host->compute->setPipeline(compute);
+  host->drawBindings.setPipeline(compute);
 }
 
 void gpuComputePassDispatchImpl(

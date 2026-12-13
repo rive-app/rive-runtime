@@ -288,6 +288,12 @@ public:
     return reportRefusal(error, outError);
   }
 
+  // The handle a recorder gave `buffer`, none anywhere else.
+  virtual cmd::ResourceHandle recordedHandle(Buffer* /*buffer*/)
+  {
+    return cmd::kInvalidHandle;
+  }
+
   // Where open `pass` reads arguments a shader may have written once they
   // are checked against `limits`. Only a recorder can run the check ahead of
   // the pass; any other context refuses, with the last error set.
@@ -585,6 +591,12 @@ public:
     std::vector<rcp<Buffer>> storage;
     // The textures it draws to or binds, which no copy can touch meanwhile.
     std::vector<rcp<Texture>> textures;
+    // The recorded buffers updated in it, each update between the draws it
+    // was made between.
+    std::vector<cmd::ResourceHandle> updated;
+    // Those it reads, and those a pass that ran ahead from inside it read or
+    // updated.
+    std::vector<cmd::ResourceHandle> reads;
 
     bool binds(const Buffer* buffer) const
     {
@@ -623,6 +635,8 @@ public:
          &stream,
          stream.commandBytes().size(),
          {},
+         {},
+         {},
          {}});
   }
 
@@ -647,10 +661,18 @@ public:
       noteUsedTexture(pass, view->texture());
   }
 
-  static void noteUsedBuffer(OpenPass& open, Buffer* buffer)
+  void noteUsedBuffer(OpenPass& open, Buffer* buffer)
   {
-    if (buffer->gpuOwned() && !open.binds(buffer))
+    if (!buffer->gpuOwned())
+    {
+      const cmd::ResourceHandle handle = recordedHandle(buffer);
+      if (handle != cmd::kInvalidHandle)
+        noteHandle(open.reads, handle);
+    }
+    else if (!open.binds(buffer))
+    {
       open.storage.push_back(ref_rcp(buffer));
+    }
   }
 
   // Call when open `pass` binds `group`.
@@ -675,8 +697,32 @@ public:
     }
   }
 
-  // Call when open `pass` draws with arguments from `buffer`.
-  void noteIndirectBuffer(const Pass* pass, Buffer* buffer)
+  static void noteHandle(
+      std::vector<cmd::ResourceHandle>& handles,
+      cmd::ResourceHandle handle)
+  {
+    if (std::find(handles.begin(), handles.end(), handle) == handles.end())
+      handles.push_back(handle);
+  }
+
+  // Call when `stream` records an update of a buffer only updates write.
+  void noteBufferUpdate(
+      const cmd::OreCommandBuffer& stream,
+      cmd::ResourceHandle handle)
+  {
+    for (size_t i = m_openPasses.size(); i-- > 0;)
+    {
+      if (m_openPasses[i].stream == &stream)
+      {
+        noteHandle(m_openPasses[i].updated, handle);
+        return;
+      }
+    }
+  }
+
+  // Call when open `pass` draws with arguments, vertices or indices from
+  // `buffer`.
+  void noteReadBuffer(const Pass* pass, Buffer* buffer)
   {
     for (size_t i = m_openPasses.size(); i-- > 0;)
     {
@@ -719,11 +765,13 @@ public:
           madeInside = stream.makesBuffer(open.beginOffset, offset, handle) ||
                        (other != cmd::kInvalidHandle &&
                         stream.makesBuffer(open.beginOffset, offset, other));
-      open.beginOffset = madeInside
-                             ? stream.hoistNestedPass(open.beginOffset, offset)
-                             : open.beginOffset + stream.moveTailAhead(
-                                                      open.beginOffset,
-                                                      offset);
+      open.beginOffset = madeInside ? stream.hoistNestedPass(
+                                          open.beginOffset,
+                                          offset,
+                                          open.updated)
+                                    : open.beginOffset + stream.moveTailAhead(
+                                                             open.beginOffset,
+                                                             offset);
       return;
     }
   }
@@ -753,7 +801,8 @@ public:
                                 buffer);
         open.beginOffset = nested ? stream.hoistNestedPass(
                                         open.beginOffset,
-                                        offset)
+                                        offset,
+                                        open.updated)
                                   : stream.hoistWithTextures(
                                         open.beginOffset,
                                         offset,
@@ -826,9 +875,16 @@ public:
         OpenPass& outer = m_openPasses[j];
         if (outer.stream == entry.stream)
         {
+          // Its own updates of a buffer follow the earlier ones.
+          for (cmd::ResourceHandle written : entry.updated)
+            noteHandle(entry.reads, written);
           outer.beginOffset = entry.stream->hoistNestedPass(
               outer.beginOffset,
-              entry.beginOffset);
+              entry.beginOffset,
+              outer.updated,
+              entry.reads);
+          for (cmd::ResourceHandle read : entry.reads)
+            noteHandle(outer.reads, read);
           break;
         }
       }
@@ -1331,10 +1387,12 @@ inline bool RenderPass::checkPipelineCompat(const Pipeline* pipeline) const
 
 inline void ComputePass::setPipeline(ComputePipeline* pipeline)
 {
-  if (m_finished || pipeline == nullptr)
+  if (m_finished)
     return;
+  // Null leaves the pass with no pipeline, which a dispatch refuses.
   m_pipeline = ref_rcp(pipeline);
-  applyPipeline(pipeline);
+  if (pipeline != nullptr)
+    applyPipeline(pipeline);
 }
 
 inline void ComputePass::setBindGroup(

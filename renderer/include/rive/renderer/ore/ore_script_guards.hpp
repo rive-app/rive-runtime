@@ -65,8 +65,17 @@ bool validateStorageTextureLayouts(
 // a 3D texture neither a compressed nor a depth format, a texture from one
 // mip level to as many as its size has, and a render target a format WebGPU
 // renders to. A multisampled texture is 2D, a render target, of one mip level
-// and of a format WebGPU multisamples.
+// and of a format WebGPU multisamples. No side is zero, and an array has at
+// most WebGPU's default count of layers.
 bool validateTextureDesc(const TextureDesc& desc, std::string* outError);
+inline constexpr uint32_t kMaxTextureArrayLayers = 256;
+
+// No side is past what the device reports for the texture's kind. Passes
+// where the device is not known yet.
+bool validateTextureSize(
+    const Context* context,
+    const TextureDesc& desc,
+    std::string* outError);
 
 // A texture made with storageBinding has a format every WebGPU device stores
 // to and one sample, and needs storageTextures once the device's features are

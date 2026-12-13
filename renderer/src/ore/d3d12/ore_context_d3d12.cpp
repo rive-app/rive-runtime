@@ -612,6 +612,7 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
     f.maxComputeWorkgroupStorageSize = D3D12_CS_TGSM_REGISTER_COUNT * 4;
     f.maxComputeWorkgroupsPerDimension =
         D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+    clampComputeLimits(f);
     // Every storage format has to take a typed view a shader stores to.
     f.storageTextures = true;
     for (TextureFormat format : kStorageTextureFormats)

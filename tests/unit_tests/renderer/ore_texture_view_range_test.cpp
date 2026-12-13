@@ -253,6 +253,27 @@ TEST_CASE("a texture's shape follows WebGPU's rules", "[ore]")
   CHECK(
       error.find("5 mip levels are more than the 4 its size has") !=
       std::string::npos);
+  // No side is zero, and an array holds WebGPU's default count at most.
+  TextureDesc sized{};
+  sized.width = 0;
+  sized.height = 4;
+  CHECK_FALSE(validateTextureDesc(sized, &error));
+  CHECK(error.find("at least one texel") != std::string::npos);
+  sized.width = 4;
+  sized.depthOrArrayLayers = 0;
+  CHECK(validateTextureDesc(sized, &error));
+  for (TextureType layered : {TextureType::array2D, TextureType::texture3D})
+  {
+    sized.type = layered;
+    CHECK_FALSE(validateTextureDesc(sized, &error));
+    CHECK(error.find("at least one layer or slice") != std::string::npos);
+  }
+  sized.type = TextureType::array2D;
+  sized.depthOrArrayLayers = 256;
+  CHECK(validateTextureDesc(sized, &error));
+  sized.depthOrArrayLayers = 257;
+  CHECK_FALSE(validateTextureDesc(sized, &error));
+  CHECK(error.find("257 layers are more than the 256") != std::string::npos);
   // A 3D texture's depth counts, an array's layers do not.
   td.depthOrArrayLayers = 16;
   td.type = TextureType::array2D;

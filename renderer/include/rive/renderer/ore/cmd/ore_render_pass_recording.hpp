@@ -144,6 +144,7 @@ public:
   {
     if (settle())
     {
+      noteReadBuffer(buffer);
       m_cmd->append(
           CommandType::setVertexBuffer,
           SetVertexBufferCmd{slot, idOf(buffer), offset});
@@ -157,6 +158,7 @@ public:
     {
       return;
     }
+    noteReadBuffer(buffer);
     SetIndexBufferCmd c{};
     c.buffer = idOf(buffer);
     c.format = format;
@@ -250,7 +252,7 @@ public:
     if (!settle())
       return;
     // Held from an update until the pass finishes, like a storage buffer.
-    m_context->noteIndirectBuffer(this, args);
+    m_context->noteReadBuffer(this, args);
     m_cmd->append(
         CommandType::drawIndirect,
         DrawIndirectCmd{idOf(args), offset, indexed ? 1u : 0u});
@@ -296,6 +298,12 @@ private:
     {
       m_cmd->append(type, pod);
     }
+  }
+
+  void noteReadBuffer(Buffer* buffer)
+  {
+    if (m_context != nullptr && buffer != nullptr)
+      m_context->noteReadBuffer(this, buffer);
   }
 
   ResourceHandle idOf(Buffer* b)

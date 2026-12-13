@@ -473,6 +473,7 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
     f.maxComputeWorkgroupStorageSize = limits.maxComputeWorkgroupStorageSize;
     f.maxComputeWorkgroupsPerDimension = limits
                                              .maxComputeWorkgroupsPerDimension;
+    clampComputeLimits(f);
   }
   f.bc = false;
   f.etc2 = true;

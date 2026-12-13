@@ -134,6 +134,10 @@ public:
     {
       m_context->hoistAheadOfOpenPass(*stream(), begin, clientHandle());
     }
+    else
+    {
+      m_context->noteBufferUpdate(*stream(), clientHandle());
+    }
   }
 
 private:
@@ -313,6 +317,14 @@ public:
     for (uint32_t i = 0; i < desc.storageBufferCount; ++i)
     {
       if (Buffer* buffer = desc.storageBuffers[i].buffer)
+      {
+        m_retainedBuffers.push_back(ref_rcp(buffer));
+      }
+    }
+    // And reads these, whose updates then run ahead with a nested pass.
+    for (uint32_t i = 0; i < desc.uboCount; ++i)
+    {
+      if (Buffer* buffer = desc.ubos[i].buffer)
       {
         m_retainedBuffers.push_back(ref_rcp(buffer));
       }
