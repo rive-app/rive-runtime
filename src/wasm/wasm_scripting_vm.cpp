@@ -123,6 +123,10 @@
 #include <chrono>
 #include <sys/stat.h>
 #endif
+#ifdef __ANDROID__
+#include <dlfcn.h>
+#include <unordered_set>
+#endif
 
 #ifdef RIVE_CANVAS
 #include "rive/renderer/render_context.hpp"
@@ -16264,6 +16268,61 @@ static std::string quickBootArtifact(uint64_t moduleKey, TierSpecies species)
   return ladder.artifactPath(moduleKey, TierSpecies::o0);
 }
 
+#ifdef __ANDROID__
+// Whether WAMR rejected the library of this name, which reject records. One
+// that was is not opened again, as a rejected file is deleted.
+static bool shippedAotRejected(const std::string& name, bool reject = false)
+{
+  static std::mutex mutex;
+  static std::unordered_set<std::string> rejected;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (reject)
+  {
+    rejected.insert(name);
+  }
+  return rejected.count(name) != 0;
+}
+
+// The artifact the app ships for a module as data in a library, which stays
+// open while this lives.
+struct ShippedAotArtifact
+{
+  void* library = nullptr;
+  Span<const uint8_t> bytes;
+
+  ~ShippedAotArtifact() { close(); }
+
+  void close()
+  {
+    if (library != nullptr)
+    {
+      dlclose(library);
+      library = nullptr;
+    }
+  }
+
+  bool open(uint64_t moduleKey, const char* species)
+  {
+    close();
+    std::string name = aotLibraryName(moduleKey, species);
+    if (!shippedAotRejected(name))
+    {
+      library = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
+    }
+    if (library != nullptr)
+    {
+      auto begin = (const uint8_t*)dlsym(library, kAotLibraryBegin);
+      auto end = (const uint8_t*)dlsym(library, kAotLibraryEnd);
+      if (begin != nullptr && end > begin)
+      {
+        bytes = Span<const uint8_t>(begin, (size_t)(end - begin));
+      }
+    }
+    return !bytes.empty();
+  }
+};
+#endif
+
 std::shared_ptr<void> WasmScriptingVM::loadSharedModule(
     Span<const uint8_t> bytes,
     ExecutionTier& tier,
@@ -16351,6 +16410,25 @@ std::shared_ptr<void> WasmScriptingVM::loadSharedModule(
       }
     }
   }
+#ifdef __ANDROID__
+  ShippedAotArtifact shipped;
+  if (!haveAot && !haveHwAot)
+  {
+#ifdef RIVE_WASM_HW_BOUNDS
+    haveHwAot = !checkedBounds && shipped.open(plainKey, ".hw");
+#endif
+    haveAot = !haveHwAot && shipped.open(plainKey, "");
+    if (haveAot || haveHwAot)
+    {
+      // What a load or a rejection then names.
+      snprintf(
+          aotPath,
+          sizeof(aotPath),
+          "%s",
+          aotLibraryName(plainKey, haveHwAot ? ".hw" : "").c_str());
+    }
+  }
+#endif
   // Tools builds boot compiled code: a ladder cache hit loads its
   // artifact and a miss compiles one on this thread, blocking the load.
   // RIVE_WASM_AOT_SYNC=o0 asks for the faster debug compile and =interp
@@ -16442,7 +16520,21 @@ std::shared_ptr<void> WasmScriptingVM::loadSharedModule(
   std::shared_ptr<void> lease = leaseCachedModule(moduleKey, tier);
   if (lease == nullptr)
   {
-    if (haveAot || haveHwAot || haveO0Aot)
+#ifdef __ANDROID__
+    if (!shipped.bytes.empty())
+    {
+      // A copy, as WAMR writes into what it loads.
+      moduleBytes.assign(shipped.bytes.begin(), shipped.bytes.end());
+      fprintf(
+          stderr,
+          "wasm aot: loaded %s (%zu bytes)\n",
+          aotPath,
+          moduleBytes.size());
+      tier = ExecutionTier::aotO3;
+    }
+    else
+#endif
+        if (haveAot || haveHwAot || haveO0Aot)
     {
       if (FILE* aot = fopen(aotPath, "rb"))
       {
@@ -16519,6 +16611,12 @@ std::shared_ptr<void> WasmScriptingVM::loadSharedModule(
               species,
               interpReason);
         }
+#ifdef __ANDROID__
+        else if (!shipped.bytes.empty())
+        {
+          shippedAotRejected(aotPath, true);
+        }
+#endif
         else
         {
           remove(aotPath);

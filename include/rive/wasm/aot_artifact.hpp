@@ -66,6 +66,15 @@ inline std::string aotArtifactName(uint64_t moduleKey, const char* species = "")
   return name;
 }
 
+// The library an Android app ships an artifact in, as data between these two
+// symbols. Android delivers a library to devices of its ABI alone.
+inline std::string aotLibraryName(uint64_t moduleKey, const char* species = "")
+{
+  return "librive_aot_" + aotArtifactName(moduleKey, species) + ".so";
+}
+constexpr const char* kAotLibraryBegin = "rive_aot";
+constexpr const char* kAotLibraryEnd = "rive_aot_end";
+
 // The pristine module wamrc compiles artifacts from.
 inline std::string wasmModuleName(uint64_t moduleKey)
 {
