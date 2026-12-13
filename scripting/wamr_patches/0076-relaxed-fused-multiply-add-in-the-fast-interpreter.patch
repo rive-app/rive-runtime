@@ -1,0 +1,160 @@
+From: rive
+Subject: [PATCH 0076] relaxed fused multiply add in the fast interpreter
+
+Patch 0012 let wamrc compile f32x4.relaxed_madd and relaxed_nmadd while
+interpreter builds refused them, so a script baked with relaxed SIMD failed
+to load on any device with no compiled code for it.
+
+The fast interpreter now runs both, one fmaf per lane, which is the single
+rounding compiled code gets from llvm.fma. The opcodes do not fit the byte a
+simd op takes in the prefix encoding, so they load only where the loader
+emits a label per simd op, and the label table grows to reach them. On 32
+bit ARM the lanes stay behind the barrier patch 0075 added, off NEON.
+
+diff --git a/core/iwasm/interpreter/wasm_interp_fast.c b/core/iwasm/interpreter/wasm_interp_fast.c
+--- a/core/iwasm/interpreter/wasm_interp_fast.c
++++ b/core/iwasm/interpreter/wasm_interp_fast.c
+@@ -287,8 +287,23 @@ RIVE_F32X4_UNARY(sqrt, sqrtf)
+ #define simde_wasm_f32x4_trunc rive_f32x4_trunc
+ #define simde_wasm_f32x4_nearest rive_f32x4_nearest
+ #define simde_wasm_f32x4_sqrt rive_f32x4_sqrt
++#define RIVE_LANE(x) rive_lane_vfp(x)
++#else
++#define RIVE_LANE(x) (x)
+ #endif
+ 
++/* rive patch: relaxed madd is the fused a * b + c in each lane, the product
++   negated for nmadd, as compiled code makes it */
++static inline V128
++rive_f32x4_fma(V128 a, V128 b, V128 c, bool negate)
++{
++    for (int i = 0; i < 4; i++) {
++        float32 x = negate ? -a.f32x4[i] : a.f32x4[i];
++        a.f32x4[i] = RIVE_LANE(fmaf(RIVE_LANE(x), b.f32x4[i], c.f32x4[i]));
++    }
++    return a;
++}
++
+ static inline float64
+ f64_min(float64 a, float64 b)
+ {
+@@ -1840,8 +1855,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
+ #undef HANDLE_OPCODE
+ #if WASM_ENABLE_SIMDE != 0
+     /* rive patch: initialized statically, as concurrent loads read it */
+-    static const void *simd_handle_table[256] = {
+-        [0 ... 255] = &&HANDLE_SIMD_unsupported,
++    static const void *simd_handle_table[SIMD_f32x4_relaxed_nmadd + 1] = {
++        [0 ... SIMD_f32x4_relaxed_nmadd] = &&HANDLE_SIMD_unsupported,
+         [SIMD_v128_load] = &&HANDLE_SIMD_SIMD_v128_load,
+         [SIMD_v128_load8x8_s] = &&HANDLE_SIMD_SIMD_v128_load8x8_s,
+         [SIMD_v128_load8x8_u] = &&HANDLE_SIMD_SIMD_v128_load8x8_u,
+@@ -2078,6 +2093,8 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
+         [SIMD_i32x4_trunc_sat_f64x2_u_zero] = &&HANDLE_SIMD_SIMD_i32x4_trunc_sat_f64x2_u_zero,
+         [SIMD_f64x2_convert_low_i32x4_s] = &&HANDLE_SIMD_SIMD_f64x2_convert_low_i32x4_s,
+         [SIMD_f64x2_convert_low_i32x4_u] = &&HANDLE_SIMD_SIMD_f64x2_convert_low_i32x4_u,
++        [SIMD_f32x4_relaxed_madd] = &&HANDLE_SIMD_SIMD_f32x4_relaxed_madd,
++        [SIMD_f32x4_relaxed_nmadd] = &&HANDLE_SIMD_SIMD_f32x4_relaxed_nmadd,
+     };
+ #endif
+     /* rive: fused f32 pairs, in a table of their own as the opcode space is
+@@ -8350,6 +8367,27 @@ wasm_interp_call_func_bytecode(WASMModuleInstance *module,
+                         SIMD_SINGLE_OP(simde_wasm_f64x2_convert_low_u32x4);
+                         HANDLE_SIMD_OP_END();
+                     }
++#if WASM_ENABLE_LABELS_AS_VALUES != 0
++#define RIVE_SIMD_FMA(negate)                                        \
++    do {                                                             \
++        V128 c = POP_V128();                                         \
++        V128 b = POP_V128();                                         \
++        V128 a = POP_V128();                                         \
++        addr_ret = GET_OFFSET();                                     \
++        PUT_V128_TO_ADDR(frame_lp + addr_ret,                        \
++                         rive_f32x4_fma(a, b, c, negate));           \
++    } while (0)
++                    HANDLE_SIMD_OP(SIMD_f32x4_relaxed_madd)
++                    {
++                        RIVE_SIMD_FMA(false);
++                        HANDLE_SIMD_OP_END();
++                    }
++                    HANDLE_SIMD_OP(SIMD_f32x4_relaxed_nmadd)
++                    {
++                        RIVE_SIMD_FMA(true);
++                        HANDLE_SIMD_OP_END();
++                    }
++#endif
+ 
+ #if WASM_ENABLE_LABELS_AS_VALUES != 0
+                 HANDLE_SIMD_unsupported:
+diff --git a/core/iwasm/interpreter/wasm_loader.c b/core/iwasm/interpreter/wasm_loader.c
+--- a/core/iwasm/interpreter/wasm_loader.c
++++ b/core/iwasm/interpreter/wasm_loader.c
+@@ -8103,7 +8103,7 @@ wasm_loader_find_block_addr(WASMExecEnv *exec_env, BlockAddr *block_addr_cache,
+                 uint32 opcode1;
+ 
+                 read_leb_uint32(p, p_end, opcode1);
+-#if WASM_ENABLE_WAMR_COMPILER != 0
++#if WASM_ENABLE_RELAXED_FMA != 0
+                 /* relaxed-simd subset: no immediates to skip; must not fall
+                    through to the uint8 truncation below (0x105 would alias
+                    v128.load8x8_s and mis-skip a memarg) */
+@@ -9380,8 +9380,8 @@ simd_op_outputs_v128(uint32 op)
+         case SIMD_i64x2_bitmask:
+             return false;
+         default:
+-            /* past a byte the op keeps the prefix encoding */
+-            return op <= UINT8_MAX;
++            /* past the labeled ops the op keeps the prefix encoding */
++            return op <= SIMD_f32x4_relaxed_nmadd;
+     }
+ }
+ 
+@@ -16616,7 +16616,7 @@ re_scan:
+ #if WASM_ENABLE_LABELS_AS_VALUES != 0 && WASM_ENABLE_SIMDE != 0
+                 /* rive patch: the sub op's own label replaces the prefix
+                    label plus a byte, one dispatch per simd op */
+-                if (opcode1 <= UINT8_MAX) {
++                if (opcode1 <= SIMD_f32x4_relaxed_nmadd) {
+                     skip_label();
+                     emit_simd_label(opcode1);
+                 }
+@@ -16925,10 +16925,7 @@ re_scan:
+                         break;
+                     }
+ 
+-#if WASM_ENABLE_WAMR_COMPILER != 0
+-                    /* relaxed-simd subset: accepted for offline AOT only;
+-                       interpreter builds keep refusing so the dual-artifact
+-                       policy holds */
++#if WASM_ENABLE_RELAXED_FMA != 0
+                     case SIMD_f32x4_relaxed_madd:
+                     case SIMD_f32x4_relaxed_nmadd:
+                     {
+diff --git a/core/iwasm/interpreter/wasm_opcode.h b/core/iwasm/interpreter/wasm_opcode.h
+--- a/core/iwasm/interpreter/wasm_opcode.h
++++ b/core/iwasm/interpreter/wasm_opcode.h
+@@ -742,12 +742,22 @@ typedef enum WASMSimdEXTOpcode {
+     SIMD_f64x2_convert_low_i32x4_s = 0xfe,
+     SIMD_f64x2_convert_low_i32x4_u = 0xff,
+ 
+-    /* relaxed-simd subset (wamrc only): fused multiply-add, lowered to
+-       llvm.fma so results are the deterministic single-rounding fma */
++    /* relaxed-simd subset: fused multiply-add, the deterministic single
++       rounding fma in compiled code and in the fast interpreter alike */
+     SIMD_f32x4_relaxed_madd = 0x105,
+     SIMD_f32x4_relaxed_nmadd = 0x106,
+ } WASMSimdEXTOpcode;
+ 
++/* rive patch: the fast interpreter runs the subset where the loader emits a
++   label per simd op, as a byte cannot hold these opcodes */
++#if WASM_ENABLE_WAMR_COMPILER != 0                                         \
++    || (WASM_ENABLE_FAST_INTERP != 0 && WASM_ENABLE_LABELS_AS_VALUES != 0 \
++        && WASM_ENABLE_SIMDE != 0)
++#define WASM_ENABLE_RELAXED_FMA 1
++#else
++#define WASM_ENABLE_RELAXED_FMA 0
++#endif
++
+ typedef enum WASMAtomicEXTOpcode {
+     /* atomic wait and notify */
+     WASM_OP_ATOMIC_NOTIFY = 0x00,
