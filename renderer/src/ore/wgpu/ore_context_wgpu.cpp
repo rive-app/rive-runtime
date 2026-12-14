@@ -680,6 +680,88 @@ void ContextWGPU::writeStorageBuffer(
       .CopyBufferToBuffer(staging, 0, buffer->current(), offset, size);
 }
 
+// The encoder wants a buffer's rows a multiple of 256 bytes apart.
+static uint32_t encoderRowStride(uint32_t rowBytes)
+{
+  return (rowBytes + 255u) & ~255u;
+}
+
+// WebKit and Wagyu lose a copy between a 3D texture and any other kind unless
+// it lands in the first slice or layer alone. See webkit_3d_copy.md.
+static bool hostMayLoseCopy(
+    const TextureCopySide& source,
+    const TextureCopySide& destination,
+    const TextureCopySize& size)
+{
+#ifdef __EMSCRIPTEN__
+  return (source.texture->type() == TextureType::texture3D) !=
+             (destination.texture->type() == TextureType::texture3D) &&
+         (destination.z != 0 || size.depthOrArrayLayers != 1);
+#else
+  return false;
+#endif
+}
+
+bool ContextWGPU::copyThroughBuffer(
+    const wgpu::CommandEncoder& encoder,
+    wgpu::TexelCopyTextureInfo from,
+    wgpu::TexelCopyTextureInfo to,
+    wgpu::Extent3D extent,
+    TextureFormat format,
+    std::string* outError)
+{
+  // A larger slice goes in bands of rows, so the buffer kept stays small.
+  constexpr uint32_t kMaxBytes = 4 << 20;
+  wgpu::TexelCopyBufferInfo through{};
+  through.layout.bytesPerRow = encoderRowStride(
+      extent.width * textureFormatBytesPerTexel(format));
+  const uint32_t height = extent.height;
+  const uint32_t bandRows = std::clamp(
+      kMaxBytes / through.layout.bytesPerRow,
+      1u,
+      height);
+  const uint64_t bytes = uint64_t(through.layout.bytesPerRow) * bandRows;
+  if (m_wgpuCopyBufferSize < bytes)
+  {
+    wgpu::BufferDescriptor desc{};
+    // Doubled, so copies that each need a little more do not each make one.
+    desc.size = std::max(
+        bytes,
+        std::min<uint64_t>(m_wgpuCopyBufferSize * 2, kMaxBytes));
+    desc.usage = wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
+    // Mapped, so the page running out of memory shows here, not as a lost
+    // frame.
+    desc.mappedAtCreation = true;
+    wgpu::Buffer buffer = m_wgpuDevice.CreateBuffer(&desc);
+    if (buffer == nullptr)
+    {
+      *outError = "GPUTexture.copyTo: WebGPU could not allocate the copy "
+                  "buffer";
+      return false;
+    }
+    buffer.Unmap();
+    m_wgpuCopyBuffer = std::move(buffer);
+    m_wgpuCopyBufferSize = desc.size;
+  }
+  through.buffer = m_wgpuCopyBuffer;
+  const uint32_t slices = extent.depthOrArrayLayers;
+  const uint32_t fromTop = from.origin.y;
+  const uint32_t toTop = to.origin.y;
+  extent.depthOrArrayLayers = 1;
+  for (uint32_t i = 0; i < slices; ++i, ++from.origin.z, ++to.origin.z)
+  {
+    for (uint32_t row = 0; row < height; row += bandRows)
+    {
+      extent.height = std::min(bandRows, height - row);
+      from.origin.y = fromTop + row;
+      to.origin.y = toTop + row;
+      encoder.CopyTextureToBuffer(&from, &through, &extent);
+      encoder.CopyBufferToTexture(&through, &to, &extent);
+    }
+  }
+  return true;
+}
+
 bool ContextWGPU::copyTextureImpl(
     const TextureCopySide& source,
     const TextureCopySide& destination,
@@ -712,15 +794,29 @@ bool ContextWGPU::copyTextureImpl(
   const wgpu::Extent3D extent{size.width, size.height, size.depthOrArrayLayers};
   // With no frame open the host has submitted the last one, so an encoder of
   // our own lands after it.
-  if (m_wgpuCommandEncoder == nullptr)
+  const bool inFrame = m_wgpuCommandEncoder != nullptr;
+  wgpu::CommandEncoder encoder = inFrame ? m_wgpuCommandEncoder
+                                         : m_wgpuDevice.CreateCommandEncoder();
+  if (!hostMayLoseCopy(source, destination, size))
   {
-    wgpu::CommandEncoder encoder = m_wgpuDevice.CreateCommandEncoder();
     encoder.CopyTextureToTexture(&from, &to, &extent);
+  }
+  else if (!copyThroughBuffer(
+               encoder,
+               from,
+               to,
+               extent,
+               fromTexture->format(),
+               outError))
+  {
+    return false;
+  }
+  if (!inFrame)
+  {
     wgpu::CommandBuffer commands = encoder.Finish();
     m_wgpuQueue.Submit(1, &commands);
     return true;
   }
-  m_wgpuCommandEncoder.CopyTextureToTexture(&from, &to, &extent);
   // Their later uploads of the frame have to queue behind this.
   fromTexture->m_wgpuCopyFrame = m_frameSerial;
   toTexture->m_wgpuCopyFrame = m_frameSerial;
@@ -889,7 +985,7 @@ void ContextWGPU::uploadInOrder(
   // The encoder wants rows a multiple of 256 bytes apart, where a queue
   // write takes them as they come. A compressed format's are rows of blocks.
   const uint32_t rowBytes = textureDataRowBytes(data, texture->format());
-  const uint32_t stride = (rowBytes + 255u) & ~255u;
+  const uint32_t stride = encoderRowStride(rowBytes);
   const uint32_t rows = textureDataRows(data, texture->format());
   const size_t size = size_t(stride) * rows * data.depth;
   wgpu::BufferDescriptor stagingDesc{};

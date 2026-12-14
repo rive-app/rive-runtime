@@ -164,6 +164,20 @@ private:
   // Writes an upload's bytes after the commands recorded so far.
   void uploadInOrder(TextureWGPU* texture, const TextureDataDesc& data);
 
+  // Copies between two textures by way of m_wgpuCopyBuffer. Neither is
+  // compressed, multisampled or a depth format. False when it has no buffer.
+  bool copyThroughBuffer(
+      const wgpu::CommandEncoder& encoder,
+      wgpu::TexelCopyTextureInfo from,
+      wgpu::TexelCopyTextureInfo to,
+      wgpu::Extent3D extent,
+      TextureFormat format,
+      std::string* outError);
+  // Kept, as one dropped after each copy would wait on the page's garbage
+  // collector.
+  wgpu::Buffer m_wgpuCopyBuffer;
+  uint64_t m_wgpuCopyBufferSize = 0;
+
   // Writes `data` into a storage buffer after the commands recorded so far.
   // Refused while a pass is open, and off a 4 byte boundary.
   void writeStorageBuffer(

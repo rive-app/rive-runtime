@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>copyTextureToTexture between a 3D texture and a 2D one</title>
+<pre id="out">running</pre>
+<script type="module">
+// Every texture is 4x4 rgba8unorm. Slice or layer n of a source holds the byte value 50 * (n + 1).
+// Each case makes one copyTextureToTexture call, then reads the destination back with copyTextureToBuffer.
+const lines = [];
+const show = () => { document.getElementById('out').textContent = lines.join('\n'); };
+
+const adapter = await navigator.gpu?.requestAdapter();
+if (!adapter) {
+  lines.push('WebGPU is not available on this page');
+  show();
+  throw new Error(lines[0]);
+}
+const device = await adapter.requestDevice();
+const USAGE = GPUTextureUsage.COPY_SRC | GPUTextureUsage.COPY_DST;
+
+function texture(dimension, depthOrLayers, filled) {
+  const t = device.createTexture({ size: [4, 4, depthOrLayers], dimension, format: 'rgba8unorm', usage: USAGE });
+  for (let n = 0; n < depthOrLayers; n++) {
+    const texels = new Uint8Array(4 * 4 * 4).fill(filled ? 50 * (n + 1) : 0);
+    device.queue.writeTexture({ texture: t, origin: [0, 0, n] }, texels, { bytesPerRow: 16, rowsPerImage: 4 }, [4, 4, 1]);
+  }
+  return t;
+}
+
+// The first byte of each slice or layer.
+async function read(t, depthOrLayers) {
+  const buffer = device.createBuffer({ size: 256 * 4 * depthOrLayers, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToBuffer({ texture: t }, { buffer, bytesPerRow: 256, rowsPerImage: 4 }, [4, 4, depthOrLayers]);
+  device.queue.submit([encoder.finish()]);
+  await buffer.mapAsync(GPUMapMode.READ);
+  const bytes = new Uint8Array(buffer.getMappedRange());
+  const firsts = [];
+  for (let n = 0; n < depthOrLayers; n++) firsts.push(bytes[n * 256 * 4]);
+  buffer.unmap();
+  return firsts;
+}
+
+async function test(name, from, to, sourceZ, destinationZ, depth, expected) {
+  const source = texture(from, 4, true), destination = texture(to, 4, false);
+  device.pushErrorScope('validation');
+  const encoder = device.createCommandEncoder();
+  encoder.copyTextureToTexture(
+    { texture: source, origin: [0, 0, sourceZ] },
+    { texture: destination, origin: [0, 0, destinationZ] },
+    [4, 4, depth]);
+  device.queue.submit([encoder.finish()]);
+  const error = await device.popErrorScope();
+  const got = await read(destination, 4);
+  const pass = !error && got.join() === expected.join();
+  lines.push(`${pass ? 'PASS' : 'FAIL'}  ${name}`);
+  lines.push(`      expected [${expected}]  got [${got}]${error ? '  validation error: ' + error.message : ''}`);
+  show();
+}
+
+await test('2D layer 0 -> 3D slice 0', '2d', '3d', 0, 0, 1, [50, 0, 0, 0]);
+await test('2D layer 0 -> 3D slice 2', '2d', '3d', 0, 2, 1, [0, 0, 50, 0]);
+await test('2D layers 0..1 -> 3D slices 0..1, one call', '2d', '3d', 0, 0, 2, [50, 100, 0, 0]);
+await test('3D slice 1 -> 2D layer 0', '3d', '2d', 1, 0, 1, [100, 0, 0, 0]);
+await test('3D slice 1 -> 2D layer 2', '3d', '2d', 1, 2, 1, [0, 0, 100, 0]);
+await test('3D slices 0..1 -> 2D layers 0..1, one call', '3d', '2d', 0, 0, 2, [50, 100, 0, 0]);
+await test('3D slices 0..1 -> 3D slices 2..3', '3d', '3d', 0, 2, 2, [0, 0, 50, 100]);
+await test('2D layers 0..1 -> 2D layers 2..3', '2d', '2d', 0, 2, 2, [0, 0, 50, 100]);
+lines.push('done');
+show();
+</script>
