@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -1240,6 +1241,67 @@ struct PendingBuilds
   {
     return count() > 0 || parked.load(std::memory_order_relaxed);
   }
+};
+
+// What replay could not do, for the recording thread to report.
+class ReplayFailures
+{
+public:
+  // Says the ones a session ended before its recording thread took.
+  ~ReplayFailures()
+  {
+    for (const std::string& failure : m_waiting)
+    {
+      say(failure);
+    }
+  }
+
+  static void say(const std::string& failure)
+  {
+    fprintf(stderr, "rive ore replay: %s\n", failure.c_str());
+  }
+
+  // Recording thread. Until a host listens a failure is said as it happens.
+  void listen() { m_heard.store(true, std::memory_order_release); }
+
+  // Replay thread.
+  void add(std::string failure)
+  {
+    if (!m_heard.load(std::memory_order_acquire))
+    {
+      say(failure);
+      return;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_waiting.size() < kMost)
+    {
+      m_waiting.push_back(std::move(failure));
+      m_count.store(
+          static_cast<uint32_t>(m_waiting.size()),
+          std::memory_order_release);
+    }
+  }
+
+  // Recording thread.
+  std::vector<std::string> take()
+  {
+    std::vector<std::string> taken;
+    if (m_count.load(std::memory_order_acquire) != 0)
+    {
+      std::lock_guard<std::mutex> lock(m_mutex);
+      taken.swap(m_waiting);
+      m_count.store(0, std::memory_order_release);
+    }
+    return taken;
+  }
+
+private:
+  // A recording thread that stopped taking leaves no more than this waiting.
+  static constexpr size_t kMost = 256;
+  std::mutex m_mutex;
+  std::vector<std::string> m_waiting;
+  std::atomic<uint32_t> m_count{0};
+  std::atomic<bool> m_heard{false};
 };
 
 // ============================================================================

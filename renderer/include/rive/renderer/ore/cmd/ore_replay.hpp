@@ -47,8 +47,21 @@ inline bool replayPassCommand(
     OreResident* table = nullptr)
 {
   auto churned = [&](const char* what, ResourceHandle h) {
+    // The first missing resource names the pass's loss; the rest only cost.
+    if (dropDraws)
+    {
+      return;
+    }
     dropDraws = true;
     const char* note = describe ? describe(h) : nullptr;
+    if (table != nullptr)
+    {
+      table->fail(
+          std::string(what) + " dropped a pass's draws: " +
+              (note != nullptr ? note : "its resource is missing"),
+          table->notReady(h));
+      return;
+    }
     if (note != nullptr)
     {
       RIVE_WARN_THROTTLED(
@@ -110,7 +123,16 @@ inline bool replayPassCommand(
       {
         break; // pass stays null, its commands no-op
       }
+      OwnRefusal refusal(ctx);
       pass = ctx.beginRenderPass(desc);
+      // GL begins a pass over an incomplete framebuffer and only says so.
+      if (table != nullptr && (pass == nullptr || !ctx.lastError().empty()))
+      {
+        table->fail(
+            describeLabelled("render pass", desc.label) +
+            (pass == nullptr ? " could not begin: " : " began in error: ") +
+            refusalReason(ctx.lastError()));
+      }
       break;
     }
     case CommandType::setPipeline:
@@ -296,7 +318,14 @@ inline bool replayPassCommand(
       ComputePassDesc desc{};
       desc.label = blobCString(reader, c.label);
       dropDraws = false;
+      OwnRefusal refusal(ctx);
       computePass = ctx.beginComputePass(desc);
+      if (computePass == nullptr && table != nullptr)
+      {
+        table->fail(
+            describeLabelled("compute pass", desc.label) +
+            " could not begin: " + refusalReason(ctx.lastError()));
+      }
       break;
     }
     case CommandType::setComputePipeline:

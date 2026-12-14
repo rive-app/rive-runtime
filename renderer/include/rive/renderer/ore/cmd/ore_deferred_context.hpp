@@ -18,6 +18,7 @@
 #include "rive/renderer/ore/ore_context.hpp"
 #include "utils/lite_rtti.hpp"
 #include <cassert>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -585,6 +586,29 @@ public:
   {
     return m_pendingBuilds;
   }
+  const std::shared_ptr<ReplayFailures>& replayFailures() const
+  {
+    return m_replayFailures;
+  }
+
+  // Who hears what replay could not do, in place of stderr. Called on the
+  // recording thread, from reportReplayFailures. Set before the first replay.
+  void onReplayFailure(std::function<void(const std::string&)> handler)
+  {
+    assert(handler != nullptr);
+    m_onReplayFailure = std::move(handler);
+    m_replayFailures->listen();
+  }
+
+  // Recording thread. Every frame's reset calls it; a host that records no
+  // further frame calls it once replay is done.
+  void reportReplayFailures()
+  {
+    for (const std::string& failure : m_replayFailures->take())
+    {
+      m_onReplayFailure(failure);
+    }
+  }
 
   bool isRecording() const override { return true; }
 
@@ -883,6 +907,7 @@ public:
   {
     // A pass still open would append its finish into the next frame.
     finishOpenPassesFrom(0);
+    reportReplayFailures();
     forgetCopiedTextures();
     m_drawBounds.resetFrame();
     m_segmentDeps = {};
@@ -1151,6 +1176,9 @@ private:
   ReplayCaps m_caps;
   std::shared_ptr<PendingBuilds>
       m_pendingBuilds = std::make_shared<PendingBuilds>();
+  std::shared_ptr<ReplayFailures>
+      m_replayFailures = std::make_shared<ReplayFailures>();
+  std::function<void(const std::string&)> m_onReplayFailure;
   Context* m_real;
   OreCommandBuffer m_render; // the one ordered stream
   // Emptied by the destructor while the stream still lives.

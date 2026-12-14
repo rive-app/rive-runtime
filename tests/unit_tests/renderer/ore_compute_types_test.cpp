@@ -3,6 +3,8 @@
  */
 // The compute pipeline and pass types, checked without a GPU: what a device
 // must accept before a backend builds anything.
+#include "rive/renderer/cmd/deferred_replayer.hpp"
+#include "rive/renderer/cmd/deferred_session.hpp"
 #include "rive/renderer/ore/cmd/ore_command_silver.hpp"
 #include "rive/renderer/ore/cmd/ore_deferred_compute_pass.hpp"
 #include "rive/renderer/ore/cmd/ore_deferred_context.hpp"
@@ -11,6 +13,7 @@
 #include "rive/renderer/ore/ore_context.hpp"
 #include "rive/renderer/ore/ore_draw_bindings.hpp"
 #include "rive/renderer/ore/ore_script_guards.hpp"
+#include "deferred_test_sink.hpp"
 #include <catch.hpp>
 #include <algorithm>
 #include <cstring>
@@ -1074,6 +1077,180 @@ TEST_CASE("storage buffers survive record and replay", "[ore][compute]")
   CHECK(replayed.buffer->usage() == BufferUsage::storage);
   CHECK(replayed.buffer->size() == 1024);
   CHECK(target.uniforms[0].buffer->usage() == BufferUsage::uniform);
+}
+
+TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
+{
+  using namespace rive::ore::cmd;
+  DeferredOreContext recorder{ReplayCaps()};
+  BufferDesc desc{};
+  desc.usage = BufferUsage::uniform;
+  desc.size = 16;
+  desc.label = "grid";
+  rcp<Buffer> grid = recorder.makeBuffer(desc);
+  REQUIRE(grid != nullptr);
+  std::vector<std::string> heard;
+  recorder.onReplayFailure(
+      [&](const std::string& failure) { heard.push_back(failure); });
+
+  // A device that makes no buffer.
+  ComputeContext device;
+  OreResident table;
+  table.failures = recorder.replayFailures().get();
+  const OreCommandBuffer& stream = recorder.stream();
+  // Twice, as a failed make is tried again by every frame that carries it.
+  replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+  replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+  CHECK(heard.empty());
+  recorder.resetFrame();
+  REQUIRE(heard.size() == 1);
+  CHECK(heard[0] == "buffer of 16 bytes 'grid' failed: the device refused it");
+  recorder.resetFrame();
+  CHECK(heard.size() == 1);
+
+  SECTION("one that repeats every frame is said again only after a while")
+  {
+    FailureRepeats repeats;
+    const FailureRepeats::Clock::time_point start{};
+    CHECK(repeats.isNew("texture upload refused", start));
+    CHECK_FALSE(repeats.isNew("texture upload refused", start));
+    CHECK(repeats.isNew("texture copy refused", start));
+    CHECK(repeats.isNew("texture upload refused", start + repeats.kQuiet));
+  }
+  SECTION("a burst of different ones is cut short, and a later one is new")
+  {
+    FailureRepeats repeats;
+    const FailureRepeats::Clock::time_point start{};
+    size_t said = 0;
+    for (int i = 0; i < 100; ++i)
+    {
+      said += repeats.isNew("buffer '" + std::to_string(i) + "' failed", start);
+    }
+    CHECK(said == repeats.kMost);
+    CHECK(repeats.isNew("buffer 'late' failed", start + repeats.kQuiet));
+  }
+  SECTION("a target the host has yet to ready is not reported as a failure")
+  {
+    Context::TargetDesc target;
+    target.width = 8;
+    target.height = 8;
+    recorder.setTarget(target);
+    RenderPassDesc pass{};
+    pass.colorCount = 1;
+    rcp<TextureView> view = recorder.targetView();
+    pass.colorAttachments[0].view = view.get();
+    recorder.beginRenderPass(pass)->finish();
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    CHECK(heard.size() == 1);
+  }
+  SECTION("a target of the declared size that the device will not wrap is")
+  {
+    struct Target : gpu::RenderTarget
+    {
+      Target() : gpu::RenderTarget(8, 8) {}
+    };
+    rcp<Target> hostTarget = make_rcp<Target>();
+    device.setRenderTarget(hostTarget.get());
+    Context::TargetDesc target;
+    target.width = 8;
+    target.height = 8;
+    recorder.setTarget(target);
+    rcp<TextureView> view = recorder.targetView();
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 2);
+    CHECK(heard[1] == "targetView failed: the device refused it");
+  }
+  SECTION("an image with no texture is, as its view is recorded only once")
+  {
+    rcp<TextureView> view = recorder.recordWrapImageView(1, 4, 4);
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 2);
+    CHECK(heard[1] == "wrapImageView skipped, unresolved dependency");
+  }
+  SECTION("a pass that begins with an error of its own is")
+  {
+    struct BegunPass : RenderPass
+    {
+      void setPipeline(Pipeline*) override {}
+      void setVertexBuffer(uint32_t, Buffer*, uint32_t) override {}
+      void setIndexBuffer(Buffer*, IndexFormat, uint32_t) override {}
+      void setBindGroup(uint32_t, BindGroup*, const uint32_t*, uint32_t)
+          override
+      {}
+      void setViewport(float, float, float, float, float, float) override {}
+      void setScissorRect(uint32_t, uint32_t, uint32_t, uint32_t) override {}
+      void setStencilReference(uint32_t) override {}
+      void setBlendColor(float, float, float, float) override {}
+      void draw(uint32_t, uint32_t, uint32_t, uint32_t) override {}
+      void drawIndexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) override
+      {}
+      void finish() override { m_finished = true; }
+    };
+    // As GL does over an incomplete framebuffer.
+    struct Complaining : ComputeContext
+    {
+      std::unique_ptr<RenderPass> beginRenderPass(
+          const RenderPassDesc&,
+          std::string*) override
+      {
+        setLastError("framebuffer incomplete");
+        return std::make_unique<BegunPass>();
+      }
+    } complaining;
+    RenderPassDesc pass{};
+    pass.label = "shadow";
+    recorder.beginRenderPass(pass)->finish();
+    replayOreStream(
+        complaining,
+        stream.commandBytes(),
+        stream.blobBytes(),
+        table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 2);
+    CHECK(
+        heard[1] == "render pass 'shadow' began in error: framebuffer "
+                    "incomplete");
+  }
+  SECTION("an earlier refusal is still there to read once a later one is")
+  {
+    device.setLastError("texture upload refused");
+    {
+      OwnRefusal refusal(device);
+      CHECK(device.lastError().empty());
+    }
+    CHECK(device.lastError() == "texture upload refused");
+  }
+  SECTION("with no host listening nothing waits to be taken")
+  {
+    ReplayFailures unheard;
+    unheard.add("sampler failed: the device refused it");
+    CHECK(unheard.take().empty());
+  }
+}
+
+TEST_CASE("a session's replayer reports to the session's recorder", "[ore]")
+{
+  rive::cmd::DeferredSession session(ReplayCaps{});
+  rive::cmd::DeferredReplayer replayer;
+  std::vector<std::string> heard;
+  session.oreContext().onReplayFailure(
+      [&](const std::string& failure) { heard.push_back(failure); });
+  BufferDesc desc{};
+  desc.usage = BufferUsage::uniform;
+  desc.size = 16;
+  rcp<Buffer> buffer = session.oreContext().makeBuffer(desc);
+
+  // A sink with no GPU context.
+  deferred_test::TestSink sink;
+  rive::cmd::DeferredFrame frame = rive::cmd::takeFrame(session);
+  replayer.replayFrame(frame, sink);
+  CHECK(heard.empty());
+  session.resetFrame();
+  REQUIRE(heard.size() == 1);
+  CHECK(heard[0].find("no GPU context") != std::string::npos);
 }
 
 namespace

@@ -114,6 +114,7 @@ struct DeferredFrame
   bool replaysOre = false;
   std::shared_ptr<std::atomic<bool>> layerMaskFailed;
   std::shared_ptr<ore::PendingBuilds> pendingBuilds;
+  std::shared_ptr<ore::ReplayFailures> replayFailures;
   uint32_t pipelinesMade = 0;
 };
 
@@ -131,6 +132,7 @@ inline void snapshotFrameState(DeferredSession& session, DeferredFrame& f)
   f.replaysOre = session.replaysOre();
   f.layerMaskFailed = session.layerMaskFailed();
   f.pendingBuilds = session.oreContext().pendingBuilds();
+  f.replayFailures = session.oreContext().replayFailures();
   f.pipelinesMade = f.pendingBuilds->made;
 }
 
@@ -191,7 +193,8 @@ public:
         session.oreContext().drawnTargetSize(),
         session.layerMaskFailed().get(),
         session.oreContext().pendingBuilds().get(),
-        session.oreContext().pendingBuilds()->made);
+        session.oreContext().pendingBuilds()->made,
+        session.oreContext().replayFailures().get());
   }
 
   // Snapshot form: replay an owned frame, independent of the session.
@@ -218,7 +221,8 @@ public:
         frame.oreTargetSize,
         frame.layerMaskFailed.get(),
         frame.pendingBuilds.get(),
-        frame.pipelinesMade);
+        frame.pipelinesMade,
+        frame.replayFailures.get());
   }
 
   // Drop the resident tables so the next replay recreates everything.
@@ -262,9 +266,11 @@ private:
       uint32_t oreTargetSize,
       std::atomic<bool>* layerMaskFailed,
       ore::PendingBuilds* pendingBuilds,
-      uint32_t pipelinesMade)
+      uint32_t pipelinesMade,
+      ore::ReplayFailures* replayFailures)
   {
     m_stats = ReplayStats{};
+    m_ore.failures = replayFailures;
     // A host submits a frame before it replays the next. Asking a sink for
     // its Ore context makes one, so only where Ore has replayed.
     if (m_oreReplayed)
@@ -404,10 +410,9 @@ private:
       {
         // One shot content like a canvas wrap never re-records, so a
         // skipped stream is permanent loss, never silent.
-        RIVE_WARN_THROTTLED(
-            "rive deferred: no ore context, dropping %u ore command "
-            "bytes (canvas content will be lost)\n",
-            end - begin);
+        m_ore.fail(
+            "no GPU context to replay a script's GPU work on, so what it "
+            "drew is lost");
         return;
       }
       // A host that declared caps recorded against them; a replay

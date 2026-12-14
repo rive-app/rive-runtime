@@ -12,6 +12,7 @@
 #include "rive/renderer/ore/ore_texture.hpp"
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -23,6 +24,80 @@
 // is dropped by the generation check.
 namespace rive::ore::cmd
 {
+
+// Tells a new failure from one that repeats every frame. Replay thread.
+class FailureRepeats
+{
+public:
+  using Clock = std::chrono::steady_clock;
+
+  // False within kQuiet of the failure last being new, and for one more
+  // than the kMost followed.
+  bool isNew(const std::string& failure, Clock::time_point now = Clock::now())
+  {
+    auto said = m_said.find(failure);
+    if (said != m_said.end())
+    {
+      if (now - said->second < kQuiet)
+      {
+        return false;
+      }
+      said->second = now;
+      return true;
+    }
+    if (m_said.size() >= kMost)
+    {
+      for (auto it = m_said.begin(); it != m_said.end();)
+      {
+        it = now - it->second < kQuiet ? std::next(it) : m_said.erase(it);
+      }
+      if (m_said.size() >= kMost)
+      {
+        return false;
+      }
+    }
+    m_said.emplace(failure, now);
+    return true;
+  }
+
+  static constexpr size_t kMost = 64;
+  static constexpr std::chrono::seconds kQuiet{2};
+
+private:
+  std::unordered_map<std::string, Clock::time_point> m_said;
+};
+
+// Reads the refusal of the one call made in its scope, and puts back an
+// earlier refusal that call left alone.
+class OwnRefusal
+{
+public:
+  explicit OwnRefusal(Context& ctx) : m_ctx(ctx), m_earlier(ctx.lastError())
+  {
+    ctx.clearLastError();
+  }
+  ~OwnRefusal()
+  {
+    if (m_ctx.lastError().empty() && !m_earlier.empty())
+    {
+      m_ctx.setLastError("%s", m_earlier.c_str());
+    }
+  }
+
+private:
+  Context& m_ctx;
+  std::string m_earlier;
+};
+
+inline std::string refusalReason(const std::string& why)
+{
+  return why.empty() ? "the device refused it" : why;
+}
+
+inline std::string describeLabelled(const std::string& what, const char* label)
+{
+  return label != nullptr && label[0] != 0 ? what + " '" + label + "'" : what;
+}
 
 // Slot type tag: one allocator serves every resource type, so an id race
 // under churn can put a differently typed object in a referenced slot. A
@@ -49,16 +124,46 @@ struct OreResident
   std::vector<OreKind> kinds;
   // Why a slot is null — label plus reason captured when a make fails or
   // is skipped — so pass replay names the resource, not a bare handle.
-  std::unordered_map<ResourceHandle, std::string> failureNotes;
-
-  void noteFailure(ResourceHandle id, std::string note)
+  struct FailureNote
   {
-    failureNotes[id] = std::move(note);
+    std::string text;
+    // The host has yet to ready it, which only stderr hears of.
+    bool notReady;
+  };
+  std::unordered_map<ResourceHandle, FailureNote> failureNotes;
+
+  void noteFailure(ResourceHandle id, std::string note, bool notReady = false)
+  {
+    failureNotes[id] = {std::move(note), notReady};
   }
   const char* failureNote(ResourceHandle id) const
   {
     auto it = failureNotes.find(id);
-    return it != failureNotes.end() ? it->second.c_str() : nullptr;
+    return it != failureNotes.end() ? it->second.text.c_str() : nullptr;
+  }
+  bool notReady(ResourceHandle id) const
+  {
+    auto it = failureNotes.find(id);
+    return it != failureNotes.end() && it->second.notReady;
+  }
+
+  // Where the recording thread hears of a failure, when it listens.
+  ReplayFailures* failures = nullptr;
+  FailureRepeats repeats;
+  void fail(std::string message, bool notReady = false)
+  {
+    if (!repeats.isNew(message))
+    {
+      return;
+    }
+    if (failures != nullptr && !notReady)
+    {
+      failures->add(std::move(message));
+    }
+    else
+    {
+      ReplayFailures::say(message);
+    }
   }
 
   void set(
@@ -170,14 +275,9 @@ inline void failMake(
     const std::string& why)
 {
   table.set(id, nullptr, generation, kind);
-  RIVE_WARN_THROTTLED(
-      "rive ore replay: make %s id=%u gen=%u "
-      "failed: %s\n",
-      desc.c_str(),
-      id,
-      generation,
-      why.c_str());
-  table.noteFailure(id, desc + " failed: " + why);
+  std::string note = desc + " failed: " + refusalReason(why);
+  table.fail(note);
+  table.noteFailure(id, std::move(note));
 }
 
 // False while the link runs. A failure lands as a failed make would.
@@ -344,24 +444,18 @@ inline bool replayOreLifecycle(
     }
     return layouts;
   };
-  auto describeMake = [](const char* what, const char* label) {
-    return std::string(what) + " '" + (label != nullptr ? label : "") + "'";
-  };
   // The null slot keeps the dense table aligned with minted ids; skipping
   // the set would discard every later make behind the hole.
   auto skipUnresolvedMake = [&](ResourceHandle id,
                                 uint32_t generation,
-                                const char* what,
-                                const char* label) -> bool {
-    std::string desc = describeMake(what, label);
-    RIVE_WARN_THROTTLED(
-        "rive ore replay: skip make %s id=%u gen=%u "
-        "(unresolved dep, churn)\n",
-        desc.c_str(),
-        id,
-        generation);
+                                const std::string& what,
+                                const char* label,
+                                bool notReady = false) -> bool {
+    std::string note = describeLabelled(what, label) +
+                       " skipped, unresolved dependency";
     table.set(id, nullptr, generation, OreKind::none);
-    table.noteFailure(id, desc + " skipped, unresolved dependency");
+    table.fail(note, notReady);
+    table.noteFailure(id, std::move(note), notReady);
     return true; // empty slot, downstream draws drop
   };
   // Lands the made object in the table; a null remembers why, so a later
@@ -370,12 +464,12 @@ inline bool replayOreLifecycle(
                      uint32_t generation,
                      OreKind kind,
                      rcp<rive::gpu::GPUResource> obj,
-                     const char* what,
+                     const std::string& what,
                      const char* label,
                      const std::string& why) {
     if (obj == nullptr)
     {
-      failMake(table, id, generation, kind, describeMake(what, label), why);
+      failMake(table, id, generation, kind, describeLabelled(what, label), why);
       return;
     }
     table.set(id, std::move(obj), generation, kind);
@@ -398,7 +492,16 @@ inline bool replayOreLifecycle(
       d.immutable = pod.immutable;
       d.data = bytesOf(pod.data);
       d.label = cstr(pod.label);
-      table.set(m.id, ctx.makeBuffer(d), m.generation, OreKind::buffer);
+      OwnRefusal refusal(ctx);
+      auto buffer = ctx.makeBuffer(d);
+      setMade(
+          m.id,
+          m.generation,
+          OreKind::buffer,
+          std::move(buffer),
+          "buffer of " + std::to_string(d.size) + " bytes",
+          d.label,
+          ctx.lastError());
       return true;
     }
     case CommandType::makeTexture:
@@ -420,7 +523,18 @@ inline bool replayOreLifecycle(
       d.numMipmaps = pod.numMipmaps;
       d.sampleCount = pod.sampleCount;
       d.label = cstr(pod.label);
-      table.set(m.id, ctx.makeTexture(d), m.generation, OreKind::texture);
+      OwnRefusal refusal(ctx);
+      auto texture = ctx.makeTexture(d);
+      setMade(
+          m.id,
+          m.generation,
+          OreKind::texture,
+          std::move(texture),
+          "texture of " + std::to_string(d.width) + " by " +
+              std::to_string(d.height) + " by " +
+              std::to_string(d.depthOrArrayLayers),
+          d.label,
+          ctx.lastError());
       return true;
     }
     case CommandType::makeSampler:
@@ -443,7 +557,16 @@ inline bool replayOreLifecycle(
       d.maxLod = pod.maxLod;
       d.maxAnisotropy = pod.maxAnisotropy;
       d.label = cstr(pod.label);
-      table.set(m.id, ctx.makeSampler(d), m.generation, OreKind::sampler);
+      OwnRefusal refusal(ctx);
+      auto sampler = ctx.makeSampler(d);
+      setMade(
+          m.id,
+          m.generation,
+          OreKind::sampler,
+          std::move(sampler),
+          "sampler",
+          d.label,
+          ctx.lastError());
       return true;
     }
     case CommandType::makeShaderModule:
@@ -489,7 +612,7 @@ inline bool replayOreLifecycle(
       d.deferBuildCheck = true;
       // The note carries full compiler output; deferred recording
       // accepted this module, so replay is where the failure exists.
-      ctx.clearLastError();
+      OwnRefusal refusal(ctx);
       auto module = ctx.makeShaderModule(d);
       setMade(
           m.id,
@@ -515,11 +638,16 @@ inline bool replayOreLifecycle(
       d.entries = reinterpret_cast<const BindGroupLayoutEntry*>(
           bytesOf(pod.entries));
       d.label = cstr(pod.label);
-      table.set(
+      OwnRefusal refusal(ctx);
+      auto layout = ctx.makeBindGroupLayout(d);
+      setMade(
           m.id,
-          ctx.makeBindGroupLayout(d),
           m.generation,
-          OreKind::bindGroupLayout);
+          OreKind::bindGroupLayout,
+          std::move(layout),
+          "bind group layout",
+          d.label,
+          ctx.lastError());
       return true;
     }
     case CommandType::makeTextureView:
@@ -540,11 +668,16 @@ inline bool replayOreLifecycle(
       d.layerCount = pod.layerCount;
       if (unresolvedDep)
         return skipUnresolvedMake(m.id, m.generation, "textureView", nullptr);
-      table.set(
+      OwnRefusal refusal(ctx);
+      auto view = ctx.makeTextureView(d);
+      setMade(
           m.id,
-          ctx.makeTextureView(d),
           m.generation,
-          OreKind::textureView);
+          OreKind::textureView,
+          std::move(view),
+          "textureView",
+          nullptr,
+          ctx.lastError());
       return true;
     }
     case CommandType::makePipeline:
@@ -619,7 +752,7 @@ inline bool replayOreLifecycle(
       if (linking)
       {
         table.startBuilding(
-            {m.id, m.generation, describeMake("pipeline", name)});
+            {m.id, m.generation, describeLabelled("pipeline", name)});
       }
       return true;
     }
@@ -717,7 +850,7 @@ inline bool replayOreLifecycle(
       d.storageBufferCount = pod.storageBufferCount;
       if (unresolvedDep)
         return skipUnresolvedMake(m.id, m.generation, "bindGroup", d.label);
-      ctx.clearLastError();
+      OwnRefusal refusal(ctx);
       auto bindGroup = ctx.makeBindGroup(d);
       setMade(
           m.id,
@@ -763,6 +896,7 @@ inline bool replayOreLifecycle(
         if (!tex->upload(d, &error))
         {
           ctx.setLastError("%s", error.c_str());
+          table.fail("texture upload refused: " + error);
         }
       }
       return true;
@@ -776,18 +910,21 @@ inline bool replayOreLifecycle(
           resolve(cmd.destination, OreKind::texture));
       if (source != nullptr && destination != nullptr)
       {
-        ctx.copyTextureToTexture(
-            {source,
-             cmd.sourceMip,
-             cmd.sourceOrigin[0],
-             cmd.sourceOrigin[1],
-             cmd.sourceOrigin[2]},
-            {destination,
-             cmd.destinationMip,
-             cmd.destinationOrigin[0],
-             cmd.destinationOrigin[1],
-             cmd.destinationOrigin[2]},
-            {cmd.size[0], cmd.size[1], cmd.size[2]});
+        if (!ctx.copyTextureToTexture(
+                {source,
+                 cmd.sourceMip,
+                 cmd.sourceOrigin[0],
+                 cmd.sourceOrigin[1],
+                 cmd.sourceOrigin[2]},
+                {destination,
+                 cmd.destinationMip,
+                 cmd.destinationOrigin[0],
+                 cmd.destinationOrigin[1],
+                 cmd.destinationOrigin[2]},
+                {cmd.size[0], cmd.size[1], cmd.size[2]}))
+        {
+          table.fail(std::string("texture copy refused: ") + ctx.lastError());
+        }
       }
       return true;
     }
@@ -799,12 +936,15 @@ inline bool replayOreLifecycle(
           resolve(cmd.destination, OreKind::buffer));
       if (source != nullptr && destination != nullptr)
       {
-        ctx.copyBufferToBuffer(
-            source,
-            cmd.sourceOffset,
-            destination,
-            cmd.destinationOffset,
-            cmd.size);
+        if (!ctx.copyBufferToBuffer(
+                source,
+                cmd.sourceOffset,
+                destination,
+                cmd.destinationOffset,
+                cmd.size))
+        {
+          table.fail(std::string("buffer copy refused: ") + ctx.lastError());
+        }
       }
       return true;
     }
@@ -817,11 +957,16 @@ inline bool replayOreLifecycle(
           resolve(cmd.destination, OreKind::buffer));
       if (source != nullptr && destination != nullptr)
       {
-        ctx.copyTextureToBuffer(
-            {source, cmd.mip, cmd.origin[0], cmd.origin[1], cmd.origin[2]},
-            {cmd.size[0], cmd.size[1], cmd.size[2]},
-            destination,
-            {cmd.offset, cmd.bytesPerRow, cmd.rowsPerImage});
+        if (!ctx.copyTextureToBuffer(
+                {source, cmd.mip, cmd.origin[0], cmd.origin[1], cmd.origin[2]},
+                {cmd.size[0], cmd.size[1], cmd.size[2]},
+                destination,
+                {cmd.offset, cmd.bytesPerRow, cmd.rowsPerImage}))
+        {
+          table.fail(
+              std::string("texture to buffer copy refused: ") +
+              ctx.lastError());
+        }
       }
       return true;
     }
@@ -849,26 +994,32 @@ inline bool replayOreLifecycle(
       if (pod.mode == static_cast<uint32_t>(WrapCanvasViewMode::targetView))
       {
         rive::gpu::RenderTarget* target = ctx.renderTarget();
-        rcp<TextureView> wrapped = target != nullptr &&
-                                           packTargetSize(
-                                               target->width(),
-                                               target->height()) == pod.canvasId
-                                       ? ctx.wrapRenderTarget(target)
-                                       : nullptr;
-        if (wrapped == nullptr)
+        // Recorded again every frame, so a target that is absent or of
+        // another size is only awaited.
+        if (target == nullptr ||
+            packTargetSize(target->width(), target->height()) != pod.canvasId)
         {
           return skipUnresolvedMake(
               pod.id,
               pod.generation,
               "targetView",
-              nullptr);
+              nullptr,
+              true);
         }
-        table.set(
+        OwnRefusal refusal(ctx);
+        rcp<TextureView> wrapped = ctx.wrapRenderTarget(target);
+        if (wrapped != nullptr)
+        {
+          table.frameTargets.push_back(pod.id);
+        }
+        setMade(
             pod.id,
-            std::move(wrapped),
             pod.generation,
-            OreKind::textureView);
-        table.frameTargets.push_back(pod.id);
+            OreKind::textureView,
+            std::move(wrapped),
+            "targetView",
+            nullptr,
+            ctx.lastError());
         return true;
       }
       if (table.alive(pod.id, pod.generation))
@@ -883,6 +1034,7 @@ inline bool replayOreLifecycle(
         auto* riveImage = image ? lite_rtti_cast<rive::RiveRenderImage*>(image)
                                 : nullptr;
         rive::gpu::Texture* tex = riveImage ? riveImage->getTexture() : nullptr;
+        OwnRefusal refusal(ctx);
         rcp<TextureView> wrapped;
         if (tex != nullptr)
         {
@@ -898,11 +1050,14 @@ inline bool replayOreLifecycle(
               "wrapImageView",
               nullptr);
         }
-        table.set(
+        setMade(
             pod.id,
-            std::move(wrapped),
             pod.generation,
-            OreKind::textureView);
+            OreKind::textureView,
+            std::move(wrapped),
+            "wrapImageView",
+            nullptr,
+            ctx.lastError());
         return true;
       }
       rive::gpu::RenderCanvas* canvas = canvasAt ? canvasAt(pod.canvasId)

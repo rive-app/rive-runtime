@@ -15,7 +15,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <functional>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -67,6 +69,12 @@ public:
   {
     return m_pendingBuilds;
   }
+  const std::shared_ptr<ore::ReplayFailures>& replayFailures() const
+  {
+    return m_replayFailures;
+  }
+  void onReplayFailure(std::function<void(const std::string&)>) {}
+  void reportReplayFailures() {}
 
 private:
   ore::ReplayCaps m_caps;
@@ -74,6 +82,8 @@ private:
   std::vector<rcp<gpu::GPUResource>> m_realResources;
   std::shared_ptr<ore::PendingBuilds>
       m_pendingBuilds = std::make_shared<ore::PendingBuilds>();
+  std::shared_ptr<ore::ReplayFailures>
+      m_replayFailures = std::make_shared<ore::ReplayFailures>();
 };
 #endif
 
