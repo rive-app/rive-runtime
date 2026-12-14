@@ -40,10 +40,6 @@
 
 namespace rive::gpu
 {
-constexpr size_t kDefaultSimpleGradientCapacity = 512;
-constexpr size_t kDefaultComplexGradientCapacity = 1024;
-constexpr size_t kDefaultDrawCapacity = 2048;
-
 // TODO: Move this variable to PlatformFeatures.
 constexpr uint32_t kMaxTextureHeight = 2048;
 constexpr size_t kMaxTessellationVertexCount = kMaxTextureHeight *
@@ -185,11 +181,12 @@ size_t DeepHashGradient::operator()(const GradientContentKey& key) const
 
 RenderContext::RenderContext(std::unique_ptr<RenderContextImpl> impl)
     : m_impl(std::move(impl))
-    ,
     // -1 from m_maxPathID so we reserve a path record for the clearColor paint
     // (for atomic mode). This also allows us to index the storage buffers
     // directly by pathID.
-    m_maxPathID(MaxPathID(m_impl->platformFeatures().pathIDGranularity) - 1)
+    , m_maxPathID(MaxPathID(m_impl->platformFeatures().pathIDGranularity) - 1)
+    , m_riveRendererStatePoolAllocator{
+          std::make_shared<detail::RiveRendererStatePoolAllocator>()}
 {
   // Validate platformFeatures: if supportsBlendAdvancedCoherentKHR is set,
   // supportsBlendAdvancedKHR must also be.
@@ -364,7 +361,9 @@ void RenderContext::resetContainers()
     // Should get reset to 1 after flush().
     assert(m_logicalFlushes.size() == 1);
     m_logicalFlushes.resize(1);
-    m_logicalFlushes.front()->resetContainers();
+#ifndef NDEBUG
+    m_logicalFlushes.front()->validatePerFrameMemoryFreed();
+#endif
   }
 
   m_indirectDrawList.clear();
@@ -381,18 +380,32 @@ RenderContext::LogicalFlush::LogicalFlush(RenderContext* parent) : m_ctx(parent)
   rewind();
 }
 
+void RenderContext::LogicalFlush::ensurePerFrameContainers()
+{
+  if (!m_perFrame.has_value())
+  {
+    m_perFrame.emplace(m_ctx->perFrameAllocator());
+  }
+}
+
+RenderContext::LogicalFlush::PerFrameContainers::PerFrameContainers(
+    TrivialBlockAllocator& alloc)
+    : m_simpleGradients{{&alloc}}
+    , m_pendingSimpleGradDraws{{&alloc}}
+    , m_complexGradients{{&alloc}}
+    , m_pendingComplexGradDraws{{&alloc}}
+    , m_clips{{&alloc}}
+    , m_draws{{&alloc}}
+    , m_pendingFeatherAtlasDraws{{&alloc}}
+{}
+
 void RenderContext::LogicalFlush::rewind()
 {
   RIVE_PROF_SCOPE_L(1)
   m_resourceCounts = Draw::ResourceCounters();
   m_drawPassCount = 0;
-  m_simpleGradients.clear();
-  m_pendingSimpleGradDraws.clear();
-  m_complexGradients.clear();
-  m_pendingComplexGradDraws.clear();
+  m_perFrame = std::nullopt;
   m_pendingGradSpanCount = 0;
-  m_clips.clear();
-  m_draws.clear();
   m_combinedDrawBounds = IAABB::makeMaximallyNegative();
   m_combinedDrawContents = gpu::DrawContents::none;
 
@@ -419,13 +432,9 @@ void RenderContext::LogicalFlush::rewind()
   m_nextMidpointFanContourID = 0;
   m_nextOuterCubicContourID = 0;
 
-  if (m_featherAtlasRectanizer != nullptr)
-  {
-    m_featherAtlasRectanizer->reset();
-  }
+  m_featherAtlasRectanizer = std::nullopt;
   m_featherAtlasMaxX = 0;
   m_featherAtlasMaxY = 0;
-  m_pendingFeatherAtlasDraws.clear();
 
 #if RIVE_USE_COVERAGE_BUFFER
   m_coverageBufferLength = 0;
@@ -436,33 +445,12 @@ void RenderContext::LogicalFlush::rewind()
   RIVE_DEBUG_CODE(m_hasDoneLayout = false;)
 }
 
-void RenderContext::LogicalFlush::resetContainers()
+#ifndef NDEBUG
+void RenderContext::LogicalFlush::validatePerFrameMemoryFreed()
 {
-  m_clips.clear();
-  m_clips.shrink_to_fit();
-  m_draws.clear();
-  m_draws.shrink_to_fit();
-  m_draws.reserve(kDefaultDrawCapacity);
-
-  m_simpleGradients.rehash(0);
-  m_simpleGradients.reserve(kDefaultSimpleGradientCapacity);
-
-  m_pendingSimpleGradDraws.clear();
-  m_pendingSimpleGradDraws.shrink_to_fit();
-  m_pendingSimpleGradDraws.reserve(kDefaultSimpleGradientCapacity);
-
-  m_complexGradients.rehash(0);
-  m_complexGradients.reserve(kDefaultComplexGradientCapacity);
-
-  m_pendingComplexGradDraws.clear();
-  m_pendingComplexGradDraws.shrink_to_fit();
-  m_pendingComplexGradDraws.reserve(kDefaultComplexGradientCapacity);
-
-  m_pendingFeatherAtlasDraws.clear();
-  m_pendingFeatherAtlasDraws.shrink_to_fit();
-  // Don't reserve any space in m_pendingFeatherAtlasDraws since there are
-  // many usecases where it isn't used at all.
+  assert(!m_perFrame.has_value());
 }
+#endif
 
 gpu::InterlockMode RenderContext::selectInterlockMode(
     const RenderContext::FrameDescriptor& frameDescriptor)
@@ -584,11 +572,25 @@ uint32_t RenderContext::LogicalFlush::generateClipID(
     uint32_t parentClipID,
     AABBu16 tightenedBounds)
 {
-  if (m_clips.size() < m_ctx->m_maxPathID) // maxClipID == maxPathID.
+  ensurePerFrameContainers();
+
+  if (m_perFrame->m_clips.size() <
+      m_ctx->m_maxPathID) // maxClipID == maxPathID.
   {
-    m_clips.emplace_back(contentBounds, parentClipID, tightenedBounds);
-    assert(m_ctx->m_clipContentID != m_clips.size());
-    return math::lossless_numeric_cast<uint32_t>(m_clips.size());
+    if (m_perFrame->m_clips.capacity() == 0)
+    {
+      // Reserve some amount of clips at the start, since this is using the
+      // per-frame allocator and we don't want to churn a whole vector on it
+      constexpr size_t MinClipReserveCount = 16;
+      m_perFrame->m_clips.reserve(MinClipReserveCount);
+    }
+
+    m_perFrame->m_clips.emplace_back(
+        contentBounds,
+        parentClipID,
+        tightenedBounds);
+    assert(m_ctx->m_clipContentID != m_perFrame->m_clips.size());
+    return math::lossless_numeric_cast<uint32_t>(m_perFrame->m_clips.size());
   }
   return 0; // There are no available clip IDs. The caller should flush and
             // try again.
@@ -597,9 +599,10 @@ uint32_t RenderContext::LogicalFlush::generateClipID(
 RenderContext::LogicalFlush::ClipInfo& RenderContext::LogicalFlush::
     getWritableClipInfo(uint32_t clipID)
 {
+  assert(m_perFrame.has_value());
   assert(clipID > 0);
-  assert(clipID <= m_clips.size());
-  return m_clips[clipID - 1];
+  assert(clipID <= m_perFrame->m_clips.size());
+  return m_perFrame->m_clips[clipID - 1];
 }
 
 bool RenderContext::pushDraws(DrawUniquePtr draws[], size_t drawCount)
@@ -615,6 +618,8 @@ bool RenderContext::LogicalFlush::pushDraws(
 {
   RIVE_PROF_SCOPE_L(1)
   assert(!m_hasDoneLayout);
+
+  ensurePerFrameContainers();
 
   PUSH_DISABLE_CLANG_SIMD_ABI_WARNING()
   auto countsVector = m_resourceCounts.toVec();
@@ -677,13 +682,28 @@ bool RenderContext::LogicalFlush::pushDraws(
     }
   }
 
+  if (m_perFrame->m_draws.capacity() == 0)
+  {
+    // Reserve a reasonable amount of draws.
+    // NOTE: Most of the rivs in our test directory have a m_draws.size() in the
+    // low-hundreds, one has 1089 and one has 3726. 2k was chosen here to catch
+    // all but one of these cases with no reallocations (the one remaining one
+    // will have a single reallocation).
+    //
+    // We could (if we determine it matters) get smarter about this by reserving
+    // this amount, then jumping up larger than just the standard std::vector
+    // doubling
+    m_perFrame->m_draws.reserve(2 * 1024);
+  }
+
   for (size_t i = 0; i < drawCount; ++i)
   {
-    m_draws.push_back(std::move(draws[i]));
+    m_perFrame->m_draws.push_back(std::move(draws[i]));
     // Note: not updating m_combinedDrawBounds here because it will get done
     // in tightenClipBounds later, after we've determined the minimal write
     // sizes for any clips.
-    m_combinedDrawContents |= m_draws.back()->combinedDrawContents();
+    m_combinedDrawContents |= m_perFrame->m_draws.back()
+                                  ->combinedDrawContents();
   }
 
   m_resourceCounts = countsWithNewBatch;
@@ -697,6 +717,8 @@ bool RenderContext::LogicalFlush::allocateGradient(
 {
   RIVE_PROF_SCOPE_L(2)
   assert(!m_hasDoneLayout);
+
+  ensurePerFrameContainers();
 
   const float* stops = gradient->stops();
   size_t stopCount = gradient->count();
@@ -719,8 +741,8 @@ bool RenderContext::LogicalFlush::allocateGradient(
     static_assert(sizeof(simpleKey) == sizeof(ColorInt) * 2);
     RIVE_INLINE_MEMCPY(&simpleKey, &colorRamp, sizeof(ColorInt) * 2);
     uint32_t rampTexelsIdx;
-    auto iter = m_simpleGradients.find(simpleKey);
-    if (iter != m_simpleGradients.end())
+    auto iter = m_perFrame->m_simpleGradients.find(simpleKey);
+    if (iter != m_perFrame->m_simpleGradients.end())
     {
       // This gradient is already in the texture.
       rampTexelsIdx = iter->second;
@@ -728,17 +750,17 @@ bool RenderContext::LogicalFlush::allocateGradient(
     else
     {
       if (gradient_data_height(
-              m_simpleGradients.size() + 1,
-              m_complexGradients.size()) > kMaxTextureHeight)
+              m_perFrame->m_pendingSimpleGradDraws.size() + 1,
+              m_perFrame->m_pendingComplexGradDraws.size()) > kMaxTextureHeight)
       {
         // We ran out of rows in the gradient texture. Caller has to
         // flush and try again.
         return false;
       }
       rampTexelsIdx = math::lossless_numeric_cast<uint32_t>(
-          m_simpleGradients.size() * 2);
-      m_simpleGradients.insert({simpleKey, rampTexelsIdx});
-      m_pendingSimpleGradDraws.push_back(colorRamp);
+          m_perFrame->m_simpleGradients.size() * 2);
+      m_perFrame->m_simpleGradients.insert({simpleKey, rampTexelsIdx});
+      m_perFrame->m_pendingSimpleGradDraws.push_back(colorRamp);
       // Simple gradients get uploaded to the GPU as a single GradientSpan
       // instance.
       ++m_pendingGradSpanCount;
@@ -751,26 +773,27 @@ bool RenderContext::LogicalFlush::allocateGradient(
     // This is a complex gradient. Render it to an entire row of the
     // gradient texture.
     GradientContentKey key(ref_rcp(gradient));
-    auto iter = m_complexGradients.find(key);
+    auto iter = m_perFrame->m_complexGradients.find(key);
     uint16_t row;
-    if (iter != m_complexGradients.end())
+    if (iter != m_perFrame->m_complexGradients.end())
     {
       row = iter->second; // This gradient is already in the texture.
     }
     else
     {
       if (gradient_data_height(
-              m_simpleGradients.size(),
-              m_complexGradients.size() + 1) > kMaxTextureHeight)
+              m_perFrame->m_pendingSimpleGradDraws.size(),
+              m_perFrame->m_pendingComplexGradDraws.size() + 1) >
+          kMaxTextureHeight)
       {
         // We ran out of rows in the gradient texture. Caller has to
         // flush and try again.
         return false;
       }
 
-      row = static_cast<uint32_t>(m_complexGradients.size());
-      m_complexGradients.emplace(std::move(key), row);
-      m_pendingComplexGradDraws.push_back(gradient);
+      row = static_cast<uint32_t>(m_perFrame->m_complexGradients.size());
+      m_perFrame->m_complexGradients.emplace(std::move(key), row);
+      m_perFrame->m_pendingComplexGradDraws.push_back(gradient);
 
       size_t spanCount = stopCount - 1;
       m_pendingGradSpanCount += spanCount;
@@ -795,15 +818,18 @@ bool RenderContext::LogicalFlush::allocateFeatherAtlasDraw(
 {
   RIVE_PROF_SCOPE_L(2)
 
-  if (m_featherAtlasRectanizer == nullptr)
+  ensurePerFrameContainers();
+
+  if (!m_featherAtlasRectanizer.has_value())
   {
     uint16_t atlasMaxSize = m_ctx->featherAtlasMaxSize();
     // Use an atlas larger than featherAtlasMaxSize if it's too small for
     // the request (meaning the render target is larger than
     // featherAtlasMaxSize).
-    m_featherAtlasRectanizer = std::make_unique<rive::RectanizerSkyline>(
+    m_featherAtlasRectanizer.emplace(
         std::max(atlasMaxSize, drawWidth),
-        std::max(atlasMaxSize, drawHeight));
+        std::max(atlasMaxSize, drawHeight),
+        RectanizerSkyline::Allocator{&m_ctx->perFrameAllocator()});
   }
 
   const uint16_t atlasMaxWidth = m_featherAtlasRectanizer->width();
@@ -817,13 +843,9 @@ bool RenderContext::LogicalFlush::allocateFeatherAtlasDraw(
   int16_t ix, iy;
   if (!m_featherAtlasRectanizer->addRect(paddedWidth, paddedHeight, &ix, &iy))
   {
-    // Delete the rectanizer of it wasn't big enough for this path. It will
+    // Delete the rectanizer if it wasn't big enough for this path. It will
     // be reallocated to a large enough size on the next call.
-    if (drawWidth > atlasMaxWidth || drawHeight > atlasMaxHeight)
-    {
-      m_featherAtlasRectanizer = nullptr;
-    }
-    m_featherAtlasRectanizer = nullptr;
+    m_featherAtlasRectanizer = std::nullopt;
     return false;
   }
 
@@ -851,7 +873,7 @@ bool RenderContext::LogicalFlush::allocateFeatherAtlasDraw(
   assert(m_featherAtlasMaxX <= atlasMaxWidth);
   assert(m_featherAtlasMaxY <= atlasMaxHeight);
 
-  m_pendingFeatherAtlasDraws.push_back(pathDraw);
+  m_perFrame->m_pendingFeatherAtlasDraws.push_back(pathDraw);
   return true;
 }
 
@@ -1370,11 +1392,20 @@ void RenderContext::LogicalFlush::layoutResources(
                                        kMaxTessellationAlignmentVertices;
   }
 
+  auto pendingSimpleGradCount = m_perFrame.has_value()
+                                    ? m_perFrame->m_pendingSimpleGradDraws
+                                          .size()
+                                    : 0u;
+  auto pendingComplexGradCount = m_perFrame.has_value()
+                                     ? m_perFrame->m_pendingComplexGradDraws
+                                           .size()
+                                     : 0u;
+
   // Complex gradients begin on the first row immediately after the simple
   // gradients.
   m_gradTextureLayout.complexOffsetY = math::lossless_numeric_cast<uint32_t>(
       resource_texture_height<gpu::kGradTextureWidthInSimpleRamps>(
-          m_simpleGradients.size()));
+          pendingSimpleGradCount));
 
   m_flushDesc.renderTarget = flushResources.renderTarget;
   m_flushDesc.interlockMode = m_ctx->frameInterlockMode();
@@ -1518,7 +1549,7 @@ void RenderContext::LogicalFlush::layoutResources(
   m_flushDesc.firstGradSpan = runningFrameLayoutCounts->gradSpanCount +
                               runningFrameLayoutCounts->gradSpanPaddingCount;
   m_flushDesc.gradDataHeight = math::lossless_numeric_cast<uint32_t>(
-      m_gradTextureLayout.complexOffsetY + m_complexGradients.size());
+      m_gradTextureLayout.complexOffsetY + pendingComplexGradCount);
   m_flushDesc.tessDataHeight = tessDataHeight;
   m_flushDesc.clockwiseFillOverride = frameDescriptor.clockwiseFillOverride;
   m_flushDesc.wireframe = frameDescriptor.wireframe;
@@ -1581,6 +1612,9 @@ void RenderContext::LogicalFlush::pushBarriers(BarrierFlags barrierFlags)
 void RenderContext::LogicalFlush::writeResources()
 {
   RIVE_PROF_SCOPE_L(1)
+
+  ensurePerFrameContainers();
+
   const gpu::PlatformFeatures& platformFeatures = m_ctx->platformFeatures();
   assert(m_hasDoneLayout);
   assert(m_flushDesc.firstPath == m_ctx->m_pathData.elementsWritten());
@@ -1625,14 +1659,16 @@ void RenderContext::LogicalFlush::writeResources()
 
   // Write out the simple gradient data.
   constexpr static uint32_t ONE_TEXEL_FIXED = 65536 / gpu::kGradTextureWidth;
-  assert(m_simpleGradients.size() == m_pendingSimpleGradDraws.size());
-  if (!m_pendingSimpleGradDraws.empty())
+  assert(
+      m_perFrame->m_simpleGradients.size() ==
+      m_perFrame->m_pendingSimpleGradDraws.size());
+  if (!m_perFrame->m_pendingSimpleGradDraws.empty())
   {
-    for (size_t i = 0; i < m_pendingSimpleGradDraws.size(); ++i)
+    size_t i = 0;
+    for (auto [color0, color1] : m_perFrame->m_pendingSimpleGradDraws)
     {
       // Render each simple gradient as a single, empty GradientSpan with
       // 1px borders to the left and right.
-      auto [color0, color1] = m_pendingSimpleGradDraws[i];
       uint32_t y = math::lossless_numeric_cast<uint32_t>(
           i / gpu::kGradTextureWidthInSimpleRamps);
       size_t centerX = (i % gpu::kGradTextureWidthInSimpleRamps) * 2 + 1;
@@ -1645,20 +1681,23 @@ void RenderContext::LogicalFlush::writeResources()
           GRAD_SPAN_FLAG_LEFT_BORDER | GRAD_SPAN_FLAG_RIGHT_BORDER,
           color0,
           color1);
+      i++;
     }
   }
 
   // Write out the vertex data for rendering complex gradients.
-  assert(m_complexGradients.size() == m_pendingComplexGradDraws.size());
-  if (!m_pendingComplexGradDraws.empty())
+  assert(
+      m_perFrame->m_complexGradients.size() ==
+      m_perFrame->m_pendingComplexGradDraws.size());
+  if (!m_perFrame->m_pendingComplexGradDraws.empty())
   {
     // The viewport will start at simpleGradDataHeight when rendering color
     // ramps.
-    for (uint32_t i = 0; i < m_pendingComplexGradDraws.size(); ++i)
+    uint32_t i = 0;
+    for (auto* gradient : m_perFrame->m_pendingComplexGradDraws)
     {
       // Push "GradientSpan" instances that will render each section of
       // this color ramp's gradient.
-      const Gradient* gradient = m_pendingComplexGradDraws[i];
       const float* stops = gradient->stops();
       const ColorInt* colors = gradient->colors();
       size_t stopCount = gradient->count();
@@ -1674,21 +1713,23 @@ void RenderContext::LogicalFlush::writeResources()
       uint32_t lastXFixed = static_cast<uint32_t>(stops[0] * m + a);
       ColorInt lastColor = colors[0];
       assert(stopCount >= 2);
-      for (size_t i = 1; i < stopCount; ++i)
+      for (size_t j = 1; j < stopCount; ++j)
       {
-        uint32_t xFixed = static_cast<uint32_t>(stops[i] * m + a);
+        uint32_t xFixed = static_cast<uint32_t>(stops[j] * m + a);
         // stops[] must be ordered.
         assert(lastXFixed <= xFixed && xFixed < 65536);
         uint32_t flags = GRAD_SPAN_FLAG_COMPLEX_BORDER;
-        if (i == 1)
+        if (j == 1)
           flags |= GRAD_SPAN_FLAG_LEFT_BORDER;
-        if (i == stopCount - 1)
+        if (j == stopCount - 1)
           flags |= GRAD_SPAN_FLAG_RIGHT_BORDER;
         m_ctx->m_gradSpanData
-            .set_back(lastXFixed, xFixed, y, flags, lastColor, colors[i]);
-        lastColor = colors[i];
+            .set_back(lastXFixed, xFixed, y, flags, lastColor, colors[j]);
+        lastColor = colors[j];
         lastXFixed = xFixed;
       }
+
+      i++;
     }
   }
 
@@ -1755,7 +1796,7 @@ void RenderContext::LogicalFlush::writeResources()
   if (!platformFeatures.supportsClipScissor &&
       m_ctx->frameInterlockMode() == gpu::InterlockMode::rasterOrdering)
   {
-    for (const DrawUniquePtr& draw : m_draws)
+    for (const DrawUniquePtr& draw : m_perFrame->m_draws)
     {
       // TODO: We don't currently support a front-to-back prepass in
       // rasterOrdering mode. If we decide to support this, we will either
@@ -1832,7 +1873,7 @@ void RenderContext::LogicalFlush::writeResources()
 
     auto& baseDrawGroupContents = m_ctx->m_baseDrawGroupContents;
     baseDrawGroupContents.assign(
-        m_draws.size() * Draw::MaxSubpassCount + 1,
+        m_perFrame->m_draws.size() * Draw::MaxSubpassCount + 1,
         gpu::DrawContents::none);
 
     m_ctx->m_scissorIDLookup.clear();
@@ -1869,10 +1910,10 @@ void RenderContext::LogicalFlush::writeResources()
 
     int16_t maxZIndex = 0;
 
-    for (int16_t drawIndex = 0; drawIndex < int16_t(m_draws.size());
+    for (int16_t drawIndex = 0; drawIndex < int16_t(m_perFrame->m_draws.size());
          ++drawIndex)
     {
-      Draw* draw = m_draws[drawIndex].get();
+      Draw* draw = m_perFrame->m_draws[drawIndex].get();
 
       int16_t scissorID = 0;
       auto drawPixelBoundRect = draw->pixelBounds();
@@ -2234,7 +2275,7 @@ void RenderContext::LogicalFlush::writeResources()
       const int8_t signedSubpassIdx = signedKey < 0 ? -1 - keySubpassIdx
                                                     : keySubpassIdx;
 
-      Draw* draw = m_draws[drawIndex].get();
+      Draw* draw = m_perFrame->m_draws[drawIndex].get();
 
       assert(
           (allSubpassesInSameDrawGroup
@@ -2484,17 +2525,17 @@ void RenderContext::LogicalFlush::writeResources()
   // Write out the draws to the feather atlas. Do this after the main draws
   // (even though the atlas ones execute first) so that our path info and Z
   // index are decided and available to pushFeatherAtlasTessellation().
-  if (!m_pendingFeatherAtlasDraws.empty())
+  if (!m_perFrame->m_pendingFeatherAtlasDraws.empty())
   {
     AABBu16 fullAtlasViewport = {
         0,
         0,
         m_flushDesc.featherAtlasContentWidth,
         m_flushDesc.featherAtlasContentHeight};
-    gpu::AtlasDrawBatch* currentBatch = m_ctx->perFrameAllocator()
-                                            .makePODArray<gpu::AtlasDrawBatch>(
-                                                m_pendingFeatherAtlasDraws
-                                                    .size());
+    gpu::AtlasDrawBatch*
+        currentBatch = m_ctx->perFrameAllocator()
+                           .makePODArray<gpu::AtlasDrawBatch>(
+                               m_perFrame->m_pendingFeatherAtlasDraws.size());
     // Iterate the atlas draws 4 times so we can sort by fill / stroke /
     // scissored / not, and batch together the draws that don't have
     // scissor.
@@ -2511,7 +2552,7 @@ void RenderContext::LogicalFlush::writeResources()
       for (bool scissored : {false, true})
       {
         gpu::AtlasDrawBatch* lastBatch = nullptr;
-        for (PathDraw* draw : m_pendingFeatherAtlasDraws)
+        for (PathDraw* draw : m_perFrame->m_pendingFeatherAtlasDraws)
         {
           if (draw->isStroke() != stroked ||
               draw->featherAtlasScissorEnabled() != scissored)
@@ -2571,7 +2612,7 @@ void RenderContext::LogicalFlush::writeResources()
     assert(
         m_flushDesc.featherAtlasFillBatchCount +
             m_flushDesc.featherAtlasStrokeBatchCount <=
-        m_pendingFeatherAtlasDraws.size());
+        m_perFrame->m_pendingFeatherAtlasDraws.size());
   }
 
   assert(
@@ -2648,13 +2689,19 @@ void RenderContext::LogicalFlush::tightenClipBounds()
       m_combinedDrawBounds == IAABB::makeMaximallyNegative() &&
       "m_combinedDrawBounds should not have been updated yet");
 
+  if (!m_perFrame.has_value())
+  {
+    // There is no draw list so there are no draws to tighten bounds on
+    return;
+  }
+
   // Iterate through the draws in reverse - this ensures that all paths
   // clipped by a given clip update will update read bounds first, then any
   // nested clips will update, and all bounds state should bubble nicely to
   // the top.
-  for (size_t i = m_draws.size() - 1; i != size_t(-1); i--)
+  for (size_t i = m_perFrame->m_draws.size() - 1; i != size_t(-1); i--)
   {
-    const auto& draw = m_draws[i];
+    const auto& draw = m_perFrame->m_draws[i];
 
     // Depending on whether the platform supports clip scissor or not, use
     // the clipped bounds or the pixel bounds as the default bounds for

@@ -4,9 +4,11 @@
 
 #pragma once
 
+#include "rive/block_allocated_stack.hpp"
 #include "rive/math/vec2d.hpp"
 #include "rive/renderer/gpu.hpp"
 #include "rive/renderer/rive_render_factory.hpp"
+#include "rive/renderer/rive_renderer_state.hpp"
 #ifdef RIVE_CANVAS
 #include "rive/renderer/render_canvas.hpp"
 #include "rive/renderer/ore/ore_context.hpp"
@@ -19,6 +21,7 @@
 #include "rive/shapes/paint/color.hpp"
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <unordered_map>
 
 class PushRetrofitTriStripsGMDraw;
@@ -401,6 +404,12 @@ public:
   rive::ore::Context* existingOre() const { return m_oreContext.get(); }
 #endif
 
+  std::shared_ptr<detail::RiveRendererStatePoolAllocator>
+  riveRendererStatePoolAllocator()
+  {
+    return m_riveRendererStatePoolAllocator;
+  }
+
   // Importing straight through a render context routes scripts to it.
   Factory* renderContext() override { return this; }
 
@@ -595,6 +604,11 @@ private:
           kIntermediateDataInitialFillCurves}; // 4 bytes per fill curve.
   CubicBatch m_cubicBatch;
 
+  // Allocator used by the RiveRenderer class to allocate its render states
+  // for the stack, here so that we can easily reuse heap allocations.
+  std::shared_ptr<detail::RiveRendererStatePoolAllocator>
+      m_riveRendererStatePoolAllocator;
+
   class TessellationWriter;
 
   // Manages a list of high-level Draws and their required resources.
@@ -613,9 +627,9 @@ private:
     // any internal allocations held by CPU-side STL containers.
     void rewind();
 
-    // Resets the CPU-side STL containers so they don't have unbounded
-    // growth.
-    void resetContainers();
+#ifndef NDEBUG
+    void validatePerFrameMemoryFreed();
+#endif
 
     const FrameDescriptor& frameDescriptor() const
     {
@@ -973,6 +987,8 @@ private:
         uint32_t elementCount,
         uint32_t baseElement);
 
+    void ensurePerFrameContainers();
+
     // Do a bottom-up pass on the draws in the list, computing bounds for
     // each clip update to be the intersection of the clip update itself and
     // any reads that use it.
@@ -1000,31 +1016,74 @@ private:
     // m_draws.
     int m_drawPassCount;
 
-    // Simple gradients have one stop at t=0 and one stop at t=1. They're
-    // implemented with 2 texels.
-    std::unordered_map<uint64_t, uint32_t>
-        m_simpleGradients; // [color0, color1] -> texelsIdx.
-    std::vector<gpu::TwoTexelRamp> m_pendingSimpleGradDraws;
+    // Using a block allocator for these maps
 
-    // Complex gradients have stop(s) between t=0 and t=1. In theory they
-    // should be scaled to a ramp where every stop lands exactly on a pixel
-    // center, but for now we just always scale them to the entire gradient
-    // texture width.
-    std::unordered_map<GradientContentKey, uint16_t, DeepHashGradient>
-        m_complexGradients; // [colors[0..n], stops[0..n]] -> rowIdx
-    std::vector<const Gradient*> m_pendingComplexGradDraws;
+    using SimpleGradMapAllocator = TrivialBlockAllocatorSTLWrapper<
+        std::pair<const uint64_t, uint32_t>>;
+    using SimpleGradMap = std::unordered_map<
+        uint64_t,
+        uint32_t,
+        std::hash<uint64_t>,
+        std::equal_to<uint64_t>,
+        SimpleGradMapAllocator>;
+
+    using ComplexGradMapAllocator = TrivialBlockAllocatorSTLWrapper<
+        std::pair<const GradientContentKey, uint16_t>>;
+    using ComplexGradMap = std::unordered_map<
+        GradientContentKey,
+        uint16_t,
+        DeepHashGradient,
+        std::equal_to<GradientContentKey>,
+        ComplexGradMapAllocator>;
 
     // Simple and complex gradients both get uploaded to the GPU as sets of
     // "GradientSpan" instances.
     size_t m_pendingGradSpanCount;
 
-    std::vector<ClipInfo> m_clips;
-
-    // High-level draw list. These get built into a low-level list of
-    // gpu::DrawBatch objects during writeResources().
-    std::vector<DrawUniquePtr> m_draws;
     IAABB m_combinedDrawBounds;
     gpu::DrawContents m_combinedDrawContents;
+
+    // Wrap these in a structure that we can put in an std::optional to
+    // construct/destruct every frame, so that all of the containers within can
+    // use a per-frame allocator.
+    struct PerFrameContainers
+    {
+      PerFrameContainers(TrivialBlockAllocator&);
+
+      // Simple gradients have one stop at t=0 and one stop at t=1. They're
+      // implemented with 2 texels.
+      SimpleGradMap m_simpleGradients;
+      static constexpr size_t SimpleGradientCountPerBlock = 128;
+      BlockAllocatedStack<
+          gpu::TwoTexelRamp,
+          SimpleGradientCountPerBlock,
+          TrivialBlockAllocatorSTLWrapper<gpu::TwoTexelRamp>>
+          m_pendingSimpleGradDraws;
+
+      // Complex gradients have stop(s) between t=0 and t=1. In theory they
+      // should be scaled to a ramp where every stop lands exactly on a pixel
+      // center, but for now we just always scale them to the entire gradient
+      // texture width.
+      ComplexGradMap m_complexGradients;
+      static constexpr size_t ComplexGradientCountPerBlock = 128;
+      BlockAllocatedStack<
+          const Gradient*,
+          ComplexGradientCountPerBlock,
+          TrivialBlockAllocatorSTLWrapper<const Gradient*>>
+          m_pendingComplexGradDraws;
+      std::vector<ClipInfo, TrivialBlockAllocatorSTLWrapper<ClipInfo>> m_clips;
+      std::vector<DrawUniquePtr, TrivialBlockAllocatorSTLWrapper<DrawUniquePtr>>
+          m_draws;
+
+      static constexpr size_t FeatherAtlasDrawCountPerBlock = 32;
+      BlockAllocatedStack<
+          PathDraw*,
+          FeatherAtlasDrawCountPerBlock,
+          TrivialBlockAllocatorSTLWrapper<PathDraw*>>
+          m_pendingFeatherAtlasDraws;
+    };
+
+    std::optional<PerFrameContainers> m_perFrame;
 
     // State computed during layout.
     uint32_t m_pathPaddingCount;
@@ -1056,11 +1115,12 @@ private:
     uint32_t m_nextMidpointFanContourID;
     uint32_t m_nextOuterCubicContourID;
 
-    // Atlas for offscreen feathering.
-    std::unique_ptr<rive::RectanizerSkyline> m_featherAtlasRectanizer;
+    // Atlas for offscreen feathering. Is a std::optional so we can control
+    // its lifetime (without requiring an allocation like, say, unique_ptr
+    // would).
+    std::optional<rive::RectanizerSkyline> m_featherAtlasRectanizer;
     uint32_t m_featherAtlasMaxX = 0;
     uint32_t m_featherAtlasMaxY = 0;
-    std::vector<PathDraw*> m_pendingFeatherAtlasDraws;
 
 #if RIVE_USE_COVERAGE_BUFFER
     // Total coverage allocated via allocateCoverageBufferRange().

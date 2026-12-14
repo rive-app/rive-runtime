@@ -43,3 +43,28 @@ TEST_CASE("rewindLastAllocation", "[trivial_block_allocator]")
   p = reinterpret_cast<uintptr_t>(tba.alloc<1>(1));
   CHECK(p == first + 47);
 }
+
+TEST_CASE("TrivialBlockAllocatorSTLWrapper", "[trivial_block_allocator]")
+{
+  TrivialBlockAllocator inner(128);
+  TrivialBlockAllocatorSTLWrapper<uint8_t> tba{&inner};
+
+  auto first = tba.allocate(1);
+  CHECK(first != nullptr);
+  tba.deallocate(first, 1);
+  inner.rewindLastAllocation(1);
+  auto p = tba.allocate(100);
+  CHECK(p == first);
+  tba.deallocate(p, 100);
+  inner.rewindLastAllocation(50);
+  p = tba.allocate(1);
+  CHECK(p == first + 50);
+  tba.deallocate(p, 1);
+  p = tba.allocate(1);
+  CHECK(p == first + 51);
+  tba.deallocate(p, 1);
+  inner.rewindLastAllocation(5);
+  p = tba.allocate(1);
+  CHECK(p == first + 47);
+  tba.deallocate(p, 1);
+}

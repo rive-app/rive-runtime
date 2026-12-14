@@ -15,14 +15,33 @@
 #include <cstdint>
 #include <vector>
 
+#include "rive/renderer/trivial_block_allocator.hpp"
+
 namespace rive
 {
 // Pack rectangles and track the current silhouette
 // Based, in part, on Jukka Jylanki's work at http://clb.demon.fi
 class RectanizerSkyline
 {
+private:
+  // This needs to be defined before `Allocator`.
+  struct SkylineSegment
+  {
+    int fX;
+    int fY;
+    int fWidth;
+  };
+
 public:
-  RectanizerSkyline(int w, int h) : fWidth(w), fHeight(h) { this->reset(); }
+  using Allocator = TrivialBlockAllocatorSTLWrapper<SkylineSegment>;
+
+  RectanizerSkyline(int w, int h, const Allocator& alloc)
+      : fWidth(w)
+      , fHeight(h)
+      , fSkyline{alloc}
+  {
+    this->reset();
+  }
 
   int width() const { return fWidth; }
   int height() const { return fHeight; }
@@ -63,14 +82,7 @@ private:
   const int fWidth;
   const int fHeight;
 
-  struct SkylineSegment
-  {
-    int fX;
-    int fY;
-    int fWidth;
-  };
-
-  std::vector<SkylineSegment> fSkyline;
+  std::vector<SkylineSegment, Allocator> fSkyline;
 
   int32_t fAreaSoFar;
 

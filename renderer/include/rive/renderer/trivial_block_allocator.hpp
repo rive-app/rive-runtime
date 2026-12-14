@@ -144,8 +144,7 @@ template <typename T> class BlockAllocatedLinkedList
 public:
   size_t count() const
   {
-    assert(static_cast<bool>(m_head) == static_cast<bool>(m_tail));
-    assert(static_cast<bool>(m_head) == static_cast<bool>(m_tail));
+    assert((m_head != nullptr) == (m_tail != nullptr));
     return m_count;
   }
 
@@ -201,6 +200,57 @@ private:
   T* m_head = nullptr;
   T* m_tail = nullptr;
   size_t m_count = 0;
+};
+
+// A wrapper around a TrivialBlockAllocator instance so it can be used via STL
+// (and STL-like) containers.
+template <typename T> class TrivialBlockAllocatorSTLWrapper
+{
+public:
+  using value_type = T;
+
+  TrivialBlockAllocatorSTLWrapper(TrivialBlockAllocator* allocator)
+      : m_allocator(allocator)
+  {}
+
+  // This constructor is required for compilation, as internally the STL can use
+  // a different allocator type than specified (frequently for safety checks)
+  template <typename U>
+  TrivialBlockAllocatorSTLWrapper(
+      const TrivialBlockAllocatorSTLWrapper<U>& other)
+      : m_allocator(other.m_allocator)
+  {}
+
+  T* allocate(std::size_t n)
+  {
+    return static_cast<T*>(m_allocator->alloc<alignof(T)>(n * sizeof(T)));
+  }
+
+  void deallocate(T*, std::size_t) noexcept
+  {
+    // Nothing to do, deallocation is handled by the actual
+    // TrivialBlockAllocator.
+  }
+
+  friend bool operator==(
+      const TrivialBlockAllocatorSTLWrapper& a,
+      const TrivialBlockAllocatorSTLWrapper& b)
+  {
+    return a.m_allocator == b.m_allocator;
+  }
+
+  friend bool operator!=(
+      const TrivialBlockAllocatorSTLWrapper& a,
+      const TrivialBlockAllocatorSTLWrapper& b)
+  {
+    return !(a == b);
+  }
+
+private:
+  TrivialBlockAllocator* m_allocator;
+
+  // Friend all other instances of this wrapper so that we can cross-construct.
+  template <typename U> friend class TrivialBlockAllocatorSTLWrapper;
 };
 
 } // namespace rive

@@ -6,6 +6,7 @@
 
 #include "gradient.hpp"
 #include "rive_render_path.hpp"
+#include "rive/block_allocated_stack.hpp"
 #include "rive/math/math_types.hpp"
 #include "rive/math/simd.hpp"
 #include "rive/renderer/rive_render_image.hpp"
@@ -147,7 +148,13 @@ bool RiveRenderer::ClipElement::isEquivalent(
          forceClosed == forceClosed_;
 }
 
-RiveRenderer::RiveRenderer(gpu::RenderContext* context) : m_context(context) {}
+RiveRenderer::RiveRenderer(gpu::RenderContext* context)
+    : m_context(context)
+    , m_renderStateAllocator{context->riveRendererStatePoolAllocator()}
+    , m_renderStateStack{RendererStateAllocator{m_renderStateAllocator.get()}}
+{
+  m_renderStateStack.emplace_back();
+}
 
 RiveRenderer::~RiveRenderer() {}
 
@@ -161,10 +168,10 @@ void RiveRenderer::save()
 
 void RiveRenderer::restore()
 {
-  assert(m_renderStateStack.size() > 1);
+  assert(m_renderStateStack.size() >= 2);
   assert(
       m_renderStateStack.back().clipStackHeight >=
-      m_renderStateStack[m_renderStateStack.size() - 2].clipStackHeight);
+      (++m_renderStateStack.rbegin())->clipStackHeight);
   m_renderStateStack.pop_back();
 }
 
@@ -1108,24 +1115,9 @@ void RiveRenderer::clipAndPushDraw(gpu::DrawUniquePtr draw)
   // with a clean flush.
   for (int i = 0; i < 2; ++i)
   {
-    // Always make sure we begin this loop with the internal draw batch
-    // empty, and clear it when we're done.
-    struct AutoResetInternalDrawBatch
-    {
-    public:
-      AutoResetInternalDrawBatch(RiveRenderer* renderer) : m_renderer(renderer)
-      {
-        assert(m_renderer->m_internalDrawBatch.empty());
-      }
-      ~AutoResetInternalDrawBatch() { m_renderer->m_internalDrawBatch.clear(); }
+    auto drawBatchList = DrawBatchList{{&m_context->perFrameAllocator()}};
 
-    private:
-      RiveRenderer* m_renderer;
-    };
-
-    AutoResetInternalDrawBatch aridb(this);
-
-    auto applyClipResult = applyClip(draw.get());
+    auto applyClipResult = applyClip(draw.get(), drawBatchList);
     if (applyClipResult == ApplyClipResult::failure)
     {
       // There wasn't room in the GPU buffers for this path draw. Flush
@@ -1138,19 +1130,16 @@ void RiveRenderer::clipAndPushDraw(gpu::DrawUniquePtr draw)
       return;
     }
 
-    m_internalDrawBatch.push_back(std::move(draw));
-    if (!m_context->pushDraws(
-            m_internalDrawBatch.data(),
-            m_internalDrawBatch.size()))
+    drawBatchList.push_back(std::move(draw));
+    if (!m_context->pushDraws(drawBatchList.data(), drawBatchList.size()))
     {
       // There wasn't room in the GPU buffers for this path draw. Flush
       // and try again.
       m_context->logicalFlush();
       // Reclaim "draw" because we will use it again on the next
       // iteration.
-      draw = std::move(m_internalDrawBatch.back());
+      draw = std::move(drawBatchList.back());
       assert(draw != nullptr);
-      m_internalDrawBatch.pop_back();
       continue;
     }
 
@@ -1229,7 +1218,9 @@ static rcp<RiveRenderPath> invertClockwisePath(
   return inversePath;
 }
 
-RiveRenderer::ApplyClipResult RiveRenderer::applyClip(gpu::Draw* draw)
+RiveRenderer::ApplyClipResult RiveRenderer::applyClip(
+    gpu::Draw* draw,
+    DrawBatchList& drawBatchList)
 {
   RIVE_PROF_SCOPE_L(3)
   auto& renderState = m_renderStateStack.back();
@@ -1298,7 +1289,7 @@ RiveRenderer::ApplyClipResult RiveRenderer::applyClip(gpu::Draw* draw)
               gpu::ClipReset::ResetAction::clearPreviousClip));
       if (!m_context->isOutsideCurrentFrame(stencilClipClear->pixelBounds()))
       {
-        m_internalDrawBatch.push_back(std::move(stencilClipClear));
+        drawBatchList.push_back(std::move(stencilClipClear));
       }
     }
   }
@@ -1387,7 +1378,7 @@ RiveRenderer::ApplyClipResult RiveRenderer::applyClip(gpu::Draw* draw)
     gpu::DrawContents clipDrawContents = clipDraw->combinedDrawContents();
     if (!m_context->isOutsideCurrentFrame(clipDrawBounds))
     {
-      m_internalDrawBatch.push_back(std::move(clipDraw));
+      drawBatchList.push_back(std::move(clipDraw));
     }
 
     if (parentClipID != 0)
@@ -1406,7 +1397,7 @@ RiveRenderer::ApplyClipResult RiveRenderer::applyClip(gpu::Draw* draw)
         if (!m_context->isOutsideCurrentFrame(
                 stencilClipIntersect->pixelBounds()))
         {
-          m_internalDrawBatch.push_back(std::move(stencilClipIntersect));
+          drawBatchList.push_back(std::move(stencilClipIntersect));
         }
       }
     }

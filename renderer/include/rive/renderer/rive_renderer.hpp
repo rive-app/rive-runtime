@@ -4,17 +4,15 @@
 
 #pragma once
 
+#include "rive/block_allocated_stack.hpp"
+#include "rive/inlined_vector.hpp"
 #include "rive/math/raw_path.hpp"
 #include "rive/renderer.hpp"
 #include "rive/renderer/gpu.hpp"
 #include "rive/renderer/draw.hpp"
 #include "rive/renderer/render_context.hpp"
+#include "rive/renderer/rive_renderer_state.hpp"
 #include <vector>
-
-namespace rive::gpu
-{
-class RenderContext;
-} // namespace rive::gpu
 
 namespace rive
 {
@@ -128,6 +126,18 @@ public:
 #endif
 
 private:
+  // This should be plenty large enough for non-pathological cases (with tons of
+  // nested clips) to not have to reallocate the above vector class.
+  static constexpr auto DrawBatchListInlineCount = 16;
+
+  // The draw batch list is a container that is unlikely to grow super large and
+  // we want to iterate it as a contiguous block of memory, so we'll use a
+  // vector.
+  using DrawBatchList = InlinedVector<
+      gpu::DrawUniquePtr,
+      DrawBatchListInlineCount,
+      TrivialBlockAllocatorSTLWrapper<gpu::DrawUniquePtr>>;
+
   enum class ForceClosed : bool
   {
     no,
@@ -157,28 +167,12 @@ private:
     failure,
     fullyClipped,
   };
-  [[nodiscard]] ApplyClipResult applyClip(gpu::Draw*);
+  [[nodiscard]] ApplyClipResult applyClip(gpu::Draw*, DrawBatchList& stack);
 
-  struct RenderState
-  {
-    Mat2D matrix;
-    size_t clipStackHeight = 0;
-    AABB clipRect;
-    Mat2D clipRectMatrix;
-    IAABB clipRectPixelBounds;
-    const gpu::ClipRectInverseMatrix* clipRectInverseMatrix = nullptr;
-    // The context's clipEpoch() when clipRectInverseMatrix was made.
-    uint32_t clipRectEpoch = 0;
-    float modulatedOpacity = 1.0f;
-    ColorInt modulatedColor = 0xFFFFFFFF;
+  using RenderState = detail::RiveRendererState;
 
-    // The pixel bounds for all clipping (clip rects *and* clip paths),
-    // which defaults to a maximally-large rectangle
-    IAABB overallClipPixelBounds = IAABB::makeMaximal();
-  };
   // Makes [state]'s clipRectInverseMatrix in the current epoch.
   void makeClipRectInverseMatrix(RenderState& state);
-  std::vector<RenderState> m_renderStateStack{1};
 
   // A draw's color with this scope's modulation folded in.
   ColorInt modulated(ColorInt color, float opacity) const;
@@ -231,11 +225,26 @@ private:
     float feather;
     bool forceClosed;
   };
-  std::vector<ClipElement> m_clipStack;
+
+  // This value should be large enough that, in practice, we'll never exceed it.
+  static constexpr auto ClipStackInlineSize = 16u;
+  InlinedVector<ClipElement, ClipStackInlineSize> m_clipStack;
 
   gpu::RenderContext* const m_context;
 
-  std::vector<gpu::DrawUniquePtr> m_internalDrawBatch;
+  using RendererStateAllocator = BlockPoolAllocatorSTLWrapper<
+      RenderState,
+      detail::RiveRendererStateStackBlockSize,
+      detail::RiveRendererStateStackBlockAlignment>;
+
+  std::shared_ptr<detail::RiveRendererStatePoolAllocator>
+      m_renderStateAllocator;
+
+  BlockAllocatedStack<
+      RenderState,
+      detail::RiveRendererStateBlockElementCount,
+      RendererStateAllocator>
+      m_renderStateStack;
 
   // Path of the rectangle [0, 0, 1, 1]. Used to draw images.
   rcp<RiveRenderPath> m_unitRectPath;

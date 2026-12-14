@@ -78,7 +78,11 @@ static void test_rectanizer_inserts(
 
 static void test_skyline(const std::vector<SkISize>& rects)
 {
-  rive::RectanizerSkyline skylineRectanizer(kWidth, kHeight);
+  rive::TrivialBlockAllocator alloc{128};
+  rive::RectanizerSkyline skylineRectanizer(
+      kWidth,
+      kHeight,
+      rive::RectanizerSkyline::Allocator{&alloc});
 
   test_rectanizer_basic(&skylineRectanizer);
   test_rectanizer_inserts(&skylineRectanizer, rects);
