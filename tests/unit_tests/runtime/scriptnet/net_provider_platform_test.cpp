@@ -551,7 +551,7 @@ TEST_CASE(
     "[scriptnet][platform]")
 {
   LoopbackServer server({{"HTTP/1.1 302 Found\r\n"
-                          "Location: https://api.rive.app/api/me\r\n"
+                          "Location: https://editor.rive.app/api/me\r\n"
                           "Content-Length: 0\r\n"
                           "Connection: close\r\n\r\n"}});
   LoopbackNetwork network(server.port());
@@ -752,7 +752,7 @@ TEST_CASE(
   // Refused for its host, not for the bytes: the encoding came first.
   LoopbackServer server(
       {{std::string("HTTP/1.1 302 Found\r\n"
-                    "Location: https://api.rive.app/caf\xC3\xA9 x\r\n"
+                    "Location: https://editor.rive.app/caf\xC3\xA9 x\r\n"
                     "Content-Length: 0\r\n"
                     "Connection: close\r\n\r\n")}});
   LoopbackNetwork network(server.port());

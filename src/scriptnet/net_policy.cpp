@@ -24,6 +24,15 @@ const char* const kRiveHosts[] = {
     "riveusercontent.com",
 };
 
+// The Rive hosts scripts may reach: the API, which trusts only the token a
+// request carries, never where it came from, and the public files host.
+const char* const kOpenRiveHosts[] = {
+    "api.rive.app",
+    "api.uat.rive.app",
+    "public.rive.app",
+    "public.uat.rive.app",
+};
+
 // Names that only resolve on a local network.
 const char* const kLocalHosts[] = {
     "localhost",
@@ -268,6 +277,13 @@ bool NetPolicy::checkHost(const std::string& host, std::string* reason)
     if (isWithin(host, local))
     {
       return refuseHost("local network hosts are not allowed");
+    }
+  }
+  for (const char* open : kOpenRiveHosts)
+  {
+    if (host == open)
+    {
+      return true;
     }
   }
   for (const char* rive : kRiveHosts)

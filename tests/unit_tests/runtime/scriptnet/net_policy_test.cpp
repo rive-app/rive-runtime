@@ -282,10 +282,22 @@ TEST_CASE("NetPolicy refuses an address of another size", "[scriptnet]")
 TEST_CASE("NetPolicy refuses Rive's own hosts", "[scriptnet]")
 {
   CHECK(urlRefusal("https://rive.app/") == kRiveHost);
-  CHECK(urlRefusal("https://API.Rive.App/api/me") == kRiveHost);
+  CHECK(urlRefusal("https://Editor.Rive.App/api/me") == kRiveHost);
   CHECK(urlRefusal("https://editor.rive.app./file") == kRiveHost);
   CHECK(urlRefusal("https://2dimensions.com/") == kRiveHost);
   CHECK(urlRefusal("https://net.riveusercontent.com/v1/") == kRiveHost);
+}
+
+TEST_CASE(
+    "NetPolicy lets scripts reach Rive's API and public files hosts only",
+    "[scriptnet]")
+{
+  CHECK(urlRefusal("https://API.Rive.App/api/realm/me/self") == "");
+  CHECK(urlRefusal("https://api.uat.rive.app./oauth2/v1/token") == "");
+  CHECK(urlRefusal("https://public.rive.app/avatars/a.webp") == "");
+  CHECK(urlRefusal("https://public.uat.rive.app/avatars/a.webp") == "");
+  CHECK(urlRefusal("https://x.api.rive.app/") == kRiveHost);
+  CHECK(urlRefusal("https://uat.rive.app/") == kRiveHost);
 }
 
 TEST_CASE("NetPolicy allows only the hosts allowedHosts names", "[scriptnet]")
@@ -692,7 +704,7 @@ TEST_CASE(
       hopUrl(from, 302, "http://example.com/") ==
       "refused: http: URLs are not allowed; use https:");
   CHECK(
-      hopUrl(from, 302, "https://api.rive.app/") ==
+      hopUrl(from, 302, "https://editor.rive.app/") ==
       std::string("refused: ") + kRiveHost);
   CHECK(
       hopUrl(from, 302, "https://10.0.0.1/") ==

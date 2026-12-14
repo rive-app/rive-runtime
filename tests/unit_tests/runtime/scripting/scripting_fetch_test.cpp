@@ -314,7 +314,7 @@ TEST_CASE(
         fetch("http://example.com/"):catch(function(err)
             state.scheme = err
         end)
-        fetch("https://api.rive.app/api/me"):catch(function(err)
+        fetch("https://editor.rive.app/api/me"):catch(function(err)
             state.rive = err
         end)
         fetch("https://example.com/", { headers = { Cookie = "a=b" } })
