@@ -169,6 +169,7 @@
 #include "wasm_utf16.hpp"
 
 #include <chrono>
+#include <random>
 #include <cstdarg>
 #include <cstddef>
 #include <string.h>
@@ -1686,6 +1687,13 @@ double rtDateNowImpl(WasmScriptingVM* vm)
   }
   auto now = std::chrono::system_clock::now().time_since_epoch();
   return std::chrono::duration<double, std::milli>(now).count();
+}
+
+uint32_t rtRandomImpl(WasmScriptingVM* vm)
+{
+  // One per thread: a VM on a worker thread draws its own.
+  static thread_local std::random_device source;
+  return source();
 }
 
 uint32_t rtFeaturesImpl(WasmScriptingVM* vm) { return kHostFeatures; }

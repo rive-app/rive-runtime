@@ -238,6 +238,7 @@ void rtBudgetExceededImpl(WasmScriptingVM* vm, uint32_t ms);
 void rtErrorImpl(WasmScriptingVM* vm, const char* message, uint32_t length);
 double rtNowImpl(WasmScriptingVM* vm);
 double rtDateNowImpl(WasmScriptingVM* vm);
+uint32_t rtRandomImpl(WasmScriptingVM* vm);
 uint32_t rtFeaturesImpl(WasmScriptingVM* vm);
 void rtDebugEnterImpl(WasmScriptingVM* vm, uint32_t func, uint32_t line);
 uint32_t rtDebugLineImpl(WasmScriptingVM* vm, uint32_t line);
@@ -765,6 +766,11 @@ double rtDateNow(wasm_exec_env_t env)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
     return rtDateNowImpl(vm);
+}
+uint32_t rtRandom(wasm_exec_env_t env)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return rtRandomImpl(vm);
 }
 uint32_t rtFeatures(wasm_exec_env_t env)
 {
@@ -3248,6 +3254,7 @@ NativeSymbol kRtNatives[] = {
     {"error", (void*)rtError, "(*~)", nullptr},
     {"now", (void*)rtNow, "()F", nullptr},
     {"date_now", (void*)rtDateNow, "()F", nullptr},
+    {"random", (void*)rtRandom, "()i", nullptr},
     {"features", (void*)rtFeatures, "()i", nullptr},
     {"debug_enter", (void*)rtDebugEnter, "(ii)", nullptr},
     {"debug_line", (void*)rtDebugLine, "(i)i", nullptr},

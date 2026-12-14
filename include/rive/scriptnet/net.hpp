@@ -94,26 +94,34 @@ inline constexpr std::string_view kCloudScheme = "rive-cloud:";
 
 /// Where a script's rive/cloud calls go. The host supplies this at startup and
 /// nothing in a file can set it. A script names only a path, as
-/// `rive-cloud:/v1/...`: the host fills in the address and the namespace, says
-/// hello with the device key, keeps the player token and adds it to each
-/// request, saying hello again when the engine answers 401. So a script can
-/// neither choose the address nor touch the key or the token. A script's own
-/// `POST rive-cloud:/v1/hello`, with an optional `{"display_name": ...}`, is
-/// answered by the host with the engine's hello answer less its token. Each
-/// `Idempotency-Key` a script sends gains a prefix that differs every run.
+/// `rive-cloud:/v1/...`: the host fills in the address and the namespace and
+/// adds the player token, when it has one, to each request. The script's
+/// rive/cloud module drives the session; the host keeps only what a script
+/// must never hold or choose: the address, the device key, the token, a
+/// sign-in's credential and a conflict's ticket.
 ///
-/// The host also answers the identity paths (signing in with an account; see
-/// startSignIn below): `POST /v1/identity/sign-in` {"provider"}, which needs
-/// only the engine's challenge, so the first hello carries its credential,
-/// `GET /v1/identity/providers`, which answers {"providers": [...]} from the
-/// challenge too, `GET
-/// /v1/identity/last`, which answers {"identity": ...} with the result of the
-/// last hello that carried a credential, or null, `POST /v1/identity/resolve`
-/// {"keep": "device" | "account"} after a link_conflict, which says hello
-/// again with the conflict's ticket and answers as `last` does, and `POST
-/// /v1/identity/sign-out`, which the engine hears, after which the host
-/// forgets the device key of a session that followed an account, and the
-/// next hello is a new player.
+/// The paths the host treats apart:
+/// - `POST /v1/hello`: the script sends {"challenge"} from
+///   `POST /v1/hello/challenge`, with any "display_name" or "on_conflict".
+///   The host signs the challenge with the device key and adds the device,
+///   the install id, and either the credential a sign-in brought back or the
+///   last token as `known_token`; `"resolve": true` asks for the conflict's
+///   ticket in place of a credential. The answer reaches the script without
+///   its token or ticket. One hello per endpoint is out at a time; others
+///   wait for it.
+/// - `GET /v1/hello`, answered by the host: {"hello": the last hello's answer
+///   as the script saw it, or null while there is no token, "identity": the
+///   last sign-in's result, or null, "sign_in_pending": whether a credential
+///   waits for the next hello}.
+/// - `POST /v1/identity/sign-in` {"provider"}: the host starts the platform's
+///   part (startSignIn below) and answers {"pending": true}, once the
+///   credential waits for the next hello, or {"identity"} with the
+///   provider's refusal.
+/// - `POST /v1/identity/sign-out`, which the engine hears, after which the
+///   host forgets the device key of a session that followed an account, and
+///   the next hello is a new player.
+/// A 401 with a challenge drops the token it refused. Anything else under
+/// /v1/hello and /v1/identity is refused.
 struct CloudEndpoint
 {
   /// May be http: or a local address, which fetch() refuses: the host chose it.
@@ -147,9 +155,7 @@ struct CloudEndpoint
   // the web, a full-page redirect to the provider and back) and the next
   // hello carries what it brought back, so a script never sees a code, a
   // verifier, a ticket or a token. Without startSignIn a sign-in is answered
-  // 501, and the host starts one only for a provider the hello's answer
-  // names in `providers`, the ones the game's namespace signs players in
-  // with.
+  // 501.
 
   /// What startSignIn calls once the platform's part is over: ok with the
   /// credential for the next hello's `credential` member, as a JSON object

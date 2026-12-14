@@ -332,6 +332,10 @@ NAMESPACES = [
         op('now', ret='f64', boot=True, web_js='performance.now()',
            lanes=('job', 'worker')),
         op('date_now', ret='f64', web_js='Date.now()'),
+        # 32 bits from the system's random source, which a script's seeded
+        # Math.random cannot repeat, for ids that must differ every run.
+        op('random', ret='u32',
+           web_js='crypto.getRandomValues(new Uint32Array(1))[0]'),
         # The FEATURES bits this host has.
         op('features', ret='u32', boot=True,
            web_js='0x%x' % HOST_FEATURES),

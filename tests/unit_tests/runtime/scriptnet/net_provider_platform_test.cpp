@@ -819,7 +819,8 @@ void signAnything(
 }
 
 // The host's rive-cloud endpoint on loopback, with the address check on, for
-// one test. The server answers its challenge, its hello and then the request.
+// one test. The server answers the request; rive/cloud says hello, not the
+// host.
 struct LocalEngine
 {
   LocalEngine()
@@ -836,10 +837,7 @@ struct LocalEngine
 
   static std::vector<CannedResponse> answers(bool keepAlive)
   {
-    return {
-        answer("{\"challenge\":\"v1.abc\",\"expires_in\":60}", keepAlive),
-        answer("{\"token\":\"tok.A_1\",\"player_id\":\"p_one\"}", keepAlive),
-        answer("{\"value\":1}", keepAlive)};
+    return {answer("{\"value\":1}", keepAlive)};
   }
 
   rcp<RecordingListener> fetch()
@@ -866,7 +864,7 @@ TEST_CASE(
       std::string(
           listener->response.body.begin(),
           listener->response.body.end()) == "{\"value\":1}");
-  CHECK(server.requests().size() == 3);
+  CHECK(server.requests().size() == 1);
 }
 
 TEST_CASE(
@@ -894,7 +892,7 @@ TEST_CASE(
   {
     sent += request.empty() ? 0 : 1;
   }
-  CHECK(sent == 3);
+  CHECK(sent == 1);
 }
 #endif
 

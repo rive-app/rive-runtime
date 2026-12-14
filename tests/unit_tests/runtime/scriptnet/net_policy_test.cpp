@@ -367,6 +367,24 @@ TEST_CASE("NetPolicy checks a redirect against allowedHosts", "[scriptnet]")
   CHECK(request.url == "https://api.example.com/b");
 }
 
+TEST_CASE("NetPolicy never redirects the host's own endpoint", "[scriptnet]")
+{
+  HttpRequest request;
+  request.url = "https://engine.example.com/v1/hello";
+  request.method = "POST";
+  request.hostChosen = true;
+  NetError error;
+  CHECK_FALSE(NetPolicy::redirect(
+      request,
+      307,
+      "https://other.example.com/",
+      0,
+      NetLimits(),
+      &error));
+  CHECK(error.code == NetErrorCode::Policy);
+  CHECK(request.url == "https://engine.example.com/v1/hello");
+}
+
 TEST_CASE("NetPolicy upper-cases and limits methods", "[scriptnet]")
 {
   HttpRequest request;

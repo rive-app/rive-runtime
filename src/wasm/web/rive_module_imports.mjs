@@ -145,6 +145,7 @@ export function createRiveModuleImports(host, moduleMemory, only = null) {
             },
             'now': () => performance.now(),
             'date_now': () => Date.now(),
+            'random': () => crypto.getRandomValues(new Uint32Array(1))[0],
             'features': () => 0x1f,
             'debug_enter': calls.rive_rt_debug_enter,
             'debug_line': calls.rive_rt_debug_line,

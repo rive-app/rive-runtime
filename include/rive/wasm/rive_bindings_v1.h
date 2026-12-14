@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "315d4f1c042f10ba"
+#define RIVE_BINDINGS_V1_CONTRACT "643f91f92f4cf0c0"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -270,6 +270,8 @@ RIVE_BINDING_IMPORT("rive_rt_v1", "now")
 double rive_rt_now(void);
 RIVE_BINDING_IMPORT("rive_rt_v1", "date_now")
 double rive_rt_date_now(void);
+RIVE_BINDING_IMPORT("rive_rt_v1", "random")
+uint32_t rive_rt_random(void);
 RIVE_BINDING_IMPORT("rive_rt_v1", "features")
 uint32_t rive_rt_features(void);
 RIVE_BINDING_IMPORT("rive_rt_v1", "debug_enter")

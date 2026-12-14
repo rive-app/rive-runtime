@@ -100,6 +100,8 @@ struct TaskState
   bool resumed = false;
   // scriptnet aborted it, so the task is cancelled and must stay so.
   bool cancelled = false;
+  // To the host's own endpoint, which is never redirected away from.
+  bool hostChosen = false;
   // Set when this file stops the task itself (policy, timeout, an answer
   // that is not HTTP); it is reported instead of the cancellation it causes.
   bool failed = false;
@@ -114,7 +116,9 @@ constexpr NSUInteger kMaxLookups = 256;
 } // namespace
 
 @interface RiveScriptNetDelegate : NSObject <NSURLSessionDataDelegate>
-- (void)track:(NSURLSessionTask*)task id:(RequestId)requestId;
+- (void)track:(NSURLSessionTask*)task
+            id:(RequestId)requestId
+    hostChosen:(BOOL)hostChosen;
 - (void)cancelRequest:(RequestId)requestId;
 - (void)resumeRequest:(RequestId)requestId;
 - (void)stopTask:(NSUInteger)taskIdentifier
@@ -193,12 +197,15 @@ constexpr NSUInteger kMaxLookups = 256;
   }];
 }
 
-- (void)track:(NSURLSessionTask*)task id:(RequestId)requestId
+- (void)track:(NSURLSessionTask*)task
+            id:(RequestId)requestId
+    hostChosen:(BOOL)hostChosen
 {
   std::lock_guard<std::mutex> lock(_mutex);
   TaskState& state = _tasks[task.taskIdentifier];
   state.id = requestId;
   state.task = task;
+  state.hostChosen = hostChosen;
   _taskIds[requestId] = task.taskIdentifier;
 }
 
@@ -329,6 +336,21 @@ constexpr NSUInteger kMaxLookups = 256;
   hop.url = toString(request.URL.absoluteString);
   hop.method = toString(request.HTTPMethod);
   NSUInteger taskIdentifier = task.taskIdentifier;
+  BOOL hostChosen = NO;
+  {
+    std::lock_guard<std::mutex> lock(_mutex);
+    auto found = _tasks.find(taskIdentifier);
+    hostChosen = found != _tasks.end() && found->second.hostChosen;
+  }
+  if (hostChosen)
+  {
+    // As NetPolicy::redirect: a hello's credential and token stay with the
+    // endpoint the host named.
+    [self refuseRedirect:taskIdentifier
+                     why:"the engine's requests do not follow redirects"
+                    then:completionHandler];
+    return;
+  }
   NetError error;
   if (!NetPolicy::check(hop, scriptnet::limits(), &error))
   {
@@ -531,7 +553,7 @@ public:
       }
 
       NSURLSessionDataTask* task = [m_session dataTaskWithRequest:urlRequest];
-      [m_delegate track:task id:id];
+      [m_delegate track:task id:id hostChosen:request.hostChosen];
 
       // The script's timeout covers the exchange, or only the wait for the
       // response when its body is read as it arrives. Such a body's stall

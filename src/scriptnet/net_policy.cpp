@@ -852,6 +852,12 @@ bool NetPolicy::redirect(
     }
     return false;
   }
+  // The host's own endpoint is answered where it was named. Following a
+  // redirect would post a hello's credential and token somewhere else.
+  if (request.hostChosen)
+  {
+    return refuse(error, "the engine's requests do not follow redirects");
+  }
   HttpRequest hop = request;
   if (!resolveLocation(request.url, location, &hop.url))
   {

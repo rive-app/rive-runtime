@@ -19,6 +19,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -139,22 +140,6 @@ namespace
 {
 using Clock = std::chrono::steady_clock;
 
-enum class HelloStep : uint8_t
-{
-  None,
-  Challenge,
-  Hello,
-};
-
-// No script owns the host's own hello calls.
-constexpr uint64_t kHostOwner = UINT64_MAX;
-
-// How often a 401 with no challenge may cost a new hello.
-constexpr std::chrono::minutes kBlindHelloInterval{1};
-
-// How long a credential the engine could not check waits to go again.
-constexpr std::chrono::seconds kSignInRetryWait{1};
-
 // What a request not yet sent fails with once the host names another endpoint.
 NetError endpointReplaced()
 {
@@ -162,15 +147,12 @@ NetError endpointReplaced()
 }
 
 // The top-level members of a JSON object, each as the raw text of its name
-// (quotes included) and of its value, or with `open` '[' the elements of an
-// array, with empty names. False for anything else. It checks only as much
-// as it needs to split the text, since the engine wrote it.
+// (quotes included) and of its value. False for anything else. It checks
+// only as much as it needs to split the text, since the engine wrote it.
 bool jsonMembers(
     const std::string& text,
-    std::vector<std::pair<std::string, std::string>>* members,
-    char open = '{')
+    std::vector<std::pair<std::string, std::string>>* members)
 {
-  const char close = open == '[' ? ']' : '}';
   size_t at = 0;
   auto skipSpace = [&]() {
     while (at < text.size() && (text[at] == ' ' || text[at] == '\t' ||
@@ -200,36 +182,32 @@ bool jsonMembers(
     return false;
   };
   skipSpace();
-  if (at >= text.size() || text[at] != open)
+  if (at >= text.size() || text[at] != '{')
   {
     return false;
   }
   at++;
   skipSpace();
-  if (at < text.size() && text[at] == close)
+  if (at < text.size() && text[at] == '}')
   {
     return true;
   }
   for (;;)
   {
     skipSpace();
-    std::string name;
-    if (open == '{')
+    size_t nameStart = at;
+    if (!skipString())
     {
-      size_t nameStart = at;
-      if (!skipString())
-      {
-        return false;
-      }
-      name = text.substr(nameStart, at - nameStart);
-      skipSpace();
-      if (at >= text.size() || text[at] != ':')
-      {
-        return false;
-      }
-      at++;
-      skipSpace();
+      return false;
     }
+    std::string name = text.substr(nameStart, at - nameStart);
+    skipSpace();
+    if (at >= text.size() || text[at] != ':')
+    {
+      return false;
+    }
+    at++;
+    skipSpace();
     size_t valueStart = at;
     if (at < text.size() && text[at] == '"')
     {
@@ -289,7 +267,7 @@ bool jsonMembers(
     {
       return false;
     }
-    if (text[at] == close)
+    if (text[at] == '}')
     {
       return true;
     }
@@ -420,19 +398,6 @@ std::string objectWithout(
   return out + "}";
 }
 
-// Whether `raw`, a value jsonMembers() split out, is an array that holds the
-// string `value`, which has no escapes.
-bool arrayHasString(const std::string& raw, const std::string& value)
-{
-  std::vector<std::pair<std::string, std::string>> elements;
-  std::string quoted = "\"" + value + "\"";
-  return jsonMembers(raw, &elements, '[') &&
-         std::any_of(
-             elements.begin(),
-             elements.end(),
-             [&](const auto& element) { return element.second == quoted; });
-}
-
 // Whether `route` is `family` or a path under it.
 bool inRouteFamily(const std::string& route, const char* family)
 {
@@ -441,7 +406,7 @@ bool inRouteFamily(const std::string& route, const char* family)
          (route.size() == length || route[length] == '/');
 }
 
-// A sign-in's result when no hello settled it, as identity/last answers it.
+// A sign-in's result when no hello settled it, as GET /v1/hello gives it.
 // `error` and `message` are raw JSON strings, as the engine or the platform
 // wrote them, or "".
 std::string failedSignIn(const std::string& error, const std::string& message)
@@ -496,9 +461,10 @@ bool hasDotSegment(const std::string& path)
   return false;
 }
 
-// The player this host is, to the Rive Cloud engine. The host says hello,
-// keeps the token and adds it to each rive-cloud: request, so a script never
-// holds it.
+// The player this device is, to the Rive Cloud engine. A script's rive/cloud
+// says hello; the host signs it with the device key, keeps the token it
+// brings and adds that to each rive-cloud: request, so a script never holds
+// the key, the token, a sign-in's credential or a conflict's ticket.
 struct CloudSession
 {
   std::string token;
@@ -507,69 +473,52 @@ struct CloudSession
   // the player without opening its data. A new player's session has none.
   std::string knownToken;
   uint64_t tokenGeneration = 0;
-  // What a script's POST /v1/hello is answered with: the engine's hello
-  // answer without its token.
+  // The last hello's answer without its token or a conflict's ticket, for
+  // GET /v1/hello to give the scripts that did not say it. "" while there is
+  // no token.
   std::string answer;
-  // The providers the namespace signs players in with, as a raw JSON array,
-  // from a challenge's answer or a hello's; "" until one named them. A
-  // sign-in needs only these, so its first hello can carry the credential
-  // and no anonymous player is made before it.
-  std::string providers;
-  // The player's name as the engine last gave it, and one a script asked
-  // for that the next hello carries. Both as raw JSON strings.
-  std::string displayName;
-  std::string wantedName;
-  // The name the hello now out carries, to tell whether one asked for
-  // meanwhile still has to be sent.
-  std::string helloName;
-  // A challenge to sign: from hello/challenge, or from a 401's body.
-  std::string challenge;
-  // A hello call is out, or its signature is awaited, so no other starts.
-  bool helloInFlight = false;
-  // Nonzero while the host's key signs; a signature that comes back under
-  // another ticket, after the hello failed or the endpoint changed, is dropped.
-  uint64_t signTicket = 0;
-  Clock::time_point signDeadline;
-  // The engine refused a signed challenge and gave another, which is signed
-  // once more and no further.
-  bool signedAgain = false;
-  // The earliest a 401 with no challenge may next drop the token.
-  Clock::time_point nextBlindHello;
-  // Rises when the host names another endpoint, so an answer from the last
-  // one is dropped.
-  uint64_t epoch = 0;
-  // Put before each Idempotency-Key a script sends, so its keys, which count
-  // from 1 in every run, never match another run's.
-  std::string keyPrefix;
-  // Where calls go: the player's home region once the host or a hello named
-  // one that cloudAddressAllowed() takes, else the endpoint's own address.
-  std::string address;
-
-  // Signing in. What the next hello carries for it: its `credential`
-  // member, and a resolve's `on_conflict`, as JSON members ready to add, or
-  // "". Kept until a hello that carried it is answered.
-  std::string credential;
-  // The credential the hello now out carries, to tell whether one put
-  // meanwhile still has to be sent.
-  std::string helloCredential;
-  // A credential the engine could not check (503 sign_in_unavailable, or
-  // another 429 or 5xx), so its code is not spent: it goes once more, in a
-  // hello no sooner than nextHello.
-  std::string retriedCredential;
-  Clock::time_point nextHello;
-  // The result of the last hello that carried a credential, without its
-  // ticket, as identity/last answers it, or "" before one.
+  // The last sign-in's result without its ticket, or "" before one.
   std::string identity;
-  // A link_conflict's ticket, as a raw JSON string, which only a resolve's
-  // hello carries.
+  // A credential the platform brought back, as a JSON object, for the next
+  // hello. Kept until a hello that carried it is answered, unless the engine
+  // could not check it (a 429 or a 5xx), so its code is not spent.
+  std::string credential;
+  // A link_conflict's ticket, as a raw JSON string, which only a hello that
+  // resolves the conflict carries.
   std::string linkTicket;
+  // The hello that is out, or whose signature is awaited, or 0. No other
+  // starts meanwhile: each would make the one before it pointless.
+  RequestId helloHolder = 0;
   // The host has yet to forget the device key: no hello starts until it
   // has, or it would sign with the old key.
   bool forgetting = false;
   // A hello in this session said the device follows an account (`tier`
   // rive), so a sign-out forgets the device key, whatever its answer says.
   bool followedAccount = false;
+  // Rises when the host names another endpoint, so an answer from the last
+  // one is dropped.
+  uint64_t epoch = 0;
+  // Where calls go: the player's home region once the host or a hello named
+  // one that cloudAddressAllowed() takes, else the endpoint's own address.
+  std::string address;
 };
+
+// A credential the platform brought back with `error`: the player said no
+// at the provider, so there is nothing to send, and the refusal is the
+// sign-in's result. It leaves no conflict to resolve.
+bool keptRefusal(
+    CloudSession& session,
+    const std::vector<std::pair<std::string, std::string>>& members)
+{
+  std::string refused = jsonMember(members, "error");
+  if (refused.empty())
+  {
+    return false;
+  }
+  session.identity = failedSignIn(refused, "");
+  session.linkTicket.clear();
+  return true;
+}
 
 // An endpoint and the session the host keeps with it. Endpoint 0 is the one
 // setCloudEndpoint names for the whole host; files may add their own.
@@ -583,31 +532,11 @@ struct CloudState
 enum class HostAnswer : uint8_t
 {
   None,
-  // POST /v1/hello: the engine's hello answer, without the token.
-  Hello,
-  // GET /v1/identity/last, and a sign-in or a resolve once its hello is in:
-  // the last sign-in's result.
-  SignInResult,
+  // GET /v1/hello: the last hello's answer, the last sign-in's result, and
+  // whether a credential waits for the next hello.
+  Session,
   // POST /v1/identity/sign-in, which the platform starts.
   SignIn,
-  // GET /v1/identity/providers: the namespace's providers.
-  Providers,
-  // POST /v1/identity/resolve, which says hello again with a conflict's
-  // ticket and then answers as SignInResult does (resolveQueued()), or
-  // answers that there is no conflict.
-  Resolve,
-};
-
-// What a queued rive-cloud: request waits for before it can go.
-enum class CloudWait : uint8_t
-{
-  None,
-  // Its endpoint's challenge, which names the namespace's providers: all a
-  // sign-in needs, so a device that signs in first is never an anonymous
-  // player.
-  Challenge,
-  // Its endpoint's token, from a hello.
-  Token,
 };
 
 struct Outstanding
@@ -642,28 +571,32 @@ struct Outstanding
   // fetch() aborts once start() has returned.
   bool starting = false;
   bool cancelled = false;
-  // A rive-cloud: request. It waits for the host's player token, is sent
-  // with it, and is kept here so it can be sent again.
+  // A rive-cloud: request, sent with the host's player token.
   bool cloud = false;
-  // A request the host answers itself, once it has the token, and never
-  // sends (answerFromHost()).
+  // A request the host answers itself and never sends.
   HostAnswer hostAnswer = HostAnswer::None;
-  // What a sign-in or a resolve names: the provider, or the on_conflict the
-  // resolve's hello sends, as a raw JSON string.
+  // What a sign-in names: the provider.
   std::string choice;
   // A sign-out, which the engine hears; once it accepts, the host forgets
   // the device.
   bool signOut = false;
-  // Sent again after a 401, with a new token. Once.
-  bool retried = false;
-  // Which token it was sent with, so one expired token is dropped once
-  // however many requests come back 401 with it.
+  // Which token it was sent with, so a 401 drops only the token it was
+  // refused.
   uint64_t tokenGeneration = 0;
-  // One of the host's own two hello calls. It has no listener and no owner,
-  // and its answer changes the session instead of reaching a script.
-  HelloStep helloStep = HelloStep::None;
-  // The endpoint a hello call or a rive-cloud: request was made for, and its
-  // session then: a session is replaced, or its endpoint removed, under it.
+  // POST /v1/hello/challenge, which goes to the player's home as a hello
+  // does, and fails as one does when the home stops answering.
+  bool challenge = false;
+  // A script's hello, which waits for any other hello of its endpoint, then
+  // for the device key's signature, and whose answer changes the session.
+  bool hello = false;
+  // The device key is signing it, until `deadline`.
+  bool signing = false;
+  // What the hello asked the host to add: the conflict's ticket.
+  bool resolve = false;
+  // The credential the host added, as a JSON object, or "".
+  std::string carried;
+  // The endpoint a rive-cloud: request was made for, and its session then: a
+  // session is replaced, or its endpoint removed, under it.
   CloudEndpointId cloudId = 0;
   uint64_t epoch = 0;
   // The rive-cloud: URL the script asked for, which is the URL its response
@@ -743,8 +676,6 @@ public:
   // starting, are dropped when poll() reaches them.
   std::deque<Outcome> outcomes;
   uint64_t nextSequence = 0;
-  // Outlives each session, so a ticket names one signature for good.
-  uint64_t lastSignTicket = 0;
   std::unordered_map<uint64_t, Owner> owners;
   // outstanding.size(), readable without the lock so idle polls stay cheap.
   std::atomic<size_t> outstandingCount{0};
@@ -798,6 +729,7 @@ public:
       }
     }
     release(it->second);
+    endHello(it->first, it->second);
     auto owner = owners.find(it->second.ownerId);
     if (owner != owners.end())
     {
@@ -1012,6 +944,7 @@ public:
   void settle(RequestId id, Outstanding& entry, NetError&& error)
   {
     entry.settled = true;
+    endHello(id, entry);
     answer(entry, 0);
     Outcome outcome;
     outcome.id = id;
@@ -1019,24 +952,26 @@ public:
     queue(std::move(outcome));
   }
 
-  // A request that is not streaming failed: the host's own hello fails the
-  // session, and a script's request settles with the error.
+  // A hello or its challenge failed, so the next goes to the endpoint's own
+  // address, which names the home again: a home that stopped answering (a
+  // renamed host, a stale saved one) costs one failed hello, not every call
+  // from then on.
+  void helloFailed(const Outstanding& entry)
+  {
+    if ((entry.hello || entry.challenge) && isCurrent(entry))
+    {
+      CloudState& state = clouds.at(entry.cloudId);
+      state.session.address = state.endpoint.baseUrl;
+    }
+  }
+
+  // A request that is not streaming failed.
   void failWhole(
       std::unordered_map<RequestId, Outstanding>::iterator it,
       NetError&& error)
   {
-    if (it->second.helloStep == HelloStep::None)
-    {
-      settle(it->first, it->second, std::move(error));
-      return;
-    }
-    bool current = isCurrent(it->second);
-    CloudEndpointId cloudId = it->second.cloudId;
-    erase(it);
-    if (current)
-    {
-      failHello(cloudId, nullptr, &error);
-    }
+    helloFailed(it->second);
+    settle(it->first, it->second, std::move(error));
   }
 
   // Detaches the first deliverable outcome for `thread` queued before
@@ -1182,14 +1117,6 @@ public:
       {
         request.headers.erase(request.headers.begin() + i);
       }
-      else if (lower == "idempotency-key")
-      {
-        // The owner is one VM, so a reloaded script, which counts its keys
-        // from 1 again, never repeats the last one's.
-        request.headers[i].value = session.keyPrefix + "." +
-                                   std::to_string(entry.ownerId) + "." +
-                                   request.headers[i].value;
-      }
     }
     if (!request.body.empty())
     {
@@ -1207,65 +1134,110 @@ public:
     {
       return true;
     }
-    // The host says hello. A script's own POST /v1/hello asks who the player
-    // is, and may name them; nothing else under hello is a script's to call.
-    if (route != "/v1/hello" || request.method != "POST")
+    if (route == "/v1/hello/challenge" && request.method == "POST")
     {
-      error->code = NetErrorCode::Policy;
-      error->message = "the host says hello; a script only posts /v1/hello";
-      return false;
+      entry.challenge = true;
+      return true;
     }
-    entry.hostAnswer = HostAnswer::Hello;
+    if (route == "/v1/hello" && request.method == "GET")
+    {
+      entry.hostAnswer = HostAnswer::Session;
+      return true;
+    }
+    if (route == "/v1/hello" && request.method == "POST")
+    {
+      return allowHello(request, entry, error);
+    }
+    error->code = NetErrorCode::Policy;
+    error->message = "under /v1/hello a script gets or posts hello, or posts "
+                     "hello/challenge";
+    return false;
+  }
+
+  // A script's hello names the engine's challenge and what the script says
+  // (a display_name, an on_conflict). The host adds the device's key and
+  // signature, its install id, the last token and any credential, so a
+  // script sets none of those; `"resolve": true` asks the host for the
+  // conflict's ticket in place of a credential.
+  static bool allowHello(
+      HttpRequest& request,
+      Outstanding& entry,
+      NetError* error)
+  {
     std::vector<std::pair<std::string, std::string>> members;
-    std::string body = bodyText(request.body);
-    if (body.find_first_not_of(" \t\r\n") != std::string::npos &&
-        !jsonMembers(body, &members))
+    std::string challenge;
+    if (jsonMembers(bodyText(request.body), &members))
+    {
+      challenge = plainString(jsonMember(members, "challenge"));
+    }
+    if (challenge.empty())
     {
       error->code = NetErrorCode::Policy;
-      error->message = "a hello body is a JSON object";
+      error->message = "a hello is a JSON object naming the engine's challenge";
       return false;
     }
-    std::string name = jsonMember(members, "display_name");
-    if (isJsonString(name) && name != session.displayName)
+    // The host signs one challenge; the engine reads the last of a name.
+    // A name with an escape could spell one the host adds, unseen.
+    std::unordered_set<std::string> named;
+    for (const auto& member : members)
     {
-      // Only a hello carries a name to the engine, so the next request
-      // waits for a new one.
-      session.wantedName = name;
-      session.token.clear();
+      if (member.first.find('\\') != std::string::npos)
+      {
+        error->code = NetErrorCode::Policy;
+        error->message = "a hello's member names are plain";
+        return false;
+      }
+      if (!named.insert(member.first).second)
+      {
+        error->code = NetErrorCode::Policy;
+        error->message = "a hello names each member once";
+        return false;
+      }
     }
+    for (const char* owned :
+         {"device", "install_id", "known_token", "credential"})
+    {
+      if (!jsonMember(members, owned).empty())
+      {
+        error->code = NetErrorCode::Policy;
+        error->message = "the host adds a hello's device, install_id, "
+                         "known_token and credential";
+        return false;
+      }
+    }
+    std::string resolve = jsonMember(members, "resolve");
+    if (!resolve.empty() && resolve != "true" && resolve != "false")
+    {
+      error->code = NetErrorCode::Policy;
+      error->message = "a hello's resolve is true or false";
+      return false;
+    }
+    entry.hello = true;
+    entry.resolve = resolve == "true";
+    entry.choice = std::move(challenge);
+    // Without resolve, which is the host's to read.
+    std::string kept = objectWithout(members, {"resolve"});
+    request.body.assign(kept.begin(), kept.end());
     return true;
   }
 
-  // The identity paths. The host answers all but sign-out, which the engine
-  // hears too, once it has the token (answerFromHost()); anything else under
-  // /v1/identity is refused, so a script reaches no identity route the host
-  // does not know.
+  // Under /v1/identity a script starts a sign-in, which the host answers,
+  // and signs out, which the engine hears too. Nothing else there is a
+  // script's to reach.
   static bool allowIdentity(
       const std::string& route,
       const HttpRequest& request,
       Outstanding& entry,
       NetError* error)
   {
-    std::vector<std::pair<std::string, std::string>> members;
-    std::string body = bodyText(request.body);
-    bool object = body.find_first_not_of(" \t\r\n") == std::string::npos ||
-                  jsonMembers(body, &members);
     if (route == "/v1/identity/sign-out" && request.method == "POST")
     {
       entry.signOut = true;
       return true;
     }
-    if (route == "/v1/identity/last" && request.method == "GET")
-    {
-      entry.hostAnswer = HostAnswer::SignInResult;
-      return true;
-    }
-    if (route == "/v1/identity/providers" && request.method == "GET")
-    {
-      entry.hostAnswer = HostAnswer::Providers;
-      return true;
-    }
-    if (route == "/v1/identity/sign-in" && request.method == "POST" && object)
+    std::vector<std::pair<std::string, std::string>> members;
+    if (route == "/v1/identity/sign-in" && request.method == "POST" &&
+        jsonMembers(bodyText(request.body), &members))
     {
       entry.choice = plainString(jsonMember(members, "provider"));
       if (!entry.choice.empty())
@@ -1274,20 +1246,9 @@ public:
         return true;
       }
     }
-    if (route == "/v1/identity/resolve" && request.method == "POST" && object)
-    {
-      std::string keep = plainString(jsonMember(members, "keep"));
-      if (keep == "device" || keep == "account")
-      {
-        entry.hostAnswer = HostAnswer::Resolve;
-        entry.choice = keep == "device" ? "\"keep_device\"" : "\"use_account\"";
-        return true;
-      }
-    }
     error->code = NetErrorCode::Policy;
-    error->message = "the host answers /v1/identity: a script posts sign-in "
-                     "{\"provider\"}, resolve {\"keep\": \"device\" or "
-                     "\"account\"} or sign-out, or gets last";
+    error->message = "under /v1/identity a script posts sign-in "
+                     "{\"provider\"} or sign-out";
     return false;
   }
 
@@ -1306,144 +1267,29 @@ public:
     return response;
   }
 
-  // What `entry`, a rive-cloud: request in its owner's queue, waits for.
-  CloudWait cloudWait(const Outstanding& entry)
+  // GET /v1/hello: what the last hello said, so a script that did not say it
+  // knows the player without one of its own, the last sign-in's result, and
+  // whether a credential waits for the next hello.
+  void answerSession(RequestId id, Outstanding& entry)
   {
-    CloudState* state = entry.cloud ? cloudOf(entry.cloudId) : nullptr;
-    if (state == nullptr || provider == nullptr ||
-        !state->session.token.empty())
-    {
-      return CloudWait::None;
-    }
-    const CloudSession& session = state->session;
-    // A sign-in's result is the host's to tell once no credential waits for
-    // its hello, as a resolve's refusal is: neither needs a player, which a
-    // device in a game with no anonymous players cannot get without one.
-    if ((entry.hostAnswer == HostAnswer::SignInResult &&
-         session.credential.empty()) ||
-        entry.hostAnswer == HostAnswer::Resolve)
-    {
-      return CloudWait::None;
-    }
-    bool needsProviders = entry.hostAnswer == HostAnswer::SignIn ||
-                          entry.hostAnswer == HostAnswer::Providers;
-    if (needsProviders && !session.providers.empty())
-    {
-      return CloudWait::None;
-    }
-    // A challenge held with no providers came from an engine that names them
-    // only in a hello.
-    if (needsProviders && session.challenge.empty())
-    {
-      return CloudWait::Challenge;
-    }
-    return CloudWait::Token;
-  }
-
-  // Answers a request the host answers, once cloudWait() says it waits for
-  // nothing. True for a sign-in the platform is to start, from poll()
-  // without the lock.
-  bool answerFromHost(RequestId id, Outstanding& entry)
-  {
-    CloudState& state = clouds.at(entry.cloudId);
-    CloudSession& session = state.session;
-    std::string body;
-    switch (entry.hostAnswer)
-    {
-      case HostAnswer::None:
-        return false;
-      case HostAnswer::Hello:
-        body = session.answer;
-        break;
-      case HostAnswer::SignInResult:
-        body = "{\"identity\":" +
-               (session.identity.empty() ? "null" : session.identity) + "}";
-        break;
-      case HostAnswer::Providers:
-        body = "{\"providers\":" +
-               (session.providers.empty() ? "[]" : session.providers) + "}";
-        break;
-      case HostAnswer::SignIn:
-        // A page never leaves for a provider the game's namespace does not
-        // sign players in with, nor for any with an engine that names none.
-        if (state.endpoint.startSignIn &&
-            arrayHasString(session.providers, entry.choice))
-        {
-          return true;
-        }
-        deliverWhole(
-            id,
+    const CloudSession& session = clouds.at(entry.cloudId).session;
+    deliverWhole(
+        id,
+        entry,
+        hostResponse(
             entry,
-            hostResponse(
-                entry,
-                501,
-                errorBody(
-                    "unsupported",
-                    state.endpoint.startSignIn
-                        ? "this game does not sign players in with " +
-                              entry.choice
-                        : "this host cannot sign in with an account")));
-        return false;
-      case HostAnswer::Resolve:
-        // Queued with no conflict to resolve, or while another credential
-        // waited for its hello (resolveQueued()).
-        deliverWhole(
-            id,
-            entry,
-            hostResponse(
-                entry,
-                409,
-                entry.choice.empty()
-                    ? errorBody("resolve_pending", kCredentialWaits)
-                    : errorBody(
-                          "no_conflict",
-                          "the last sign-in left no conflict to resolve")));
-        return false;
-    }
-    deliverWhole(id, entry, hostResponse(entry, 200, body));
-    return false;
-  }
-
-  // A resolve, now that it waits in its owner's queue. The code the conflict
-  // came from is spent, so the next hello carries the conflict's ticket, and
-  // the request waits for its result. The ticket stays until that result
-  // replaces it, so a resolve whose hello failed can be tried again, and one
-  // made meanwhile with the same choice waits for the same hello. One with
-  // the other choice, or made while a sign-in's code waits, is refused.
-  void resolveQueued(Outstanding& entry)
-  {
-    CloudSession& session = clouds.at(entry.cloudId).session;
-    if (session.linkTicket.empty())
-    {
-      return;
-    }
-    std::string credential =
-        "\"credential\":{\"provider\":\"link_ticket\",\"ticket\":" +
-        session.linkTicket + "},\"on_conflict\":" + entry.choice;
-    if (!session.credential.empty() && session.credential != credential)
-    {
-      entry.choice.clear();
-      return;
-    }
-    awaitHelloWith(entry, std::move(credential));
-  }
-
-  // The device says hello again with `credential` (hello members, as
-  // CloudSession::credential holds them), and `entry` waits for that hello,
-  // to be answered with its result as identity/last is.
-  void awaitHelloWith(Outstanding& entry, std::string credential)
-  {
-    CloudSession& session = clouds.at(entry.cloudId).session;
-    entry.hostAnswer = HostAnswer::SignInResult;
-    session.credential = std::move(credential);
-    session.token.clear();
+            200,
+            "{\"hello\":" + (session.answer.empty() ? "null" : session.answer) +
+                ",\"identity\":" +
+                (session.identity.empty() ? "null" : session.identity) +
+                ",\"sign_in_pending\":" +
+                (session.credential.empty() ? "false" : "true") + "}"));
   }
 
   // A sign-in's platform part is over, from any thread: `text` is the
   // credential, the provider's refusal (a credential with `error`), or why
-  // not. One that cannot wait for its hello, or that
-  // comes back while a resolve's ticket or another sign-in's code waits,
-  // fails instead, and leaves the session as it was.
+  // not. The credential waits for the next hello; one that comes back while
+  // another waits is refused, and leaves the session as it was.
   void signInReturned(RequestId id, bool ok, const std::string& text)
   {
     auto it = outstanding.find(id);
@@ -1473,9 +1319,16 @@ public:
                   ok ? "the platform's credential is not JSON" : text)));
       return;
     }
-    std::string credential = "\"credential\":" + text;
     CloudSession& session = clouds.at(entry.cloudId).session;
-    if (!session.credential.empty() && session.credential != credential)
+    if (keptRefusal(session, members))
+    {
+      deliverWhole(
+          id,
+          entry,
+          hostResponse(entry, 200, "{\"identity\":" + session.identity + "}"));
+      return;
+    }
+    if (!session.credential.empty() && session.credential != text)
     {
       deliverWhole(
           id,
@@ -1486,33 +1339,14 @@ public:
               errorBody("sign_in_pending", kCredentialWaits)));
       return;
     }
-    std::string refused = jsonMember(members, "error");
-    if (!refused.empty())
-    {
-      // The player said no at the provider, so there is nothing to send: the
-      // refusal is the sign-in's result, as for a page that came back with
-      // one. It leaves no conflict to resolve.
-      session.identity = failedSignIn(refused, "");
-      session.linkTicket.clear();
-      deliverWhole(
-          id,
-          entry,
-          hostResponse(entry, 200, "{\"identity\":" + session.identity + "}"));
-      return;
-    }
-    NetError refusal;
-    if (!enqueue(owners[entry.ownerId], id, entry, HttpRequest(), &refusal))
-    {
-      settle(id, entry, std::move(refusal));
-      return;
-    }
-    awaitHelloWith(entry, std::move(credential));
+    session.credential = text;
+    deliverWhole(id, entry, hostResponse(entry, 200, "{\"pending\":true}"));
   }
 
   // The device becomes a new anonymous player. Its session starts again, as
   // for another endpoint, so the answer to a hello still out is dropped, but
-  // requests not yet sent wait for the new player's token rather than fail.
-  // The host forgets the device key before the next hello.
+  // requests not yet sent go on to the new player. The host forgets the
+  // device key before the next hello.
   void forgetPlayer(CloudEndpointId cloudId)
   {
     CloudState* state = cloudOf(cloudId);
@@ -1524,16 +1358,13 @@ public:
     CloudSession fresh;
     fresh.epoch = session.epoch + 1;
     fresh.tokenGeneration = session.tokenGeneration;
-    fresh.keyPrefix = session.keyPrefix;
-    // The namespace's, not the player's.
-    fresh.providers = session.providers;
     // The new player may live in another region; the next hello says.
     fresh.address = state->endpoint.baseUrl;
     fresh.forgetting = true;
     for (auto& [id, entry] : outstanding)
     {
-      if (entry.cloud && !entry.started && entry.cloudId == cloudId &&
-          entry.epoch == session.epoch)
+      if (entry.cloud && !entry.started && !entry.signing &&
+          entry.cloudId == cloudId && entry.epoch == session.epoch)
       {
         entry.epoch = fresh.epoch;
       }
@@ -1544,7 +1375,7 @@ public:
     homeNoticesPending.store(true, std::memory_order_release);
   }
 
-  // Takes a request that waits for the token out of its owner's queue.
+  // Takes a request out of its owner's queue.
   void unqueue(RequestId id, Outstanding& entry)
   {
     if (!entry.queued)
@@ -1569,230 +1400,239 @@ public:
     owner->second.waitingBodyBytes -= entry.request.body.size();
   }
 
-  // The hello came to nothing: every request waiting for its token hears so,
-  // as an answer or an error, and the script decides whether to try again.
-  // The next rive-cloud: request starts a new hello, with any credential
-  // this one carried, since this one may never have reached the engine.
-  void failHello(
-      CloudEndpointId cloudId,
-      const HttpResponse* response,
-      const NetError* error)
+  // The host named another endpoint for `cloudId`, or removed it: its
+  // requests not yet sent fail with `error`, since they name its address.
+  void dropUnsent(CloudEndpointId cloudId, const NetError& error)
   {
-    CloudState* state = cloudOf(cloudId);
-    if (state == nullptr)
-    {
-      return;
-    }
-    CloudSession& session = state->session;
-    session.helloInFlight = false;
-    session.signTicket = 0;
-    session.signedAgain = false;
-    session.challenge.clear();
-    // The next hello goes to the endpoint's own address, which names the home
-    // again: a home that stopped answering (a renamed host, a stale saved one)
-    // costs one failed hello, not every call from then on.
-    session.address = state->endpoint.baseUrl;
-    // Only a refusal is a script's to read: any other answer may hold a token.
-    NetError unusable;
-    if (response != nullptr && response->status < 400)
-    {
-      unusable.message = "the engine answered the host's hello with a " +
-                         std::to_string(response->status) +
-                         " the host cannot use";
-      response = nullptr;
-      error = &unusable;
-    }
     for (auto& [id, entry] : outstanding)
     {
-      if (!entry.cloud || !entry.queued || entry.settled ||
-          entry.cloudId != cloudId)
+      if (!entry.cloud || entry.cloudId != cloudId || entry.settled ||
+          !(entry.queued || entry.signing))
       {
         continue;
       }
       unqueue(id, entry);
-      if (response == nullptr)
-      {
-        entry.settled = true;
-        Outcome outcome;
-        outcome.id = id;
-        outcome.error = *error;
-        queue(std::move(outcome));
-        continue;
-      }
-      HttpResponse answered = *response;
-      answered.url = entry.scriptUrl;
-      // A hello's 404 or 409 would read as a data request's own answer, so
-      // it gets a 401. Too many requests or a failing engine is true of both.
-      if (entry.hostAnswer == HostAnswer::None && response->status != 429 &&
-          response->status < 500)
-      {
-        answered.status = 401;
-        answered.statusText = standardReasonPhrase(401);
-      }
-      deliverWhole(id, entry, std::move(answered));
+      entry.signing = false;
+      NetError copy = error;
+      settle(id, entry, std::move(copy));
     }
   }
 
-  // The engine answered one of the host's hello calls.
-  void helloAnswered(
-      CloudEndpointId cloudId,
-      HelloStep step,
-      const HttpResponse& response)
+  // Whether a hello at the front of its owner's queue waits: for another
+  // hello of its endpoint, or for the host to forget the device key.
+  bool helloWaits(const Outstanding& entry)
   {
-    CloudSession& session = clouds.at(cloudId).session;
+    CloudState* state = cloudOf(entry.cloudId);
+    return state != nullptr && isCurrent(entry) &&
+           (state->session.helloHolder != 0 || state->session.forgetting);
+  }
+
+  // A hello whose turn has come, out of its owner's queue. True when it
+  // takes its endpoint's hello and the device key is to sign `message`;
+  // otherwise it is answered here.
+  bool helloTurn(RequestId id, Outstanding& entry, std::string* message)
+  {
+    CloudState* state = cloudOf(entry.cloudId);
+    if (state == nullptr || !isCurrent(entry))
+    {
+      settle(id, entry, endpointReplaced());
+      return false;
+    }
+    CloudSession& session = state->session;
+    if (!state->endpoint.signHello)
+    {
+      settle(
+          id,
+          entry,
+          {NetErrorCode::Policy,
+           "this host has no device key, so it cannot say hello"});
+      return false;
+    }
+    if (entry.resolve)
+    {
+      // The code the conflict came from is spent, so its ticket stands for
+      // it. One resolve at a time, and none while a sign-in's code waits:
+      // sent in its place, it would answer the player with what they did not
+      // choose.
+      if (!session.credential.empty() || session.linkTicket.empty())
+      {
+        deliverWhole(
+            id,
+            entry,
+            hostResponse(
+                entry,
+                409,
+                session.credential.empty()
+                    ? errorBody(
+                          "no_conflict",
+                          "the last sign-in left no conflict to resolve")
+                    : errorBody("resolve_pending", kCredentialWaits)));
+        return false;
+      }
+      entry.carried = "{\"provider\":\"link_ticket\",\"ticket\":" +
+                      session.linkTicket + "}";
+    }
+    else
+    {
+      entry.carried = session.credential;
+    }
+    session.helloHolder = id;
+    entry.signing = true;
+    entry.deadline = Clock::now() +
+                     std::chrono::milliseconds(entry.request.timeoutMs);
+    *message = "rive-hello-v1\n" + entry.choice;
+    return true;
+  }
+
+  // The hello leaves its endpoint's turn, answered or gone.
+  void endHello(RequestId id, const Outstanding& entry)
+  {
+    CloudState* state = cloudOf(entry.cloudId);
+    if (state != nullptr && state->session.helloHolder == id)
+    {
+      state->session.helloHolder = 0;
+    }
+  }
+
+  // The hello the script wrote, with what the host adds: the device's key
+  // and signature, the install id, and the credential the hello carries or,
+  // without one, the last token, so the engine knows the player.
+  static std::string helloBody(
+      const Outstanding& entry,
+      const CloudEndpoint& endpoint,
+      const CloudSession& session,
+      const std::string& jwk,
+      const std::string& signature)
+  {
+    std::string body = bodyText(entry.request.body);
+    body.pop_back();
+    if (body.size() > 1)
+    {
+      body += ",";
+    }
+    body += "\"device\":{\"key\":" + jwk + ",\"sig\":" + jsonQuote(signature) +
+            "}";
+    if (!plainString("\"" + endpoint.installId + "\"").empty())
+    {
+      body += ",\"install_id\":\"" + endpoint.installId + "\"";
+    }
+    // Not with a credential, which may make the device another player. A
+    // token is base64url and dots, nothing a JSON string escapes.
+    if (!entry.carried.empty())
+    {
+      body += ",\"credential\":" + entry.carried;
+    }
+    else if (!session.knownToken.empty())
+    {
+      body += ",\"known_token\":\"" + session.knownToken + "\"";
+    }
+    return body + "}";
+  }
+
+  // The engine answered a hello. The token and a conflict's ticket stay
+  // here, whatever became of the session meanwhile; the rest is the
+  // script's. A current session keeps the token, follows the home and keeps
+  // what a credential did.
+  void helloAnswered(RequestId id, Outstanding& entry, HttpResponse& response)
+  {
+    endHello(id, entry);
     std::vector<std::pair<std::string, std::string>> members;
     bool parsed = jsonMembers(bodyText(response.body), &members);
-    std::string challenge = parsed
-                                ? plainString(jsonMember(members, "challenge"))
-                                : "";
-    if (step == HelloStep::Challenge)
-    {
-      if (response.status != 200 || challenge.empty())
-      {
-        failHello(cloudId, &response, nullptr);
-        return;
-      }
-      session.challenge = challenge;
-      session.helloInFlight = false;
-      keepProviders(session, members);
-      return;
-    }
-    if (response.status == 401 && !challenge.empty() && !session.signedAgain)
-    {
-      // challenge_invalid, with one that is valid.
-      session.challenge = challenge;
-      session.signedAgain = true;
-      session.helloInFlight = false;
-      return;
-    }
-    // This hello is over, whatever it brought, and its challenge is spent.
-    session.challenge.clear();
-    session.signedAgain = false;
-    session.helloInFlight = false;
-    std::string carried = std::exchange(session.helloCredential, std::string());
     std::string token = parsed ? plainString(jsonMember(members, "token")) : "";
-    if (response.status != 200 || token.empty())
+    if (response.status == 200 && token.empty())
     {
-      if (!carried.empty())
+      // Something in front of the engine answered, or an answer the host
+      // cannot read: no player to give the script.
+      response.status = 502;
+      response.statusText = standardReasonPhrase(502);
+      parsed = jsonMembers(
+          errorBody("bad_response", "the hello answer has no token"),
+          &members);
+    }
+    std::vector<std::pair<std::string, std::string>> result;
+    bool hasIdentity = parsed &&
+                       jsonMembers(jsonMember(members, "identity"), &result);
+    std::string identity = hasIdentity ? objectWithout(result, {"link_ticket"})
+                                       : "";
+    std::string shown;
+    if (parsed)
+    {
+      shown = objectWithout(members, {"token", "identity"});
+      if (hasIdentity)
       {
-        signInRefused(cloudId, carried, response.status, members);
-        return;
+        shown.pop_back();
+        shown += (shown.size() > 1 ? ",\"identity\":" : "\"identity\":") +
+                 identity + "}";
       }
-      if (response.status == 400 && session.wantedName == session.helloName)
-      {
-        // The engine refused the hello as written, which for a hello the
-        // host built means the name. Kept, it would fail every later hello,
-        // and with them every request.
-        session.wantedName.clear();
-      }
-      failHello(cloudId, &response, nullptr);
+    }
+    else if (response.status >= 400)
+    {
+      // Something in front of the engine refused it.
+      shown = bodyText(response.body);
+    }
+    response.body.assign(shown.begin(), shown.end());
+    if (!isCurrent(entry))
+    {
       return;
     }
-    if (plainString(jsonMember(members, "tier")) == "rive")
+    CloudState& state = clouds.at(entry.cloudId);
+    CloudSession& session = state.session;
+    bool spent = !entry.carried.empty() && session.credential == entry.carried;
+    if (response.status == 200 && !token.empty())
     {
-      session.followedAccount = true;
-    }
-    if (!carried.empty())
-    {
-      // The credential is spent, and what it did is the sign-in's result,
-      // less a conflict's ticket, which only a resolve sends back.
-      if (session.credential == carried)
+      session.token = token;
+      session.knownToken = std::move(token);
+      session.tokenGeneration++;
+      session.answer = shown;
+      if (plainString(jsonMember(members, "tier")) == "rive")
       {
-        session.credential.clear();
+        session.followedAccount = true;
       }
-      std::vector<std::pair<std::string, std::string>> result;
-      if (jsonMembers(jsonMember(members, "identity"), &result))
+      followHome(entry.cloudId, state, members);
+      if (!entry.carried.empty())
       {
-        session.identity = objectWithout(result, {"link_ticket"});
+        if (spent)
+        {
+          session.credential.clear();
+        }
         std::string ticket = jsonMember(result, "link_ticket");
         session.linkTicket = isJsonString(ticket) ? ticket : "";
+        session.identity = hasIdentity
+                               ? identity
+                               : failedSignIn(
+                                     "\"no_identity\"",
+                                     "\"the engine's hello answer has no "
+                                     "identity result\"");
       }
-      else
-      {
-        session.identity = failedSignIn(
-            "\"no_identity\"",
-            "\"the engine's hello answer has no identity result\"");
-        session.linkTicket.clear();
-      }
-    }
-    if (session.wantedName != session.helloName || !session.credential.empty())
-    {
-      // A script chose a name, or a sign-in a credential, after this hello
-      // left. Its token is dropped and the next hello carries them, so no
-      // request goes out, and no script hears who the player is, under the
-      // old one.
       return;
     }
-    session.token = std::move(token);
-    session.knownToken = session.token;
-    session.tokenGeneration++;
-    followHome(cloudId, clouds.at(cloudId), members);
-    session.displayName = jsonMember(members, "display_name");
-    session.wantedName.clear();
-    // A sign-in's result is identity/last's to answer.
-    session.answer = objectWithout(members, {"token", "identity"});
-    keepProviders(session, members);
-  }
-
-  // An engine from before Sign in with Rive names no providers, and one from
-  // before the challenge named them names none there.
-  static void keepProviders(
-      CloudSession& session,
-      const std::vector<std::pair<std::string, std::string>>& members)
-  {
-    std::string providers = jsonMember(members, "providers");
-    std::vector<std::pair<std::string, std::string>> elements;
-    if (jsonMembers(providers, &elements, '['))
+    helloFailed(entry);
+    // A credential the engine could not check (503 sign_in_unavailable,
+    // another 429 or 5xx, or a challenge it refused before reading the
+    // credential) is not spent, so the script may say hello again with it.
+    // Any other refusal spends it, and ends a conflict.
+    if (entry.carried.empty() || response.status == 429 ||
+        response.status >= 500 ||
+        (response.status == 401 &&
+         jsonMember(members, "error") == "\"challenge_invalid\""))
     {
-      session.providers = std::move(providers);
-    }
-  }
-
-  // The engine refused the hello that carried `credential`, or could not
-  // check it. Nothing waiting hears: the next hello goes without it, so the
-  // game runs on as the device's own player, and the sign-in's result says
-  // why.
-  void signInRefused(
-      CloudEndpointId cloudId,
-      const std::string& credential,
-      uint16_t status,
-      const std::vector<std::pair<std::string, std::string>>& members)
-  {
-    CloudSession& session = clouds.at(cloudId).session;
-    std::string error = jsonMember(members, "error");
-    bool unchecked = status == 429 || status >= 500;
-    if (unchecked && session.retriedCredential != credential)
-    {
-      // The engine could not check the credential, as 503
-      // sign_in_unavailable says when it could not reach the provider, so
-      // the code is not spent: it goes once more, after a wait, to the
-      // endpoint's own address, as failHello() sends a hello, in case the home
-      // is what failed. A code a failure spent anyway is refused then as
-      // spent.
-      session.retriedCredential = credential;
-      session.nextHello = Clock::now() + kSignInRetryWait;
-      session.address = clouds.at(cloudId).endpoint.baseUrl;
       return;
     }
-    if (session.credential == credential)
+    if (spent)
     {
       session.credential.clear();
     }
-    // A ticket the engine could not check is not spent either, so the
-    // player can resolve again; any other refusal ends the conflict.
-    if (!unchecked)
-    {
-      session.linkTicket.clear();
-    }
-    std::string result = failedSignIn(error, jsonMember(members, "message"));
-    if (status == 409 && error == "\"device_linked_elsewhere\"")
+    session.linkTicket.clear();
+    std::string error = jsonMember(members, "error");
+    if (response.status == 409 && error == "\"device_linked_elsewhere\"")
     {
       // This device's key already plays as another account's player, and
       // the engine cannot give it one of this account's own. With a new key
       // the next sign-in can; the code is spent either way.
-      forgetPlayer(cloudId);
+      forgetPlayer(entry.cloudId);
     }
-    session.identity = std::move(result);
+    // The new session's too, so a page that came back can read why.
+    session.identity = failedSignIn(error, jsonMember(members, "message"));
   }
 
   // A hello names the player's home region and every region's address
@@ -1825,64 +1665,40 @@ public:
     }
   }
 
-  // A rive-cloud: request came back 401: its token has expired. It goes back
-  // to the front of its owner's queue to be sent with the next token, once.
-  // False when it cannot, and the 401 is the script's.
-  bool retryWithNewToken(
-      RequestId id,
-      Outstanding& entry,
-      const HttpResponse& response)
+  // A rive-cloud: request came back 401 with a challenge: the token it
+  // carried has expired, so GET /v1/hello says there is none, and the
+  // script says hello again. Without a challenge the route refused the
+  // player, not the token, which stays.
+  void tokenRefused(const Outstanding& entry, const HttpResponse& response)
   {
-    auto owner = owners.find(entry.ownerId);
-    // A request made for another endpoint keeps that address, which must not
-    // see this one's token.
-    if (!entry.cloud || entry.retried || entry.cancelled ||
-        response.status != 401 || owner == owners.end() || !isCurrent(entry))
+    if (!entry.cloud || entry.hello || response.status != 401 ||
+        !isCurrent(entry))
     {
-      return false;
+      return;
     }
-    CloudSession& session = cloudOf(entry.cloudId)->session;
+    CloudSession& session = clouds.at(entry.cloudId).session;
     std::vector<std::pair<std::string, std::string>> members;
-    std::string challenge;
-    if (jsonMembers(bodyText(response.body), &members))
+    if (entry.tokenGeneration != session.tokenGeneration ||
+        !jsonMembers(bodyText(response.body), &members) ||
+        plainString(jsonMember(members, "challenge")).empty())
     {
-      challenge = plainString(jsonMember(members, "challenge"));
+      return;
     }
-    bool current = entry.tokenGeneration == session.tokenGeneration;
-    if (challenge.empty() && current && !session.token.empty())
-    {
-      // Only an expired token's 401 carries a challenge. Without one the route
-      // may refuse any token, so a script cannot cost a hello on every call.
-      Clock::time_point now = Clock::now();
-      if (now < session.nextBlindHello)
-      {
-        return false;
-      }
-      session.nextBlindHello = now + kBlindHelloInterval;
-    }
-    entry.retried = true;
-    if (current)
-    {
-      session.token.clear();
-      // Signing the 401's challenge saves the challenge call.
-      if (!challenge.empty() && !session.helloInFlight)
-      {
-        session.challenge = std::move(challenge);
-      }
-    }
-    release(entry);
-    entry.started = false;
-    entry.queued = true;
-    owner->second.waiting.push_front(id);
-    owner->second.waitingBodyBytes += entry.request.body.size();
-    return true;
+    session.token.clear();
+    session.answer.clear();
   }
 
+  // Sends the player's token with a rive-cloud: request, when there is one:
+  // without it the engine answers 401 with a challenge, for the script to say
+  // hello.
   void addToken(Outstanding& entry, HttpRequest& request) const
   {
     const CloudSession& session = clouds.at(entry.cloudId).session;
     entry.tokenGeneration = session.tokenGeneration;
-    request.headers.push_back({"Authorization", "Bearer " + session.token});
+    if (!session.token.empty())
+    {
+      request.headers.push_back({"Authorization", "Bearer " + session.token});
+    }
   }
 
   // Whether `owner` has a slot free and room for more answers than poll()
@@ -1992,65 +1808,59 @@ static void startRequest(
   }
 }
 
-// Sends one of the host's hello calls to `url`, or fails the hello with
-// `refusal` when it is not empty. Takes the lock itself.
-static void sendHello(
+// The device key signed a hello, from any thread: it goes out with the
+// signature, or fails.
+static void helloSigned(
     Net& net,
-    CloudEndpointId cloudId,
-    uint64_t epoch,
-    HelloStep step,
-    std::string url,
-    std::string body,
-    std::string refusalMessage)
+    RequestId id,
+    bool ok,
+    const std::string& jwk,
+    const std::string& signature)
 {
   HttpRequest request;
-  request.method = "POST";
-  request.url = std::move(url);
-  request.hostChosen = true;
-  if (!body.empty())
-  {
-    request.body.assign(body.begin(), body.end());
-    request.headers.push_back({"Content-Type", "application/json"});
-  }
-  NetError refusal{NetErrorCode::Policy, std::move(refusalMessage)};
-  RequestId id;
   rcp<Provider> provider;
   {
     std::lock_guard<std::mutex> lock(net.mutex);
-    CloudState* state = net.cloudOf(cloudId);
-    if (state == nullptr || state->session.epoch != epoch)
+    auto it = net.outstanding.find(id);
+    // Cancelled, timed out or dropped meanwhile.
+    if (it == net.outstanding.end() || !it->second.signing)
     {
-      // The host named another endpoint meanwhile, which reset the session.
       return;
     }
-    if (!refusal.message.empty() || net.provider == nullptr)
+    Outstanding& entry = it->second;
+    entry.signing = false;
+    if (!net.isCurrent(entry))
     {
-      if (refusal.message.empty())
-      {
-        refusal.code = NetErrorCode::Disabled;
-        refusal
-            .message = "network access is not enabled for scripts in this host";
-      }
-      net.failHello(cloudId, nullptr, &refusal);
+      net.settle(id, entry, endpointReplaced());
       return;
     }
-    request.timeoutMs = net.limits.defaultTimeoutMs;
-    id = net.allocateId();
-    Outstanding& entry = net.outstanding[id];
-    net.outstandingCount.store(
-        net.outstanding.size(),
-        std::memory_order_relaxed);
-    entry.ownerId = kHostOwner;
-    entry.thread = std::this_thread::get_id();
-    entry.helloStep = step;
-    entry.cloudId = cloudId;
-    entry.epoch = epoch;
-    entry.started = true;
-    entry.starting = true;
-    entry.provider = net.provider;
-    entry.deadline = Clock::now() +
-                     std::chrono::milliseconds(request.timeoutMs) +
-                     std::chrono::milliseconds(net.limits.watchdogGraceMs);
+    if (!ok)
+    {
+      net.settle(
+          id,
+          entry,
+          {NetErrorCode::Policy, "the device key could not sign the hello"});
+      return;
+    }
+    if (net.provider == nullptr)
+    {
+      net.settle(
+          id,
+          entry,
+          {NetErrorCode::Disabled,
+           "network access is not enabled for scripts in this host"});
+      return;
+    }
+    const CloudState& state = net.clouds.at(entry.cloudId);
+    std::string body = Net::helloBody(
+        entry,
+        state.endpoint,
+        state.session,
+        jwk,
+        signature);
+    entry.request.body.assign(body.begin(), body.end());
+    net.begin(net.owners[entry.ownerId], entry, entry.request.timeoutMs);
+    request = entry.request;
     provider = net.provider;
   }
   startRequest(net, id, request, provider);
@@ -2061,156 +1871,10 @@ static void sendHello(
 static void keepPlatformCredential(CloudSession& session, std::string taken)
 {
   std::vector<std::pair<std::string, std::string>> members;
-  if (!jsonMembers(taken, &members))
+  if (jsonMembers(taken, &members) && !keptRefusal(session, members))
   {
-    return;
+    session.credential = std::move(taken);
   }
-  std::string refusal = jsonMember(members, "error");
-  if (!refusal.empty())
-  {
-    // The player said no at the provider, so there is nothing to send.
-    session.identity = failedSignIn(refusal, "");
-    return;
-  }
-  session.credential = "\"credential\":" + taken;
-}
-
-// Sends the host's next hello call, if one is due: the challenge, or the
-// hello that signs it once the host's key has. Any thread with a request
-// waiting for the token calls this, and the answer changes the session from
-// whichever thread the transport reports it on. When `wait` is only for the
-// challenge, as a sign-in's is, it sends no hello. True when it started a
-// call.
-static bool driveHello(Net& net, CloudEndpointId cloudId, CloudWait wait)
-{
-  std::string challenge;
-  CloudEndpoint cloud;
-  std::string address;
-  std::string wantedName;
-  std::string credential;
-  std::string knownToken;
-  uint64_t epoch;
-  uint64_t ticket = 0;
-  {
-    std::lock_guard<std::mutex> lock(net.mutex);
-    CloudState* state = net.cloudOf(cloudId);
-    if (state == nullptr)
-    {
-      return false;
-    }
-    CloudSession& session = state->session;
-    if (session.helloInFlight || session.forgetting || !session.token.empty() ||
-        net.provider == nullptr || state->endpoint.baseUrl.empty() ||
-        Clock::now() < session.nextHello ||
-        (wait == CloudWait::Challenge && !session.challenge.empty()))
-    {
-      return false;
-    }
-    session.helloInFlight = true;
-    challenge = session.challenge;
-    wantedName = session.wantedName;
-    session.helloName = wantedName;
-    credential = session.credential;
-    session.helloCredential = credential;
-    knownToken = session.knownToken;
-    cloud = state->endpoint;
-    address = session.address;
-    epoch = session.epoch;
-    if (!challenge.empty() && cloud.signHello)
-    {
-      ticket = session.signTicket = ++net.lastSignTicket;
-      session.signDeadline = Clock::now() + std::chrono::milliseconds(
-                                                net.limits.defaultTimeoutMs);
-    }
-  }
-  std::string url = address + "/v1/ns/" + cloud.namespaceId + "/hello";
-  if (challenge.empty())
-  {
-    sendHello(
-        net,
-        cloudId,
-        epoch,
-        HelloStep::Challenge,
-        url + "/challenge",
-        "",
-        "");
-    return true;
-  }
-  if (!cloud.signHello)
-  {
-    sendHello(
-        net,
-        cloudId,
-        epoch,
-        HelloStep::Hello,
-        url,
-        "",
-        "this host has no device key, so it cannot say hello");
-    return true;
-  }
-  // Signed without the lock: a host may take a while to reach its key.
-  cloud.signHello(
-      "rive-hello-v1\n" + challenge,
-      [&net,
-       cloudId,
-       epoch,
-       ticket,
-       url,
-       challenge,
-       wantedName,
-       credential,
-       knownToken,
-       installId = cloud.installId](
-          bool ok,
-          std::string jwk,
-          std::string signature) {
-        {
-          std::lock_guard<std::mutex> lock(net.mutex);
-          CloudState* state = net.cloudOf(cloudId);
-          if (state == nullptr || state->session.signTicket != ticket)
-          {
-            // The hello failed, timed out or was replaced meanwhile.
-            return;
-          }
-          state->session.signTicket = 0;
-        }
-        if (!ok)
-        {
-          sendHello(
-              net,
-              cloudId,
-              epoch,
-              HelloStep::Hello,
-              url,
-              "",
-              "the device key could not sign the hello");
-          return;
-        }
-        std::string body = "{\"challenge\":\"" + challenge +
-                           "\",\"device\":{\"key\":" + jwk + ",\"sig\":\"" +
-                           signature + "\"}";
-        if (!plainString("\"" + installId + "\"").empty())
-        {
-          body += ",\"install_id\":\"" + installId + "\"";
-        }
-        // Not with a credential, which may make the device another player.
-        // A token is base64url and dots, nothing a JSON string escapes.
-        if (credential.empty() && !knownToken.empty())
-        {
-          body += ",\"known_token\":\"" + knownToken + "\"";
-        }
-        if (!wantedName.empty())
-        {
-          body += ",\"display_name\":" + wantedName;
-        }
-        if (!credential.empty())
-        {
-          body += "," + credential;
-        }
-        body += "}";
-        sendHello(net, cloudId, epoch, HelloStep::Hello, url, body, "");
-      });
-  return true;
 }
 
 // Starts `thread`'s queued requests while their owners' limits allow, as
@@ -2222,16 +1886,16 @@ static void startQueued(Net& net, std::thread::id thread)
   {
     std::vector<std::pair<RequestId, HttpRequest>> ready;
     rcp<Provider> provider;
-    // Endpoints with a request waiting for their token or their challenge.
-    std::vector<std::pair<CloudEndpointId, CloudWait>> wantsToken;
-    // Sign-ins whose turn has come, for their platforms to start.
-    struct SignIn
+    // Hellos and sign-ins whose turn has come, for the device key to sign
+    // and the platform to start, without the lock.
+    struct HostCall
     {
       RequestId id;
-      std::string provider;
+      std::string text;
+      std::function<void(const std::string&, CloudEndpoint::HelloSigned)> sign;
       std::function<void(const std::string&, CloudEndpoint::SignInDone)> start;
     };
-    std::vector<SignIn> signIns;
+    std::vector<HostCall> calls;
     {
       std::lock_guard<std::mutex> lock(net.mutex);
       provider = net.provider;
@@ -2250,19 +1914,14 @@ static void startQueued(Net& net, std::thread::id thread)
           {
             break;
           }
-          // A rive-cloud: request waits for the host's hello, and holds its
-          // owner's later requests behind it, as any queued request does.
-          CloudState* state = entry.cloud ? net.cloudOf(entry.cloudId)
-                                          : nullptr;
-          CloudWait wait = net.cloudWait(entry);
-          if (wait != CloudWait::None)
+          // A hello waits for its endpoint's last, and holds its owner's
+          // later requests behind it, as any queued request does.
+          if (entry.hello && net.helloWaits(entry))
           {
-            // driveHello starts one hello per endpoint however often asked.
-            wantsToken.push_back({entry.cloudId, wait});
             break;
           }
-          if (entry.hostAnswer == HostAnswer::None && provider != nullptr &&
-              !net.canStart(owner))
+          bool sends = !entry.hello && entry.hostAnswer == HostAnswer::None;
+          if (sends && provider != nullptr && !net.canStart(owner))
           {
             break;
           }
@@ -2278,14 +1937,49 @@ static void startQueued(Net& net, std::thread::id thread)
                  "network access is not enabled for scripts in this host"});
             continue;
           }
-          if (entry.hostAnswer != HostAnswer::None)
+          if (entry.cloud && !net.isCurrent(entry))
+          {
+            net.settle(it->first, entry, endpointReplaced());
+            continue;
+          }
+          if (entry.hostAnswer == HostAnswer::Session)
+          {
+            net.answerSession(it->first, entry);
+            continue;
+          }
+          if (entry.hostAnswer == HostAnswer::SignIn)
           {
             // A sign-in sends nothing: it waits for the platform, which may
             // never answer, as a web page leaves for the provider.
-            if (net.answerFromHost(it->first, entry))
+            const CloudEndpoint& endpoint = net.clouds.at(entry.cloudId)
+                                                .endpoint;
+            if (!endpoint.startSignIn)
             {
-              signIns.push_back(
-                  {it->first, entry.choice, state->endpoint.startSignIn});
+              net.deliverWhole(
+                  it->first,
+                  entry,
+                  Net::hostResponse(
+                      entry,
+                      501,
+                      errorBody(
+                          "unsupported",
+                          "this host cannot sign in with an account")));
+              continue;
+            }
+            calls.push_back(
+                {it->first, entry.choice, nullptr, endpoint.startSignIn});
+            continue;
+          }
+          if (entry.hello)
+          {
+            std::string message;
+            if (net.helloTurn(it->first, entry, &message))
+            {
+              calls.push_back(
+                  {it->first,
+                   std::move(message),
+                   net.clouds.at(entry.cloudId).endpoint.signHello,
+                   nullptr});
             }
             continue;
           }
@@ -2304,34 +1998,31 @@ static void startQueued(Net& net, std::thread::id thread)
           net.begin(owner, entry, entry.request.timeoutMs);
           if (entry.cloud)
           {
-            // Kept, to send again should this token have expired.
-            ready.push_back({it->first, entry.request});
-            net.addToken(entry, ready.back().second);
+            net.addToken(entry, entry.request);
           }
-          else
-          {
-            ready.push_back({it->first, std::move(entry.request)});
-          }
+          ready.push_back({it->first, std::move(entry.request)});
         }
       }
     }
-    for (SignIn& signIn : signIns)
+    for (HostCall& call : calls)
     {
-      signIn.start(
-          signIn.provider,
-          [id = signIn.id](bool ok, std::string text) {
-            Net& net = Net::instance();
-            std::lock_guard<std::mutex> lock(net.mutex);
-            net.signInReturned(id, ok, text);
-          });
+      if (call.sign)
+      {
+        // Signed without the lock: a host may take a while to reach its key.
+        call.sign(
+            call.text,
+            [id = call.id](bool ok, std::string jwk, std::string signature) {
+              helloSigned(Net::instance(), id, ok, jwk, signature);
+            });
+        continue;
+      }
+      call.start(call.text, [id = call.id](bool ok, std::string text) {
+        Net& net = Net::instance();
+        std::lock_guard<std::mutex> lock(net.mutex);
+        net.signInReturned(id, ok, text);
+      });
     }
-    // A hello call answered inside start() leaves the next step due at once.
-    bool saidHello = false;
-    for (auto [cloudId, wait] : wantsToken)
-    {
-      saidHello = driveHello(net, cloudId, wait) || saidHello;
-    }
-    if (ready.empty() && !saidHello)
+    if (ready.empty())
     {
       return;
     }
@@ -2569,8 +2260,7 @@ static void replaceCloud(
     CloudEndpointId cloudId,
     CloudEndpoint endpoint)
 {
-  NetError replaced = endpointReplaced();
-  net.failHello(cloudId, nullptr, &replaced);
+  net.dropUnsent(cloudId, endpointReplaced());
   while (!endpoint.baseUrl.empty() && endpoint.baseUrl.back() == '/')
   {
     endpoint.baseUrl.pop_back();
@@ -2590,16 +2280,6 @@ static void replaceCloud(
   keepPlatformCredential(
       state.session,
       std::exchange(state.endpoint.credential, std::string()));
-  std::random_device random;
-  static const char kHex[] = "0123456789abcdef";
-  for (int i = 0; i < 4; i++)
-  {
-    uint32_t word = random();
-    for (int nibble = 0; nibble < 8; nibble++)
-    {
-      state.session.keyPrefix += kHex[(word >> (nibble * 4)) & 0xf];
-    }
-  }
 }
 
 bool setCloudEndpoint(CloudEndpoint endpoint, std::string* error)
@@ -2629,10 +2309,10 @@ void removeCloudEndpoint(CloudEndpointId cloudId)
   }
   Net& net = Net::instance();
   std::lock_guard<std::mutex> lock(net.mutex);
-  NetError gone{
-      NetErrorCode::Aborted,
-      "the file that named this Rive Cloud endpoint was released"};
-  net.failHello(cloudId, nullptr, &gone);
+  net.dropUnsent(
+      cloudId,
+      {NetErrorCode::Aborted,
+       "the file that named this Rive Cloud endpoint was released"});
   // Requests already out settle as they come back: their session is gone,
   // so none is sent again.
   net.clouds.erase(cloudId);
@@ -2682,8 +2362,6 @@ RequestId fetch(
   Net& net = Net::instance();
   RequestId id;
   rcp<Provider> provider;
-  bool waitsForToken = false;
-  CloudWait wait = CloudWait::None;
   bool queued = false;
   bool streams = listener != nullptr && listener->streams();
   {
@@ -2706,16 +2384,11 @@ RequestId fetch(
     entry.listenerStreams = streams;
     entry.streams = streams && !entry.cloud;
     // Past the limits a request waits its turn, as a browser holds those
-    // past its connection limit. A rive-cloud: request also waits for the
-    // host's token, and one the host answers is answered from the queue.
+    // past its connection limit. A hello, and a request the host answers,
+    // always queue, so startQueued() takes them in turn from poll().
     Owner& owner = net.owners[ownerId];
-    // allow() let a rive-cloud: request through, so its endpoint is here.
-    // One the host answers always queues, so startQueued() answers it, even
-    // when cloudWait() says it waits for nothing.
-    waitsForToken = entry.cloud &&
-                    (entry.hostAnswer != HostAnswer::None ||
-                     net.cloudOf(cloudId)->session.token.empty());
-    if (waitsForToken || !owner.waiting.empty() || !net.canStart(owner))
+    if (entry.hello || entry.hostAnswer != HostAnswer::None ||
+        !owner.waiting.empty() || !net.canStart(owner))
     {
       if (!net.enqueue(owner, id, entry, std::move(request), &error))
       {
@@ -2723,19 +2396,12 @@ RequestId fetch(
         return id;
       }
       queued = true;
-      if (entry.hostAnswer == HostAnswer::Resolve)
-      {
-        net.resolveQueued(entry);
-      }
-      wait = net.cloudWait(entry);
     }
     else
     {
       net.begin(owner, entry, request.timeoutMs);
       if (entry.cloud)
       {
-        // Kept, to send again should this token have expired.
-        entry.request = request;
         net.addToken(entry, request);
       }
       provider = net.provider;
@@ -2743,10 +2409,6 @@ RequestId fetch(
   }
   if (queued)
   {
-    if (wait != CloudWait::None)
-    {
-      driveHello(net, cloudId, wait);
-    }
     return id;
   }
   startRequest(net, id, request, provider);
@@ -2761,8 +2423,7 @@ bool cancel(RequestId id)
   {
     std::lock_guard<std::mutex> lock(net.mutex);
     auto it = net.outstanding.find(id);
-    if (it == net.outstanding.end() || it->second.cancelled ||
-        it->second.helloStep != HelloStep::None)
+    if (it == net.outstanding.end() || it->second.cancelled)
     {
       return false;
     }
@@ -2893,7 +2554,6 @@ uint32_t poll(uint32_t maxDeliveries)
   }
   std::thread::id thread = std::this_thread::get_id();
   std::vector<std::pair<RequestId, rcp<Provider>>> overdue;
-  std::vector<RequestId> overdueHellos;
   uint64_t before;
   {
     std::lock_guard<std::mutex> lock(net.mutex);
@@ -2904,39 +2564,18 @@ uint32_t poll(uint32_t maxDeliveries)
           now >= entry.second.deadline)
       {
         overdue.push_back({entry.first, entry.second.provider});
-        if (entry.second.helloStep != HelloStep::None)
-        {
-          // Settled below, where the map can lose it.
-          entry.second.settled = true;
-          overdueHellos.push_back(entry.first);
-          continue;
-        }
+        net.failWhole(
+            net.outstanding.find(entry.first),
+            {NetErrorCode::Timeout, "no response before the timeout"});
+      }
+      else if (entry.second.signing && now >= entry.second.deadline)
+      {
+        entry.second.signing = false;
         net.settle(
             entry.first,
             entry.second,
-            {NetErrorCode::Timeout, "no response before the timeout"});
-      }
-    }
-    for (auto& [cloudId, state] : net.clouds)
-    {
-      if (state.session.signTicket != 0 && now >= state.session.signDeadline)
-      {
-        NetError error{
-            NetErrorCode::Timeout,
-            "the device key did not sign the hello in time"};
-        net.failHello(cloudId, nullptr, &error);
-      }
-    }
-    for (RequestId id : overdueHellos)
-    {
-      auto it = net.outstanding.find(id);
-      bool current = net.isCurrent(it->second);
-      CloudEndpointId cloudId = it->second.cloudId;
-      net.erase(it);
-      if (current)
-      {
-        NetError error{NetErrorCode::Timeout, "no response before the timeout"};
-        net.failHello(cloudId, nullptr, &error);
+            {NetErrorCode::Timeout,
+             "the device key did not sign the hello in time"});
       }
     }
     // Outcomes queued while this poll delivers wait for the next one.
@@ -3036,22 +2675,23 @@ using Entry = std::unordered_map<RequestId, Outstanding>::iterator;
 void completeWhole(Net& net, Entry it, HttpResponse&& response)
 {
   RequestId id = it->first;
-  if (it->second.helloStep != HelloStep::None)
+  // Too large to deliver, so the host acts on it as an answer it could not
+  // read: no token is kept and no session changes.
+  bool tooLarge = response.body.size() > net.limits.maxResponseBodyBytes;
+  if (tooLarge)
   {
-    HelloStep step = it->second.helloStep;
-    bool current = net.isCurrent(it->second);
-    CloudEndpointId cloudId = it->second.cloudId;
-    net.erase(it);
-    if (current)
-    {
-      net.helloAnswered(cloudId, step, response);
-    }
-    return;
+    response.status = 502;
+    response.body.clear();
   }
-  if (net.retryWithNewToken(id, it->second, response))
+  if (it->second.hello)
   {
-    return;
+    net.helloAnswered(id, it->second, response);
   }
+  else if (it->second.challenge && response.status != 200)
+  {
+    net.helloFailed(it->second);
+  }
+  net.tokenRefused(it->second, response);
   if (it->second.signOut && response.status == 200 && net.isCurrent(it->second))
   {
     // A device that followed an account is forgotten, even when the engine
@@ -3071,7 +2711,7 @@ void completeWhole(Net& net, Entry it, HttpResponse&& response)
   {
     response.url = it->second.scriptUrl;
   }
-  if (response.body.size() > net.limits.maxResponseBodyBytes)
+  if (tooLarge)
   {
     net.settle(id, it->second, net.tooLarge());
     return;
