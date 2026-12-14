@@ -456,8 +456,7 @@ TEST_CASE(
   std::string error;
   CHECK(ctx.copyTextureToTexture({from.get()}, {to.get()}, {8, 8}, &error));
   CHECK(error.empty());
-  // An upload after the copy follows it out of the pass. One to a texture
-  // no copy names stays.
+  // An upload leaves the pass too, in call order, whatever its texture.
   REQUIRE(from->upload(data));
   REQUIRE(other->upload(data));
   // One of what the pass draws to would run ahead of the pass.
@@ -485,9 +484,9 @@ TEST_CASE(
   REQUIRE(uploads.size() == 3);
   CHECK(uploads[0] < copy);
   CHECK(copy < uploads[1]);
-  CHECK(uploads[1] < begin);
+  CHECK(uploads[1] < uploads[2]);
+  CHECK(uploads[2] < begin);
   CHECK(begin < update);
-  CHECK(begin < uploads[2]);
   CHECK(
       std::count(commands.begin(), commands.end(), CommandType::copyTexture) ==
       1);
@@ -554,6 +553,15 @@ TEST_CASE(
   rcp<Sampler> later = ctx.makeSampler(SamplerDesc{});
   const uint8_t bytes[16] = {};
   uniform->update(bytes, sizeof(bytes), 0);
+  // An upload leaves the pass with the make of its texture.
+  TextureDataDesc data{};
+  data.data = bytes;
+  data.dataSize = sizeof(bytes);
+  data.width = 2;
+  data.height = 2;
+  REQUIRE(from->upload(data));
+  const std::vector<ResourceHandle> uploaded = mintedBy(ctx.stream());
+  CHECK(std::is_sorted(uploaded.begin(), uploaded.end()));
   std::string error;
   CHECK(ctx.copyTextureToTexture({from.get()}, {to.get()}, {8, 8}, &error));
   CHECK(error.empty());
@@ -570,6 +578,8 @@ TEST_CASE(
   const auto begin = indexOf(CommandType::beginRenderPass);
   // The copy and the makes it needed went ahead; the update and the make
   // after them stayed.
+  CHECK(
+      indexOf(CommandType::textureUpload) < indexOf(CommandType::copyTexture));
   CHECK(indexOf(CommandType::copyTexture) < begin);
   CHECK(indexOf(CommandType::makeBuffer) < begin);
   CHECK(indexOf(CommandType::bufferUpdate) > begin);

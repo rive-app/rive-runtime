@@ -15,6 +15,7 @@
 #include "rive/renderer/render_canvas.hpp"
 #include "rive/renderer/ore/ore_bind_group_layout.hpp"
 #include "rive/renderer/ore/ore_binding_map.hpp"
+#include "rive/renderer/ore/cmd/ore_deferred_render_pass.hpp"
 #include "rive/renderer/ore/ore_render_pass.hpp"
 #include "rive/renderer/ore/ore_shader_module.hpp"
 #include "ore/metal/ore_texture_metal.hpp"
@@ -193,7 +194,7 @@ struct VoxelScene
 
   Context& ctx() { return *renderContext->getOreContext(); }
 
-  std::unique_ptr<RenderPass> beginPass(const char* label)
+  RenderPassDesc passDesc(const char* label)
   {
     RenderPassDesc passDesc{};
     passDesc.colorAttachments[0].view = target.get();
@@ -202,7 +203,12 @@ struct VoxelScene
     passDesc.colorAttachments[0].clearColor = {0.f, 0.f, 0.f, 1.f};
     passDesc.colorCount = 1;
     passDesc.label = label;
-    auto pass = ctx().beginRenderPass(passDesc);
+    return passDesc;
+  }
+
+  std::unique_ptr<RenderPass> beginPass(const char* label)
+  {
+    auto pass = ctx().beginRenderPass(passDesc(label));
     REQUIRE(pass != nullptr);
     pass->setViewport(0, 0, kSize, kSize);
     return pass;
@@ -285,20 +291,31 @@ void uploadsReachDraws(TestingWindow* window)
     REQUIRE(upload(scene.volume.get(), volumeBytes(kFill, kGreen)));
   });
 
-  // With another pass open: the copy lands ahead of the frame's passes.
-  scene.expect(kBlue, [&] {
+  // The device's own open pass takes none: what the volume held stays.
+  scene.expect(kGreen, [&] {
     auto open = scene.beginPass("ore_metal_texture3d_upload_open");
-    REQUIRE(upload(scene.volume.get(), volumeBytes(kFill, kBlue)));
+    CHECK_FALSE(upload(scene.volume.get(), volumeBytes(kFill, kBlue)));
     open->finish();
   });
 
-  // Uploads keep call order, the second wins: one with no pass open, then one
-  // with a pass open.
+  // Nor does a pass recording into the frame's own stream.
+  scene.expect(kGreen, [&] {
+    // It replays at the frame's end, behind the draw.
+    RenderPassDesc keeps = scene.passDesc(
+        "ore_metal_texture3d_upload_recording");
+    keeps.colorAttachments[0].loadOp = LoadOp::load;
+    scene.ctx().setDeferredRecording(true);
+    auto open = ore::cmd::beginRecordedRenderPass(scene.ctx(), keeps);
+    scene.ctx().setDeferredRecording(false);
+    CHECK_FALSE(upload(scene.volume.get(), volumeBytes(kFill, kBlue)));
+    open->finish();
+  });
+
+  // Uploads keep call order, the second wins, with a pass between them.
   scene.expect(kRed, [&] {
     REQUIRE(upload(scene.volume.get(), volumeBytes(kFill, kGreen)));
-    auto open = scene.beginPass("ore_metal_texture3d_upload_open");
+    scene.beginPass("ore_metal_texture3d_upload_between")->finish();
     REQUIRE(upload(scene.volume.get(), volumeBytes(kFill, kRed)));
-    open->finish();
   });
 
   // Only the slice the voxel is in, at its own depth.
@@ -326,6 +343,14 @@ void uploadsReachDraws(TestingWindow* window)
   region.z = kVoxel[2] - 1;
   region.width = region.height = region.depth = 2;
   scene.expect(kGreen, [&] { REQUIRE(scene.volume->upload(region)); });
+
+  // The same from rows further apart than Metal's blit takes.
+  constexpr uint32_t kWideRow = 16384;
+  std::vector<uint8_t> wide(3 * kWideRow + kWideRow + 2 * 4, 0xff);
+  std::copy(kBlue.begin(), kBlue.end(), wide.end() - 4);
+  region.data = wide.data();
+  region.bytesPerRow = kWideRow;
+  scene.expect(kBlue, [&] { REQUIRE(scene.volume->upload(region)); });
 }
 } // namespace
 

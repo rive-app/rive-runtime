@@ -164,8 +164,8 @@ public:
       , m_context(context)
   {}
 
-  // Recorded, replayed on the real texture before the pass it is in, or
-  // after a copy of the frame that names the texture.
+  // Recorded ahead of a pass open here, so replay runs it in call order and
+  // never inside a device's pass.
   void uploadImpl(const TextureDataDesc& data) override
   {
     if (stream() == nullptr)
@@ -174,7 +174,11 @@ public:
     }
     const size_t begin = stream()->commandBytes().size();
     recordTextureUpload(*stream(), clientHandle(), data, m_format);
-    m_context->orderUploadAfterCopies(*stream(), begin, clientHandle());
+    m_context->hoistAheadOfOpenPass(
+        *stream(),
+        begin,
+        clientHandle(),
+        kInvalidHandle);
   }
 
 private:

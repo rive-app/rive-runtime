@@ -16,10 +16,9 @@ void TextureMetal::uploadImpl(const TextureDataDesc& data)
   assert(m_mtlTexture != nil);
   assert(data.data != nullptr);
 
-  // Private textures (ContextMetal::mtlMakeTexture) take no `replaceRegion:`,
-  // and a write here could land ahead of a copy the GPU has yet to run.
-  if (m_mtlOreContext != nullptr &&
-      (m_mtlCopied || m_mtlTexture.storageMode == MTLStorageModePrivate))
+  // A CPU write could land ahead of passes and copies the GPU has yet to
+  // run, and Private storage takes none.
+  if (m_mtlOreContext != nullptr)
   {
     m_mtlOreContext->uploadThroughBlit(this, data);
     return;

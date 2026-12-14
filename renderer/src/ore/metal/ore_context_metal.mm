@@ -1284,6 +1284,14 @@ void ContextMetal::beginFrame(const FrameDescriptor&)
   m_openEncoders = 0;
   // Serial of the command buffer about to be recorded.
   ++m_currentSerial;
+  m_mtlStagedBefore = m_mtlStaged != 0 && m_mtlStaged + 1 == m_currentSerial;
+  // Staging the last few frames left unused goes back to the system.
+  constexpr uint64_t kIdleFrames = 8;
+  for (size_t i = m_mtlStaging.size(); i-- > 0;)
+  {
+    if (m_mtlStaging[i].serial + kIdleFrames < m_currentSerial)
+      m_mtlStaging.erase(m_mtlStaging.begin() + i);
+  }
   m_pendingFrame.reset();
 }
 
@@ -1310,6 +1318,10 @@ void ContextMetal::endFrame()
     // Drain the recorded frame before commit. Keyed on a non empty
     // recording rather than the flag so a mid frame toggle still drains.
     replayPendingFrame();
+    // Kept for a script that uploads every frame, not for a load: a host
+    // that stops drawing would hold it for good.
+    if (!m_mtlStagedBefore || m_mtlStaged != m_currentSerial)
+      m_mtlStaging.clear();
 
     // Capture deferred BindGroups in a `__block` vector that the
     // completion handler clears once the GPU is done with the
@@ -1420,13 +1432,6 @@ bool ContextMetal::copyTextureImpl(
   const bool inFrame = commands == m_mtlCommandBuffer;
   if (!inFrame)
     [commands commit];
-  // Their later uploads queue behind this: on the frame's buffer while it
-  // holds the copy, on the queue once it is committed.
-  for (TextureMetal* copied : {fromTexture, toTexture})
-  {
-    copied->m_mtlCopied = true;
-    copied->m_mtlCopyFrame = inFrame ? m_currentSerial : 0;
-  }
   return true;
 }
 
@@ -1496,9 +1501,6 @@ bool ContextMetal::copyTextureToBufferImpl(
   const bool inFrame = commands == m_mtlCommandBuffer;
   if (!inFrame)
     [commands commit];
-  // Its later uploads queue behind this, as after a copy between textures.
-  fromTexture->m_mtlCopied = true;
-  fromTexture->m_mtlCopyFrame = inFrame ? m_currentSerial : 0;
   return true;
 }
 
@@ -1618,48 +1620,93 @@ void ContextMetal::writeStorageBuffer(
     [commands commit];
 }
 
+id<MTLBuffer> ContextMetal::stagingFor(
+    NSUInteger size, bool inFrame, NSUInteger* outOffset)
+{
+  // A blit reads from a multiple of its texel or block size.
+  constexpr NSUInteger kAlign = 16;
+  constexpr NSUInteger kChunkSize = 256 * 1024;
+  constexpr NSUInteger kMaxPooled = 32 * 1024 * 1024;
+  *outOffset = 0;
+  if (!inFrame || size > kMaxPooled)
+  {
+    return [m_mtlDevice newBufferWithLength:size
+                                    options:MTLResourceStorageModeShared];
+  }
+  m_mtlStaged = m_currentSerial;
+  const uint64_t completed = completedSerial();
+  StagingChunk* idle = nullptr;
+  NSUInteger pooled = 0;
+  for (StagingChunk& chunk : m_mtlStaging)
+  {
+    const NSUInteger length = chunk.mtl.length;
+    const NSUInteger at = (chunk.used + kAlign - 1) & ~(kAlign - 1);
+    if (chunk.serial == m_currentSerial && at + size <= length)
+    {
+      chunk.used = at + size;
+      *outOffset = at;
+      return chunk.mtl;
+    }
+    if (chunk.serial <= completed && size <= length &&
+        (idle == nullptr || length < idle->mtl.length))
+    {
+      idle = &chunk;
+    }
+    pooled += length;
+  }
+  if (idle == nullptr)
+  {
+    const NSUInteger length = std::max(size, kChunkSize);
+    const bool fits = pooled + length <= kMaxPooled;
+    id<MTLBuffer> mtl = [m_mtlDevice
+        newBufferWithLength:fits ? length : size
+                    options:MTLResourceStorageModeShared];
+    if (mtl == nil || !fits)
+      return mtl;
+    m_mtlStaging.push_back({mtl, 0, 0});
+    idle = &m_mtlStaging.back();
+  }
+  idle->serial = m_currentSerial;
+  idle->used = size;
+  return idle->mtl;
+}
+
 void ContextMetal::uploadThroughBlit(
     TextureMetal* texture, const TextureDataDesc& data)
 {
-  // Texture::upload has filled the region and its strides.
-  const NSUInteger bytesPerImage = static_cast<NSUInteger>(data.bytesPerRow) *
-                                   data.rowsPerImage;
-  // Metal's validation counts whole padded images, while the caller's bytes
-  // may end at the region's last texel.
+  // Staged with no padding: Metal takes no stride past its widest row.
+  const NSUInteger rowBytes = textureDataRowBytes(data, texture->format());
+  const NSUInteger bytesPerImage = rowBytes *
+                                   textureDataRows(data, texture->format());
   const NSUInteger size = bytesPerImage * data.depth;
-  const NSUInteger given = static_cast<NSUInteger>(
-      textureDataBytesNeeded(data, texture->format()));
-  id<MTLBuffer> staging = [m_mtlDevice
-      newBufferWithLength:size
-                  options:MTLResourceStorageModeShared];
+  // Behind what the open frame holds, or committed now behind earlier frames.
+  std::string refusal;
+  id<MTLCommandBuffer> commands = copyCommands(
+      "upload: an upload cannot go inside a pass of the device's own",
+      &refusal);
+  if (commands == nil)
+  {
+    texture->failUpload(refusal.c_str());
+    return;
+  }
+  const bool inFrame = commands == m_mtlCommandBuffer;
+  NSUInteger from = 0;
+  id<MTLBuffer> staging = stagingFor(size, inFrame, &from);
   if (staging == nil)
   {
     texture->failUpload("upload: Metal could not allocate the staging "
                         "buffer");
     return;
   }
-  memcpy(staging.contents, data.data, given);
-  // Committed now, so the bytes land ahead of the frame's passes as a CPU
-  // write or WebGPU's writeTexture would, and behind frames still sampling.
-  // Where the open frame holds a copy of the texture they go behind it, on
-  // the frame's own buffer.
-  const bool inFrame = m_mtlCommandBuffer != nil && texture->m_mtlCopied &&
-                       texture->m_mtlCopyFrame == m_currentSerial;
-  if (inFrame && m_openEncoders != 0)
-  {
-    texture->failUpload("upload: an upload after a copy of the same frame "
-                        "cannot go inside a pass");
-    return;
-  }
-  // The passes finished and recorded for the frame's end run ahead of it.
-  if (inFrame && !hasOpenPasses())
-    replayPendingFrame();
-  id<MTLCommandBuffer> commands = inFrame ? m_mtlCommandBuffer
-                                          : [m_mtlQueue commandBuffer];
+  packTextureDataRows(
+      data,
+      texture->format(),
+      static_cast<uint8_t*>(staging.contents) + from,
+      rowBytes);
   id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
   [blit copyFromBuffer:staging
-             sourceOffset:0
-        sourceBytesPerRow:data.bytesPerRow
+             sourceOffset:from
+        sourceBytesPerRow:rowBytes
       sourceBytesPerImage:bytesPerImage
                sourceSize:MTLSizeMake(
                               texture->uploadWidth(data),
@@ -1670,7 +1717,7 @@ void ContextMetal::uploadThroughBlit(
          destinationLevel:data.mipLevel
         destinationOrigin:MTLOriginMake(data.x, data.y, data.z)];
   [blit endEncoding];
-  if (commands != m_mtlCommandBuffer)
+  if (!inFrame)
     [commands commit];
 }
 

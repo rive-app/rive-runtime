@@ -150,6 +150,7 @@ private:
   // A render or compute pass is begun and not finished. The encoder takes
   // neither a copy nor another pass until it ends.
   bool m_wgpuPassOpen = false;
+  bool m_wgpuFrameHasPass = false;
   bool m_viewportMustFitTarget = false;
   // Set by the first pass to skip draws, as the cause usually repeats every
   // frame.
@@ -159,8 +160,9 @@ private:
       BindGroupLayout* const* layouts,
       uint32_t count,
       const char* label);
-  // True where the open frame's encoder holds a copy of `texture`.
-  bool copiedInOpenFrame(const TextureWGPU* texture) const;
+  // True where a queue write would overtake what the open frame's encoder
+  // holds: a copy of `texture`, or a pass with none open now.
+  bool uploadFollowsFrame(const TextureWGPU* texture) const;
   // Writes an upload's bytes after the commands recorded so far.
   void uploadInOrder(TextureWGPU* texture, const TextureDataDesc& data);
 

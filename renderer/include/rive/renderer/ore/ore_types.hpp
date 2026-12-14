@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace rive::ore
 {
@@ -603,6 +604,30 @@ inline uint64_t textureDataBytesNeeded(
   return bytesPerImage * (data.depth - 1) +
          uint64_t(data.bytesPerRow) * (textureDataRows(data, format) - 1) +
          textureDataRowBytes(data, format);
+}
+
+// Copies a filled upload region's rows to `to`, `stride` bytes apart, with
+// no gap between images.
+inline void packTextureDataRows(
+    const TextureDataDesc& data,
+    TextureFormat format,
+    uint8_t* to,
+    size_t stride)
+{
+  const uint32_t rows = textureDataRows(data, format);
+  const uint32_t rowBytes = textureDataRowBytes(data, format);
+  const auto* bytes = static_cast<const uint8_t*>(data.data);
+  const size_t imageBytes = size_t(data.bytesPerRow) * data.rowsPerImage;
+  for (uint32_t z = 0; z < data.depth; ++z)
+  {
+    for (uint32_t y = 0; y < rows; ++y)
+    {
+      memcpy(
+          to + (size_t(z) * rows + y) * stride,
+          bytes + z * imageBytes + size_t(y) * data.bytesPerRow,
+          rowBytes);
+    }
+  }
 }
 
 struct SamplerDesc

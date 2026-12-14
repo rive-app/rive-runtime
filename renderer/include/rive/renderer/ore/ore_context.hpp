@@ -777,10 +777,10 @@ public:
     }
   }
 
-  // A pass takes no copy inside either, nor an upload that has to follow
-  // one: moves what `stream` recorded at `offset` ahead of the innermost
-  // pass open there, with the makes of the two textures and the uploads to
-  // them recorded since that pass began.
+  // A pass takes no copy inside either, nor an upload, which runs in call
+  // order: moves what `stream` recorded at `offset` ahead of the innermost
+  // pass open there, with the makes of the two textures recorded since that
+  // pass began.
   // A copy into `buffer` made inside that pass takes what a nested pass
   // would, as a storage copy does.
   void hoistAheadOfOpenPass(
@@ -811,29 +811,6 @@ public:
                                         second);
         return;
       }
-    }
-  }
-
-  // Call when `stream` records a copy between the two textures.
-  void noteCopiedTextures(cmd::ResourceHandle first, cmd::ResourceHandle second)
-  {
-    m_copiedTextures.push_back(first);
-    m_copiedTextures.push_back(second);
-  }
-  // Call as the recorded frame ends.
-  void forgetCopiedTextures() { m_copiedTextures.clear(); }
-  // Call after `stream` recorded an upload to texture `handle` at `offset`.
-  // One that follows a copy of this frame runs in command order at replay,
-  // which no device takes inside a pass.
-  void orderUploadAfterCopies(
-      cmd::OreCommandBuffer& stream,
-      size_t offset,
-      cmd::ResourceHandle handle)
-  {
-    if (std::find(m_copiedTextures.begin(), m_copiedTextures.end(), handle) !=
-        m_copiedTextures.end())
-    {
-      hoistAheadOfOpenPass(stream, offset, handle, cmd::kInvalidHandle);
     }
   }
 
@@ -1165,8 +1142,6 @@ protected:
   }
 
   std::vector<OpenPass> m_openPasses;
-  // The textures this frame's recorded copies name.
-  std::vector<cmd::ResourceHandle> m_copiedTextures;
   uint64_t m_nextPassToken = 1;
 
   // Last validation error from setPipeline() / setBindGroup().

@@ -143,10 +143,8 @@ private:
       uint32_t size,
       uint32_t offset);
 
-  // A Private volume takes no CPU write, and one to a texture a copy has
-  // touched could overtake the copy: the bytes go through a staging buffer
-  // and a blit, ahead of the frame's passes, or behind the frame's copy of
-  // the texture.
+  // The bytes go through a staging buffer and a blit: on the open frame's
+  // commands, or on their own at once with none open. Refused inside a pass.
   void uploadThroughBlit(TextureMetal* texture, const TextureDataDesc& data);
 
   void replayPendingFrame();
@@ -163,6 +161,25 @@ private:
   }
 
   std::vector<rcp<BindGroup>> m_deferredBindGroups;
+
+  // What uploads on a frame's commands are staged in, reused once the GPU
+  // has run that frame.
+  struct StagingChunk
+  {
+    id<MTLBuffer> mtl;
+    uint64_t serial;
+    NSUInteger used;
+  };
+  std::vector<StagingChunk> m_mtlStaging;
+  // The last frame that staged an upload, and whether the one before the
+  // open frame did.
+  uint64_t m_mtlStaged = 0;
+  bool m_mtlStagedBefore = false;
+  // `size` bytes to stage an upload in, at `outOffset` of the buffer.
+  id<MTLBuffer> stagingFor(
+      NSUInteger size,
+      bool inFrame,
+      NSUInteger* outOffset);
 
   // Serial of the command buffer being recorded, bumped each frame.
   uint64_t m_currentSerial = 0;

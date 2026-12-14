@@ -16,9 +16,9 @@ void TextureWGPU::uploadImpl(const TextureDataDesc& data)
 {
   assert(m_wgpuTexture != nullptr);
   assert(data.data != nullptr);
-  // A queue write would land ahead of a copy the frame has already encoded.
-  // Only a texture a copy has touched asks its context, which it may outlive.
-  if (m_wgpuCopyFrame != 0 && m_wgpuOreContext->copiedInOpenFrame(this))
+  // A queue write would land ahead of a copy or a pass the frame has
+  // already encoded.
+  if (m_wgpuOreContext != nullptr && m_wgpuOreContext->uploadFollowsFrame(this))
   {
     m_wgpuOreContext->uploadInOrder(this, data);
     return;

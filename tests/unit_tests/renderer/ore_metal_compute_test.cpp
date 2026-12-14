@@ -2962,6 +2962,179 @@ void copyTextures(TestingWindow* window, bool recorded)
 void copyTexturesAtOnce(TestingWindow* window) { copyTextures(window, false); }
 void copyTexturesRecorded(TestingWindow* window) { copyTextures(window, true); }
 
+// Passes read a texture, with an upload to it between them. Each sees what
+// was uploaded before it began or while it was open, also across Ore frames.
+void uploadBetweenPasses(TestingWindow* window, bool recorded)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  INFO((recorded ? "recorded" : "at once"));
+  constexpr int kPasses = 5;
+  rcp<RenderCanvas> canvases[kPasses];
+  rcp<TextureView> targets[kPasses];
+  for (int i = 0; i < kPasses; ++i)
+  {
+    canvases[i] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvases[i] != nullptr);
+    targets[i] = ctx.wrapCanvasTexture(canvases[i].get());
+    REQUIRE(targets[i] != nullptr);
+  }
+
+  ore::cmd::DeferredOreContext recorder(&ctx);
+  ore::cmd::OreResident replayed;
+  Context& make = recorded ? static_cast<Context&>(recorder) : ctx;
+  const Shader shader = bakedShaderAt(make, 16);
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      make,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_layers"),
+      shader.physical("fs_layers"),
+      layout);
+  rcp<Sampler> pointed = make.makeSampler(SamplerDesc{});
+  REQUIRE(pointed != nullptr);
+  // The first strip is green where the texture's first texel holds 10.
+  auto readerOf = [&](bool drawn, rcp<ore::Texture>& texture) {
+    TextureDesc desc{};
+    desc.width = 2;
+    desc.height = 2;
+    desc.format = TextureFormat::rgba8unorm;
+    desc.renderTarget = drawn;
+    texture = make.makeTexture(desc);
+    REQUIRE(texture != nullptr);
+    TextureViewDesc viewDesc{};
+    viewDesc.texture = texture.get();
+    rcp<TextureView> view = make.makeTextureView(viewDesc);
+    REQUIRE(view != nullptr);
+    return view;
+  };
+  auto groupOf = [&](TextureView* view) {
+    const BindGroupDesc::TexEntry textures[] = {
+        {0, view},
+        {1, view},
+        {2, view}};
+    const BindGroupDesc::SampEntry sampler = {3, pointed.get()};
+    BindGroupDesc desc;
+    desc.layout = layout.get();
+    desc.textures = textures;
+    desc.textureCount = 3;
+    desc.samplers = &sampler;
+    desc.samplerCount = 1;
+    rcp<BindGroup> group = make.makeBindGroup(desc);
+    INFO("makeBindGroup: " << make.lastError());
+    REQUIRE(group != nullptr);
+    return group;
+  };
+  rcp<ore::Texture> plain, painted;
+  rcp<TextureView> plainView = readerOf(false, plain);
+  rcp<TextureView> paintedView = readerOf(true, painted);
+  rcp<BindGroup> plainGroup = groupOf(plainView.get());
+  rcp<BindGroup> paintedGroup = groupOf(paintedView.get());
+
+  beginOreFrame(window, oreGM, renderContext);
+  auto fill = [&](ore::Texture* texture, uint8_t from) {
+    uint8_t texels[16];
+    for (int i = 0; i < 16; ++i)
+      texels[i] = i % 4 == 3 ? 255 : static_cast<uint8_t>(from + 10 * (i % 4));
+    TextureDataDesc data{};
+    data.data = texels;
+    data.dataSize = sizeof(texels);
+    data.bytesPerRow = 8;
+    data.rowsPerImage = 2;
+    data.width = 2;
+    data.height = 2;
+    data.depth = 1;
+    std::string error;
+    INFO("upload: " << error);
+    REQUIRE(texture->upload(data, &error));
+  };
+  constexpr uint8_t kRead = 10, kWrong = 200;
+  // As a script begins one: recorded, so an upload inside runs ahead of it.
+  auto drawInto = [&](int i, BindGroup* group, uint8_t inside = 0) {
+    auto pass = ore::cmd::beginRecordedRenderPass(
+        make,
+        clearInto(targets[i].get()));
+    REQUIRE(pass != nullptr);
+    if (inside != 0)
+      fill(plain.get(), inside);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(draw.get());
+    pass->setBindGroup(0, group);
+    pass->draw(3);
+    pass->finish();
+  };
+  fill(plain.get(), kRead);
+  drawInto(0, plainGroup.get());
+  fill(plain.get(), kWrong);
+  drawInto(1, plainGroup.get());
+  drawInto(2, plainGroup.get(), kRead);
+  // An upload after a pass drew into its texture is over what the pass left.
+  RenderPassDesc paint = clearInto(paintedView.get());
+  paint.colorAttachments[0]
+      .clearColor = {200.f / 255.f, 210.f / 255.f, 220.f / 255.f, 1.f};
+  auto painting = ore::cmd::beginRecordedRenderPass(make, paint);
+  REQUIRE(painting != nullptr);
+  painting->finish();
+  fill(painted.get(), kRead);
+  drawInto(3, paintedGroup.get());
+  auto endOreFrame = [&]() {
+    INFO("frame: " << make.lastError());
+    CHECK(make.lastError().empty());
+    if (recorded)
+    {
+      ore::cmd::replayOreStream(
+          ctx,
+          recorder.stream(),
+          replayed,
+          [&](ore::cmd::ResourceHandle h) {
+            return recorder.realResources()[h & ore::cmd::kRealResourceMask]
+                .get();
+          });
+      recorder.resetFrame();
+      INFO("replay: " << ctx.lastError());
+      CHECK(ctx.lastError().empty());
+    }
+    oreGM.endFrame(renderContext);
+  };
+  // One script frame can replay as several Ore frames. An upload at the head
+  // of the next leaves the passes of this one what they read.
+  endOreFrame();
+  oreGM.beginFrame(renderContext);
+  fill(plain.get(), kWrong);
+  drawInto(4, plainGroup.get());
+  endOreFrame();
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+
+  static const char* const kChecks[kPasses] = {
+      "a pass before a later upload reads the earlier one",
+      "a pass after the upload reads it",
+      "a pass reads an upload made while it was open",
+      "an upload after a pass drew into its texture stays",
+      "a pass of the next Ore frame reads the upload at its head"};
+  const uint8_t kGreen[3] = {0, 255, 0};
+  const uint8_t kRed[3] = {255, 0, 0};
+  for (int i = 0; i < kPasses; ++i)
+  {
+    INFO(kChecks[i]);
+    const std::vector<uint8_t> px = readCanvas(window, canvases[i].get());
+    expectPixel(px, 0, kSize / 2, i == 1 || i == 4 ? kRed : kGreen);
+  }
+}
+
+void uploadBetweenPassesAtOnce(TestingWindow* window)
+{
+  uploadBetweenPasses(window, false);
+}
+void uploadBetweenPassesRecorded(TestingWindow* window)
+{
+  uploadBetweenPasses(window, true);
+}
+
 // Colours every compressed format here holds to within two of 255.
 const uint8_t kSolid[7][3] = {
     {255, 0, 0},
@@ -5704,6 +5877,13 @@ TEST_CASE("ore metal copies texels between textures", "[ore]")
   ore_test::runOnBackends(kMetal, copyTexturesRecorded);
 }
 
+TEST_CASE("ore metal uploads to a texture in call order", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, uploadBetweenPassesAtOnce) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, uploadBetweenPassesRecorded);
+}
+
 TEST_CASE("ore metal uploads compressed blocks in rows", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, uploadCompressedAtOnce) == 0)
@@ -5905,6 +6085,12 @@ TEST_CASE("ore vulkan copies texels between textures", "[ore]")
   if (ore_test::runOnBackends(kVulkan, copyTexturesAtOnce) == 0)
     WARN("Vulkan is not available headless; skipping");
   ore_test::runOnBackends(kVulkan, copyTexturesRecorded);
+}
+
+TEST_CASE("ore vulkan uploads to a texture in call order", "[ore]")
+{
+  ore_test::runOnBackends(kVulkan, uploadBetweenPassesAtOnce);
+  ore_test::runOnBackends(kVulkan, uploadBetweenPassesRecorded);
 }
 
 TEST_CASE("ore vulkan uploads compressed blocks in rows", "[ore]")
@@ -6114,6 +6300,12 @@ TEST_CASE("ore d3d11 copies texels between textures", "[ore]")
   ore_test::runOnBackends(kD3D11, copyTexturesRecorded);
 }
 
+TEST_CASE("ore d3d11 uploads to a texture in call order", "[ore]")
+{
+  ore_test::runOnBackends(kD3D11, uploadBetweenPassesAtOnce);
+  ore_test::runOnBackends(kD3D11, uploadBetweenPassesRecorded);
+}
+
 TEST_CASE("ore d3d11 uploads compressed blocks in rows", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, uploadCompressedAtOnce) == 0)
@@ -6317,6 +6509,12 @@ TEST_CASE("ore d3d12 copies texels between textures", "[ore]")
   ore_test::runOnBackends(kD3D12, copyTexturesRecorded);
 }
 
+TEST_CASE("ore d3d12 uploads to a texture in call order", "[ore]")
+{
+  ore_test::runOnBackends(kD3D12, uploadBetweenPassesAtOnce);
+  ore_test::runOnBackends(kD3D12, uploadBetweenPassesRecorded);
+}
+
 TEST_CASE("ore d3d12 uploads compressed blocks in rows", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, uploadCompressedAtOnce) == 0)
@@ -6466,6 +6664,12 @@ TEST_CASE("ore gl copies texels between textures", "[ore][gl]")
   if (ore_test::runOnBackends(ore_test::kGLBackends, copyTexturesAtOnce) == 0)
     WARN("no Ore GL backend available headless; skipping");
   ore_test::runOnBackends(ore_test::kGLBackends, copyTexturesRecorded);
+}
+
+TEST_CASE("ore gl uploads to a texture in call order", "[ore][gl]")
+{
+  ore_test::runOnBackends(ore_test::kGLBackends, uploadBetweenPassesAtOnce);
+  ore_test::runOnBackends(ore_test::kGLBackends, uploadBetweenPassesRecorded);
 }
 
 TEST_CASE("ore gl uploads compressed blocks in rows", "[ore][gl]")

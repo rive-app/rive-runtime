@@ -518,6 +518,7 @@ void ContextWGPU::beginFrame(const FrameDescriptor& desc)
       *static_cast<wgpu::CommandEncoder*>(desc.externalCommandBuffer));
   ++m_frameSerial;
   m_wgpuPassOpen = false;
+  m_wgpuFrameHasPass = false;
   // A host submits one Ore frame before it opens the next.
   earlierFramesSubmitted();
 }
@@ -966,10 +967,11 @@ bool ContextWGPU::readBufferImpl(
   return true;
 }
 
-bool ContextWGPU::copiedInOpenFrame(const TextureWGPU* texture) const
+bool ContextWGPU::uploadFollowsFrame(const TextureWGPU* texture) const
 {
   return m_wgpuCommandEncoder != nullptr &&
-         texture->m_wgpuCopyFrame == m_frameSerial;
+         (texture->m_wgpuCopyFrame == m_frameSerial ||
+          (m_wgpuFrameHasPass && !m_wgpuPassOpen));
 }
 
 void ContextWGPU::uploadInOrder(
@@ -1002,18 +1004,7 @@ void ContextWGPU::uploadInOrder(
                         "buffer");
     return;
   }
-  const auto* bytes = static_cast<const uint8_t*>(data.data);
-  const size_t imageBytes = size_t(data.bytesPerRow) * data.rowsPerImage;
-  for (uint32_t z = 0; z < data.depth; ++z)
-  {
-    for (uint32_t y = 0; y < rows; ++y)
-    {
-      memcpy(
-          mapped + (size_t(z) * rows + y) * stride,
-          bytes + z * imageBytes + size_t(y) * data.bytesPerRow,
-          rowBytes);
-    }
-  }
+  packTextureDataRows(data, texture->format(), mapped, stride);
   staging.Unmap();
   wgpu::TexelCopyBufferInfo from{};
   from.buffer = staging;
@@ -1688,6 +1679,7 @@ std::unique_ptr<ComputePass> ContextWGPU::beginComputePass(
   wgpu::ComputePassDescriptor passDesc{};
   passDesc.label = desc.label;
   m_wgpuPassOpen = true;
+  m_wgpuFrameHasPass = true;
   return std::make_unique<ComputePassWGPU>(
       this,
       m_wgpuCommandEncoder.BeginComputePass(&passDesc));
@@ -1812,6 +1804,7 @@ std::unique_ptr<RenderPass> ContextWGPU::beginRenderPass(
 
   pass->m_wgpuPassEncoder = m_wgpuCommandEncoder.BeginRenderPass(&passDesc);
   m_wgpuPassOpen = true;
+  m_wgpuFrameHasPass = true;
 
   return pass;
 }

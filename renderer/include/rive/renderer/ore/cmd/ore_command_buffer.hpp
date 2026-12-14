@@ -280,10 +280,9 @@ public:
   }
 
   // Moves the commands from `tail` on ahead of the pass begun at
-  // `outerBegin`, and with them, in order, the uploads to the two textures
-  // recorded since. Where one of them was made since, its make goes too, and
-  // every make before it, as replay takes fresh ids in the order they were
-  // minted. Returns the pass's begin.
+  // `outerBegin`. Where one of the two textures was made since, its make
+  // goes too, and every make before it, as replay takes fresh ids in the
+  // order they were minted. Returns the pass's begin.
   size_t hoistWithTextures(
       size_t outerBegin,
       size_t tail,
@@ -292,25 +291,6 @@ public:
   {
     m_recordingThread.check();
     assert(outerBegin < tail && tail <= m_commands.size());
-    // The texture a command makes or uploads to, when it is one of the two.
-    auto textureAt = [&](size_t pos, CommandType type) {
-      const uint8_t* payload = m_commands.data() + pos + sizeof(type);
-      ResourceHandle texture = kInvalidHandle;
-      if (type == CommandType::makeTexture)
-      {
-        MakeResourcePOD make;
-        memcpy(&make, payload, sizeof(make));
-        texture = make.id;
-      }
-      else if (type == CommandType::textureUpload)
-      {
-        TextureUploadPOD upload;
-        memcpy(&upload, payload, sizeof(upload));
-        texture = upload.handle;
-      }
-      return texture != kInvalidHandle &&
-             (texture == first || texture == second);
-    };
     auto typeAt = [&](size_t pos) {
       CommandType type;
       memcpy(&type, m_commands.data() + pos, sizeof(type));
@@ -322,17 +302,24 @@ public:
     {
       const CommandType type = typeAt(pos);
       const size_t size = sizeof(type) + orePayloadSizeOf(type);
-      if (type == CommandType::makeTexture && textureAt(pos, type))
-        madeBy = pos + size;
+      if (type == CommandType::makeTexture)
+      {
+        MakeResourcePOD make;
+        memcpy(&make, m_commands.data() + pos + sizeof(type), sizeof(make));
+        if (make.id != kInvalidHandle &&
+            (make.id == first || make.id == second))
+          madeBy = pos + size;
+      }
       pos += size;
     }
+    if (madeBy == outerBegin)
+      return outerBegin + moveTailAhead(outerBegin, tail);
     std::vector<uint8_t> moved, kept;
     for (size_t pos = outerBegin; pos < tail;)
     {
       const CommandType type = typeAt(pos);
       const size_t size = sizeof(type) + orePayloadSizeOf(type);
-      const bool goes = mintsResource(type) ? pos < madeBy
-                                            : textureAt(pos, type);
+      const bool goes = mintsResource(type) && pos < madeBy;
       appendBytes(goes ? moved : kept, m_commands.data() + pos, size);
       pos += size;
     }

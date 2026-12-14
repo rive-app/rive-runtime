@@ -409,7 +409,6 @@ public:
     const size_t begin = m_render.commandBytes().size();
     recordCopyTexture(m_render, from, to, source, destination, size);
     hoistAheadOfOpenPass(m_render, begin, from, to);
-    noteCopiedTextures(from, to);
     return true;
   }
 
@@ -434,7 +433,6 @@ public:
     const size_t begin = m_render.commandBytes().size();
     recordCopyTextureToBuffer(m_render, from, to, source, size, layout);
     hoistAheadOfOpenPass(m_render, begin, from, kInvalidHandle, to);
-    noteCopiedTextures(from, from);
     return true;
   }
 
@@ -908,7 +906,6 @@ public:
     // A pass still open would append its finish into the next frame.
     finishOpenPassesFrom(0);
     reportReplayFailures();
-    forgetCopiedTextures();
     m_drawBounds.resetFrame();
     m_segmentDeps = {};
     m_render.reset();
@@ -936,7 +933,6 @@ public:
       std::vector<uint8_t>& blobs)
   {
     finishOpenPassesFrom(0);
-    forgetCopiedTextures();
     m_render.takeBytes(commands, blobs);
   }
 

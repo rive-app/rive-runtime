@@ -28,6 +28,7 @@ private:
   friend class ContextWGPU;
   wgpu::Texture m_wgpuTexture;
   // The context that made it, null for one that wraps another's texture.
+  // Uploads ask it, so it outlives them.
   ContextWGPU* m_wgpuOreContext = nullptr;
   // The frame whose encoder holds its last copy, which a queue write would
   // overtake.
