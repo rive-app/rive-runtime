@@ -782,6 +782,13 @@ public:
   {
     return m_layerMasks.view();
   }
+  // Whether anything here caches the pixels of a subtree offscreen and
+  // watches the dependency graph to learn when they go stale.
+  bool cachesLayerRasters() const { return !m_layerMasks.empty(); }
+  // Hands non-recursive dirt on `component` to the layer rasters depending on
+  // it. Component::addDirt only cascades dirt that recurses, so without this a
+  // stroke, gradient or feather change never reaches the mask caching it.
+  void forwardDirtToLayerRasters(Component* component);
   // Every Drawable in the artboard (plus layout proxies). Much smaller than
   // objects(), so prefer it when looking for a Drawable type. The editor's
   // CommandDispatcher::handleHitTest walks it back-to-front for

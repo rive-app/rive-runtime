@@ -127,6 +127,14 @@ bool Component::addDirt(ComponentDirt value, bool recurse)
 
   if (!recurse)
   {
+    // Dirt that does not recurse never reaches a dependent. A layer mask
+    // depends on every component in the subtrees it rasterizes, precisely so
+    // that a change in them reaches it, so a stroke's thickness or a gradient
+    // stop's colour has to be forwarded or the mask keeps its old pixels.
+    if (m_Artboard != nullptr && m_Artboard->cachesLayerRasters())
+    {
+      m_Artboard->forwardDirtToLayerRasters(this);
+    }
     return true;
   }
 

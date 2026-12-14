@@ -1880,6 +1880,21 @@ void Artboard::onComponentDirty(Component* component)
   }
 }
 
+void Artboard::forwardDirtToLayerRasters(Component* component)
+{
+  // Paint rather than whatever the component got: a layer raster acts on any
+  // dirt, and only needs the update to run. Non-recursive, so this cannot
+  // cascade any further than the raster itself, and addDirt's early-out makes
+  // a second change before the next update free.
+  for (Component* dependent : component->dependents())
+  {
+    if (dependent->is<LayerMask>())
+    {
+      dependent->addDirt(ComponentDirt::Paint);
+    }
+  }
+}
+
 void Artboard::collapseChanged(Component* component)
 {
 #ifdef WITH_RIVE_SCRIPTING

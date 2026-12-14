@@ -18,8 +18,13 @@
 #include <rive/shapes/clipping_shape.hpp>
 #include <rive/shapes/rectangle.hpp>
 #include <rive/shapes/shape.hpp>
+#include <rive/shapes/paint/feather.hpp>
 #include <rive/shapes/paint/fill.hpp>
+#include <rive/shapes/paint/gradient_stop.hpp>
+#include <rive/shapes/paint/linear_gradient.hpp>
 #include <rive/shapes/paint/solid_color.hpp>
+#include <rive/shapes/paint/stroke.hpp>
+#include <rive/shapes/paint/stroke_cap.hpp>
 #include <rive/draw_rules.hpp>
 #include <rive/draw_target_placement.hpp>
 #include <rive/draw_target.hpp>
@@ -1500,6 +1505,88 @@ TEST_CASE("recolouring masked content rebuilds the raster", "[layer-mask]")
   color->colorValue(0xFF0000FF);
   CHECK(frame() == 2);
   CHECK(frame() == 0);
+}
+
+TEST_CASE(
+    "paint changes that raise only their own dirt rebuild the raster",
+    "[layer-mask]")
+{
+  // A stroke's thickness, a gradient stop's colour and a feather's strength all
+  // raise dirt on the paint component without recursing. The mask depends on
+  // that component, but dirt that does not recurse never reaches a dependent,
+  // so the mask kept compositing the old pixels.
+  auto renderContext = RenderContextNULL::MakeContext();
+  rive::cmd::DeferredSession session{knownCaps()};
+  session.bindRenderContext(renderContext.get());
+
+  rive::Artboard artboard(&session);
+  MaskFixture f = buildMaskFixture(artboard);
+
+  auto* stroke = new rive::Stroke();
+  stroke->thickness(2.0f);
+  artboard.addObject(stroke);
+  stroke->parentId(artboard.idOf(f.content));
+  auto* gradient = new rive::LinearGradient();
+  gradient->endX(10.0f);
+  artboard.addObject(gradient);
+  gradient->parentId(artboard.idOf(stroke));
+  rive::GradientStop* stops[2];
+  for (int i = 0; i < 2; ++i)
+  {
+    stops[i] = new rive::GradientStop();
+    stops[i]->colorValue(0xFFFF0000);
+    stops[i]->position((float)i);
+    artboard.addObject(stops[i]);
+    stops[i]->parentId(artboard.idOf(gradient));
+  }
+  auto* feather = new rive::Feather();
+  feather->strength(4.0f);
+  artboard.addObject(feather);
+  feather->parentId(artboard.idOf(stroke));
+
+  REQUIRE(artboard.initialize() == rive::StatusCode::Ok);
+  artboard.width(200.0f);
+  artboard.height(200.0f);
+
+  auto frame = [&]() {
+    artboard.advance(0.0f);
+    artboard.drawInternal(session.screenRenderer());
+    size_t opens = countCanvasOpens(session.commandBuffer());
+    session.resetFrame();
+    return opens;
+  };
+
+  REQUIRE(frame() == 2);
+  REQUIRE(frame() == 0);
+
+  SECTION("stroke thickness")
+  {
+    stroke->thickness(6.0f);
+    CHECK(frame() == 2);
+    stroke->thickness(3.0f);
+    CHECK(frame() == 2);
+    CHECK(frame() == 0);
+  }
+  SECTION("stroke cap")
+  {
+    stroke->cap((uint32_t)rive::StrokeCap::round);
+    CHECK(frame() == 2);
+    CHECK(frame() == 0);
+  }
+  SECTION("gradient stop colour")
+  {
+    stops[1]->colorValue(0xFF00FF00);
+    CHECK(frame() == 2);
+    stops[1]->colorValue(0xFF0000FF);
+    CHECK(frame() == 2);
+    CHECK(frame() == 0);
+  }
+  SECTION("feather strength")
+  {
+    feather->strength(8.0f);
+    CHECK(frame() == 2);
+    CHECK(frame() == 0);
+  }
 }
 
 TEST_CASE("moving one stacked mask's source rebuilds both", "[layer-mask]")
