@@ -1510,6 +1510,34 @@ NAMESPACES = [
         # Whether the host keeps the module advancing with no socket too.
         op('hold', [u32('on')]),
     ]),
+    # std/rive/datagram.as: unreliable datagrams the module polls, for
+    # rive/cloud's rooms beside their socket. has says whether the host can
+    # open a transport ("netcode", "webrtc"); open answers a datagram, or 0
+    # when it cannot or the VM holds no Cloud socket. setup is the
+    # transport's start (a netcode connect token); signal and take_signal
+    # carry what a transport trades on the way up (WebRTC's offer and
+    # answer). state is datagram.as's; close_code why it closed.
+    # next_length and next_signal_length are 0xFFFFFFFF with nothing to take.
+    ns('rive_datagram_v1', 'datagram', [
+        op('has', [string('transport', 'transportLength')], ret='u32'),
+        op('open', [string('transport', 'transportLength'),
+                    buf('uint8_t', 'setup', 'setupCount')], ret='u32'),
+        op('state', [u32('datagram')], ret='u32'),
+        op('close_code', [u32('datagram')], ret='u32'),
+        op('send', [u32('datagram'), buf('uint8_t', 'bytes', 'byteCount')]),
+        op('next_length', [u32('datagram')], ret='u32'),
+        op('take', [u32('datagram'),
+                    mutbuf('uint8_t', 'out', 'outByteCount',
+                           written='size')], ret='u32'),
+        op('signal', [u32('datagram'),
+                      buf('uint8_t', 'bytes', 'byteCount')]),
+        op('next_signal_length', [u32('datagram')], ret='u32'),
+        op('take_signal', [u32('datagram'),
+                           mutbuf('uint8_t', 'out', 'outByteCount',
+                                  written='size')], ret='u32'),
+        # Closes and forgets it.
+        op('close', [u32('datagram')]),
+    ]),
     # context:decodeFile and what it returns: decoded files and their
     # bindable artboards are host objects behind handles. The bindable ops
     # and host_bindable need no networking; decode answers unavailable

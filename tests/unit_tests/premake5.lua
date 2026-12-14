@@ -47,6 +47,8 @@ end
 -- So the runtime builds its script transport here too. Linux's is over our
 -- curl, which only the monorepo carries, so only it tests that one.
 _OPTIONS['with_rive_scriptnet'] = ''
+-- Datagrams with no transport, so their tests run on a fake one.
+_OPTIONS['with_rive_datagram'] = ''
 -- So a scene in a child process builds and its tests run.
 _OPTIONS['with_rive_process_isolation'] = ''
 local scriptnetCurl = rive_target_os == 'linux'

@@ -112,6 +112,7 @@
 #include "rive/viewmodel/viewmodel_instance_artboard.hpp"
 #ifdef WITH_RIVE_SCRIPTNET
 #include "rive/scriptnet/net.hpp"
+#include "rive/scriptnet/datagram.hpp"
 #include "rive/scriptnet/socket.hpp"
 #endif
 
@@ -12024,6 +12025,155 @@ void socketCloseImpl(WasmScriptingVM*, uint32_t, uint32_t) {}
 void socketHoldImpl(WasmScriptingVM*, uint32_t) {}
 #endif
 
+// --- rive_datagram_v1: unreliable datagrams ---------------------------------
+
+#if defined(WITH_RIVE_SCRIPTNET) && defined(WITH_RIVE_DATAGRAM)
+static scriptnet::Datagram* resolveDatagram(
+    WasmScriptingVM* vm,
+    uint32_t datagram)
+{
+  return vm != nullptr ? vm->datagram(datagram) : nullptr;
+}
+
+uint32_t datagramHasImpl(
+    WasmScriptingVM* vm,
+    const char* transport,
+    uint32_t transportLength)
+{
+  return vm != nullptr && scriptnet::hasDatagramTransport(
+                              std::string(transport, transportLength))
+             ? 1
+             : 0;
+}
+
+uint32_t datagramOpenImpl(
+    WasmScriptingVM* vm,
+    const char* transport,
+    uint32_t transportLength,
+    const uint8_t* setup,
+    uint32_t setupCount)
+{
+  return vm != nullptr ? vm->openDatagram(
+                             std::string(transport, transportLength),
+                             setup,
+                             setupCount)
+                       : 0;
+}
+
+uint32_t datagramStateImpl(WasmScriptingVM* vm, uint32_t datagram)
+{
+  scriptnet::Datagram* found = resolveDatagram(vm, datagram);
+  return (uint32_t)(found != nullptr ? found->inbox().state()
+                                     : scriptnet::DatagramState::closed);
+}
+
+uint32_t datagramCloseCodeImpl(WasmScriptingVM* vm, uint32_t datagram)
+{
+  scriptnet::Datagram* found = resolveDatagram(vm, datagram);
+  return (uint32_t)(found != nullptr ? found->inbox().closeCode()
+                                     : scriptnet::DatagramClose::closed);
+}
+
+void datagramSendImpl(
+    WasmScriptingVM* vm,
+    uint32_t datagram,
+    const uint8_t* bytes,
+    uint32_t byteCount)
+{
+  scriptnet::Datagram* found = resolveDatagram(vm, datagram);
+  if (found != nullptr && byteCount <= scriptnet::kDatagramMaxBytes)
+  {
+    found->send(bytes, byteCount);
+  }
+}
+
+uint32_t datagramNextLengthImpl(WasmScriptingVM* vm, uint32_t datagram)
+{
+  scriptnet::Datagram* found = resolveDatagram(vm, datagram);
+  return found != nullptr ? found->inbox().nextLength() : UINT32_MAX;
+}
+
+uint32_t datagramTakeImpl(
+    WasmScriptingVM* vm,
+    uint32_t datagram,
+    uint8_t* out,
+    uint32_t outByteCount)
+{
+  scriptnet::Datagram* found = resolveDatagram(vm, datagram);
+  return found != nullptr ? found->inbox().take(out, outByteCount) : 0;
+}
+
+void datagramSignalImpl(
+    WasmScriptingVM* vm,
+    uint32_t datagram,
+    const uint8_t* bytes,
+    uint32_t byteCount)
+{
+  scriptnet::Datagram* found = resolveDatagram(vm, datagram);
+  if (found != nullptr && byteCount <= scriptnet::kDatagramMaxSignalBytes)
+  {
+    found->signal(bytes, byteCount);
+  }
+}
+
+uint32_t datagramNextSignalLengthImpl(WasmScriptingVM* vm, uint32_t datagram)
+{
+  scriptnet::Datagram* found = resolveDatagram(vm, datagram);
+  return found != nullptr ? found->inbox().nextSignalLength() : UINT32_MAX;
+}
+
+uint32_t datagramTakeSignalImpl(
+    WasmScriptingVM* vm,
+    uint32_t datagram,
+    uint8_t* out,
+    uint32_t outByteCount)
+{
+  scriptnet::Datagram* found = resolveDatagram(vm, datagram);
+  return found != nullptr ? found->inbox().takeSignal(out, outByteCount) : 0;
+}
+
+void datagramCloseImpl(WasmScriptingVM* vm, uint32_t datagram)
+{
+  if (vm != nullptr)
+  {
+    vm->closeDatagram(datagram);
+  }
+}
+#else
+// A host built without datagrams opens none, so rooms stay on their socket.
+uint32_t datagramHasImpl(WasmScriptingVM*, const char*, uint32_t) { return 0; }
+uint32_t datagramOpenImpl(
+    WasmScriptingVM*,
+    const char*,
+    uint32_t,
+    const uint8_t*,
+    uint32_t)
+{
+  return 0;
+}
+uint32_t datagramStateImpl(WasmScriptingVM*, uint32_t) { return 2; }
+uint32_t datagramCloseCodeImpl(WasmScriptingVM*, uint32_t) { return 1; }
+void datagramSendImpl(WasmScriptingVM*, uint32_t, const uint8_t*, uint32_t) {}
+uint32_t datagramNextLengthImpl(WasmScriptingVM*, uint32_t)
+{
+  return UINT32_MAX;
+}
+uint32_t datagramTakeImpl(WasmScriptingVM*, uint32_t, uint8_t*, uint32_t)
+{
+  return 0;
+}
+void datagramSignalImpl(WasmScriptingVM*, uint32_t, const uint8_t*, uint32_t) {}
+uint32_t datagramNextSignalLengthImpl(WasmScriptingVM*, uint32_t)
+{
+  return UINT32_MAX;
+}
+uint32_t datagramTakeSignalImpl(WasmScriptingVM*, uint32_t, uint8_t*, uint32_t)
+{
+  return 0;
+}
+void datagramCloseImpl(WasmScriptingVM*, uint32_t) {}
+#endif
+
 // --- rive_net_v1: fetch() --------------------------------------------------
 
 uint32_t netFetchImpl(
@@ -15097,7 +15247,35 @@ void WasmScriptingVM::closeSocket(uint32_t id, uint32_t code)
   {
     VMPollList::leave(m_socketList, this);
   }
+#ifdef WITH_RIVE_DATAGRAM
+  if (!hasOpenSocket())
+  {
+    closeDatagrams();
+  }
+#endif
 }
+
+#ifdef WITH_RIVE_DATAGRAM
+bool WasmScriptingVM::hasOpenSocket() const
+{
+  for (const auto& entry : m_sockets)
+  {
+    if (entry.second->inbox().state() == scriptnet::SocketState::open)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+void WasmScriptingVM::closeDatagrams()
+{
+  while (!m_datagrams.empty())
+  {
+    closeDatagram(m_datagrams.begin()->first);
+  }
+}
+#endif
 
 void WasmScriptingVM::holdSockets(bool on)
 {
@@ -15119,7 +15297,69 @@ void WasmScriptingVM::closeSockets()
   {
     closeSocket(m_sockets.begin()->first, scriptnet::kSocketCloseLeaving);
   }
+#ifdef WITH_RIVE_DATAGRAM
+  closeDatagrams();
+#endif
 }
+
+#ifdef WITH_RIVE_DATAGRAM
+// A room needs one; the rest is room to replace it.
+constexpr size_t kMaxDatagrams = 4;
+
+uint32_t WasmScriptingVM::openDatagram(
+    const std::string& transport,
+    const uint8_t* setup,
+    size_t setupSize)
+{
+  // Only beside an open socket to the endpoint: a room's, whose node sent the
+  // datagram's setup. One still opening, refused or closed is not one.
+  if (!m_fetchAllowed || onArtboardLane() || !hasOpenSocket() ||
+      m_datagrams.size() >= kMaxDatagrams ||
+      setupSize > scriptnet::kDatagramMaxSignalBytes)
+  {
+    return 0;
+  }
+  scriptnet::DatagramRequest request;
+  request.transport = transport;
+  request.setup.assign(setup, setup + setupSize);
+  request.cloud = WasmScriptingVMNatives::cloudEndpoint(this);
+  std::unique_ptr<scriptnet::Datagram> datagram = scriptnet::openDatagram(
+      request);
+  if (datagram == nullptr)
+  {
+    return 0;
+  }
+  m_datagrams[++m_lastDatagram] = std::move(datagram);
+  return m_lastDatagram;
+}
+
+scriptnet::Datagram* WasmScriptingVM::datagram(uint32_t id)
+{
+  auto found = m_datagrams.find(id);
+  if (found == m_datagrams.end())
+  {
+    return nullptr;
+  }
+  // Datagrams end with the last open socket, however it closed.
+  if (!hasOpenSocket())
+  {
+    closeDatagrams();
+    return nullptr;
+  }
+  found->second->poll();
+  return found->second.get();
+}
+
+void WasmScriptingVM::closeDatagram(uint32_t id)
+{
+  auto found = m_datagrams.find(id);
+  if (found != m_datagrams.end())
+  {
+    found->second->close();
+    m_datagrams.erase(found);
+  }
+}
+#endif
 
 bool WasmScriptingVM::hasLiveSocket() const
 {

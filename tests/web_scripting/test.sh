@@ -256,7 +256,7 @@ node run.mjs $HARNESS fixture/gpu_blob.riv "${GPU_BLOB[@]}"
 # engine is there for the sounds such a file plays through its page.
 RIVE_OUT=out/wasm_threads_debug build_rive.sh wasm debug --with_rive_scripting \
     --scripting_vm=wasm --with_rive_layout --with_rive_tools --web_threads \
-    --with_rive_process_isolation --with_rive_scriptnet \
+    --with_rive_process_isolation --with_rive_scriptnet --with_rive_datagram \
     --with_rive_audio=system -- web_scripting_harness web_scripting_page
 THREADED=out/wasm_threads_debug/web_scripting_harness.mjs
 # A build with threads refuses at once to load where it cannot share memory.

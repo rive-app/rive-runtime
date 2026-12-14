@@ -1927,6 +1927,63 @@ void rive_web_socket_hold(uint32_t vmHandle, uint32_t on)
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     socketHoldImpl(vm, on);
 }
+uint32_t rive_web_datagram_has(uint32_t vmHandle, const char* transport, uint32_t transportLength)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg transportUtf8(vm, transport, transportLength);
+    return datagramHasImpl(vm, transportUtf8.data(), transportUtf8.size());
+}
+uint32_t rive_web_datagram_open(uint32_t vmHandle, const char* transport, uint32_t transportLength, const uint8_t* setup, uint32_t setupCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg transportUtf8(vm, transport, transportLength);
+    return datagramOpenImpl(vm, transportUtf8.data(), transportUtf8.size(), setup, setupCount);
+}
+uint32_t rive_web_datagram_state(uint32_t vmHandle, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return datagramStateImpl(vm, datagram);
+}
+uint32_t rive_web_datagram_close_code(uint32_t vmHandle, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return datagramCloseCodeImpl(vm, datagram);
+}
+void rive_web_datagram_send(uint32_t vmHandle, uint32_t datagram, const uint8_t* bytes, uint32_t byteCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    datagramSendImpl(vm, datagram, bytes, byteCount);
+}
+uint32_t rive_web_datagram_next_length(uint32_t vmHandle, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return datagramNextLengthImpl(vm, datagram);
+}
+uint32_t rive_web_datagram_take(uint32_t vmHandle, uint32_t datagram, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return datagramTakeImpl(vm, datagram, out, outByteCount);
+}
+void rive_web_datagram_signal(uint32_t vmHandle, uint32_t datagram, const uint8_t* bytes, uint32_t byteCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    datagramSignalImpl(vm, datagram, bytes, byteCount);
+}
+uint32_t rive_web_datagram_next_signal_length(uint32_t vmHandle, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return datagramNextSignalLengthImpl(vm, datagram);
+}
+uint32_t rive_web_datagram_take_signal(uint32_t vmHandle, uint32_t datagram, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return datagramTakeSignalImpl(vm, datagram, out, outByteCount);
+}
+void rive_web_datagram_close(uint32_t vmHandle, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    datagramCloseImpl(vm, datagram);
+}
 uint32_t rive_web_file_decode(uint32_t vmHandle, const uint8_t* bytes, uint32_t byteCount, uint32_t* statusOut, uint32_t statusCount)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -2746,6 +2803,17 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_socket_take,
     (void*)rive_web_socket_close,
     (void*)rive_web_socket_hold,
+    (void*)rive_web_datagram_has,
+    (void*)rive_web_datagram_open,
+    (void*)rive_web_datagram_state,
+    (void*)rive_web_datagram_close_code,
+    (void*)rive_web_datagram_send,
+    (void*)rive_web_datagram_next_length,
+    (void*)rive_web_datagram_take,
+    (void*)rive_web_datagram_signal,
+    (void*)rive_web_datagram_next_signal_length,
+    (void*)rive_web_datagram_take_signal,
+    (void*)rive_web_datagram_close,
     (void*)rive_web_file_decode,
     (void*)rive_web_file_decode_blob,
     (void*)rive_web_file_release,

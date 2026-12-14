@@ -643,6 +643,17 @@ uint32_t socketNextLengthImpl(WasmScriptingVM* vm, uint32_t socket);
 uint32_t socketTakeImpl(WasmScriptingVM* vm, uint32_t socket, uint8_t* out, uint32_t outByteCount);
 void socketCloseImpl(WasmScriptingVM* vm, uint32_t socket, uint32_t code);
 void socketHoldImpl(WasmScriptingVM* vm, uint32_t on);
+uint32_t datagramHasImpl(WasmScriptingVM* vm, const char* transport, uint32_t transportLength);
+uint32_t datagramOpenImpl(WasmScriptingVM* vm, const char* transport, uint32_t transportLength, const uint8_t* setup, uint32_t setupCount);
+uint32_t datagramStateImpl(WasmScriptingVM* vm, uint32_t datagram);
+uint32_t datagramCloseCodeImpl(WasmScriptingVM* vm, uint32_t datagram);
+void datagramSendImpl(WasmScriptingVM* vm, uint32_t datagram, const uint8_t* bytes, uint32_t byteCount);
+uint32_t datagramNextLengthImpl(WasmScriptingVM* vm, uint32_t datagram);
+uint32_t datagramTakeImpl(WasmScriptingVM* vm, uint32_t datagram, uint8_t* out, uint32_t outByteCount);
+void datagramSignalImpl(WasmScriptingVM* vm, uint32_t datagram, const uint8_t* bytes, uint32_t byteCount);
+uint32_t datagramNextSignalLengthImpl(WasmScriptingVM* vm, uint32_t datagram);
+uint32_t datagramTakeSignalImpl(WasmScriptingVM* vm, uint32_t datagram, uint8_t* out, uint32_t outByteCount);
+void datagramCloseImpl(WasmScriptingVM* vm, uint32_t datagram);
 uint32_t fileDecodeImpl(WasmScriptingVM* vm, const uint8_t* bytes, uint32_t byteCount, uint32_t* statusOut, uint32_t statusCount);
 uint32_t fileDecodeBlobImpl(WasmScriptingVM* vm, uint32_t blob, uint32_t* statusOut, uint32_t statusCount);
 void fileReleaseImpl(WasmScriptingVM* vm, uint32_t file);
@@ -2840,6 +2851,63 @@ void socketHold(wasm_exec_env_t env, uint32_t on)
     WasmScriptingVM* vm = vmFromEnv(env);
     socketHoldImpl(vm, on);
 }
+uint32_t datagramHas(wasm_exec_env_t env, const char* transport, uint32_t transportLength)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg transportUtf8(vm, transport, transportLength);
+    return datagramHasImpl(vm, transportUtf8.data(), transportUtf8.size());
+}
+uint32_t datagramOpen(wasm_exec_env_t env, const char* transport, uint32_t transportLength, const uint8_t* setup, uint32_t setupCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg transportUtf8(vm, transport, transportLength);
+    return datagramOpenImpl(vm, transportUtf8.data(), transportUtf8.size(), setup, setupCount);
+}
+uint32_t datagramState(wasm_exec_env_t env, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return datagramStateImpl(vm, datagram);
+}
+uint32_t datagramCloseCode(wasm_exec_env_t env, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return datagramCloseCodeImpl(vm, datagram);
+}
+void datagramSend(wasm_exec_env_t env, uint32_t datagram, const uint8_t* bytes, uint32_t byteCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    datagramSendImpl(vm, datagram, bytes, byteCount);
+}
+uint32_t datagramNextLength(wasm_exec_env_t env, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return datagramNextLengthImpl(vm, datagram);
+}
+uint32_t datagramTake(wasm_exec_env_t env, uint32_t datagram, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return datagramTakeImpl(vm, datagram, out, outByteCount);
+}
+void datagramSignal(wasm_exec_env_t env, uint32_t datagram, const uint8_t* bytes, uint32_t byteCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    datagramSignalImpl(vm, datagram, bytes, byteCount);
+}
+uint32_t datagramNextSignalLength(wasm_exec_env_t env, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return datagramNextSignalLengthImpl(vm, datagram);
+}
+uint32_t datagramTakeSignal(wasm_exec_env_t env, uint32_t datagram, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return datagramTakeSignalImpl(vm, datagram, out, outByteCount);
+}
+void datagramClose(wasm_exec_env_t env, uint32_t datagram)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    datagramCloseImpl(vm, datagram);
+}
 uint32_t fileDecode(wasm_exec_env_t env, const uint8_t* bytes, uint32_t byteCount, uint32_t* statusOut, uint32_t statusCount)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -3724,6 +3792,20 @@ NativeSymbol kSocketNatives[] = {
     {"hold", (void*)socketHold, "(i)", nullptr},
 };
 
+NativeSymbol kDatagramNatives[] = {
+    {"has", (void*)datagramHas, "(*~)i", nullptr},
+    {"open", (void*)datagramOpen, "(*~*~)i", nullptr},
+    {"state", (void*)datagramState, "(i)i", nullptr},
+    {"close_code", (void*)datagramCloseCode, "(i)i", nullptr},
+    {"send", (void*)datagramSend, "(i*~)", nullptr},
+    {"next_length", (void*)datagramNextLength, "(i)i", nullptr},
+    {"take", (void*)datagramTake, "(i*~)i", nullptr},
+    {"signal", (void*)datagramSignal, "(i*~)", nullptr},
+    {"next_signal_length", (void*)datagramNextSignalLength, "(i)i", nullptr},
+    {"take_signal", (void*)datagramTakeSignal, "(i*~)i", nullptr},
+    {"close", (void*)datagramClose, "(i)", nullptr},
+};
+
 NativeSymbol kFileNatives[] = {
     {"decode", (void*)fileDecode, "(*~*~)i", nullptr},
     {"decode_blob", (void*)fileDecodeBlob, "(i*~)i", nullptr},
@@ -3909,6 +3991,10 @@ inline bool registerRiveBindingNatives()
                "rive_socket_v1",
                kSocketNatives,
                sizeof(kSocketNatives) / sizeof(NativeSymbol)) &&
+           wasm_runtime_register_natives(
+               "rive_datagram_v1",
+               kDatagramNatives,
+               sizeof(kDatagramNatives) / sizeof(NativeSymbol)) &&
            wasm_runtime_register_natives(
                "rive_file_v1",
                kFileNatives,

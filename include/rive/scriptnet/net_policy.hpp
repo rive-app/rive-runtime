@@ -134,6 +134,18 @@ public:
       size_t length,
       std::string* reason);
 
+#ifdef WITH_RIVE_DATAGRAM
+  /// A room's UDP address, as checkAddress judges one (4 or 16 bytes,
+  /// network order), on port 443 only, so a script's datagrams reach no
+  /// other service. `local`: the Cloud endpoint is on this machine, and
+  /// then only a loopback address passes, on any port.
+  static bool checkDatagramAddress(
+      const uint8_t* address,
+      size_t length,
+      uint16_t port,
+      bool local);
+#endif
+
   /// Names scripts may not set: the Fetch standard's forbidden request
   /// headers plus the method-override family. Authorization is allowed,
   /// since an author's own bearer token is legitimate. Case-insensitive.

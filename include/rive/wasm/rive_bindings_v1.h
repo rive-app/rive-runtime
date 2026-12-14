@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "643f91f92f4cf0c0"
+#define RIVE_BINDINGS_V1_CONTRACT "7a0f941114d51221"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -1038,6 +1038,30 @@ RIVE_BINDING_IMPORT("rive_socket_v1", "close")
 void rive_socket_close(uint32_t socket, uint32_t code);
 RIVE_BINDING_IMPORT("rive_socket_v1", "hold")
 void rive_socket_hold(uint32_t on);
+
+// rive_datagram_v1
+RIVE_BINDING_IMPORT("rive_datagram_v1", "has")
+uint32_t rive_datagram_has(const char* transport, uint32_t transportLength);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "open")
+uint32_t rive_datagram_open(const char* transport, uint32_t transportLength, const uint8_t* setup, uint32_t setupCount);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "state")
+uint32_t rive_datagram_state(uint32_t datagram);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "close_code")
+uint32_t rive_datagram_close_code(uint32_t datagram);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "send")
+void rive_datagram_send(uint32_t datagram, const uint8_t* bytes, uint32_t byteCount);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "next_length")
+uint32_t rive_datagram_next_length(uint32_t datagram);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "take")
+uint32_t rive_datagram_take(uint32_t datagram, uint8_t* out, uint32_t outByteCount);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "signal")
+void rive_datagram_signal(uint32_t datagram, const uint8_t* bytes, uint32_t byteCount);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "next_signal_length")
+uint32_t rive_datagram_next_signal_length(uint32_t datagram);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "take_signal")
+uint32_t rive_datagram_take_signal(uint32_t datagram, uint8_t* out, uint32_t outByteCount);
+RIVE_BINDING_IMPORT("rive_datagram_v1", "close")
+void rive_datagram_close(uint32_t datagram);
 
 // rive_file_v1
 RIVE_BINDING_IMPORT("rive_file_v1", "decode")

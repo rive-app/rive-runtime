@@ -116,6 +116,28 @@ filter({ 'options:with_rive_scriptnet' })
 do
     defines({ 'WITH_RIVE_SCRIPTNET' })
 end
+-- Rooms over UDP on native (src/scriptnet/datagram_netcode.cpp). A host that
+-- asks for it links rive_netcode.
+if _OPTIONS['with_rive_netcode'] then
+    rive_netcode_dir = dofile(path.getabsolute('dependencies/netcode_source.lua'))
+end
+filter({ 'options:with_rive_scriptnet', 'options:with_rive_netcode' })
+do
+    defines({ 'WITH_RIVE_NETCODE' })
+    includedirs({ rive_netcode_dir })
+end
+-- Script datagrams beside a Cloud socket (src/scriptnet/datagram.cpp and the
+-- rive_datagram_v1 natives), only in builds that can carry a transport:
+-- netcode on native, or with_rive_datagram for a host that sets its own
+-- opener (runtime_wasm's script networking build, for WebRTC). Elsewhere the
+-- natives answer that there is no transport, and rooms stay on their socket.
+filter({
+    'options:with_rive_scriptnet',
+    'options:with_rive_netcode or options:with_rive_datagram',
+})
+do
+    defines({ 'WITH_RIVE_DATAGRAM' })
+end
 -- A decoded file in a child process of the host's own binary. Off unless
 -- asked for: a host has to start as that child too (see process_scene.hpp).
 filter({ 'options:with_rive_process_isolation' })
@@ -140,6 +162,10 @@ dofile(path.join(dependencies, 'premake5_yoga_v2.lua'))
 
 if _OPTIONS['with_optick'] then
     dofile(path.join(dependencies, 'premake5_optick.lua'))
+end
+
+if _OPTIONS['with_rive_netcode'] then
+    dofile(path.join(dependencies, 'premake5_netcode_v2.lua'))
 end
 
 if _OPTIONS['with_microprofile'] then
@@ -510,6 +536,19 @@ newoption({
 newoption({
     trigger = 'with_rive_scriptnet',
     description = 'Compiles in script networking (fetch). Requires scripting.',
+})
+
+newoption({
+    trigger = 'with_rive_datagram',
+    description = 'Compiles in script datagrams without a transport, for a '
+        .. 'host that sets its own opener (WebRTC on the web). Requires '
+        .. 'scriptnet; with_rive_netcode turns it on.',
+})
+
+newoption({
+    trigger = 'with_rive_netcode',
+    description = 'Compiles in netcode, for rooms over UDP on native. '
+        .. 'Requires scriptnet; the host links rive_netcode.',
 })
 
 newoption({

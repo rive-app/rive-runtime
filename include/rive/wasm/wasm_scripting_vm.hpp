@@ -57,6 +57,7 @@ namespace scriptnet
 struct HttpResponse;
 struct NetError;
 class Socket;
+class Datagram;
 } // namespace scriptnet
 
 /// A debugger's view of a module baked with rasc's line probes. Everything
@@ -425,6 +426,22 @@ public:
   /// Runs the objects of each of this thread's VMs that holds a socket, as
   /// only their advance reads it. Once per poll.
   static void wakeSocketHolders();
+#if defined(WITH_RIVE_SCRIPTNET) && defined(WITH_RIVE_DATAGRAM)
+  /// rive_datagram_v1: 0 unless this VM holds an open socket to its Cloud
+  /// endpoint and the host opens `transport`.
+  uint32_t openDatagram(
+      const std::string& transport,
+      const uint8_t* setup,
+      size_t setupSize);
+  /// Null unless it is one of this VM's and a socket is still open; polled
+  /// first.
+  scriptnet::Datagram* datagram(uint32_t id);
+  void closeDatagram(uint32_t id);
+  // Whether a socket is open, which datagrams need: they open beside one and
+  // close when none is left.
+  bool hasOpenSocket() const;
+  void closeDatagrams();
+#endif
   /// scriptnet listener callback: more of a streamed body arrived, or it
   /// ended or failed.
   void fetchBodyChanged(uint32_t token);
@@ -1254,8 +1271,14 @@ private:
   uint32_t m_lastSocket = 0;
   bool m_socketsHeld = false;
   bool hasLiveSocket() const;
-  /// All of them, as the script leaves.
+  /// All of them, and the datagrams, as the script leaves.
   void closeSockets();
+#if defined(WITH_RIVE_SCRIPTNET) && defined(WITH_RIVE_DATAGRAM)
+  /// The datagrams the module has yet to close.
+  std::unordered_map<uint32_t, std::shared_ptr<scriptnet::Datagram>>
+      m_datagrams;
+  uint32_t m_lastDatagram = 0;
+#endif
   /// A streamed body the module has yet to read to its end.
   struct FetchBody
   {

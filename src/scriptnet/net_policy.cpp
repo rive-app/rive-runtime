@@ -412,6 +412,24 @@ bool NetPolicy::checkAddress(
   return false;
 }
 
+#ifdef WITH_RIVE_DATAGRAM
+bool NetPolicy::checkDatagramAddress(
+    const uint8_t* address,
+    size_t length,
+    uint16_t port,
+    bool local)
+{
+  if (local)
+  {
+    const char* kind = length == 4    ? ipv4Kind(address)
+                       : length == 16 ? ipv6Kind(address)
+                                      : nullptr;
+    return kind != nullptr && strcmp(kind, "loopback") == 0;
+  }
+  return port == 443 && checkAddress(address, length, nullptr);
+}
+#endif
+
 bool NetPolicy::isForbiddenHeader(const std::string& name)
 {
   std::string lower = lowerAscii(name);

@@ -5,6 +5,8 @@
 #ifdef WITH_RIVE_SCRIPTNET
 
 #include "rive/scriptnet/net.hpp"
+#include "rive/scriptnet/datagram.hpp"
+#include "rive/scriptnet/net_policy.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -2192,6 +2194,33 @@ bool cloudSocketAllowed(uint64_t cloud, const std::string& url)
   }
   return cloudAddressAllowed(baseUrl, origin);
 }
+
+#ifdef WITH_RIVE_DATAGRAM
+bool cloudDatagramAllowed(
+    uint64_t cloud,
+    const uint8_t* address,
+    size_t length,
+    uint16_t port)
+{
+  std::string baseUrl;
+  {
+    Net& net = Net::instance();
+    std::lock_guard<std::mutex> lock(net.mutex);
+    const CloudState* state = net.cloudOf(cloud);
+    if (state == nullptr)
+    {
+      return false;
+    }
+    baseUrl = state->endpoint.baseUrl;
+  }
+  Origin base;
+  return parseOrigin(baseUrl, &base) && NetPolicy::checkDatagramAddress(
+                                            address,
+                                            length,
+                                            port,
+                                            isThisMachine(base.host));
+}
+#endif
 
 // Why no request may go to `endpoint`, or "" when one may. The namespace and
 // the address are spliced into every request URL, so neither may change its

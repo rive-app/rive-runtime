@@ -2014,6 +2014,86 @@ export function createRiveModuleImports(host, moduleMemory, only = null) {
             'close': calls.rive_socket_close,
             'hold': calls.rive_socket_hold,
         },
+        'rive_datagram_v1': want('rive_datagram_v1') && {
+            'has': (transport, transportLength) => {
+                const mark = stackSave();
+                let transport_p = 0;
+                try {
+                    transport_p = stageIn(transport, transportLength);
+                    return calls.rive_datagram_has(transport_p, transportLength);
+                } finally {
+                    unstage(transport_p, transportLength);
+                    stackRestore(mark);
+                }
+            },
+            'open': (transport, transportLength, setup, setupCount) => {
+                const mark = stackSave();
+                let transport_p = 0;
+                let setup_p = 0;
+                try {
+                    transport_p = stageIn(transport, transportLength);
+                    setup_p = stageIn(setup, setupCount);
+                    return calls.rive_datagram_open(transport_p, transportLength, setup_p, setupCount);
+                } finally {
+                    unstage(setup_p, setupCount);
+                    unstage(transport_p, transportLength);
+                    stackRestore(mark);
+                }
+            },
+            'state': calls.rive_datagram_state,
+            'close_code': calls.rive_datagram_close_code,
+            'send': (datagram, bytes, byteCount) => {
+                const mark = stackSave();
+                let bytes_p = 0;
+                try {
+                    bytes_p = stageIn(bytes, byteCount);
+                    calls.rive_datagram_send(datagram, bytes_p, byteCount);
+                } finally {
+                    unstage(bytes_p, byteCount);
+                    stackRestore(mark);
+                }
+            },
+            'next_length': calls.rive_datagram_next_length,
+            'take': (datagram, out, outByteCount) => {
+                const mark = stackSave();
+                let out_p = 0;
+                try {
+                    out_p = stageOut(out, outByteCount);
+                    const ret = calls.rive_datagram_take(datagram, out_p, outByteCount);
+                    copyOut(out_p, out, fitted(ret, outByteCount));
+                    return ret;
+                } finally {
+                    unstage(out_p, outByteCount);
+                    stackRestore(mark);
+                }
+            },
+            'signal': (datagram, bytes, byteCount) => {
+                const mark = stackSave();
+                let bytes_p = 0;
+                try {
+                    bytes_p = stageIn(bytes, byteCount);
+                    calls.rive_datagram_signal(datagram, bytes_p, byteCount);
+                } finally {
+                    unstage(bytes_p, byteCount);
+                    stackRestore(mark);
+                }
+            },
+            'next_signal_length': calls.rive_datagram_next_signal_length,
+            'take_signal': (datagram, out, outByteCount) => {
+                const mark = stackSave();
+                let out_p = 0;
+                try {
+                    out_p = stageOut(out, outByteCount);
+                    const ret = calls.rive_datagram_take_signal(datagram, out_p, outByteCount);
+                    copyOut(out_p, out, fitted(ret, outByteCount));
+                    return ret;
+                } finally {
+                    unstage(out_p, outByteCount);
+                    stackRestore(mark);
+                }
+            },
+            'close': calls.rive_datagram_close,
+        },
         'rive_file_v1': want('rive_file_v1') && {
             'decode': (bytes, byteCount, statusOut, statusCount) => {
                 const mark = stackSave();
@@ -5363,7 +5443,16 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
         })(hostCall(363)),
-        rive_file_decode: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
+        rive_datagram_has: want('rive_datagram_v1') && ((fn) => (a0, a1) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0, a1); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(364)),
+        rive_datagram_open: want('rive_datagram_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5371,24 +5460,17 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(364)),
-        rive_file_decode_blob: want('rive_file_v1') && ((fn) => (a0, a1, a2) => {
+        })(hostCall(365)),
+        rive_datagram_state: want('rive_datagram_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(365)),
-        rive_file_release: want('rive_file_v1') && ((fn) => (a0) => {
-            if (ctx.vm === 0) released();
-            if (counters.on) counters.hostCalls++;
-            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
-            if (ctx.hostFault) nestedFault();
-            if (ctx.raised !== null) raise();
         })(hostCall(366)),
-        rive_file_artboard_count: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_datagram_close_code: want('rive_datagram_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5397,32 +5479,23 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(367)),
-        rive_file_artboard_name: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
+        rive_datagram_send: want('rive_datagram_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
-            let ret;
-            try { ret = fn(ctx.vm, a0, a1, a2, a3); } catch (error) { fault(error); }
+            try { fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-            return ret;
         })(hostCall(368)),
-        rive_file_bindable: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
+        rive_datagram_next_length: want('rive_datagram_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0, a1, a2, a3); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(369)),
-        rive_file_bindable_release: want('rive_file_v1') && ((fn) => (a0) => {
-            if (ctx.vm === 0) released();
-            if (counters.on) counters.hostCalls++;
-            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
-            if (ctx.hostFault) nestedFault();
-            if (ctx.raised !== null) raise();
-        })(hostCall(370)),
-        rive_file_bindable_name: want('rive_file_v1') && ((fn) => (a0, a1, a2) => {
+        rive_datagram_take: want('rive_datagram_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5430,8 +5503,15 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
+        })(hostCall(370)),
+        rive_datagram_signal: want('rive_datagram_v1') && ((fn) => (a0, a1, a2) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            try { fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
         })(hostCall(371)),
-        rive_file_bindable_data: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_datagram_next_signal_length: want('rive_datagram_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5440,34 +5520,23 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(372)),
-        rive_file_host_bindable: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
+        rive_datagram_take_signal: want('rive_datagram_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0, a1, a2, a3); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(373)),
-        rive_file_bindable_equal: want('rive_file_v1') && ((fn) => (a0, a1) => {
+        rive_datagram_close: want('rive_datagram_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
-            let ret;
-            try { ret = fn(ctx.vm, a0, a1); } catch (error) { fault(error); }
+            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-            return ret;
         })(hostCall(374)),
-        rive_file_bindable_identity: want('rive_file_v1') && ((fn) => (a0) => {
-            if (ctx.vm === 0) released();
-            if (counters.on) counters.hostCalls++;
-            let ret;
-            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
-            if (ctx.hostFault) nestedFault();
-            if (ctx.raised !== null) raise();
-            return ret;
-        })(hostCall(375)),
-        rive_file_artboard: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
+        rive_file_decode: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5475,62 +5544,67 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(376)),
-        rive_file_decode_apart: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3, a4, a5) => {
+        })(hostCall(375)),
+        rive_file_decode_blob: want('rive_file_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0, a1, a2, a3, a4, a5); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
+        })(hostCall(376)),
+        rive_file_release: want('rive_file_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
         })(hostCall(377)),
-        rive_file_decode_blob_apart: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3, a4) => {
+        rive_file_artboard_count: want('rive_file_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0, a1, a2, a3, a4); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(378)),
-        rive_file_loaded: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_file_artboard_name: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0, a1, a2, a3); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(379)),
-        rive_file_isolation: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_file_bindable: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0, a1, a2, a3); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(380)),
-        rive_file_lane: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_file_bindable_release: want('rive_file_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
-            let ret;
-            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-            return ret;
         })(hostCall(381)),
-        rive_file_lane_isolation: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_file_bindable_name: want('rive_file_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(382)),
-        rive_file_lane_stoppable: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_file_bindable_data: want('rive_file_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5539,25 +5613,25 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(383)),
-        rive_file_lane_busy_ms: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_file_host_bindable: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0, a1, a2, a3); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(384)),
-        rive_file_lane_frames: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_file_bindable_equal: want('rive_file_v1') && ((fn) => (a0, a1) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0, a1); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(385)),
-        rive_file_lane_stop_after_ms: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_file_bindable_identity: want('rive_file_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5566,30 +5640,16 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(386)),
-        rive_file_lane_set_stop_after_ms: want('rive_file_v1') && ((fn) => (a0, a1) => {
-            if (ctx.vm === 0) released();
-            if (counters.on) counters.hostCalls++;
-            try { fn(ctx.vm, a0, a1); } catch (error) { fault(error); }
-            if (ctx.hostFault) nestedFault();
-            if (ctx.raised !== null) raise();
-        })(hostCall(387)),
-        rive_file_lane_patience_ms: want('rive_file_v1') && ((fn) => (a0) => {
+        rive_file_artboard: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0, a1, a2, a3); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(388)),
-        rive_file_lane_set_patience_ms: want('rive_file_v1') && ((fn) => (a0, a1) => {
-            if (ctx.vm === 0) released();
-            if (counters.on) counters.hostCalls++;
-            try { fn(ctx.vm, a0, a1); } catch (error) { fault(error); }
-            if (ctx.hostFault) nestedFault();
-            if (ctx.raised !== null) raise();
-        })(hostCall(389)),
-        rive_lanes_start: want('rive_lanes_v1') && ((fn) => (a0, a1, a2, a3, a4, a5) => {
+        })(hostCall(387)),
+        rive_file_decode_apart: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3, a4, a5) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5597,8 +5657,26 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
+        })(hostCall(388)),
+        rive_file_decode_blob_apart: want('rive_file_v1') && ((fn) => (a0, a1, a2, a3, a4) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0, a1, a2, a3, a4); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(389)),
+        rive_file_loaded: want('rive_file_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
         })(hostCall(390)),
-        rive_lanes_state: want('rive_lanes_v1') && ((fn) => (a0) => {
+        rive_file_isolation: want('rive_file_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5607,39 +5685,43 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(391)),
-        rive_lanes_failed: want('rive_lanes_v1') && ((fn) => (a0, a1, a2) => {
+        rive_file_lane: want('rive_file_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(392)),
-        rive_lanes_stop: want('rive_lanes_v1') && ((fn) => (a0) => {
-            if (ctx.vm === 0) released();
-            if (counters.on) counters.hostCalls++;
-            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
-            if (ctx.hostFault) nestedFault();
-            if (ctx.raised !== null) raise();
-        })(hostCall(393)),
-        rive_lanes_release: want('rive_lanes_v1') && ((fn) => (a0) => {
-            if (ctx.vm === 0) released();
-            if (counters.on) counters.hostCalls++;
-            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
-            if (ctx.hostFault) nestedFault();
-            if (ctx.raised !== null) raise();
-        })(hostCall(394)),
-        rive_lanes_result: want('rive_lanes_v1') && ((fn) => (a0, a1, a2) => {
+        rive_file_lane_isolation: want('rive_file_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(393)),
+        rive_file_lane_stoppable: want('rive_file_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(394)),
+        rive_file_lane_busy_ms: want('rive_file_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(395)),
-        rive_lanes_watch: want('rive_lanes_v1') && ((fn) => (a0) => {
+        rive_file_lane_frames: want('rive_file_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
@@ -5648,6 +5730,97 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.raised !== null) raise();
             return ret;
         })(hostCall(396)),
+        rive_file_lane_stop_after_ms: want('rive_file_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(397)),
+        rive_file_lane_set_stop_after_ms: want('rive_file_v1') && ((fn) => (a0, a1) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            try { fn(ctx.vm, a0, a1); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+        })(hostCall(398)),
+        rive_file_lane_patience_ms: want('rive_file_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(399)),
+        rive_file_lane_set_patience_ms: want('rive_file_v1') && ((fn) => (a0, a1) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            try { fn(ctx.vm, a0, a1); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+        })(hostCall(400)),
+        rive_lanes_start: want('rive_lanes_v1') && ((fn) => (a0, a1, a2, a3, a4, a5) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0, a1, a2, a3, a4, a5); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(401)),
+        rive_lanes_state: want('rive_lanes_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(402)),
+        rive_lanes_failed: want('rive_lanes_v1') && ((fn) => (a0, a1, a2) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(403)),
+        rive_lanes_stop: want('rive_lanes_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+        })(hostCall(404)),
+        rive_lanes_release: want('rive_lanes_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+        })(hostCall(405)),
+        rive_lanes_result: want('rive_lanes_v1') && ((fn) => (a0, a1, a2) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(406)),
+        rive_lanes_watch: want('rive_lanes_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(407)),
         rive_lanes_wait: want('rive_lanes_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5656,14 +5829,14 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(397)),
+        })(hostCall(408)),
         rive_lanes_cancel_wait: want('rive_lanes_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(398)),
+        })(hostCall(409)),
         rive_lanes_wait_within: want('rive_lanes_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5672,7 +5845,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(399)),
+        })(hostCall(410)),
         rive_jobs_threads: want('rive_jobs_v1') && ((fn) => () => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5681,7 +5854,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(400)),
+        })(hostCall(411)),
         rive_jobs_join: want('rive_jobs_v1') && ((fn) => (a0, a1) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5690,7 +5863,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(401)),
+        })(hostCall(412)),
         rive_jobs_join_any: want('rive_jobs_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5699,7 +5872,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(402)),
+        })(hostCall(413)),
         rive_parallel_size: want('rive_parallel_v1') && ((fn) => () => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5708,7 +5881,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(403)),
+        })(hostCall(414)),
         rive_parallel_run: want('rive_parallel_v1') && ((fn) => fn === undefined ? unlinkedImport('rive_parallel_v1', 'run') : (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5717,7 +5890,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(404)),
+        })(hostCall(415)),
         rive_shared_region_create: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5726,7 +5899,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(405)),
+        })(hostCall(416)),
         rive_shared_region_size: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5735,7 +5908,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(406)),
+        })(hostCall(417)),
         rive_shared_region_lock: want('rive_shared_v1') && ((fn) => (a0, a1) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5744,14 +5917,14 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(407)),
+        })(hostCall(418)),
         rive_shared_region_unlock: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(408)),
+        })(hostCall(419)),
         rive_shared_region_read: want('rive_shared_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5760,7 +5933,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(409)),
+        })(hostCall(420)),
         rive_shared_region_write: want('rive_shared_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5769,7 +5942,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(410)),
+        })(hostCall(421)),
         rive_shared_region_poisoned: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5778,7 +5951,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(411)),
+        })(hostCall(422)),
         rive_shared_atomic_load: want('rive_shared_v1') && ((fn) => (a0, a1) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5787,7 +5960,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(412)),
+        })(hostCall(423)),
         rive_shared_atomic_store: want('rive_shared_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5796,7 +5969,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(413)),
+        })(hostCall(424)),
         rive_shared_atomic_add: want('rive_shared_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5805,7 +5978,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(414)),
+        })(hostCall(425)),
         rive_shared_atomic_cas: want('rive_shared_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5814,7 +5987,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(415)),
+        })(hostCall(426)),
         rive_shared_ring_create: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5823,7 +5996,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(416)),
+        })(hostCall(427)),
         rive_shared_ring_write: want('rive_shared_v1') && ((fn) => (a0, a1, a2, a3, a4) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5832,7 +6005,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(417)),
+        })(hostCall(428)),
         rive_shared_ring_read: want('rive_shared_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5841,7 +6014,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(418)),
+        })(hostCall(429)),
         rive_shared_ring_drop: want('rive_shared_v1') && ((fn) => (a0, a1) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5850,7 +6023,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(419)),
+        })(hostCall(430)),
         rive_shared_ring_used: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5859,7 +6032,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(420)),
+        })(hostCall(431)),
         rive_shared_ring_signal: want('rive_shared_v1') && ((fn) => (a0, a1) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5868,7 +6041,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(421)),
+        })(hostCall(432)),
         rive_shared_snapshot_create: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5877,7 +6050,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(422)),
+        })(hostCall(433)),
         rive_shared_snapshot_publish: want('rive_shared_v1') && ((fn) => (a0, a1, a2, a3, a4) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5886,7 +6059,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(423)),
+        })(hostCall(434)),
         rive_shared_snapshot_read: want('rive_shared_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5895,7 +6068,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(424)),
+        })(hostCall(435)),
         rive_shared_snapshot_seq: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5904,14 +6077,14 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(425)),
+        })(hostCall(436)),
         rive_shared_read_done: want('rive_shared_v1') && ((fn) => () => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(426)),
+        })(hostCall(437)),
         rive_shared_signal_create: want('rive_shared_v1') && ((fn) => () => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5920,14 +6093,14 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(427)),
+        })(hostCall(438)),
         rive_shared_signal_notify: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(428)),
+        })(hostCall(439)),
         rive_shared_signal_seq: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5936,7 +6109,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(429)),
+        })(hostCall(440)),
         rive_shared_blob_create: want('rive_shared_v1') && ((fn) => (a0, a1) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5945,7 +6118,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(430)),
+        })(hostCall(441)),
         rive_shared_blob_size: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5954,7 +6127,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(431)),
+        })(hostCall(442)),
         rive_shared_blob_read: want('rive_shared_v1') && ((fn) => (a0, a1, a2, a3) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5963,7 +6136,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(432)),
+        })(hostCall(443)),
         rive_shared_retain: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5972,14 +6145,14 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(433)),
+        })(hostCall(444)),
         rive_shared_release: want('rive_shared_v1') && ((fn) => (a0) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm, a0); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(434)),
+        })(hostCall(445)),
         rive_editor_input_bytes: want('rive_editor_v1') && ((fn) => fn === undefined ? unlinkedImport('rive_editor_v1', 'input_bytes') : (a0, a1, a2, a3, a4, a5, a6) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -5988,21 +6161,21 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;
-        })(hostCall(435)),
+        })(hostCall(446)),
         rive_console: want('env') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(436)),
+        })(hostCall(447)),
         rive_trace: want('env') && ((fn) => (a0, a1, a2, a3, a4, a5, a6, a7) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm, a0, a1, a2, a3, a4, a5, a6, a7); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(437)),
+        })(hostCall(448)),
     };
 }
 
