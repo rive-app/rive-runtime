@@ -200,6 +200,9 @@ std::unique_ptr<BrowserScriptingVM> BrowserScriptingVM::make(
   riveWebAttachThreads();
 #endif
   riveWebRegister(handleOf(vm.get()), module.data(), (uint32_t)module.size());
+#ifdef WITH_RIVE_TOOLS
+  vm->readSites(module);
+#endif
   vm->attachLanes(module);
   return vm;
 }
@@ -227,6 +230,11 @@ BrowserScriptingVM::Start BrowserScriptingVM::start()
   {
     m_lastError = std::string("module instantiate failed: ") + error;
     free(error);
+#ifdef WITH_RIVE_TOOLS
+    keepSiteFrames();
+    nameTrapFrames();
+    m_lastError += trapFrames();
+#endif
     return riveWebPreparing(handleOf(this)) ? Start::preparing : Start::failed;
   }
   m_started = true;
@@ -345,6 +353,7 @@ WasmScriptingVM::CallOutcome BrowserScriptingVM::callF64(
         result,
         trap,
         sizeof(trap));
+    callScope.ended(outcome != (int)CallOutcome::trapped);
   }
   if (outcome == kHostFault)
   {

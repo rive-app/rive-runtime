@@ -767,8 +767,15 @@ WasmScriptingVM::ScriptCallScope::ScriptCallScope(
   }
   // The outermost scope sweeps what any nested call left open.
   bool outermost = vm->m_callDepth++ == 0;
+#ifdef WITH_RIVE_TOOLS
+  m_siteBase = vm->siteDepth();
+#endif
   if (outermost)
   {
+#ifdef WITH_RIVE_TOOLS
+    vm->m_trappedFrames.clear();
+    vm->m_trappedDeeper = 0;
+#endif
     m_scopedNodesBefore = vm->m_scopedNodes.size();
     // Another VM's call on this thread may hold a region of its own.
     m_outerRegion = stashHeldRegion(&m_outerRegionId);
@@ -956,6 +963,7 @@ WasmScriptingVM::CallOutcome WasmScriptingVM::callModuleChecked(
     }
     ok = nested ? wasm_runtime_call_wasm_nested(env, f, argc, buf)
                 : wasm_runtime_call_wasm(env, f, argc, buf);
+    callScope.ended(ok);
   }
   if (!ok)
   {
@@ -1031,6 +1039,7 @@ WasmScriptingVM::CallOutcome WasmScriptingVM::callF64(
         ret,
         argc,
         values);
+    callScope.ended(ok);
   }
   if (!ok)
   {
@@ -1080,6 +1089,10 @@ void WasmScriptingVM::reportTrap(const char* where)
 }
 #endif
 
+#ifdef WITH_RIVE_TOOLS
+static WasmScriptingVM::SourceName s_sourceName = nullptr;
+#endif
+
 void WasmScriptingVM::recordTrap(const char* where, const char* exception)
 {
   // A silent fold hides real traps; name them so a script that dies
@@ -1095,11 +1108,28 @@ void WasmScriptingVM::recordTrap(const char* where, const char* exception)
     exception = "execution exceeded timeout";
   }
   m_lastTrap.message = exception != nullptr ? exception : "";
+#ifdef WITH_RIVE_TOOLS
+  nameTrapFrames();
+#endif
   if (exception == nullptr || m_quietTraps || letGo())
   {
     return;
   }
-  reportError(std::string("wasm call trapped in ") + where + ": " + exception);
+  std::string line = std::string("wasm call trapped in ") + where + ": " +
+                     exception;
+#ifdef WITH_RIVE_TOOLS
+  line += trapFrames();
+  // The host's console names the line as it names a console.log's.
+  if (const Trap::Frame* site = trapSite())
+  {
+    t_consoleFile = site->file;
+    t_consoleLine = site->line;
+  }
+#endif
+  reportError(line);
+#ifdef WITH_RIVE_TOOLS
+  t_consoleFile.clear();
+#endif
   if (m_leakWarningCount > 0 && !m_leakTrapContextPrinted)
   {
     // A bare trap after leak warnings is almost always the memory
@@ -1123,6 +1153,162 @@ void WasmScriptingVM::reportError(const std::string& line)
     fprintf(stderr, "%s\n", line.c_str());
   }
 }
+
+#ifdef WITH_RIVE_TOOLS
+// As rasc's encodeSites writes it: a version, where the stack's depth and
+// its frames are, how many it holds, each file's path, then each function's
+// name and file.
+void WasmScriptingVM::readSites(Span<const uint8_t> module)
+{
+  constexpr uint64_t kVersion = 1;
+  constexpr uint64_t kMostFrames = 4096;
+  BinaryReader reader(findLaneSection(module, "rive.sites"));
+  if (reader.reachedEnd() || reader.readVarUint64() != kVersion)
+  {
+    return;
+  }
+  Sites sites;
+  sites.top = (uint32_t)reader.readVarUint64();
+  sites.frames = (uint32_t)reader.readVarUint64();
+  uint64_t capacity = reader.readVarUint64();
+  if (capacity == 0 || capacity > kMostFrames)
+  {
+    return;
+  }
+  sites.capacity = (uint32_t)capacity;
+  for (uint64_t files = reader.readVarUint64(); files > 0 && !reader.hasError();
+       files--)
+  {
+    sites.files.push_back(reader.readString());
+  }
+  for (uint64_t functions = reader.readVarUint64();
+       functions > 0 && !reader.hasError();
+       functions--)
+  {
+    std::string name = reader.readString();
+    sites.functions.emplace_back(std::move(name), reader.readVarUint64());
+  }
+  if (!reader.hasError())
+  {
+    m_sites = std::move(sites);
+  }
+}
+
+uint32_t WasmScriptingVM::siteDepth()
+{
+  uint32_t depth = 0;
+  if (m_sites.top != 0)
+  {
+    if (void* word = resolveModulePtr(m_sites.top, sizeof(depth)))
+    {
+      memcpy(&depth, word, sizeof(depth));
+    }
+  }
+  return depth;
+}
+
+// The depth and the frames are the script's memory, so neither is trusted.
+void WasmScriptingVM::keepSiteFrames()
+{
+  constexpr uint32_t kFrameBytes = 8;
+  uint32_t count = siteDepth() / kFrameBytes;
+  if (count == 0 || !m_trappedFrames.empty())
+  {
+    return;
+  }
+  auto bytes = (const uint8_t*)resolveModulePtr(
+      m_sites.frames,
+      m_sites.capacity * kFrameBytes);
+  if (bytes == nullptr)
+  {
+    return;
+  }
+  // A recursion deeper than the stack kept none of its innermost frames.
+  uint32_t kept = std::min(count, m_sites.capacity);
+  m_trappedDeeper = count - kept;
+  for (uint32_t i = 0; i < kept; i++)
+  {
+    // A frame is its line, then its function.
+    uint32_t frame[2];
+    memcpy(frame, bytes + ((kept - 1 - i) * kFrameBytes), sizeof(frame));
+    if (frame[1] >= m_sites.functions.size())
+    {
+      continue;
+    }
+    const auto& [name, file] = m_sites.functions[frame[1]];
+    // Start runs an initializer inside the statements' frame, which is not
+    // its caller.
+    if (name == "<module>" && !m_trappedFrames.empty() &&
+        m_trappedFrames.back().function == name)
+    {
+      continue;
+    }
+    m_trappedFrames.push_back(
+        {name,
+         file < m_sites.files.size() ? m_sites.files[file] : std::string(),
+         frame[0]});
+  }
+}
+
+void WasmScriptingVM::unwindSites(uint32_t base)
+{
+  if (m_sites.top == 0)
+  {
+    return;
+  }
+  keepSiteFrames();
+  copyToModule(m_sites.top, &base, sizeof(base));
+}
+
+void WasmScriptingVM::nameTrapFrames()
+{
+  m_lastTrap.frames = std::move(m_trappedFrames);
+  m_lastTrap.deeper = m_trappedDeeper;
+  m_trappedFrames.clear();
+  m_trappedDeeper = 0;
+}
+
+void WasmScriptingVM::setSourceName(SourceName name) { s_sourceName = name; }
+
+const WasmScriptingVM::Trap::Frame* WasmScriptingVM::trapSite() const
+{
+  for (const Trap::Frame& frame : m_lastTrap.frames)
+  {
+    if (s_sourceName == nullptr || !s_sourceName(frame.file).empty())
+    {
+      return &frame;
+    }
+  }
+  return nullptr;
+}
+
+std::string WasmScriptingVM::trapFrames() const
+{
+  constexpr size_t kShown = 8;
+  const std::vector<Trap::Frame>& frames = m_lastTrap.frames;
+  std::string text;
+  for (size_t i = 0; i < frames.size() && i < kShown; i++)
+  {
+    std::string file = s_sourceName != nullptr ? s_sourceName(frames[i].file)
+                                               : std::string();
+    if (i == 0 && m_lastTrap.deeper != 0)
+    {
+      text += " " + std::to_string(m_lastTrap.deeper) + " calls inside ";
+    }
+    else
+    {
+      text += i == 0 ? " at " : i == 1 ? ", called from " : ", ";
+    }
+    text += frames[i].function + " (" + (file.empty() ? frames[i].file : file) +
+            ":" + std::to_string(frames[i].line) + ")";
+  }
+  if (frames.size() > kShown)
+  {
+    text += " and " + std::to_string(frames.size() - kShown) + " more";
+  }
+  return text;
+}
+#endif
 
 void WasmScriptingVM::unregisterOpenCanvasFrame(uint32_t canvas)
 {
@@ -1294,6 +1480,10 @@ void WasmScriptingVM::raiseBudgetExceeded()
 
 void WasmScriptingVM::raiseThrown(const char* message)
 {
+#ifdef WITH_RIVE_TOOLS
+  // Read here, as a module that throws while it starts leaves no memory.
+  keepSiteFrames();
+#endif
   m_thrownRaised = true;
   raiseModuleError(message);
 }
@@ -17066,6 +17256,9 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
     m_lastError = std::string("module instantiate failed: ") + refusal;
     return false;
   }
+#ifdef WITH_RIVE_TOOLS
+  readSites(module);
+#endif
   // The top level may start lanes.
   attachLanes(module);
   // A top level that decodes a file starts another module inside this one.
@@ -17116,6 +17309,14 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
           }
           uint32_t fuelMs = (uint32_t)WasmScriptingVMNatives::startFuelMs(vm);
           wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
+#ifdef WITH_RIVE_TOOLS
+          // Read here, as a start that trapped leaves no memory.
+          if (!begin && wasm_runtime_get_exception(inst) != nullptr)
+          {
+            WasmScriptingVMNatives::adoptBooting(env);
+            vm->keepSiteFrames();
+          }
+#endif
           wasm_function_inst_t arm = wasm_runtime_lookup_function(
               inst,
               "__riveFuelArm");
@@ -17180,6 +17381,10 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
     // The runtime's exception buffer truncates what start threw.
     std::string detail = m_moduleErrorDetail.empty() ? std::string(error)
                                                      : m_moduleErrorDetail;
+#ifdef WITH_RIVE_TOOLS
+    nameTrapFrames();
+    detail += trapFrames();
+#endif
     m_lastError = "module instantiate failed: " + detail;
     return false;
   }

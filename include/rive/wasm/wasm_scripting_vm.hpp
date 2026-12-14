@@ -267,6 +267,16 @@ public:
   public:
     explicit ScriptCallScope(WasmScriptingVM* vm, bool budgeted = true);
     ~ScriptCallScope();
+    /// Told how the call ended: one that trapped popped no script frame.
+    void ended([[maybe_unused]] bool ok)
+    {
+#ifdef WITH_RIVE_TOOLS
+      if (!ok)
+      {
+        m_vm->unwindSites(m_siteBase);
+      }
+#endif
+    }
 
   private:
     WasmScriptingVM* m_vm;
@@ -278,6 +288,9 @@ public:
     bool m_deadlineArmed = false;
     uint32_t m_outerRegionId = 0;
     SharedRegion* m_outerRegion = nullptr;
+#ifdef WITH_RIVE_TOOLS
+    uint32_t m_siteBase = 0;
+#endif
     // The borrowed nodes the host minted before the outermost call, which
     // the host releases itself.
     size_t m_scopedNodesBefore = 0;
@@ -951,8 +964,38 @@ public:
     std::string message;
     bool budget = false;
     bool thrown = false;
+#ifdef WITH_RIVE_TOOLS
+    /// A script function the call was in and the line it had reached.
+    struct Frame
+    {
+      std::string function;
+      std::string file;
+      uint32_t line = 0;
+    };
+    /// Innermost first, through any host call between them. Empty unless
+    /// the module carries rasc's site marks.
+    std::vector<Frame> frames;
+    /// The calls inside the first frame that a recursion too deep to keep
+    /// left out.
+    uint32_t deeper = 0;
+#endif
   };
   const Trap& lastTrap() const { return m_lastTrap; }
+#ifdef WITH_RIVE_TOOLS
+  /// The last trap's frames as its report ends: " at f (main:3), called
+  /// from g (main:9)", or " 40 calls inside f (main:3)" past the frames a
+  /// module keeps. Empty with no frames.
+  std::string trapFrames() const;
+  /// The frame a console places the last trap at: the innermost one kept
+  /// in a script the host names, past any frame of the std. Null with no
+  /// frames.
+  const Trap::Frame* trapSite() const;
+  /// Names a frame's file as the host's console does, for every VM.
+  /// Without one, or for a file it gives no name, the path the module was
+  /// baked with shows.
+  using SourceName = std::string (*)(const std::string&);
+  static void setSourceName(SourceName name);
+#endif
 
   /// Traps still land in lastTrap but print nothing, for callers that
   /// expect them.
@@ -1066,6 +1109,14 @@ public:
 protected:
   /// Loads the lane modules the main module carries, and their policy.
   void attachLanes(Span<const uint8_t> module);
+#ifdef WITH_RIVE_TOOLS
+  /// Finds the call stack the module keeps, where it carries one.
+  void readSites(Span<const uint8_t> module);
+  /// Reads the stack into the trapped frames, unless a throw already did.
+  void keepSiteFrames();
+  /// Moves the trapped frames into lastTrap.
+  void nameTrapFrames();
+#endif
   /// Never runs the module again, nor any lane it started.
   void poison();
 
@@ -1176,6 +1227,28 @@ private:
   ExecutionTier m_tier = ExecutionTier::interp;
   std::string m_interpReason;
   WasmDebugHooks* m_debugHooks = nullptr;
+#ifdef WITH_RIVE_TOOLS
+  /// The call stack a module keeps in its own memory, as rasc's rive.sites
+  /// names it: where its depth and its frames are, how many it holds, and
+  /// what a frame's ids name, each file and each function with its file.
+  struct Sites
+  {
+    uint32_t top = 0;
+    uint32_t frames = 0;
+    uint32_t capacity = 0;
+    std::vector<std::string> files;
+    std::vector<std::pair<std::string, uint64_t>> functions;
+  };
+  Sites m_sites;
+  /// The frames a call trapped through, until its trap is recorded.
+  std::vector<Trap::Frame> m_trappedFrames;
+  uint32_t m_trappedDeeper = 0;
+  /// The stack's depth in bytes, 0 for a module without one.
+  uint32_t siteDepth();
+  /// Keeps the frames of a call that trapped and puts the stack back to
+  /// the depth the call began at, as nothing popped them.
+  void unwindSites(uint32_t base);
+#endif
   std::vector<std::string> m_unresolvedImports;
   ScriptingLimits m_limits = ScriptingLimits::get();
   /// Set on an artboard lane's thread, whose host it answers to.
