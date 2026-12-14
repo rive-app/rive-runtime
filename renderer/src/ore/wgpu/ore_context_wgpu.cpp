@@ -19,6 +19,10 @@
 #include "rive/rive_types.hpp"
 #include "ore_wgpu_layout.hpp"
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -460,6 +464,23 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
     f.storageBuffers = true;
     // Compatibility mode stores to fewer formats.
     f.storageTextures = true;
+#if defined(RIVE_WAGYU)
+    f.storageTextureRead = false;
+#elif defined(__EMSCRIPTEN__)
+    // A language feature a browser may lack.
+    f.storageTextureRead =
+        EM_ASM_INT({
+          const gpu = typeof navigator == "undefined" ? undefined
+                                                      : navigator.gpu;
+          return gpu && gpu.wgslLanguageFeatures &&
+                         gpu.wgslLanguageFeatures.has(
+                             "readonly_and_readwrite_storage_textures")
+                     ? 1
+                     : 0;
+        }) != 0;
+#else
+    f.storageTextureRead = true;
+#endif
     f.indirectDraw = true;
 #ifndef RIVE_WAGYU
     // Dawn runs nothing for a count past the limit. Wagyu is not known to.
@@ -561,6 +582,8 @@ rcp<Buffer> ContextWGPU::makeBuffer(const BufferDesc& desc)
     usage |= wgpu::BufferUsage::Storage;
   if (buffer->hasUsage(BufferUsage::indirect))
     usage |= wgpu::BufferUsage::Indirect;
+  if (buffer->hasUsage(BufferUsage::vertex))
+    usage |= wgpu::BufferUsage::Vertex;
   buffer->m_wgpuUsage = usage;
 
   // Past the device's limit WebGPU hands back an invalid buffer, and a size

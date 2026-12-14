@@ -629,6 +629,8 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
         f.storageTextures = false;
       }
     }
+    // The r32 formats are the ones every device loads through such a view.
+    f.storageTextureRead = f.storageTextures;
   }
   f.textureCopy = true;
   f.textureCopyPastLevelEdge = true;
@@ -983,9 +985,11 @@ void ContextD3D12::d3d12UseStorage(
   if (buffer->m_d3dState == D3D12_RESOURCE_STATE_COMMON)
     m_d3dStorageInUse.push_back(ref_rcp(buffer));
   // A draw may read or copy its arguments from a buffer its shaders read too.
-  const D3D12_RESOURCE_STATES reads = kD3D12ShaderResourceStates |
-                                      D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT |
-                                      D3D12_RESOURCE_STATE_COPY_SOURCE;
+  const D3D12_RESOURCE_STATES
+      reads = kD3D12ShaderResourceStates |
+              D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT |
+              D3D12_RESOURCE_STATE_COPY_SOURCE |
+              D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
   if (((buffer->m_d3dState | state) & ~reads) == 0)
     state |= buffer->m_d3dState;
   d3d12MoveStorage(
@@ -1067,6 +1071,23 @@ static void d3d12MoveMip(
   barrier.Transition.StateAfter = after;
   barrier.Transition.Subresource = subresource;
   list->ResourceBarrier(1, &barrier);
+}
+
+void ContextD3D12::d3d12ReadFrom(TextureD3D12* texture)
+{
+  if ((texture->m_d3dCurrentState & kD3D12ShaderResourceStates) ==
+      kD3D12ShaderResourceStates)
+  {
+    return;
+  }
+  D3D12_RESOURCE_BARRIER barrier = {};
+  barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+  barrier.Transition.pResource = texture->m_d3dTexture.Get();
+  barrier.Transition.StateBefore = texture->m_d3dCurrentState;
+  barrier.Transition.StateAfter = kD3D12ShaderResourceStates;
+  barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+  m_d3dCmdList->ResourceBarrier(1, &barrier);
+  texture->m_d3dCurrentState = kD3D12ShaderResourceStates;
 }
 
 void ContextD3D12::d3d12StoreTo(TextureD3D12* texture, uint32_t subresource)
@@ -2638,33 +2659,62 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
       {
         return nullptr;
       }
-      D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
-      uav.Format = oreFormatInfoD3D12(stored->format()).srv;
-      if (view->dimension() == TextureViewDimension::texture3D)
+      binding.writable = storageTextureStores(declared->minBindingSize);
+      const bool volume = view->dimension() == TextureViewDimension::texture3D;
+      if (!binding.writable)
       {
-        uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
-        uav.Texture3D.MipSlice = view->baseMipLevel();
-        uav.Texture3D.WSize = UINT_MAX;
+        // One only loaded from is a plain texture of the one mip to the shader.
+        D3D12_SHADER_RESOURCE_VIEW_DESC srv = {};
+        srv.Format = oreFormatInfoD3D12(stored->format()).srv;
+        srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        if (volume)
+        {
+          srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE3D;
+          srv.Texture3D.MostDetailedMip = view->baseMipLevel();
+          srv.Texture3D.MipLevels = 1;
+        }
+        else
+        {
+          srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+          srv.Texture2DArray.MostDetailedMip = view->baseMipLevel();
+          srv.Texture2DArray.MipLevels = 1;
+          srv.Texture2DArray.FirstArraySlice = view->baseLayer();
+          srv.Texture2DArray.ArraySize = view->layerCount();
+        }
+        m_d3dDevice->CreateShaderResourceView(
+            stored->m_d3dTexture.Get(),
+            &srv,
+            binding.view.handle());
       }
       else
       {
-        // Our HLSL declares it an array, the one form that reaches a layer,
-        // and a view has to be of the dimension declared.
-        uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
-        uav.Texture2DArray.MipSlice = view->baseMipLevel();
-        uav.Texture2DArray.FirstArraySlice = view->baseLayer();
-        uav.Texture2DArray.ArraySize = view->layerCount();
+        D3D12_UNORDERED_ACCESS_VIEW_DESC uav = {};
+        uav.Format = oreFormatInfoD3D12(stored->format()).srv;
+        if (volume)
+        {
+          uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE3D;
+          uav.Texture3D.MipSlice = view->baseMipLevel();
+          uav.Texture3D.WSize = UINT_MAX;
+        }
+        else
+        {
+          // Our HLSL declares it an array, the one form that reaches a layer,
+          // and a view has to be of the dimension declared.
+          uav.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2DARRAY;
+          uav.Texture2DArray.MipSlice = view->baseMipLevel();
+          uav.Texture2DArray.FirstArraySlice = view->baseLayer();
+          uav.Texture2DArray.ArraySize = view->layerCount();
+        }
+        m_d3dDevice->CreateUnorderedAccessView(
+            stored->m_d3dTexture.Get(),
+            nullptr,
+            &uav,
+            binding.view.handle());
       }
-      m_d3dDevice->CreateUnorderedAccessView(
-          stored->m_d3dTexture.Get(),
-          nullptr,
-          &uav,
-          binding.view.handle());
       binding.texture = stored;
       binding.mip = view->baseMipLevel();
       binding.baseLayer = view->baseLayer();
       binding.layers = view->layerCount();
-      binding.writable = true;
       bg->m_d3dStorage.push_back(std::move(binding));
       bg->m_retainedViews.push_back(ref_rcp(view));
       continue;
@@ -2866,19 +2916,8 @@ void ContextD3D12::d3d12SetGroupTables(
       }
       TextureD3D12* tex = lite_rtti_cast<TextureD3D12*>(
           bg->m_d3dSrvTextures[globalSlot]);
-      if (tex == nullptr)
-        continue;
-      if ((tex->m_d3dCurrentState & kD3D12ShaderResourceStates) ==
-          kD3D12ShaderResourceStates)
-        continue;
-      D3D12_RESOURCE_BARRIER barrier = {};
-      barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-      barrier.Transition.pResource = tex->m_d3dTexture.Get();
-      barrier.Transition.StateBefore = tex->m_d3dCurrentState;
-      barrier.Transition.StateAfter = kD3D12ShaderResourceStates;
-      barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-      m_d3dCmdList->ResourceBarrier(1, &barrier);
-      tex->m_d3dCurrentState = kD3D12ShaderResourceStates;
+      if (tex != nullptr)
+        d3d12ReadFrom(tex);
     }
 
     // SRVs, then UAVs: copy each register's CPU descriptor into the heap.
@@ -2900,7 +2939,11 @@ void ContextD3D12::d3d12SetGroupTables(
       }
       else if (const auto* storage = bg->d3d12Storage(globalSlot, writable))
       {
-        if (storage->texture != nullptr)
+        if (storage->texture != nullptr && !writable)
+        {
+          d3d12ReadFrom(storage->texture);
+        }
+        else if (storage->texture != nullptr)
         {
           for (uint32_t layer = 0; layer < storage->layers; ++layer)
           {

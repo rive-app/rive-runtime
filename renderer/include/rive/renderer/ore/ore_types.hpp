@@ -171,10 +171,8 @@ inline TextureFormat storageTextureFormat(uint32_t bits)
 {
   return static_cast<TextureFormat>(bits & 0xFF);
 }
-inline bool storageTextureIsWriteOnly(uint32_t bits)
-{
-  return (bits >> 8) == 1;
-}
+inline bool storageTextureStores(uint32_t bits) { return (bits >> 8) & 1; }
+inline bool storageTextureLoads(uint32_t bits) { return (bits >> 8) & 2; }
 
 // Returns bytes per texel for uncompressed formats, or 0 for block-compressed
 // formats (which require block-based stride calculation).
@@ -1044,8 +1042,12 @@ struct Features
   bool colorBufferPackedFloat = false;
   // The unsigned integer formats.
   bool integerTextures = false;
-  // Write only storage textures in the compute and fragment stages.
+  // Storage textures, stored to in the compute and fragment stages.
   bool storageTextures = false;
+  // One declared read or read_write, WebGPU's language feature
+  // readonly_and_readwrite_storage_textures. Apple GPUs before the A11 lack
+  // read_write, so they report neither.
+  bool storageTextureRead = false;
   // copyTextureToTexture.
   bool textureCopy = false;
   // A compressed copy may take in blocks that reach past one level's texels

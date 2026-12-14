@@ -60,6 +60,8 @@ void RenderPassVulkan::setVertexBuffer(
   auto buffer = lite_rtti_cast<BufferVulkan*>(inBuffer);
   assert(buffer != nullptr);
   buffer->markBound();
+  // A later write of the vertices waits for this pass to read them.
+  m_vkBoundStorage |= buffer->gpuOwned();
   VkBuffer vkBuffer = buffer->current();
   m_vkContext->m_vk
       ->CmdBindVertexBuffers(m_vkCmdBuf, slot, 1, &vkBuffer, &vkOffset);
@@ -360,7 +362,8 @@ void RenderPassVulkan::finish()
   if (m_vkBoundStorage)
   {
     m_vkContext->vkBarrierAfter(
-        VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
+            VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
             (m_vkDrewIndirect ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : 0),
         VK_ACCESS_SHADER_WRITE_BIT);

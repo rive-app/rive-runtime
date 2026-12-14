@@ -176,7 +176,11 @@ inline wgpu::BindGroupLayoutEntry makeWGPUBGLEntryFromDesc(
       e.texture.multisampled = src.textureMultisampled;
       break;
     case BindingKind::storageTexture:
-      e.storageTexture.access = wgpu::StorageTextureAccess::WriteOnly;
+      e.storageTexture.access = !storageTextureLoads(src.minBindingSize)
+                                    ? wgpu::StorageTextureAccess::WriteOnly
+                                : storageTextureStores(src.minBindingSize)
+                                    ? wgpu::StorageTextureAccess::ReadWrite
+                                    : wgpu::StorageTextureAccess::ReadOnly;
       e.storageTexture.format = oreFormatToWGPU(
           storageTextureFormat(src.minBindingSize));
       e.storageTexture.viewDimension = toViewDim(src.textureViewDim);

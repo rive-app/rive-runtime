@@ -32,8 +32,8 @@ public:
     ID3D11SamplerState* sampler = nullptr;
     uint32_t binding = 0;
   };
-  // A raw view of the bound range, `uav` where the shader may write it and
-  // `srv` where it only reads, or the `uav` of a storage texture's mip.
+  // A raw view of the bound range or a view of a storage texture's mip, `uav`
+  // where the shader may write it and `srv` where it only reads.
   struct D3D11StorageBinding
   {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;

@@ -209,6 +209,12 @@ void RenderPassD3D12::applyVertexBuffer(uint32_t slot)
   assert(buffer->m_d3dBuffer != nullptr);
 
   buffer->markBound();
+  if (buffer->gpuOwned())
+  {
+    m_d3dContext->d3d12UseStorage(
+        buffer,
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+  }
   D3D12_VERTEX_BUFFER_VIEW vbv = {};
   vbv.BufferLocation = buffer->currentGpuVA() + slotState.offset;
   vbv.SizeInBytes = buffer->m_size - slotState.offset;

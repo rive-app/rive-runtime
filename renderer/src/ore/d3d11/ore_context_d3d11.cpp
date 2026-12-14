@@ -537,6 +537,8 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
   }
   if (buffer->hasUsage(BufferUsage::indirect))
     bd.MiscFlags |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+  if (buffer->hasUsage(BufferUsage::vertex))
+    bd.BindFlags |= D3D11_BIND_VERTEX_BUFFER;
 
   D3D11_SUBRESOURCE_DATA initData{};
   initData.pSysMem = desc.data;
@@ -1255,10 +1257,39 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
       BindGroupD3D11::D3D11StorageBinding storage;
       storage.binding = entry.slot;
       storage.texture = true;
-      if (FAILED(m_d3d11Device->CreateUnorderedAccessView(
-              stored->m_d3d11Texture.Get(),
-              &viewDesc,
-              storage.uav.GetAddressOf())))
+      HRESULT made;
+      if (storageTextureStores(declared->minBindingSize))
+      {
+        made = m_d3d11Device->CreateUnorderedAccessView(
+            stored->m_d3d11Texture.Get(),
+            &viewDesc,
+            storage.uav.GetAddressOf());
+      }
+      else
+      {
+        // One only loaded from is a plain texture of the one mip to the shader.
+        D3D11_SHADER_RESOURCE_VIEW_DESC read{};
+        read.Format = viewDesc.Format;
+        if (viewDesc.ViewDimension == D3D11_UAV_DIMENSION_TEXTURE3D)
+        {
+          read.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE3D;
+          read.Texture3D.MostDetailedMip = view->baseMipLevel();
+          read.Texture3D.MipLevels = 1;
+        }
+        else
+        {
+          read.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+          read.Texture2DArray.MostDetailedMip = view->baseMipLevel();
+          read.Texture2DArray.MipLevels = 1;
+          read.Texture2DArray.FirstArraySlice = view->baseLayer();
+          read.Texture2DArray.ArraySize = view->layerCount();
+        }
+        made = m_d3d11Device->CreateShaderResourceView(
+            stored->m_d3d11Texture.Get(),
+            &read,
+            storage.srv.GetAddressOf());
+      }
+      if (FAILED(made))
       {
         setLastError("makeBindGroup: the device could not make a storage "
                      "texture's view");
@@ -2309,6 +2340,8 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
         f.storageTextures = false;
       }
     }
+    // The r32 formats are the ones every device loads through such a view.
+    f.storageTextureRead = f.storageTextures;
   }
   f.textureCopy = true;
   f.textureCopyPastLevelEdge = true;

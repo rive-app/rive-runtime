@@ -1116,6 +1116,49 @@ TEST_CASE(
   CHECK(besideTexture.check(true, NativeSlotScope::perKind, &error));
 }
 
+// So does a storage texture a shader only loads from, while one it stores to
+// takes a u register.
+TEST_CASE(
+    "split-stage storage textures collide by their hlsl register",
+    "[ore_binding_map]")
+{
+  auto splitPair = [](uint32_t access) {
+    BindingMap m;
+    BindingMap::Entry storage = makeEntry(
+        0,
+        0,
+        ResourceKind::StorageTexture,
+        BindingMap::kAbsent,
+        0,
+        BindingMap::kAbsent,
+        BindingMap::kStageFragment);
+    storage.minBindingSize = access << 8 |
+                             static_cast<uint32_t>(TextureFormat::r32float);
+    storage.textureViewDim = TextureViewDim::D2;
+    m.push(storage);
+    m.push(makeEntry(
+        0,
+        1,
+        ResourceKind::StorageBufferRO,
+        0,
+        BindingMap::kAbsent,
+        BindingMap::kAbsent,
+        BindingMap::kStageVertex));
+    m.finalize();
+    return m;
+  };
+  std::string error;
+
+  SplitLayouts loaded(splitPair(2));
+  CHECK(!loaded.check(true, NativeSlotScope::perRegister, &error));
+  CHECK(error.find("both land on native slot 0") != std::string::npos);
+  for (uint32_t access : {1u, 3u})
+  {
+    SplitLayouts stored(splitPair(access));
+    CHECK(stored.check(true, NativeSlotScope::perRegister, &error));
+  }
+}
+
 // A compute pipeline given another shader's layout would bind at that
 // shader's registers on a backend that shares them between stages.
 TEST_CASE(

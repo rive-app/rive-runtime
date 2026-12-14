@@ -312,7 +312,8 @@ rcp<Pipeline> drawPipelineFor(
     const std::string& fragment,
     rcp<BindGroupLayout>* outLayouts,
     uint32_t layoutCount,
-    TextureFormat target = TextureFormat::rgba8unorm)
+    TextureFormat target = TextureFormat::rgba8unorm,
+    const VertexBufferLayout* vertices = nullptr)
 {
   BindGroupLayout* layouts[kMaxBindGroups] = {};
   REQUIRE(layoutCount <= kMaxBindGroups);
@@ -339,6 +340,8 @@ rcp<Pipeline> drawPipelineFor(
   desc.colorCount = 1;
   desc.bindGroupLayouts = layouts;
   desc.bindGroupLayoutCount = layoutCount;
+  desc.vertexBuffers = vertices;
+  desc.vertexBufferCount = vertices != nullptr ? 1 : 0;
   std::string error;
   rcp<Pipeline> pipeline = make.makePipeline(desc, &error);
   INFO("makePipeline: " << error);
@@ -1884,6 +1887,126 @@ void drawWithComputedArguments(TestingWindow* window, bool indexed)
   args->update(none, sizeof(none), 0);
   CHECK(ctx.lastError().empty());
   drawFrame(false, kCleared);
+}
+
+// A dispatch writes a draw's vertices into a buffer made for both, which a
+// draw's fragments may also read through a bind group.
+void drawComputedVertices(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (lacksCompute(ctx))
+    return;
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 21);
+  rcp<BindGroupLayout> computeLayout;
+  rcp<ComputePipeline> compute = computePipelineFor(
+      ctx,
+      shader.moduleFor("cs_corners"),
+      shader.physical("cs_corners"),
+      computeLayout);
+  ore::VertexAttribute corner{};
+  corner.format = VertexFormat::float2;
+  VertexBufferLayout vertices{};
+  vertices.stride = 2 * sizeof(float);
+  vertices.attributes = &corner;
+  vertices.attributeCount = 1;
+  rcp<BindGroupLayout> drawLayout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_corner"),
+      shader.physical("vs_corner"),
+      shader.moduleFor("fs_seen"),
+      shader.physical("fs_seen"),
+      &drawLayout,
+      1,
+      TextureFormat::rgba8unorm,
+      &vertices);
+  // Takes the vertices and binds nothing.
+  rcp<Pipeline> plain = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_corner"),
+      shader.physical("vs_corner"),
+      shader.moduleFor("fs_plain"),
+      shader.physical("fs_plain"),
+      nullptr,
+      0,
+      TextureFormat::rgba8unorm,
+      &vertices);
+
+  // Three corners at the origin: nothing to fill until the dispatch.
+  const float none[6] = {};
+  BufferDesc cornersDesc{};
+  cornersDesc.usage = BufferUsage::storage;
+  cornersDesc.extraUsage = bufferUsageBit(BufferUsage::vertex);
+  cornersDesc.size = sizeof(none);
+  cornersDesc.data = none;
+  rcp<Buffer> corners = ctx.makeBuffer(cornersDesc);
+  INFO("makeBuffer: " << ctx.lastError());
+  REQUIRE(corners != nullptr);
+  const BindGroupDesc::StorageEntry written[] = {{0, corners.get(), 0, 0}};
+  rcp<BindGroup> writes = storageGroup(ctx, computeLayout, written, 1);
+  const BindGroupDesc::StorageEntry read[] = {{1, corners.get(), 0, 0}};
+  rcp<BindGroup> reads = storageGroup(ctx, drawLayout, read, 1);
+
+  const RenderPassDesc passDesc = clearInto(target.get());
+  enum class Frame
+  {
+    drawn,
+    dispatched,
+    updatedAfter
+  };
+  auto drawFrame = [&](Frame frame, const uint8_t(&rgb)[3]) {
+    beginOreFrame(window, oreGM, renderContext);
+    ctx.clearLastError();
+    if (frame == Frame::dispatched)
+    {
+      auto computePass = ctx.beginComputePass({});
+      REQUIRE(computePass != nullptr);
+      computePass->setPipeline(compute.get());
+      computePass->setBindGroup(0, writes.get());
+      computePass->dispatchWorkgroups(1);
+      computePass->finish();
+    }
+    auto pass = ctx.beginRenderPass(passDesc);
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    if (frame == Frame::updatedAfter)
+    {
+      pass->setPipeline(plain.get());
+    }
+    else
+    {
+      pass->setPipeline(draw.get());
+      pass->setBindGroup(0, reads.get());
+    }
+    pass->setVertexBuffer(0, corners.get());
+    pass->draw(3);
+    pass->finish();
+    // The write waits for a pass that only took vertices to read them.
+    if (frame == Frame::updatedAfter)
+      corners->update(none, sizeof(none), 0);
+    INFO("frame: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    oreGM.endFrame(renderContext);
+    window->endFrame();
+    expectCenterPixel(window, canvas.get(), rgb);
+  };
+
+  const uint8_t kCleared[3] = {0, 0, 0};
+  const uint8_t kGreen[3] = {0, 255, 0};
+  drawFrame(Frame::drawn, kCleared);
+  drawFrame(Frame::dispatched, kGreen);
+  // The corners stay as the dispatch left them, until the update after.
+  drawFrame(Frame::updatedAfter, kGreen);
+  drawFrame(Frame::drawn, kCleared);
 }
 
 // A dispatch runs by counts another wrote, read by the GPU, and a draw paints
@@ -4709,6 +4832,192 @@ void storeToLayersAndSlices(TestingWindow* window)
   }
 }
 
+// Fixture 20: a dispatch loads from storage textures it only reads and ones it
+// also stores to, and a draw loads what it left in both stages.
+void loadFromStorageTextures(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (!ctx.features().storageTextureRead)
+  {
+    WARN("no read_write storage textures on this backend; skipping");
+    return;
+  }
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  constexpr uint32_t kSide = 4;
+  constexpr uint32_t kDeep = 2;
+  auto textureOf = [&](TextureFormat format, TextureType type) {
+    TextureDesc desc{};
+    desc.width = kSide;
+    desc.height = kSide;
+    desc.depthOrArrayLayers = type == TextureType::texture2D ? 1 : kDeep;
+    desc.format = format;
+    desc.type = type;
+    desc.storageBinding = true;
+    rcp<ore::Texture> texture = ctx.makeTexture(desc);
+    INFO("makeTexture: " << ctx.lastError());
+    REQUIRE(texture != nullptr);
+    return texture;
+  };
+  auto fill = [&](ore::Texture* texture, const void* texels, uint32_t bytes) {
+    TextureDataDesc data{};
+    data.data = texels;
+    data.dataSize = bytes;
+    data.bytesPerRow = kSide * 4;
+    data.rowsPerImage = kSide;
+    data.width = kSide;
+    data.height = kSide;
+    data.depth = bytes / (kSide * kSide * 4);
+    std::string uploadError;
+    const bool uploaded = texture->upload(data, &uploadError);
+    INFO("upload: " << uploadError);
+    REQUIRE(uploaded);
+  };
+  rcp<ore::Texture> seen = textureOf(
+      TextureFormat::rgba8unorm,
+      TextureType::texture2D);
+  std::vector<uint8_t> reds;
+  for (uint32_t y = 0; y < kSide; ++y)
+  {
+    for (uint32_t x = 0; x < kSide; ++x)
+      reds.insert(reds.end(), {static_cast<uint8_t>(x * 60 + y * 15), 0, 0, 0});
+  }
+  fill(seen.get(), reds.data(), static_cast<uint32_t>(reds.size()));
+  // Never written, so the first load of each has to read zero.
+  rcp<ore::Texture> heat = textureOf(
+      TextureFormat::r32float,
+      TextureType::texture2D);
+  rcp<ore::Texture> tally = textureOf(
+      TextureFormat::r32uint,
+      TextureType::array2D);
+  rcp<ore::Texture> block = textureOf(
+      TextureFormat::r32float,
+      TextureType::texture3D);
+  std::vector<float> slices;
+  for (uint32_t z = 0; z < kDeep; ++z)
+  {
+    for (uint32_t y = 0; y < kSide; ++y)
+    {
+      for (uint32_t x = 0; x < kSide; ++x)
+        slices.push_back(x + 2.0f * y + 2.5f * z);
+    }
+  }
+  fill(
+      block.get(),
+      slices.data(),
+      static_cast<uint32_t>(slices.size() * sizeof(float)));
+
+  auto viewOf = [&](ore::Texture* texture, TextureViewDimension dimension) {
+    TextureViewDesc viewDesc{};
+    viewDesc.texture = texture;
+    viewDesc.dimension = dimension;
+    viewDesc.mipCount = 1;
+    viewDesc.layerCount = dimension == TextureViewDimension::array2D ? kDeep
+                                                                     : 1;
+    rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+    INFO("makeTextureView: " << ctx.lastError());
+    REQUIRE(view != nullptr);
+    return view;
+  };
+  rcp<TextureView> seenView = viewOf(
+      seen.get(),
+      TextureViewDimension::texture2D);
+  rcp<TextureView> heatView = viewOf(
+      heat.get(),
+      TextureViewDimension::texture2D);
+  rcp<TextureView> tallyView = viewOf(
+      tally.get(),
+      TextureViewDimension::array2D);
+  rcp<TextureView> blockView = viewOf(
+      block.get(),
+      TextureViewDimension::texture3D);
+
+  const Shader shader = bakedShaderAt(ctx, 20);
+  rcp<BindGroupLayout> addLayout;
+  rcp<ComputePipeline> add = computePipelineFor(
+      ctx,
+      shader.moduleFor("cs_add"),
+      shader.physical("cs_add"),
+      addLayout);
+  rcp<BindGroupLayout> checkLayout;
+  rcp<Pipeline> check = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_check"),
+      shader.physical("fs_check"),
+      checkLayout);
+  auto groupOf = [&](BindGroupLayout* layout,
+                     std::initializer_list<BindGroupDesc::TexEntry> textures) {
+    BindGroupDesc groupDesc;
+    groupDesc.layout = layout;
+    groupDesc.textures = textures.begin();
+    groupDesc.textureCount = static_cast<uint32_t>(textures.size());
+    ctx.clearLastError();
+    rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
+    INFO("makeBindGroup: " << ctx.lastError());
+    REQUIRE(group != nullptr);
+    return group;
+  };
+  rcp<BindGroup> addGroup = groupOf(
+      addLayout.get(),
+      {{0, seenView.get()}, {1, heatView.get()}, {2, tallyView.get()}});
+  rcp<BindGroup> checkGroup = groupOf(
+      checkLayout.get(),
+      {{3, heatView.get()}, {4, tallyView.get()}, {5, blockView.get()}});
+
+  beginOreFrame(window, oreGM, renderContext);
+  std::string error;
+  auto compute = ctx.beginComputePass({}, &error);
+  INFO("beginComputePass: " << error);
+  REQUIRE(compute != nullptr);
+  compute->setPipeline(add.get());
+  compute->setBindGroup(0, addGroup.get());
+  // The second has to load what the first stored.
+  compute->dispatchWorkgroups(1, 1, 1);
+  compute->dispatchWorkgroups(1, 1, 1);
+  compute->finish();
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(check.get());
+  pass->setBindGroup(0, checkGroup.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+
+  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  const char* const kChecks[] = {
+      "a texture never written loads as zero, then as what was stored",
+      "the sum of a texture only read and one read and written",
+      "the vertex stage loads it too",
+      "a layer of an array, loaded and stored by two dispatches",
+      "the layer beside it left at zero",
+      "the size and layer count of textures only read",
+      "a slice of a volume only read"};
+  const uint8_t kRight[3] = {0, 255, 0};
+  const uint8_t kUnused[3] = {0, 0, 255};
+  for (int strip = 0; strip < 16; ++strip)
+  {
+    const bool isCheck = strip < static_cast<int>(std::size(kChecks));
+    INFO(
+        "strip " << strip << ": "
+                 << (isCheck ? kChecks[strip] : "not a check"));
+    expectPixel(px, strip * 2, kSize / 2, isCheck ? kRight : kUnused);
+  }
+}
+
 uint32_t bitsOf(float value)
 {
   uint32_t bits;
@@ -5342,6 +5651,12 @@ TEST_CASE("ore metal writes one buffer from two pipelines of a pass", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal draws vertices a dispatch wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, drawComputedVertices) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal draws with arguments a dispatch wrote", "[ore]")
 {
   SECTION("plain")
@@ -5470,6 +5785,12 @@ TEST_CASE("ore metal stores to array layers and volume slices", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal loads from storage textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, loadFromStorageTextures) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal traces a bvh with a stack in either stage", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, traceBvhInCompute) == 0)
@@ -5530,6 +5851,12 @@ TEST_CASE("ore vulkan replays recorded compute in order", "[ore]")
 TEST_CASE("ore vulkan writes one buffer from two pipelines of a pass", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, writeAcrossPipelines) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan draws vertices a dispatch wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, drawComputedVertices) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -5665,6 +5992,12 @@ TEST_CASE("ore vulkan stores to array layers and volume slices", "[ore]")
     WARN("Vulkan is not available headless; skipping");
 }
 
+TEST_CASE("ore vulkan loads from storage textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, loadFromStorageTextures) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
 TEST_CASE("ore vulkan traces a bvh with a stack in either stage", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, traceBvhInCompute) == 0)
@@ -5725,6 +6058,12 @@ TEST_CASE("ore d3d11 replays recorded compute in order", "[ore]")
 TEST_CASE("ore d3d11 writes one buffer from two pipelines of a pass", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, writeAcrossPipelines) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d11 draws vertices a dispatch wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, drawComputedVertices) == 0)
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
@@ -5856,6 +6195,12 @@ TEST_CASE("ore d3d11 stores to array layers and volume slices", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 loads from storage textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, loadFromStorageTextures) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 traces a bvh with a stack in either stage", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, traceBvhInCompute) == 0)
@@ -5916,6 +6261,12 @@ TEST_CASE("ore d3d12 replays recorded compute in order", "[ore]")
 TEST_CASE("ore d3d12 writes one buffer from two pipelines of a pass", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, writeAcrossPipelines) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 draws vertices a dispatch wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, drawComputedVertices) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
@@ -6044,6 +6395,12 @@ TEST_CASE("ore d3d12 stores to textures from a dispatch and a draw", "[ore]")
 TEST_CASE("ore d3d12 stores to array layers and volume slices", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, storeToLayersAndSlices) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 loads from storage textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, loadFromStorageTextures) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 

@@ -284,11 +284,15 @@ TEST_CASE(
 
 namespace
 {
-// A layout entry for a storage texture of `format` that a shader writes.
-BindGroupLayoutEntry written(uint32_t binding, TextureFormat format)
+// A layout entry for a storage texture of `format`; `access` bit 0 stores and
+// bit 1 loads.
+BindGroupLayoutEntry storageEntry(
+    uint32_t binding,
+    TextureFormat format,
+    uint32_t access = 1)
 {
   BindGroupLayoutEntry e = entry(binding, BindingKind::storageTexture);
-  e.minBindingSize = 0x100 | static_cast<uint32_t>(format);
+  e.minBindingSize = access << 8 | static_cast<uint32_t>(format);
   e.visibility.mask = StageVisibility::kFragment | StageVisibility::kCompute;
   return e;
 }
@@ -313,31 +317,46 @@ rcp<TextureView> storageView(
 }
 } // namespace
 
-TEST_CASE("no vertex stage sees a storage texture", "[ore][webgpu]")
+TEST_CASE(
+    "a vertex stage sees only a storage texture it loads from",
+    "[ore][webgpu]")
 {
   DeferredOreContext ctx(nullptr);
-  BindGroupLayoutEntry stored = written(2, TextureFormat::rgba16float);
+  BindGroupLayoutEntry stored = storageEntry(2, TextureFormat::rgba16float);
   auto drawn = layoutOf(ctx, {entry(0, BindingKind::sampledTexture), stored});
-  stored.visibility.mask |= StageVisibility::kVertex;
-  auto seen = layoutOf(ctx, {stored});
-  BindGroupLayout* layouts[] = {drawn.get(), seen.get()};
-  std::string error;
-  CHECK(validateStageLimits(layouts, 1, &error));
-  CHECK_FALSE(validateStageLimits(layouts, 2, &error));
-  CHECK(contains(
-      error,
-      "@group(1) @binding(2): a storage texture cannot be visible to the "
-      "vertex stage"));
+  BindGroupLayoutEntry loaded = storageEntry(3, TextureFormat::rgba16float, 2);
+  loaded.visibility.mask |= StageVisibility::kVertex;
+  auto read = layoutOf(ctx, {loaded});
+  for (uint32_t access : {1u, 3u})
+  {
+    BindGroupLayoutEntry visible = storageEntry(
+        2,
+        TextureFormat::r32float,
+        access);
+    visible.visibility.mask |= StageVisibility::kVertex;
+    auto seen = layoutOf(ctx, {visible});
+    BindGroupLayout* layouts[] = {drawn.get(), read.get(), seen.get()};
+    std::string error;
+    CHECK(validateStageLimits(layouts, 2, &error));
+    CHECK_FALSE(validateStageLimits(layouts, 3, &error));
+    CHECK(contains(
+        error,
+        "@group(2) @binding(2): a storage texture that is stored to cannot "
+        "be visible to the vertex stage"));
+  }
 }
 
 TEST_CASE(
-    "a pipeline's storage texture layout is one the device stores to",
+    "a pipeline's storage texture layout is one the device takes",
     "[ore][webgpu]")
 {
   ReplayCaps caps;
   caps.featuresKnown = true;
   caps.features.storageTextures = true;
+  caps.features.storageTextureRead = true;
   DeferredOreContext with(caps);
+  caps.features.storageTextureRead = false;
+  DeferredOreContext older(caps);
   caps.features.storageTextures = false;
   DeferredOreContext without(caps);
   DeferredOreContext unknown(nullptr);
@@ -348,25 +367,51 @@ TEST_CASE(
     validateStorageTextureLayouts(&ctx, layouts, 1, &error);
     return error;
   };
-  const BindGroupLayoutEntry stored = written(2, TextureFormat::r32uint);
+  const BindGroupLayoutEntry stored = storageEntry(2, TextureFormat::r32uint);
   CHECK(refusal(with, stored).empty());
   CHECK(refusal(unknown, stored).empty());
   CHECK(contains(
       refusal(without, stored),
       "@group(0) @binding(2): storage textures require the storageTextures "
       "feature"));
+  const BindGroupLayoutEntry loaded = storageEntry(
+      2,
+      TextureFormat::rgba8unorm,
+      2);
+  CHECK(refusal(with, loaded).empty());
+  CHECK(contains(
+      refusal(older, loaded),
+      "@group(0) @binding(2): a read or read_write storage texture requires "
+      "the storageTextureRead feature"));
+  CHECK(refusal(older, stored).empty());
+  for (TextureFormat format : {TextureFormat::r32float, TextureFormat::r32uint})
+  {
+    const BindGroupLayoutEntry both = storageEntry(2, format, 3);
+    CHECK(refusal(with, both).empty());
+    CHECK(refusal(unknown, both).empty());
+    CHECK(contains(
+        refusal(older, both),
+        "@group(0) @binding(2): a read or read_write storage texture "
+        "requires the storageTextureRead feature"));
+  }
+  CHECK(contains(
+      refusal(with, storageEntry(2, TextureFormat::rgba8unorm, 3)),
+      "@group(0) @binding(2): a read_write storage texture is of format "
+      "r32float or r32uint"));
   // A layout whose bytes are a script's own.
-  BindGroupLayoutEntry read = stored;
-  read.minBindingSize = 0x200 | static_cast<uint32_t>(TextureFormat::r32uint);
-  BindGroupLayoutEntry unstorable = written(2, TextureFormat::r8unorm);
+  BindGroupLayoutEntry unstorable = storageEntry(2, TextureFormat::r8unorm);
   BindGroupLayoutEntry past = stored;
   past.minBindingSize = 0x1FF;
-  for (const BindGroupLayoutEntry& bad : {read, unstorable, past})
+  for (const BindGroupLayoutEntry& bad :
+       {storageEntry(2, TextureFormat::r32uint, 0),
+        storageEntry(2, TextureFormat::r32uint, 4),
+        unstorable,
+        past})
   {
     CHECK(contains(
         refusal(with, bad),
-        "@group(0) @binding(2): the layout's storage texture is not a write "
-        "only one of a format every WebGPU device stores to"));
+        "@group(0) @binding(2): the layout's storage texture is not of an "
+        "access and a format every WebGPU device takes"));
   }
   BindGroupLayoutEntry boxed = stored;
   boxed.textureViewDim = TextureViewDimension::cube;
@@ -388,7 +433,9 @@ TEST_CASE(
     "[ore][webgpu]")
 {
   DeferredOreContext ctx(nullptr);
-  const BindGroupLayoutEntry stored = written(0, TextureFormat::rgba16float);
+  const BindGroupLayoutEntry stored = storageEntry(
+      0,
+      TextureFormat::rgba16float);
   TextureDesc td;
   td.width = 4;
   td.height = 4;
@@ -436,7 +483,9 @@ TEST_CASE(
     "[ore][webgpu]")
 {
   DeferredOreContext ctx(nullptr);
-  const BindGroupLayoutEntry stored = written(0, TextureFormat::rgba16float);
+  const BindGroupLayoutEntry stored = storageEntry(
+      0,
+      TextureFormat::rgba16float);
   CHECK(textureError(ctx, stored, storageView(ctx, TextureFormat::rgba16float))
             .empty());
   CHECK(contains(

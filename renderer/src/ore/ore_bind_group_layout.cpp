@@ -926,12 +926,14 @@ struct SlotUse
   BindingKind kind;
   uint32_t vs;
   uint32_t fs;
+  // A storage texture's format and access.
+  uint32_t minBindingSize;
 };
 
 // HLSL's b, t, s and u registers, in that order.
-uint32_t hlslRegisterLetter(BindingKind kind)
+uint32_t hlslRegisterLetter(const SlotUse& use)
 {
-  switch (kind)
+  switch (use.kind)
   {
     case BindingKind::uniformBuffer:
       return 0;
@@ -942,8 +944,10 @@ uint32_t hlslRegisterLetter(BindingKind kind)
     case BindingKind::comparisonSampler:
       return 2;
     case BindingKind::storageBufferRW:
-    case BindingKind::storageTexture:
       return 3;
+    case BindingKind::storageTexture:
+      // One only loaded from is a texture to HLSL.
+      return storageTextureStores(use.minBindingSize) ? 3 : 1;
   }
   return 0;
 }
@@ -956,7 +960,7 @@ uint32_t slotNamespace(const SlotUse& use, NativeSlotScope scope)
     case NativeSlotScope::perGroup:
       return use.group;
     case NativeSlotScope::perRegister:
-      return hlslRegisterLetter(use.kind);
+      return hlslRegisterLetter(use);
     default:
       return static_cast<uint32_t>(slotSpace(use.kind));
   }
@@ -1046,7 +1050,8 @@ bool validateSplitStageSlots(
            e.binding,
            e.kind,
            e.nativeSlotVS,
-           e.nativeSlotFS});
+           e.nativeSlotFS,
+           e.minBindingSize});
     }
   }
   return checkSplitStageUses(uses, scope, outError);
@@ -1074,7 +1079,8 @@ bool validateSplitStageSlots(
          e.binding,
          bindingKindFromResource(e.kind),
          widen(e.backendSlot[static_cast<size_t>(BindingMap::Stage::VS)]),
-         widen(e.backendSlot[static_cast<size_t>(BindingMap::Stage::FS)])});
+         widen(e.backendSlot[static_cast<size_t>(BindingMap::Stage::FS)]),
+         e.minBindingSize});
   }
   return checkSplitStageUses(uses, scope, outError);
 }
@@ -1203,7 +1209,8 @@ bool validateStageLimits(
       dynamicUniformBuffers += e.hasDynamicOffset ? 1 : 0;
       // Vulkan and D3D11 have no such write on every device either.
       const bool written = e.kind == BindingKind::storageBufferRW ||
-                           e.kind == BindingKind::storageTexture;
+                           (e.kind == BindingKind::storageTexture &&
+                            storageTextureStores(e.minBindingSize));
       if (written && (e.visibility.mask & StageVisibility::kVertex) != 0)
       {
         snprintf(
@@ -1214,7 +1221,7 @@ bool validateStageLimits(
             g,
             e.binding,
             e.kind == BindingKind::storageTexture
-                ? "storage texture"
+                ? "storage texture that is stored to"
                 : "read_write storage buffer");
         return fail();
       }
@@ -1966,7 +1973,8 @@ void BindGroup::recordBindings(const BindGroupDesc& desc)
          bound.view->mipCount(),
          bound.view->baseLayer(),
          bound.view->layerCount(),
-         entry->kind == BindingKind::storageTexture});
+         entry->kind == BindingKind::storageTexture &&
+             storageTextureStores(entry->minBindingSize)});
   }
   for (uint32_t i = 0; i < desc.storageBufferCount; ++i)
   {
@@ -2122,7 +2130,7 @@ bool validateGeometryBuffer(
     std::string* outError)
 {
   char message[96];
-  if (buffer->usage() != usage)
+  if (!buffer->hasUsage(usage))
   {
     snprintf(
         message,
@@ -2190,11 +2198,17 @@ static const char* storageTextureEntryProblem(const BindGroupLayoutEntry& entry)
     return nullptr;
   // The bytes may be a script's own, so they are held to what a bake
   // writes.
-  if (!storageTextureIsWriteOnly(entry.minBindingSize) ||
-      !textureFormatIsStorage(storageTextureFormat(entry.minBindingSize)))
+  const TextureFormat format = storageTextureFormat(entry.minBindingSize);
+  const uint32_t access = entry.minBindingSize >> 8;
+  if (access < 1 || access > 3 || !textureFormatIsStorage(format))
   {
-    return "the layout's storage texture is not a write only one of a format "
-           "every WebGPU device stores to";
+    return "the layout's storage texture is not of an access and a format "
+           "every WebGPU device takes";
+  }
+  if (access == 3 && format != TextureFormat::r32float &&
+      format != TextureFormat::r32uint)
+  {
+    return "a read_write storage texture is of format r32float or r32uint";
   }
   if (entry.textureViewDim == TextureViewDimension::cube ||
       entry.textureViewDim == TextureViewDimension::cubeArray)
@@ -2229,8 +2243,9 @@ bool validateStorageTextureLayouts(
     uint32_t layoutCount,
     std::string* outError)
 {
-  const bool unsupported = context != nullptr && context->featuresKnown() &&
-                           !context->features().storageTextures;
+  const bool known = context != nullptr && context->featuresKnown();
+  const bool unsupported = known && !context->features().storageTextures;
+  const bool noLoads = known && !context->features().storageTextureRead;
   for (uint32_t g = 0; g < layoutCount && layouts != nullptr; ++g)
   {
     if (layouts[g] == nullptr)
@@ -2239,11 +2254,20 @@ bool validateStorageTextureLayouts(
     {
       if (e.kind != BindingKind::storageTexture)
         continue;
-      const char*
-          problem = unsupported
-                        ? "storage textures require the storageTextures "
-                          "feature, which the active backend does not support"
-                        : storageTextureEntryProblem(e);
+      const char* problem = storageTextureEntryProblem(e);
+      if (unsupported)
+      {
+        problem = "storage textures require the storageTextures feature, "
+                  "which the active backend does not support";
+      }
+      else if (
+          problem == nullptr && noLoads &&
+          storageTextureLoads(e.minBindingSize))
+      {
+        problem = "a read or read_write storage texture requires the "
+                  "storageTextureRead feature, which this device does not "
+                  "support";
+      }
       if (problem == nullptr)
         continue;
       char message[192];

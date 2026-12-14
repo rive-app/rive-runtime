@@ -92,8 +92,10 @@ inline void tallyGroupFromLayoutDesc(
         srv.add(slot);
         break;
       case BindingKind::storageBufferRW:
-      case BindingKind::storageTexture:
         uav.add(slot);
+        break;
+      case BindingKind::storageTexture:
+        (storageTextureStores(e.minBindingSize) ? uav : srv).add(slot);
         break;
       case BindingKind::sampler:
       case BindingKind::comparisonSampler:

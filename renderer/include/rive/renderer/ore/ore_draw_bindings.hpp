@@ -302,8 +302,16 @@ public:
     }
     for (const BindGroup::StorageUse& use : group->storageUses())
     {
-      bool mixed = bindsWithOtherAccess(*group, use) ||
-                   (use.writable && drawsFrom(use.buffer));
+      if (use.writable && drawsFrom(use.buffer))
+      {
+        return fail(
+            outError,
+            group->groupIndex(),
+            use.slot,
+            "a render pass cannot bind read_write a buffer it draws "
+            "arguments or vertices from");
+      }
+      bool mixed = bindsWithOtherAccess(*group, use);
       for (const rcp<BindGroup>& set : m_passGroups)
         mixed = mixed || bindsWithOtherAccess(*set, use);
       if (mixed)
@@ -325,24 +333,23 @@ public:
   // when the pass also binds it read_write, as for any other read of it.
   bool joinIndirect(Buffer* buffer, std::string* outError)
   {
-    for (const rcp<BindGroup>& set : m_passGroups)
-    {
-      for (const BindGroup::StorageUse& use : set->storageUses())
-      {
-        if (use.buffer == buffer && use.writable)
-        {
-          if (outError != nullptr)
-          {
-            *outError = "a render pass cannot draw with arguments from a "
-                        "buffer it binds read_write";
-          }
-          return false;
-        }
-      }
-    }
-    if (!drawsFrom(buffer))
-      m_passIndirect.push_back(ref_rcp(buffer));
-    return true;
+    return joinRead(
+        buffer,
+        "a render pass cannot draw with arguments from a buffer it binds "
+        "read_write",
+        outError);
+  }
+
+  // Call as a render pass sets `buffer` for its vertices. False when it is a
+  // storage buffer the pass also binds read_write.
+  bool joinVertexBuffer(Buffer* buffer, std::string* outError)
+  {
+    return !buffer->hasUsage(BufferUsage::storage) ||
+           joinRead(
+               buffer,
+               "a render pass cannot take vertices from a buffer it binds "
+               "read_write",
+               outError);
   }
 
   // Call as a compute pass dispatches by counts read from `buffer`. False
@@ -584,9 +591,28 @@ private:
     return false;
   }
 
+  bool joinRead(Buffer* buffer, const char* refusal, std::string* outError)
+  {
+    for (const rcp<BindGroup>& set : m_passGroups)
+    {
+      for (const BindGroup::StorageUse& use : set->storageUses())
+      {
+        if (use.buffer == buffer && use.writable)
+        {
+          if (outError != nullptr)
+            *outError = refusal;
+          return false;
+        }
+      }
+    }
+    if (!drawsFrom(buffer))
+      m_passDrawn.push_back(ref_rcp(buffer));
+    return true;
+  }
+
   bool drawsFrom(const Buffer* buffer) const
   {
-    for (const rcp<Buffer>& drawn : m_passIndirect)
+    for (const rcp<Buffer>& drawn : m_passDrawn)
     {
       if (drawn.get() == buffer)
         return true;
@@ -698,8 +724,9 @@ private:
   // Every group with a storage buffer, or a texture made for storing to,
   // that the render pass has set.
   std::vector<rcp<BindGroup>> m_passGroups;
-  // The buffers its indirect draws read.
-  std::vector<rcp<Buffer>> m_passIndirect;
+  // The buffers a shader can write that its draws read arguments or
+  // vertices from.
+  std::vector<rcp<Buffer>> m_passDrawn;
   // What the render pass draws into of textures made for storing to.
   std::vector<BindGroup::TextureUse> m_attached;
 };

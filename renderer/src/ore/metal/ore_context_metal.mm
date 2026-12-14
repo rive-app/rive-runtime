@@ -424,6 +424,8 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.colorBufferPackedFloat = true;
   f.integerTextures = true;
   f.storageTextures = true;
+  f.storageTextureRead = device.readWriteTextureSupport !=
+                         MTLReadWriteTextureTierNone;
   f.textureCopy = true;
   f.textureCopyPastLevelEdge = true;
   f.bufferReadback = true;

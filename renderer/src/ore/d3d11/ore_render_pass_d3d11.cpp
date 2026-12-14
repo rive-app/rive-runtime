@@ -189,6 +189,8 @@ void RenderPassD3D11::applyVertexBuffer(uint32_t slot)
   ID3D11Buffer* buf = buffer->m_d3d11Buffer.Get();
   UINT off = slotState.offset;
   m_d3d11Context->IASetVertexBuffers(slot, 1, &buf, &stride, &off);
+  if (buffer->gpuOwned())
+    m_d3d11StorageVertices.push_back(slot);
 }
 
 void RenderPassD3D11::setIndexBuffer(
@@ -352,7 +354,7 @@ void RenderPassD3D11::applyBindGroup(uint32_t groupIndex)
     const Pipeline::StageSlots slots = pipeline->slots(
         groupIndex,
         storage.binding,
-        SlotSpace::buffer);
+        storage.texture ? SlotSpace::texture : SlotSpace::buffer);
     if (storage.uav != nullptr)
     {
       // Only a fragment shader writes one. The draw sets them all at once.
@@ -449,6 +451,11 @@ void RenderPassD3D11::unbindStorage()
   m_d3d11StorageVS.clear();
   m_d3d11StoragePS.clear();
   clearUAVs();
+  ID3D11Buffer* noBuffer = nullptr;
+  const UINT zero = 0;
+  for (uint32_t slot : m_d3d11StorageVertices)
+    m_d3d11Context->IASetVertexBuffers(slot, 1, &noBuffer, &zero, &zero);
+  m_d3d11StorageVertices.clear();
 }
 
 void RenderPassD3D11::setViewport(

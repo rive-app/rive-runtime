@@ -148,7 +148,7 @@ bool contains(const std::string& s, const char* part)
 }
 } // namespace
 
-TEST_CASE("a buffer combines only storage and indirect usage", "[ore]")
+TEST_CASE("a buffer combines storage with indirect and vertex usage", "[ore]")
 {
   IndirectDevice device;
 
@@ -169,14 +169,31 @@ TEST_CASE("a buffer combines only storage and indirect usage", "[ore]")
   REQUIRE(vertex != nullptr);
   CHECK(!vertex->gpuOwned());
 
+  const uint16_t kVertex = bufferUsageBit(BufferUsage::vertex);
+  rcp<Buffer> written = device.makeBuffer(
+      bufferOf(BufferUsage::storage, kVertex));
+  REQUIRE(written != nullptr);
+  CHECK(written->hasUsage(BufferUsage::vertex));
+  CHECK(written->gpuOwned());
+  CHECK(
+      device.makeBuffer(bufferOf(BufferUsage::storage, kIndirect | kVertex)) !=
+      nullptr);
+
+  const char* refused = "makeBuffer: storage usage combines only with "
+                        "indirect and vertex usage";
   CHECK(device.makeBuffer(bufferOf(BufferUsage::vertex, kIndirect)) == nullptr);
-  CHECK(contains(
-      device.lastError(),
-      "makeBuffer: only storage and indirect usage combine"));
+  CHECK(contains(device.lastError(), refused));
+  CHECK(
+      device.makeBuffer(
+          bufferOf(BufferUsage::storage, bufferUsageBit(BufferUsage::index))) ==
+      nullptr);
+  CHECK(contains(device.lastError(), refused));
+  // Backends make it in the form of the usage named first.
   CHECK(
       device.makeBuffer(bufferOf(
-          BufferUsage::storage,
-          kIndirect | bufferUsageBit(BufferUsage::vertex))) == nullptr);
+          BufferUsage::vertex,
+          bufferUsageBit(BufferUsage::storage))) == nullptr);
+  CHECK(contains(device.lastError(), refused));
 
   // No draw's arguments fit in less, and Direct3D 11 makes no smaller one.
   CHECK(
@@ -329,7 +346,9 @@ TEST_CASE("a render pass reads the buffer its indirect draws use", "[ore]")
   CHECK(drawnFirst.joinIndirect(args.get(), &error));
   CHECK(drawnFirst.joinIndirect(args.get(), &error));
   CHECK(!drawnFirst.joinRenderPass(group.get(), &error));
-  CHECK(contains(error, "both read_write and read only"));
+  CHECK(contains(
+      error,
+      "cannot bind read_write a buffer it draws arguments or vertices from"));
 
   // Bound read_write first, then drawn from.
   DrawBindings boundFirst;

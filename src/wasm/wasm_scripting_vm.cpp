@@ -3243,7 +3243,13 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
     return 38;
   }
   out[38] = f.textureReadback ? 1 : 0;
-  return 39;
+  // Guests built before read_write storage textures ask for 39.
+  if (outCount < 40)
+  {
+    return 39;
+  }
+  out[39] = f.storageTextureRead ? 1 : 0;
+  return 40;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -3562,9 +3568,10 @@ void gpuPassSetPipelineImpl(
 bool refusesStorageGeometry(
     WasmScriptingVM* vm,
     const HostGpuBuffer* buffer,
-    const char* call)
+    const char* call,
+    ore::BufferUsage usage)
 {
-  if (!buffer->buffer->gpuOwned())
+  if (!buffer->buffer->gpuOwned() || buffer->buffer->hasUsage(usage))
   {
     return false;
   }
@@ -3572,9 +3579,12 @@ bool refusesStorageGeometry(
   snprintf(
       message,
       sizeof(message),
-      buffer->buffer->hasUsage(ore::BufferUsage::storage)
-          ? "%s: a storage buffer binds through a bind group only"
-          : "%s: an indirect buffer holds draw arguments only",
+      !buffer->buffer->hasUsage(ore::BufferUsage::storage)
+          ? "%s: an indirect buffer holds draw arguments only"
+      : usage == ore::BufferUsage::vertex
+          ? "%s: a storage buffer holds vertices only when made a vertex "
+            "buffer too"
+          : "%s: a storage buffer binds through a bind group only",
       call);
   vm->raiseModuleError(message);
   return true;
@@ -3634,7 +3644,11 @@ void gpuPassSetVertexBufferImpl(
       bufferHandle,
       WasmScriptingVM::HandleTable::Tag::gpuBuffer));
   if (buffer == nullptr ||
-      refusesStorageGeometry(vm, buffer, "setVertexBuffer") ||
+      refusesStorageGeometry(
+          vm,
+          buffer,
+          "setVertexBuffer",
+          ore::BufferUsage::vertex) ||
       refusesGeometry(
           vm,
           buffer,
@@ -3657,6 +3671,12 @@ void gpuPassSetVertexBufferImpl(
     vm->raiseModuleError(message);
     return;
   }
+  std::string error;
+  if (!host->drawBindings.joinVertexBuffer(buffer->buffer.get(), &error))
+  {
+    vm->raiseModuleError(("setVertexBuffer: " + error).c_str());
+    return;
+  }
   host->pass->setVertexBuffer(slot, buffer->buffer.get(), offset);
   host->drawBindings.setVertexBuffer(slot, buffer->buffer.get(), offset);
 }
@@ -3677,7 +3697,11 @@ void gpuPassSetIndexBufferImpl(
       bufferHandle,
       WasmScriptingVM::HandleTable::Tag::gpuBuffer));
   if (buffer == nullptr ||
-      refusesStorageGeometry(vm, buffer, "setIndexBuffer") ||
+      refusesStorageGeometry(
+          vm,
+          buffer,
+          "setIndexBuffer",
+          ore::BufferUsage::index) ||
       !validOrdinal(
           vm,
           indexFormat,
@@ -4118,8 +4142,16 @@ uint32_t gpuBufferNewImpl(
   ore::Context* oreContext = gpuOreContext(vm);
   // The low byte is the usage, and the bits above it name the others of a
   // buffer made with several, one per usage.
-  const uint32_t extraUsage = usage >> 8;
+  uint32_t extraUsage = usage >> 8;
   usage &= 0xff;
+  // A buffer of several usages is made as the storage buffer among them,
+  // wherever the script names it.
+  const uint32_t storage = (uint32_t)ore::BufferUsage::storage;
+  if ((extraUsage & (1u << storage)) != 0 && usage < 16)
+  {
+    extraUsage = (extraUsage | (1u << usage)) & ~(1u << storage);
+    usage = storage;
+  }
   // upload is the host's own, between the usages a script may name.
   if (oreContext == nullptr || sizeInBytes == 0 ||
       (dataCount != 0 && dataCount != sizeInBytes) ||
@@ -4876,8 +4908,10 @@ static uint32_t mintAssetEntryModule(
 {
   uint32_t handle = 0;
   // The script reads no module as no shader, which is what GL gives it.
-  if (oreContext->featuresKnown() && !oreContext->features().storageTextures &&
-      ore::declaresStorageTexture(oreContext->shaderTarget(), asset))
+  if (oreContext->featuresKnown() && ore::declaresMissingStorageTexture(
+                                         oreContext->features(),
+                                         oreContext->shaderTarget(),
+                                         asset))
   {
     return 0;
   }

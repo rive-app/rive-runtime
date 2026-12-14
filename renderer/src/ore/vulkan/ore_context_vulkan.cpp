@@ -449,6 +449,7 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
         f.storageTextures = false;
       }
     }
+    f.storageTextureRead = f.storageTextures;
     // Without the feature a first instance other than 0 is undefined, and
     // nothing can check one the GPU wrote.
     f.indirectDraw = enabled.drawIndirectFirstInstance;
@@ -1761,6 +1762,8 @@ rcp<Buffer> ContextVulkan::makeBuffer(const BufferDesc& desc)
     usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
   if (buffer->hasUsage(BufferUsage::indirect))
     usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+  if (buffer->hasUsage(BufferUsage::vertex))
+    usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
   // copyBufferToBuffer reads either, and an indirect dispatch copies its
   // counts out to bound them.
   if (buffer->gpuOwned())
@@ -1893,14 +1896,16 @@ void ContextVulkan::vkBarrierAfter(
                           VK_ACCESS_SHADER_WRITE_BIT |
                           VK_ACCESS_TRANSFER_READ_BIT |
                           VK_ACCESS_TRANSFER_WRITE_BIT |
-                          VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+                          VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
+                          VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
   m_vk->CmdPipelineBarrier(
       m_vkCommandBuffer,
       stages,
       VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT |
-          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+          VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
       0,
       1,
       &barrier,

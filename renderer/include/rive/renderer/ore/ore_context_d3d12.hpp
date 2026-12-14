@@ -367,6 +367,8 @@ private:
   // Moves one mip of a texture to where a shader stores to it, for the open
   // pass. Its other mips stay where a shader reads them.
   void d3d12StoreTo(TextureD3D12* texture, uint32_t subresource);
+  // Moves a texture a shader only reads to where shaders read it.
+  void d3d12ReadFrom(TextureD3D12* texture);
   // Buffers fall back to the common state whenever the host executes the
   // list, so a pass leaves the ones it used there, and puts back the mips it
   // stored to.
