@@ -22,8 +22,10 @@ ComputePassWGPU::~ComputePassWGPU() { finish(); }
 
 void ComputePassWGPU::applyPipeline(ComputePipeline* pipeline)
 {
-  m_wgpuPassEncoder.SetPipeline(
-      static_cast<ComputePipelineWGPU*>(pipeline)->m_wgpuPipeline);
+  auto* native = static_cast<ComputePipelineWGPU*>(pipeline);
+  m_skipDispatches = native->m_failed->load(std::memory_order_relaxed);
+  if (!m_skipDispatches)
+    m_wgpuPassEncoder.SetPipeline(native->m_wgpuPipeline);
 }
 
 bool ComputePassWGPU::bindGroups()
@@ -51,14 +53,14 @@ bool ComputePassWGPU::bindGroups()
 
 void ComputePassWGPU::dispatch(uint32_t x, uint32_t y, uint32_t z)
 {
-  if (bindGroups())
+  if (!m_skipDispatches && bindGroups())
     m_wgpuPassEncoder.DispatchWorkgroups(x, y, z);
 }
 
 void ComputePassWGPU::dispatchIndirect(Buffer* counts, uint32_t offset)
 {
   // WebGPU bounds the counts itself.
-  if (bindGroups())
+  if (!m_skipDispatches && bindGroups())
   {
     m_wgpuPassEncoder.DispatchWorkgroupsIndirect(
         lite_rtti_cast<BufferWGPU*>(counts)->current(),

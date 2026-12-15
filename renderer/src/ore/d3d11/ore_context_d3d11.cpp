@@ -1176,7 +1176,8 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
                                     : StorageBinding::refused,
           m_features.storageTextures ? StorageBinding::bound
                                      : StorageBinding::refused,
-          m_features.float32Filterable))
+          m_features.float32Filterable,
+          m_features.maxUniformBufferSize))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;

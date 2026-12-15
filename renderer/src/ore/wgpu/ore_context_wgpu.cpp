@@ -36,6 +36,37 @@ namespace rive::ore
 // Enum → WebGPU conversion helpers
 // ============================================================================
 
+// Ends the error scope a pipeline was made in, setting `failed` when the
+// device reports the pipeline invalid.
+static void flagPipelineFailure(
+    wgpu::Device& device,
+    std::shared_ptr<std::atomic<bool>> failed,
+    const char* kind,
+    const char* label)
+{
+  device.PopErrorScope(
+      wgpu::CallbackMode::AllowSpontaneous,
+      [failed = std::move(failed),
+       kind,
+       label = std::string(label ? label : "")](
+          wgpu::PopErrorScopeStatus status,
+          wgpu::ErrorType type,
+          wgpu::StringView message) {
+        if (status == wgpu::PopErrorScopeStatus::Success &&
+            type != wgpu::ErrorType::NoError)
+        {
+          failed->store(true, std::memory_order_relaxed);
+          fprintf(
+              stderr,
+              "Rive: %s pipeline '%s' failed and is skipped: %.*s\n",
+              kind,
+              label.c_str(),
+              static_cast<int>(message.length),
+              message.data);
+        }
+      });
+}
+
 static wgpu::TextureDimension oreTypeToWGPUDimension(TextureType type)
 {
   switch (type)
@@ -504,6 +535,12 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
   f.maxTextureSizeCube = 8192;
   f.maxTextureSize3D = 2048;
   f.maxUniformBufferSize = 65536;
+  // A device in compatibility mode holds less.
+  if (hasLimits && limits.maxUniformBufferBindingSize < f.maxUniformBufferSize)
+  {
+    f.maxUniformBufferSize = static_cast<uint32_t>(
+        limits.maxUniformBufferBindingSize);
+  }
   f.maxVertexAttributes = 16;
   f.maxSamplers = 16;
   f.maxSamples = 4;
@@ -1398,26 +1435,7 @@ rcp<Pipeline> ContextWGPU::makePipeline(
   // passes skip its draws once it is known.
   m_wgpuDevice.PushErrorScope(wgpu::ErrorFilter::Validation);
   pipeline->m_wgpuPipeline = m_wgpuDevice.CreateRenderPipeline(&rpDesc);
-  m_wgpuDevice.PopErrorScope(
-      wgpu::CallbackMode::AllowSpontaneous,
-      [failed = pipeline->m_failed,
-       label = std::string(desc.label ? desc.label : "")](
-          wgpu::PopErrorScopeStatus status,
-          wgpu::ErrorType type,
-          wgpu::StringView message) {
-        if (status == wgpu::PopErrorScopeStatus::Success &&
-            type != wgpu::ErrorType::NoError)
-        {
-          failed->store(true, std::memory_order_relaxed);
-          fprintf(
-              stderr,
-              "Rive: render pipeline '%s' failed, its draws are "
-              "skipped: %.*s\n",
-              label.c_str(),
-              static_cast<int>(message.length),
-              message.data);
-        }
-      });
+  flagPipelineFailure(m_wgpuDevice, pipeline->m_failed, "render", desc.label);
   if (!pipeline->m_wgpuPipeline)
   {
     if (outError)
@@ -1484,7 +1502,8 @@ rcp<BindGroup> ContextWGPU::makeBindGroup(const BindGroupDesc& desc)
                                     : StorageBinding::refused,
           m_features.storageTextures ? StorageBinding::bound
                                      : StorageBinding::refused,
-          m_features.float32Filterable))
+          m_features.float32Filterable,
+          m_features.maxUniformBufferSize))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;
@@ -1653,7 +1672,10 @@ rcp<ComputePipeline> ContextWGPU::makeComputePipelineImpl(
   cpDesc.layout = pipeline->m_wgpuPipelineLayout;
   cpDesc.compute.module = module->m_wgpuShaderModule;
   cpDesc.compute.entryPoint = desc.entryPoint;
+  // Rejected like a render pipeline, and its dispatches skipped the same way.
+  m_wgpuDevice.PushErrorScope(wgpu::ErrorFilter::Validation);
   pipeline->m_wgpuPipeline = m_wgpuDevice.CreateComputePipeline(&cpDesc);
+  flagPipelineFailure(m_wgpuDevice, pipeline->m_failed, "compute", desc.label);
   if (pipeline->m_wgpuPipeline == nullptr)
   {
     refuse(

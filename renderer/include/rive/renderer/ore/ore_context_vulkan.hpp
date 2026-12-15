@@ -331,6 +331,8 @@ private:
   // with its queued layout change still to run.
   void vkZeroNewImages();
   void vkZeroNewImage(Texture* texture);
+  // A buffer past what a caller's `makeBuffer` is held to.
+  rcp<Buffer> vkMakeBuffer(const BufferDesc& desc);
   // Whether the uploads queued ahead of every queued copy write all of it.
   bool vkQueuedUploadsFill(const Texture* texture) const;
   // Textures borrowed from Rive, weak; each unregisters on destruction.

@@ -1581,7 +1581,8 @@ bool validateBindGroupDesc(
     std::string* outError,
     StorageBinding storageBinding,
     StorageBinding storageTextures,
-    bool float32Filterable)
+    bool float32Filterable,
+    uint32_t maxUniformBinding)
 {
   if (desc.storageBufferCount > 0 && storageBinding == StorageBinding::refused)
   {
@@ -1736,6 +1737,20 @@ bool validateBindGroupDesc(
             static_cast<unsigned long long>(range),
             buffers.storage ? "storage buffer" : "uniform block",
             entry->minBindingSize);
+        return fail();
+      }
+      if (!buffers.storage && range > maxUniformBinding)
+      {
+        snprintf(
+            message,
+            sizeof(message),
+            "@group(%u) @binding(%u): binds %llu bytes, over the %u this "
+            "device allows a uniform buffer binding "
+            "(features().maxUniformBufferSize)",
+            group,
+            binding.slot,
+            static_cast<unsigned long long>(range),
+            maxUniformBinding);
         return fail();
       }
       if (buffers.storage && (range == 0 || range % 4 != 0))

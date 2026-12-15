@@ -699,6 +699,34 @@ TEST_CASE("a storage binding follows WebGPU's range rules", "[ore][compute]")
     CHECK(group.refusal().empty());
   }
 
+  SECTION("more of a uniform buffer than the device binds")
+  {
+    BufferDesc bufferDesc;
+    bufferDesc.usage = BufferUsage::uniform;
+    bufferDesc.size = 1024;
+    rcp<Buffer> slab = group.ctx.makeBuffer(bufferDesc);
+    group.ubo.buffer = slab.get();
+    // A device not yet known refuses nothing.
+    CHECK(group.refusal().empty());
+    std::string error;
+    CHECK(!validateBindGroupDesc(
+        group.desc,
+        &error,
+        StorageBinding::bound,
+        StorageBinding::bound,
+        false,
+        512));
+    CHECK(contains(error, "binds 1024 bytes, over the 512 this device allows"));
+    group.ubo.size = 512;
+    CHECK(validateBindGroupDesc(
+        group.desc,
+        &error,
+        StorageBinding::bound,
+        StorageBinding::bound,
+        false,
+        512));
+  }
+
   SECTION("no bytes, under a layout that asks for none")
   {
     BindGroupLayoutEntry entries[2]{};

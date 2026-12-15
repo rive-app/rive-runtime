@@ -1001,7 +1001,8 @@ inline rcp<BindGroup> ContextMetal::mtlMakeBindGroup(const BindGroupDesc& desc)
           &err,
           StorageBinding::bound,
           StorageBinding::bound,
-          m_features.float32Filterable))
+          m_features.float32Filterable,
+          m_features.maxUniformBufferSize))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;

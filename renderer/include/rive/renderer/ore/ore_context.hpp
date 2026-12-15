@@ -1087,6 +1087,8 @@ protected:
     // Direct3D 11 makes no smaller one, and no draw's arguments fit.
     else if ((usages & indirect) != 0 && desc.size < 16)
       problem = "an indirect buffer holds at least 16 bytes";
+    else if (desc.size > kWebGpuMaxBufferSize)
+      problem = "a buffer holds at most 268435456 bytes";
     else if (desc.usage == BufferUsage::readback && desc.data != nullptr)
       problem = "a readback buffer takes no data";
     else if (desc.usage == BufferUsage::readback && !readsBuffersBack())

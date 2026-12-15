@@ -7,6 +7,8 @@
 #include "rive/renderer/ore/ore_compute_pass.hpp"
 #include "rive/renderer/ore/ore_compute_pipeline.hpp"
 #include <webgpu/webgpu_cpp.h>
+#include <atomic>
+#include <memory>
 
 namespace rive::ore
 {
@@ -27,6 +29,9 @@ private:
 
   wgpu::PipelineLayout m_wgpuPipelineLayout;
   wgpu::ComputePipeline m_wgpuPipeline;
+  // As PipelineWGPU's.
+  std::shared_ptr<std::atomic<bool>>
+      m_failed = std::make_shared<std::atomic<bool>>(false);
 };
 
 class ComputePassWGPU : public ComputePass
@@ -47,6 +52,9 @@ private:
 
   ContextWGPU* m_wgpuContext;
   wgpu::ComputePassEncoder m_wgpuPassEncoder;
+  // The set pipeline failed to compile, so its dispatches are dropped rather
+  // than invalidating the frame.
+  bool m_skipDispatches = false;
 };
 
 } // namespace rive::ore

@@ -234,7 +234,9 @@ public:
             &err,
             storageBinding,
             storageTextures,
-            m_caps.featuresKnown && features().float32Filterable))
+            m_caps.featuresKnown && features().float32Filterable,
+            m_caps.featuresKnown ? features().maxUniformBufferSize
+                                 : UINT32_MAX))
     {
       setLastError("makeBindGroup: %s", err.c_str());
       return nullptr;

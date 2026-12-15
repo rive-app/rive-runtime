@@ -790,7 +790,7 @@ void ContextVulkan::vkZeroNewImage(Texture* texture)
   zerosDesc.usage = BufferUsage::upload;
   zerosDesc.size = (image->width() + 3) / 4 * ((image->height() + 3) / 4) * 16 *
                    (volume ? image->depthOrArrayLayers() : 1);
-  rcp<Buffer> zeros = makeBuffer(zerosDesc);
+  rcp<Buffer> zeros = vkMakeBuffer(zerosDesc);
   if (zeros == nullptr)
     return;
   std::vector<VkBufferImageCopy> regions;
@@ -1729,6 +1729,11 @@ rcp<Buffer> ContextVulkan::makeBuffer(const BufferDesc& desc)
 {
   if (refusesBuffer(desc))
     return nullptr;
+  return vkMakeBuffer(desc);
+}
+
+rcp<Buffer> ContextVulkan::vkMakeBuffer(const BufferDesc& desc)
+{
   auto buffer = rcp<BufferVulkan>(
       new BufferVulkan(m_manager, desc.size, desc.usage));
   buffer->m_usages |= desc.extraUsage;
@@ -2289,7 +2294,8 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
                                     : StorageBinding::refused,
           m_features.storageTextures ? StorageBinding::bound
                                      : StorageBinding::refused,
-          m_features.float32Filterable))
+          m_features.float32Filterable,
+          m_features.maxUniformBufferSize))
   {
     setLastError("makeBindGroup: %s", err.c_str());
     return nullptr;

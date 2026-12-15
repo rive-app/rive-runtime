@@ -222,6 +222,13 @@ TEST_CASE(
       "an indirect buffer holds at least 16 bytes"));
   CHECK(device.makeBuffer(bufferOf(BufferUsage::storage, 0, 12)) != nullptr);
 
+  // WebGPU's default, so a buffer one device makes every device makes.
+  CHECK(
+      device.makeBuffer(
+          bufferOf(BufferUsage::vertex, 0, kWebGpuMaxBufferSize + 4)) ==
+      nullptr);
+  CHECK(contains(device.lastError(), "a buffer holds at most 268435456 bytes"));
+
   device.editableFeatures().indirectDraw = false;
   CHECK(
       device.makeBuffer(bufferOf(BufferUsage::storage, kIndirect)) == nullptr);

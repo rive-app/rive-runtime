@@ -501,6 +501,9 @@ struct BufferDesc
   uint16_t extraUsage = 0;
 };
 
+// WebGPU's default, which a device may raise and a script cannot count on.
+constexpr uint32_t kWebGpuMaxBufferSize = 256u << 20;
+
 constexpr uint16_t bufferUsages(const BufferDesc& desc)
 {
   return bufferUsageBit(desc.usage) | desc.extraUsage;
