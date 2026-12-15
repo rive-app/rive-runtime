@@ -5,6 +5,9 @@
 #include "rive/renderer/cmd/process_scene.hpp"
 
 #ifdef RIVE_PROCESS_SCENE
+#if defined(__ANDROID__) && defined(WITH_RIVE_SCRIPTING_WASM)
+#include "rive/wasm/wasm_scripting_vm.hpp"
+#endif
 #ifdef WITH_RIVE_SCRIPTNET
 #include "rive/async/work_pool.hpp"
 #include <unordered_set>
@@ -312,6 +315,22 @@ void ProcessScene::giveBack(Inbox& inbox, size_t spare)
   }
 }
 
+#ifdef __ANDROID__
+using CompiledModules = std::function<std::vector<ProcessScene::CompiledModule>(
+    Span<const uint8_t>)>;
+
+static CompiledModules& compiledModules()
+{
+  static CompiledModules compiled;
+  return compiled;
+}
+
+void ProcessScene::setCompiledModules(CompiledModules compiled)
+{
+  compiledModules() = std::move(compiled);
+}
+#endif
+
 std::unique_ptr<ProcessScene> ProcessScene::start(
     DeferredFactory& host,
     std::vector<uint8_t>& bytes,
@@ -327,6 +346,20 @@ std::unique_ptr<ProcessScene> ProcessScene::start(
 #ifdef WITH_RIVE_SCRIPTNET
   // What its own policy starts from. This process checks each request again.
   putLimits(load, scriptnet::limits());
+#endif
+#ifdef __ANDROID__
+  std::vector<CompiledModule> compiled;
+  if (compiledModules())
+  {
+    compiled = compiledModules()(bytes);
+  }
+  load.pod(static_cast<uint32_t>(compiled.size()));
+  for (const CompiledModule& module : compiled)
+  {
+    load.pod(module.moduleKey);
+    load.pod(static_cast<uint8_t>(module.hardwareBounds));
+    load.bytes(module.artifact.data(), module.artifact.size());
+  }
 #endif
   load.pod(static_cast<uint32_t>(bytes.size()));
   load.finish(bytes.size());
@@ -1145,6 +1178,20 @@ void SceneChildRun::load()
     m_options.note = reader.text();
 #ifdef WITH_RIVE_SCRIPTNET
     scriptnet::setLimits(takeLimits(reader));
+#endif
+#ifdef __ANDROID__
+    for (uint32_t left = reader.count(13); left > 0; left--)
+    {
+      [[maybe_unused]] auto moduleKey = reader.pod<uint64_t>();
+      [[maybe_unused]] bool hardwareBounds = reader.pod<uint8_t>() != 0;
+      [[maybe_unused]] Span<const uint8_t> artifact = reader.bytes();
+#ifdef WITH_RIVE_SCRIPTING_WASM
+      WasmScriptingVM::provideAotArtifact(
+          moduleKey,
+          hardwareBounds,
+          std::vector<uint8_t>(artifact.begin(), artifact.end()));
+#endif
+    }
 #endif
     Span<const uint8_t> bytes = reader.bytes();
     file.assign(bytes.begin(), bytes.end());

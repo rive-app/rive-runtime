@@ -16895,8 +16895,24 @@ static bool shippedAotRejected(const std::string& name, bool reject = false)
   return rejected.count(name) != 0;
 }
 
+// What provideAotArtifact was given, by the name of the library that would
+// ship it. Never erased, so a load may point into one.
+static std::mutex s_providedAotMutex;
+static std::unordered_map<std::string, std::vector<uint8_t>> s_providedAot;
+
+void WasmScriptingVM::provideAotArtifact(
+    uint64_t moduleKey,
+    bool hardwareBounds,
+    std::vector<uint8_t> artifact)
+{
+  std::lock_guard<std::mutex> lock(s_providedAotMutex);
+  s_providedAot.emplace(
+      aotLibraryName(moduleKey, hardwareBounds ? ".hw" : ""),
+      std::move(artifact));
+}
+
 // The artifact the app ships for a module as data in a library, which stays
-// open while this lives.
+// open while this lives, or the one it provided.
 struct ShippedAotArtifact
 {
   void* library = nullptr;
@@ -16917,10 +16933,20 @@ struct ShippedAotArtifact
   {
     close();
     std::string name = aotLibraryName(moduleKey, species);
-    if (!shippedAotRejected(name))
+    if (shippedAotRejected(name))
     {
-      library = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
+      return false;
     }
+    {
+      std::lock_guard<std::mutex> lock(s_providedAotMutex);
+      auto provided = s_providedAot.find(name);
+      if (provided != s_providedAot.end())
+      {
+        bytes = provided->second;
+        return true;
+      }
+    }
+    library = dlopen(name.c_str(), RTLD_NOW | RTLD_LOCAL);
     if (library != nullptr)
     {
       auto begin = (const uint8_t*)dlsym(library, kAotLibraryBegin);

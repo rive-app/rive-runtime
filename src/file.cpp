@@ -1942,7 +1942,8 @@ void File::registerScripts()
       }
     }
   }
-  if (!m_wasmVMs.empty())
+  // A host that plays the file elsewhere runs none of its scripts here.
+  if (!m_wasmVMs.empty() || !WasmScriptingVM::startsModules())
   {
     return;
   }

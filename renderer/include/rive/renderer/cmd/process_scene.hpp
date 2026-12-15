@@ -54,6 +54,17 @@ public:
     std::shared_ptr<void> process;
   };
   static void setChildStarter(std::function<StartedChild()> start);
+  // A sandboxed child can read no cache of compiled scripts, so the app
+  // may give it a file's: what this returns for the file crosses with it.
+  struct CompiledModule
+  {
+    uint64_t moduleKey = 0;
+    bool hardwareBounds = false;
+    std::vector<uint8_t> artifact;
+  };
+  static void setCompiledModules(
+      std::function<std::vector<CompiledModule>(Span<const uint8_t> file)>
+          compiled);
 #endif
 
   bool inProcess() const override { return true; }

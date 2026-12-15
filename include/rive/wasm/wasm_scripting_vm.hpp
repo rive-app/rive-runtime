@@ -1094,8 +1094,9 @@ public:
   using BootHook = std::function<
       void(WasmScriptingVM& vm, Span<const uint8_t> module)>;
   static void setBootHook(BootHook hook);
-  /// While off, modules made on the calling thread do not start, for a host
-  /// that imports a file only to check it and plays it elsewhere.
+  /// While off, modules made on the calling thread do not start and a file's
+  /// Luau scripts do not register, for a host that imports a file only to
+  /// check it and plays it elsewhere.
   static void startModules(bool on);
   static bool startsModules();
 
@@ -1103,6 +1104,15 @@ public:
   /// can count on, as an editor needs.
   static void requireBounds(bool on);
   static void requireAot(bool on);
+#ifdef __ANDROID__
+  // Compiled code for a module, from an app, for a process that can read
+  // none itself, as a sandboxed one. A load takes it as it takes a library
+  // the app ships.
+  static void provideAotArtifact(
+      uint64_t moduleKey,
+      bool hardwareBounds,
+      std::vector<uint8_t> artifact);
+#endif
   /// While a module's optimized artifact isn't in the tier ladder's cache,
   /// boot its quick -O0 artifact if that is, rather than compiling the
   /// optimized one on the spot. The host compiles the optimized one itself,
