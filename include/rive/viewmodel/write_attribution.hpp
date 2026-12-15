@@ -13,6 +13,7 @@ struct lua_State;
 namespace rive
 {
 class DataBind;
+class LinearAnimation;
 class StateMachineInstance;
 class StateMachineLayer;
 class StateMachineListener;
@@ -30,10 +31,11 @@ struct WriteSource
     layer,
     listener,
     dataBind,
+    timeline,
   };
   Kind kind;
-  // lua_State, WasmScriptingVM, StateMachineLayer,
-  // StateMachineListener or DataBind, by kind.
+  // lua_State, WasmScriptingVM, StateMachineLayer, StateMachineListener,
+  // DataBind or LinearAnimation, by kind.
   const void* object;
   const StateMachineInstance* machine;
 };

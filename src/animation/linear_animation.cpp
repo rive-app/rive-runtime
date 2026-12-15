@@ -13,6 +13,7 @@
 #include "rive/importers/artboard_importer.hpp"
 #include "rive/importers/import_stack.hpp"
 #include "rive/math/math_types.hpp"
+#include "rive/viewmodel/write_attribution.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -439,6 +440,7 @@ void LinearAnimation::apply(
     float mix,
     const LinearAnimationInstance* context) const
 {
+  RIVE_WRITE_SOURCE(timeline, this);
   ensureDecoded();
   if (quantize())
   {
