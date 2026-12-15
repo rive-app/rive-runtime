@@ -6059,6 +6059,17 @@ void checkStateMachineBool(
   });
 }
 
+void setStateMachineBool(
+    rcp<CommandQueue>& commandQueue,
+    StateMachineHandle handle,
+    const char* boolName,
+    bool value)
+{
+  commandQueue->runOnce([handle, boolName, value](CommandServer* server) {
+    server->getStateMachineInstance(handle)->getBool(boolName)->value(value);
+  });
+}
+
 TEST_CASE("pointer input", "[CommandQueue]")
 {
   auto commandQueue = make_rcp<CommandQueue>();
@@ -6189,6 +6200,533 @@ TEST_CASE("pointer buttons", "[CommandQueue]")
   commandQueue->disconnect();
   serverThread.join();
 }
+
+// Built from packages/runtime_wasm/js/test/assets/pointer_buttons/scene.rml.
+// "Pad" (x 0..200) has down listeners for every button and up listeners for
+// primary and secondary; "Plain" (x 200..300) has only a primary click.
+static StateMachineHandle instantiatePointerButtons(
+    rcp<CommandQueue>& commandQueue)
+{
+  std::ifstream stream("assets/pointer_buttons.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+      fileHandle);
+  StateMachineHandle smHandle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle);
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+  return smHandle;
+}
+
+static CommandQueue::PointerEvent gatedPointerEvent(
+    Vec2D position,
+    PointerButton button,
+    int pointerId = 0)
+{
+  return {
+      .position = position,
+      .pointerId = pointerId,
+      .button = button,
+      .requireButtonListener = true};
+}
+
+TEST_CASE(
+    "gated secondary press and release over a secondary listener reach it",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryDown", true);
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", true);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a gated release consumes the record of its press",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", true);
+  setStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "an ungated release consumes the record of its press",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryDown", true);
+  commandQueue->pointerUp(
+      smHandle,
+      {.position = pad, .button = PointerButton::secondary});
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", true);
+  setStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a delivered press keeps its release through an exit",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  commandQueue->pointerExit(smHandle, {.position = pad});
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", true);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a pointer cancel drops the release of a delivered press",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryDown", true);
+  commandQueue->pointerCancel(smHandle, {.position = pad});
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a pointer cancel keeps the delivered presses of other pointers",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryDown", true);
+  commandQueue->pointerCancel(smHandle, {.position = pad, .pointerId = 1});
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", true);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gated secondary press where no listener wants it drops its release",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+  Vec2D plain(250.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(plain, PointerButton::secondary));
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "ungated secondary release reaches an up listener without its press",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+  Vec2D plain(250.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      {.position = plain, .button = PointerButton::secondary});
+  commandQueue->pointerUp(
+      smHandle,
+      {.position = pad, .button = PointerButton::secondary});
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", true);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a dropped press replaces an earlier delivered press of the same button",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+  Vec2D plain(250.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryDown", true);
+  commandQueue->pointerExit(smHandle, {.position = pad});
+  // Plain has no secondary listener, so this press is dropped.
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(plain, PointerButton::secondary));
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "an ungated press replaces an earlier delivered press of the same button",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+  Vec2D plain(250.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryDown", true);
+  commandQueue->pointerExit(smHandle, {.position = pad});
+  commandQueue->pointerDown(
+      smHandle,
+      {.position = plain, .button = PointerButton::secondary});
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a dropped press keeps the delivered presses of other pointers",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+  Vec2D plain(250.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryDown", true);
+  // Plain has no secondary listener, so pointer 1's press is dropped.
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(plain, PointerButton::secondary, 1));
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", true);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gated primary input is unchanged",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+  Vec2D plain(250.0f, 100.0f);
+  Vec2D outside(350.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(plain, PointerButton::primary));
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(plain, PointerButton::primary));
+  checkStateMachineBool(commandQueue, smHandle, "plainClick", true);
+
+  // Primary releases aren't gated even when their press hit nothing.
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(outside, PointerButton::primary));
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::primary));
+  checkStateMachineBool(commandQueue, smHandle, "primaryUp", true);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gated middle press reaches a middle listener",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::middle));
+  checkStateMachineBool(commandQueue, smHandle, "middleDown", true);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a release keeps the delivered presses of other buttons",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::middle));
+  checkStateMachineBool(commandQueue, smHandle, "middleDown", true);
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::middle));
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", true);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a gated release needs a delivered press of its own button",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::middle));
+  checkStateMachineBool(commandQueue, smHandle, "middleDown", true);
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a press past the last free slot takes the first pointer's slot",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  Vec2D pad(100.0f, 100.0f);
+  const int lastPointer = static_cast<int>(
+      CommandServer::kMaxDeliveredPressPointers);
+
+  for (int pointerId = 0; pointerId <= lastPointer; ++pointerId)
+  {
+    commandQueue->pointerDown(
+        smHandle,
+        gatedPointerEvent(pad, PointerButton::secondary, pointerId));
+  }
+
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(pad, PointerButton::secondary, 0));
+  checkStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+
+  for (int pointerId = 1; pointerId <= lastPointer; ++pointerId)
+  {
+    setStateMachineBool(commandQueue, smHandle, "secondaryUp", false);
+    commandQueue->pointerUp(
+        smHandle,
+        gatedPointerEvent(pad, PointerButton::secondary, pointerId));
+    checkStateMachineBool(commandQueue, smHandle, "secondaryUp", true);
+  }
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "a five finger touch reaches the state machine with the gate on",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+  StateMachineHandle smHandle = instantiatePointerButtons(commandQueue);
+  constexpr int fingerCount = 5;
+
+  for (int finger = 0; finger < fingerCount; ++finger)
+  {
+    setStateMachineBool(commandQueue, smHandle, "primaryDown", false);
+    commandQueue->pointerDown(
+        smHandle,
+        gatedPointerEvent(
+            Vec2D(20.0f + finger * 40.0f, 100.0f),
+            PointerButton::primary,
+            finger));
+    checkStateMachineBool(commandQueue, smHandle, "primaryDown", true);
+  }
+
+  for (int finger = 0; finger < fingerCount; ++finger)
+  {
+    setStateMachineBool(commandQueue, smHandle, "primaryUp", false);
+    commandQueue->pointerUp(
+        smHandle,
+        gatedPointerEvent(
+            Vec2D(20.0f + finger * 40.0f, 100.0f),
+            PointerButton::primary,
+            finger));
+    checkStateMachineBool(commandQueue, smHandle, "primaryUp", true);
+  }
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+#if defined(WITH_RIVE_SCRIPTING_LUAU) && defined(WITH_RIVE_TOOLS)
+// nested_script_hit.riv is unsigned, so only tools builds run its script.
+// Game's script node counts every press it hears in the view model's "downs".
+TEST_CASE(
+    "a gated secondary press doesn't reach a script node",
+    "[CommandQueue][pointer_button_gate]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/nested_script_hit.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  ArtboardHandle artboardHandle = commandQueue->instantiateArtboardNamed(
+      fileHandle,
+      "Game");
+  StateMachineHandle smHandle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle);
+  auto viewModelHandle = commandQueue->instantiateBlankViewModelInstance(
+      fileHandle,
+      "H");
+  commandQueue->bindViewModelInstance(smHandle, viewModelHandle);
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  Vec2D inside(150.0f, 150.0f);
+  commandQueue->pointerDown(
+      smHandle,
+      gatedPointerEvent(inside, PointerButton::secondary));
+  commandQueue->pointerUp(
+      smHandle,
+      gatedPointerEvent(inside, PointerButton::secondary));
+  commandQueue->runOnce([viewModelHandle](CommandServer* server) {
+    CHECK(
+        server->getViewModelInstance(viewModelHandle)
+            ->propertyNumber("downs")
+            ->value() == 0.0f);
+  });
+
+  commandQueue->pointerDown(
+      smHandle,
+      {.position = inside, .button = PointerButton::secondary});
+  commandQueue->pointerUp(
+      smHandle,
+      {.position = inside, .button = PointerButton::secondary});
+  commandQueue->runOnce([viewModelHandle](CommandServer* server) {
+    CHECK(
+        server->getViewModelInstance(viewModelHandle)
+            ->propertyNumber("downs")
+            ->value() == 1.0f);
+  });
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+#endif
 
 // Captures the view model update emitted by rapid_pointer_events.riv when its
 // state machine reaches the down-driven state.

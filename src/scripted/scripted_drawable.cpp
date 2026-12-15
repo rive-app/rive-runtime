@@ -106,11 +106,6 @@ bool ScriptedDrawable::gamepadDispatch(const ListenerInvocation& inv)
   return true;
 }
 
-static uint8_t buttonBit(PointerButton button)
-{
-  return static_cast<uint8_t>(1 << static_cast<int>(button));
-}
-
 HitResult HitScriptedDrawable::processEvent(
     Vec2D position,
     ListenerType hitType,
@@ -161,7 +156,7 @@ HitResult HitScriptedDrawable::processEvent(
     }
     else if (hitType == ListenerType::up && held != nullptr)
     {
-      held->buttons &= static_cast<uint8_t>(~buttonBit(button));
+      held->buttons &= static_cast<uint8_t>(~pointerButtonBit(button));
     }
     // An ended pointer the script held reaches pointerExit, once.
     if (ended || (!pressed && !showsAt(position)))
@@ -175,7 +170,9 @@ HitResult HitScriptedDrawable::processEvent(
     }
     if (canHit && hitType != ListenerType::exit)
     {
-      const uint8_t bit = hitType == ListenerType::down ? buttonBit(button) : 0;
+      const uint8_t bit = hitType == ListenerType::down
+                              ? pointerButtonBit(button)
+                              : 0;
       if (held == nullptr)
       {
         m_pointers.push_back({pointerId, bit, true});

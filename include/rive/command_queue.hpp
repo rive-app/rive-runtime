@@ -1077,6 +1077,10 @@ public:
     int pointerId = 0;        // stable pointer identifier for multitouch
     PointerButton button = PointerButton::primary; // mouse button for
                                                    // down/up events
+    // Non-primary presses reach the state machine only over a listener for
+    // that button (script nodes don't count), and releases only if their
+    // press did. Send both with the same pointerId and flag.
+    bool requireButtonListener = false;
   };
 
   // All pointer events will automatically convert between artboard and screen

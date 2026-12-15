@@ -7,6 +7,10 @@
 #include "rive/command_queue.hpp"
 #include "rive/hit_result.hpp"
 #include "rive/math/mat2d.hpp"
+#include "rive/pointer_button.hpp"
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <sstream>
 #include <thread>
@@ -158,6 +162,10 @@ public:
       StateMachineHandle stateMachineHandle,
       Direction direction);
 
+  // Pointers whose gated non-primary presses a state machine can track at
+  // once. Past this, a new pointer takes the first slot.
+  static constexpr size_t kMaxDeliveredPressPointers = 4;
+
 private:
   friend class CommandQueue;
 
@@ -256,12 +264,33 @@ private:
     SynchronizedStateMachine& operator=(SynchronizedStateMachine&& other);
     SynchronizedStateMachine() = default;
     SynchronizedStateMachine(std::unique_ptr<StateMachineInstance> instance);
+    // Whether a queued press or release reaches the state machine, following
+    // PointerEvent::requireButtonListener. Server thread, m_mutex held.
+    bool admitPointerDown(
+        Vec2D position,
+        const CommandQueue::PointerEvent& pointerEvent);
+    bool admitPointerUp(const CommandQueue::PointerEvent& pointerEvent);
+    void forgetDeliveredPresses(int pointerId);
     std::unique_ptr<StateMachineInstance> instance;
     Mat2D m_lastSemanticsTransform;
     bool m_hasLastSemanticsTransform = false;
     // This mutex ensures that a specific state machine instance is not
     // advanced while a synchronized input or focus operation is running.
     std::mutex m_mutex;
+
+  private:
+    // Gated presses that reached the state machine, as pointerButtonBit
+    // masks. A slot is free when buttons is 0. Exits keep them so a release
+    // can follow an exit.
+    struct DeliveredPress
+    {
+      int pointerId = 0;
+      uint8_t buttons = 0;
+    };
+    DeliveredPress* findDeliveredPress(int pointerId);
+    void recordDeliveredPress(int pointerId, PointerButton button);
+    bool forgetDeliveredPress(int pointerId, PointerButton button);
+    std::array<DeliveredPress, kMaxDeliveredPressPointers> m_deliveredPresses;
   };
 
   rcp<CommandServer::SynchronizedStateMachine> getStateMachineWrapper(

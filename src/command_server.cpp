@@ -4252,15 +4252,18 @@ bool CommandServer::processCommands()
               pointerEvent);
           std::unique_lock<std::mutex> stateMachineLock(
               stateMachineWrapper->m_mutex);
-          auto hitResult = stateMachineWrapper->instance->pointerDown(
-              position,
-              pointerEvent.pointerId,
-              pointerEvent.button);
-          // Process down-driven state changes before a following
-          // pointer up.
-          if (hitResult != HitResult::none)
+          if (stateMachineWrapper->admitPointerDown(position, pointerEvent))
           {
-            stateMachineWrapper->instance->advanceAndApply(0.0f);
+            auto hitResult = stateMachineWrapper->instance->pointerDown(
+                position,
+                pointerEvent.pointerId,
+                pointerEvent.button);
+            // Process down-driven state changes before a following
+            // pointer up.
+            if (hitResult != HitResult::none)
+            {
+              stateMachineWrapper->instance->advanceAndApply(0.0f);
+            }
           }
         }
         else
@@ -4292,15 +4295,18 @@ bool CommandServer::processCommands()
               pointerEvent);
           std::unique_lock<std::mutex> stateMachineLock(
               stateMachineWrapper->m_mutex);
-          auto hitResult = stateMachineWrapper->instance->pointerUp(
-              position,
-              pointerEvent.pointerId,
-              pointerEvent.button);
-          // Process up-driven state changes before any following
-          // pointer exit.
-          if (hitResult != HitResult::none)
+          if (stateMachineWrapper->admitPointerUp(pointerEvent))
           {
-            stateMachineWrapper->instance->advanceAndApply(0.0f);
+            auto hitResult = stateMachineWrapper->instance->pointerUp(
+                position,
+                pointerEvent.pointerId,
+                pointerEvent.button);
+            // Process up-driven state changes before any following
+            // pointer exit.
+            if (hitResult != HitResult::none)
+            {
+              stateMachineWrapper->instance->advanceAndApply(0.0f);
+            }
           }
         }
         else
@@ -4338,6 +4344,7 @@ bool CommandServer::processCommands()
             stateMachineWrapper->instance->pointerCancel(
                 position,
                 pointerEvent.pointerId);
+            stateMachineWrapper->forgetDeliveredPresses(pointerEvent.pointerId);
           }
           else
           {
@@ -4770,6 +4777,7 @@ CommandServer::SynchronizedStateMachine& CommandServer::
   instance = std::move(other.instance);
   m_lastSemanticsTransform = other.m_lastSemanticsTransform;
   m_hasLastSemanticsTransform = other.m_hasLastSemanticsTransform;
+  m_deliveredPresses = other.m_deliveredPresses;
   return *this;
 }
 
@@ -4777,6 +4785,102 @@ CommandServer::SynchronizedStateMachine::SynchronizedStateMachine(
     std::unique_ptr<StateMachineInstance> instance)
     : instance(std::move(instance))
 {}
+
+bool CommandServer::SynchronizedStateMachine::admitPointerDown(
+    Vec2D position,
+    const CommandQueue::PointerEvent& pointerEvent)
+{
+  if (pointerEvent.button == PointerButton::primary)
+  {
+    return true;
+  }
+  // Any new press replaces a record whose release never came.
+  forgetDeliveredPress(pointerEvent.pointerId, pointerEvent.button);
+  if (!pointerEvent.requireButtonListener)
+  {
+    return true;
+  }
+  if (!instance->listensToButtonAt(position, pointerEvent.button))
+  {
+    return false;
+  }
+  recordDeliveredPress(pointerEvent.pointerId, pointerEvent.button);
+  return true;
+}
+
+bool CommandServer::SynchronizedStateMachine::admitPointerUp(
+    const CommandQueue::PointerEvent& pointerEvent)
+{
+  if (pointerEvent.button == PointerButton::primary)
+  {
+    return true;
+  }
+  // Every release consumes the record; only a gated one needs it to exist.
+  const bool hadDeliveredPress = forgetDeliveredPress(
+      pointerEvent.pointerId,
+      pointerEvent.button);
+  return !pointerEvent.requireButtonListener || hadDeliveredPress;
+}
+
+void CommandServer::SynchronizedStateMachine::forgetDeliveredPresses(
+    int pointerId)
+{
+  DeliveredPress* press = findDeliveredPress(pointerId);
+  if (press != nullptr)
+  {
+    press->buttons = 0;
+  }
+}
+
+CommandServer::SynchronizedStateMachine::DeliveredPress* CommandServer::
+    SynchronizedStateMachine::findDeliveredPress(int pointerId)
+{
+  for (DeliveredPress& press : m_deliveredPresses)
+  {
+    if (press.buttons != 0 && press.pointerId == pointerId)
+    {
+      return &press;
+    }
+  }
+  return nullptr;
+}
+
+void CommandServer::SynchronizedStateMachine::recordDeliveredPress(
+    int pointerId,
+    PointerButton button)
+{
+  DeliveredPress* press = findDeliveredPress(pointerId);
+  if (press == nullptr)
+  {
+    // When every slot is taken, the first one is reused.
+    press = &m_deliveredPresses[0];
+    for (DeliveredPress& slot : m_deliveredPresses)
+    {
+      if (slot.buttons == 0)
+      {
+        press = &slot;
+        break;
+      }
+    }
+    press->pointerId = pointerId;
+    press->buttons = 0;
+  }
+  press->buttons |= pointerButtonBit(button);
+}
+
+bool CommandServer::SynchronizedStateMachine::forgetDeliveredPress(
+    int pointerId,
+    PointerButton button)
+{
+  DeliveredPress* press = findDeliveredPress(pointerId);
+  const uint8_t bit = pointerButtonBit(button);
+  if (press == nullptr || (press->buttons & bit) == 0)
+  {
+    return false;
+  }
+  press->buttons &= static_cast<uint8_t>(~bit);
+  return true;
+}
 
 bool CommandServer::focusNextSynchronized(StateMachineHandle handle)
 {
