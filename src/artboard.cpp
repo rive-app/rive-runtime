@@ -4748,6 +4748,7 @@ rcp<RenderImage> Artboard::rasterImage(
                                        renderer,
                                        bounds(),
                                        resolution,
+                                       displayScale(),
                                        &plan)
                                  : offscreen::planRaster(
                                        renderer,
@@ -5889,12 +5890,16 @@ void Artboard::displayScale(float value)
   // A hosted artboard shows at its host's.
   if (parentArtboard() == nullptr)
   {
+    // Fixed rasters are sized by it.
+    m_didChange = true;
     displayScaleChanged();
   }
 }
 
 void Artboard::displayScaleChanged()
 {
+  // A raster of this may hold a fixed raster, which the scale sizes.
+  ++m_contentRevision;
   for (auto* scriptedObject : m_ScriptedObjects)
   {
     scriptedObject->displayScaleChanged();

@@ -111,6 +111,7 @@ Mat2D NestedArtboardMeshHost::meshHostUVTransform() const
   if (!offscreen::planFixedRasterSize(
           instance()->bounds(),
           meshRasterResolution(),
+          instance()->displayScale(),
           &plan))
   {
     return Mat2D();

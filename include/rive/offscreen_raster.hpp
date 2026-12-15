@@ -98,18 +98,26 @@ bool planRaster(
     float resolution,
     RasterPlan* out);
 
-// planRaster sized like an exported image: resolution x displayScale() texels
-// per unit, independent of zoom and mount scale.
+// planRaster sized like an exported image: resolution x display scale texels
+// per unit, independent of zoom and mount scale. The display scale is the
+// larger of the one reported for the artboard, held to 1..4, and
+// displayScale().
 bool planFixedRaster(
     Renderer* renderer,
     const AABB& box,
     float resolution,
+    float artboardDisplayScale,
     RasterPlan* out);
 
 // planFixedRaster's size, without a renderer (mesh UVs before first draw).
-bool planFixedRasterSize(const AABB& box, float resolution, RasterPlan* out);
+bool planFixedRasterSize(
+    const AABB& box,
+    float resolution,
+    float artboardDisplayScale,
+    RasterPlan* out);
 
-// Display pixel ratio for fixed rasters; the host reports it, default 1.
+// Display pixel ratio for fixed rasters of artboards told none of their own;
+// the host reports it, default 1.
 void setDisplayScale(float scale);
 float displayScale();
 

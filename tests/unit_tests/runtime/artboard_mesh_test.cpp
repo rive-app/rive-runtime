@@ -601,6 +601,53 @@ TEST_CASE("a 2x display doubles the mesh raster", "[artboard-mesh]")
   CHECK(scene.session.rasters[0].height == 200);
 }
 
+TEST_CASE(
+    "a display scale reported for the artboard sizes its mesh raster",
+    "[artboard-mesh]")
+{
+  // Hosts that report per artboard never set the process's.
+  REQUIRE(offscreen::displayScale() == 1.0f);
+  MeshScene scene;
+  scene.outer->displayScale(2.0f);
+  scene.frame();
+  REQUIRE(scene.session.rasters.size() == 1);
+  CHECK(scene.session.rasters[0].width == 400);
+  CHECK(scene.session.rasters[0].height == 200);
+
+  // A change of display asks for a draw, which rasters it again. Past 4 is
+  // held to 4.
+  CHECK_FALSE(scene.outer->didChange());
+  scene.outer->displayScale(6.0f);
+  CHECK(scene.outer->didChange());
+  scene.frame();
+  REQUIRE(scene.session.rasters.size() == 2);
+  CHECK(scene.session.rasters[1].width == 800);
+  CHECK(scene.session.rasters[1].height == 400);
+
+  // What is no scale leaves the process's.
+  scene.outer->displayScale(std::numeric_limits<float>::quiet_NaN());
+  scene.frame();
+  REQUIRE(scene.session.rasters.size() == 3);
+  CHECK(scene.session.rasters[2].width == 200);
+}
+
+TEST_CASE(
+    "a mesh raster is no smaller than the process's display scale asks",
+    "[artboard-mesh]")
+{
+  // A script VM told no scale reports 1 for its artboards.
+  struct ScaleScope
+  {
+    ~ScaleScope() { offscreen::setDisplayScale(1.0f); }
+  } restore;
+  offscreen::setDisplayScale(2.0f);
+  MeshScene scene;
+  scene.outer->displayScale(1.0f);
+  scene.frame();
+  REQUIRE(scene.session.rasters.size() == 1);
+  CHECK(scene.session.rasters[0].width == 400);
+}
+
 TEST_CASE("a bad display scale is ignored", "[artboard-mesh]")
 {
   struct ScaleScope

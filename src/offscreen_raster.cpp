@@ -275,25 +275,38 @@ bool planRaster(
 namespace
 {
 std::atomic<float> s_displayScale{1.0f};
+
+// 0 for what is no scale.
+float usableDisplayScale(float scale)
+{
+  return std::isfinite(scale) && scale > 0.0f
+             ? std::min(std::max(scale, 1.0f), 4.0f)
+             : 0.0f;
+}
 } // namespace
 
 void setDisplayScale(float scale)
 {
-  if (!std::isfinite(scale) || scale <= 0.0f)
+  const float usable = usableDisplayScale(scale);
+  if (usable != 0.0f)
   {
-    return;
+    s_displayScale.store(usable, std::memory_order_relaxed);
   }
-  s_displayScale.store(
-      std::min(std::max(scale, 1.0f), 4.0f),
-      std::memory_order_relaxed);
 }
 
 float displayScale() { return s_displayScale.load(std::memory_order_relaxed); }
 
-bool planFixedRasterSize(const AABB& box, float resolution, RasterPlan* out)
+bool planFixedRasterSize(
+    const AABB& box,
+    float resolution,
+    float artboardDisplayScale,
+    RasterPlan* out)
 {
   RasterPlan plan;
-  const float res = clampResolution(resolution) * displayScale();
+  const float res = clampResolution(resolution) *
+                    std::max(
+                        usableDisplayScale(artboardDisplayScale),
+                        displayScale());
   if (!(res > 0.0f) || !std::isfinite(res))
   {
     return false;
@@ -311,10 +324,11 @@ bool planFixedRaster(
     Renderer* renderer,
     const AABB& box,
     float resolution,
+    float artboardDisplayScale,
     RasterPlan* out)
 {
   RasterPlan plan;
-  if (!planFixedRasterSize(box, resolution, &plan))
+  if (!planFixedRasterSize(box, resolution, artboardDisplayScale, &plan))
   {
     return false;
   }

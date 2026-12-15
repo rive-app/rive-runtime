@@ -723,6 +723,41 @@ TEST_CASE(
   CHECK(first.drawOps() >= second.drawOps());
 }
 
+static void drawFrame(ArtboardInstance& artboard, CountingSession& session)
+{
+  artboard.advance(0.0f);
+  Renderer* screen = session.screenRenderer();
+  screen->save();
+  artboard.drawInternal(screen);
+  screen->restore();
+  session.resetFrame();
+}
+
+TEST_CASE(
+    "a display scale change rasters a hosted cached artboard again",
+    "[bitmap-cache]")
+{
+  // What it draws may hold a meshed artboard, whose raster the scale sizes.
+  auto renderContext = RenderContextNULL::MakeContext();
+  CountingSession session{rive::ore::ReplayCaps{}};
+  session.bindRenderContext(renderContext.get());
+  auto file = ReadRiveFile(kRiv, &session);
+  // The file's root, which nests the cached artboard.
+  auto root = file->artboardDefault();
+  REQUIRE(root != nullptr);
+  REQUIRE(root->bitmapCache() == nullptr);
+  drawFrame(*root, session);
+  drawFrame(*root, session);
+  const size_t rastered = session.rasters.size();
+  REQUIRE(rastered > 0);
+  drawFrame(*root, session);
+  REQUIRE(session.rasters.size() == rastered);
+
+  root->displayScale(2.0f);
+  drawFrame(*root, session);
+  CHECK(session.rasters.size() == rastered + 1);
+}
+
 TEST_CASE(
     "a cache property change marks the artboard changed",
     "[bitmap-cache]")
@@ -2068,12 +2103,14 @@ TEST_CASE("kMaxDim caps a fixed-size raster uniformly", "[bitmap-cache]")
   // Meshed Components use the fixed size. The cap shrinks the scale, not one
   // axis, so 3200x1800 keeps its aspect.
   offscreen::RasterPlan plan;
-  REQUIRE(offscreen::planFixedRasterSize(AABB(0, 0, 1600, 900), 2.0f, &plan));
+  REQUIRE(
+      offscreen::planFixedRasterSize(AABB(0, 0, 1600, 900), 2.0f, 0.0f, &plan));
   CHECK(plan.widthPx == kMaxDim);
   CHECK(plan.heightPx == 1152);
   CHECK(plan.rasterScale == Approx(2048.0f / 1600.0f));
 
-  REQUIRE(offscreen::planFixedRasterSize(AABB(-10, -5, 90, 45), 2.0f, &plan));
+  REQUIRE(
+      offscreen::planFixedRasterSize(AABB(-10, -5, 90, 45), 2.0f, 0.0f, &plan));
   CHECK(plan.widthPx == 200);
   CHECK(plan.heightPx == 100);
   CHECK(plan.rasterScale == 2.0f);
