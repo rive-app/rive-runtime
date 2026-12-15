@@ -547,6 +547,9 @@ void DataBind::updateSourceBinding(bool invalidate)
       m_ContextValue->invalidate();
       m_ContextValue->requestSourceWrite();
     }
+#ifdef WITH_RIVE_TOOLS
+    WriteAttributionScope cause(m_targetCause);
+#endif
     RIVE_WRITE_SOURCE(dataBind, this);
     m_ContextValue
         ->applyToSource(target(), propertyKey(), isMainToSource(), this);
@@ -621,6 +624,10 @@ void DataBind::addDirt(ComponentDirt value, bool recurse)
 
   m_Dirt |= value;
 #ifdef WITH_RIVE_TOOLS
+  if (hasTarget)
+  {
+    WriteAttribution::note(m_targetCause);
+  }
   if (m_changedCallback != nullptr)
   {
     m_changedCallback();

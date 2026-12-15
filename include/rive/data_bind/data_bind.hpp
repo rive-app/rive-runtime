@@ -7,6 +7,7 @@
 #include "rive/data_bind/converters/data_converter.hpp"
 #include "rive/data_bind/data_values/data_type.hpp"
 #include "rive/viewmodel/viewmodel_value_dependent.hpp"
+#include "rive/viewmodel/write_attribution.hpp"
 #ifdef WITH_RIVE_EDITOR
 #include "rive/editor/object_arena.hpp"
 #endif
@@ -198,6 +199,9 @@ protected:
 public:
   void onChanged(DataBindChanged callback) { m_changedCallback = callback; }
   DataBindChanged m_changedCallback = nullptr;
+
+private:
+  WriteCause m_targetCause;
 #endif
 };
 } // namespace rive

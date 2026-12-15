@@ -38,6 +38,14 @@ struct WriteSource
   const StateMachineInstance* machine;
 };
 
+// What was writing when a bind's target changed, for the bind's later write
+// to its source. Good until what it names can be gone.
+struct WriteCause
+{
+  std::vector<WriteSource> sources;
+  uint32_t age = 0;
+};
+
 class WriteAttribution
 {
 public:
@@ -47,13 +55,21 @@ public:
   static void release() { s_users.fetch_sub(1, std::memory_order_relaxed); }
   static const std::vector<WriteSource>& sources() { return s_sources; }
   // At a frame boundary, where no scope is open.
-  static void reset() { s_sources.clear(); }
+  static void reset()
+  {
+    s_sources.clear();
+    expireCauses();
+  }
+  // A cause names a state machine instance, so none outlives one.
+  static void expireCauses() { s_age.fetch_add(1, std::memory_order_relaxed); }
+  static void note(WriteCause& cause);
 
 private:
   friend class WriteAttributionScope;
   // A debugger counts itself from its thread while others run their scenes.
   static std::atomic<int> s_users;
   static thread_local std::vector<WriteSource> s_sources;
+  static std::atomic<uint32_t> s_age;
 };
 
 class WriteAttributionScope
@@ -70,6 +86,21 @@ public:
     {
       WriteAttribution::s_sources.push_back({kind, object, machine});
     }
+  }
+  // A bind writing with nothing else under way stands on its cause.
+  explicit WriteAttributionScope(WriteCause& cause)
+      : m_pushed(
+            WriteAttribution::enabled() &&
+            WriteAttribution::s_sources.empty() &&
+            cause.age ==
+                WriteAttribution::s_age.load(std::memory_order_relaxed))
+      , m_depth(0)
+  {
+    if (m_pushed)
+    {
+      WriteAttribution::s_sources.swap(cause.sources);
+    }
+    cause.sources.clear();
   }
   // Back to this scope's depth rather than one pop: a Luau error longjmps
   // past the destructors of the scopes inside it.

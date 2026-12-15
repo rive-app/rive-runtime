@@ -6122,6 +6122,9 @@ ScriptedObject* StateMachineInstance::scriptedObject(
 StateMachineInstance::~StateMachineInstance()
 {
   m_destroying = true;
+#ifdef WITH_RIVE_TOOLS
+  WriteAttribution::expireCauses();
+#endif
   if (inputExtras() != nullptr && !inputExtras()->captureHits.empty())
   {
     s_liveCaptureMachines.fetch_sub(1, std::memory_order_relaxed);
