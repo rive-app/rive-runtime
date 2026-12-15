@@ -58,6 +58,23 @@ struct GamepadSnapshot
   GamepadMappingKind mapping = GamepadMappingKind::standard;
 };
 
+/// The outcome of an embedder gamepad operation on `StateMachineInstance`.
+/// Any result other than `success` means the operation was rejected, changed
+/// no stored state, and dispatched nothing.
+enum class GamepadInputResult : uint8_t
+{
+  /// The operation was applied and dispatched.
+  success = 0,
+  /// No gamepad with the given device ID is connected.
+  unknownDevice = 1,
+  /// A connected gamepad reported more than `kGamepadBatchMaxButtons`
+  /// buttons or `kGamepadBatchMaxAxes` axes, both defined in
+  /// `rive/input/gamepad_batch.hpp`.
+  tooManyInputs = 2,
+  /// A change named a button or axis the gamepad did not connect with.
+  indexOutOfRange = 3,
+};
+
 } // namespace rive
 
 #endif

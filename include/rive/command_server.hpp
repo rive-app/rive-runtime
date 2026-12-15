@@ -169,6 +169,16 @@ public:
 private:
   friend class CommandQueue;
 
+  /// Reports a gamepad command that the state machine rejected through
+  /// CommandQueue::Message::stateMachineError, naming the device and the
+  /// command. Does nothing when result is success.
+  void reportGamepadResult(
+      StateMachineHandle handle,
+      uint64_t requestId,
+      int32_t deviceId,
+      GamepadInputResult result,
+      const char* commandName);
+
   template <typename HandleType> class ErrorReporter
   {
   public:

@@ -7,6 +7,9 @@
 #include "rive/command_queue.hpp"
 #include "rive/command_server.hpp"
 #include "rive/file.hpp"
+#include "rive/input/gamepad_batch.hpp"
+#include "rive/input/gamepad_snapshot.hpp"
+#include "rive/input/standard_gamepad.hpp"
 #include "rive/text/text_input.hpp"
 #include "rive/semantic/semantic_role.hpp"
 #include "rive/semantic/semantic_state.hpp"
@@ -14,6 +17,7 @@
 #include "common/render_context_null.hpp"
 #include <algorithm>
 #include <fstream>
+#include <optional>
 
 namespace rive
 {
@@ -11069,6 +11073,565 @@ TEST_CASE(
     REQUIRE(file != nullptr);
     CHECK(file->assets()[0]->as<ImageAsset>()->renderImage() == nullptr);
   });
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+// A snapshot of a gamepad with every button and axis at zero. The defaults
+// describe a standard gamepad.
+static GamepadSnapshot make_gamepad_snapshot(
+    int deviceId,
+    GamepadMappingKind mapping = GamepadMappingKind::standard,
+    size_t buttonCount = 17,
+    size_t axisCount = 4)
+{
+  GamepadSnapshot snapshot;
+  snapshot.deviceId = deviceId;
+  snapshot.mapping = mapping;
+  snapshot.buttonValues.resize(buttonCount, 0.f);
+  snapshot.axes.resize(axisCount, 0.f);
+  return snapshot;
+}
+
+TEST_CASE("gamepad connected via command queue", "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/gamepad_test.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+      fileHandle);
+  StateMachineHandle smHandle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle);
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  commandQueue->gamepadConnected(
+      smHandle,
+      make_gamepad_snapshot(/*deviceId=*/1));
+
+  commandQueue->runOnce([smHandle](CommandServer* server) {
+    auto* sm = server->getStateMachineInstance(smHandle);
+    REQUIRE(sm != nullptr);
+    auto* snap = sm->testing_getGamepadSnapshot(1);
+    REQUIRE(snap != nullptr);
+    CHECK(snap->deviceId == 1);
+    CHECK(snap->mapping == GamepadMappingKind::standard);
+    CHECK(snap->buttonValues.size() == 17);
+    CHECK(snap->axes.size() == 4);
+    CHECK(sm->testing_getGamepadSnapshot(99) == nullptr);
+  });
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE("gamepad input changed via command queue", "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/gamepad_test.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+      fileHandle);
+  StateMachineHandle smHandle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle);
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  commandQueue->gamepadConnected(
+      smHandle,
+      make_gamepad_snapshot(/*deviceId=*/1));
+  commandQueue->gamepadInputChanged(
+      smHandle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::button, 0, 1.f}});
+  commandQueue->gamepadInputChanged(
+      smHandle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::axis, 2, 0.75f}});
+
+  commandQueue->runOnce([smHandle](CommandServer* server) {
+    auto* sm = server->getStateMachineInstance(smHandle);
+    REQUIRE(sm != nullptr);
+    auto* snap = sm->testing_getGamepadSnapshot(1);
+    REQUIRE(snap != nullptr);
+    CHECK(snap->buttonValues[0] == 1.f);
+    CHECK(snap->axes[2] == 0.75f);
+    // Button mask should reflect the pressed button.
+    CHECK((snap->buttonMask & 1) != 0);
+  });
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE("gamepad disconnected via command queue", "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/gamepad_test.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+      fileHandle);
+  StateMachineHandle smHandle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle);
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  commandQueue->gamepadConnected(
+      smHandle,
+      make_gamepad_snapshot(/*deviceId=*/1));
+  commandQueue->gamepadDisconnected(smHandle, /*deviceId=*/1);
+
+  commandQueue->runOnce([smHandle](CommandServer* server) {
+    auto* sm = server->getStateMachineInstance(smHandle);
+    REQUIRE(sm != nullptr);
+    CHECK(sm->testing_getGamepadSnapshot(1) == nullptr);
+  });
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gamepad connected with initial values via command queue",
+    "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/gamepad_test.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+      fileHandle);
+  StateMachineHandle smHandle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle);
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  // A device that connects with one button held and one trigger pulled.
+  GamepadSnapshot snapshot = make_gamepad_snapshot(/*deviceId=*/1);
+  snapshot.buttonValues[2] = 1.f;
+  snapshot.axes[3] = 0.25f;
+  // The state machine derives the mask, so a wrong one is ignored.
+  snapshot.buttonMask = 1;
+  commandQueue->gamepadConnected(smHandle, std::move(snapshot));
+
+  commandQueue->runOnce([smHandle](CommandServer* server) {
+    auto* sm = server->getStateMachineInstance(smHandle);
+    REQUIRE(sm != nullptr);
+    auto* snap = sm->testing_getGamepadSnapshot(1);
+    REQUIRE(snap != nullptr);
+    CHECK(snap->buttonValues[2] == 1.f);
+    CHECK(snap->axes[3] == 0.25f);
+    CHECK(snap->buttonMask == (uint64_t(1) << 2));
+  });
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gamepad changes sent together via command queue",
+    "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/gamepad_test.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+      fileHandle);
+  TestStateMachineErrorListener listener;
+  listener.m_handle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle,
+      &listener);
+  commandQueue->advanceStateMachine(listener.m_handle, 0.0f);
+
+  commandQueue->gamepadConnected(
+      listener.m_handle,
+      make_gamepad_snapshot(/*deviceId=*/1));
+  // Both axes of a stick and a button, from one controller poll.
+  commandQueue->gamepadInputChanged(
+      listener.m_handle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::axis, 0, 0.5f},
+       {GamepadInputChangeKind::axis, 1, -0.5f},
+       {GamepadInputChangeKind::button, 4, 1.f}});
+  // One bad index rejects every change sent with it.
+  commandQueue->gamepadInputChanged(
+      listener.m_handle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::axis, 2, 1.f},
+       {GamepadInputChangeKind::axis, kGamepadBatchMaxAxes, 1.f}},
+      /*requestId=*/1);
+
+  commandQueue->runOnce([handle = listener.m_handle](CommandServer* server) {
+    auto* sm = server->getStateMachineInstance(handle);
+    REQUIRE(sm != nullptr);
+    auto* snap = sm->testing_getGamepadSnapshot(1);
+    REQUIRE(snap != nullptr);
+    CHECK(snap->axes[0] == 0.5f);
+    CHECK(snap->axes[1] == -0.5f);
+    CHECK(snap->buttonMask == (uint64_t(1) << 4));
+    CHECK(snap->axes[2] == 0.f);
+  });
+
+  wait_for_server(commandQueue.get());
+  commandQueue->processMessages();
+
+  CHECK(listener.m_errorRequestIds == std::vector<uint64_t>{1});
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gamepad multiple devices via command queue",
+    "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/gamepad_test.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+      fileHandle);
+  StateMachineHandle smHandle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle);
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  commandQueue->gamepadConnected(
+      smHandle,
+      make_gamepad_snapshot(/*deviceId=*/1));
+  commandQueue->gamepadConnected(
+      smHandle,
+      make_gamepad_snapshot(
+          /*deviceId=*/2,
+          GamepadMappingKind::unknown,
+          /*buttonCount=*/8,
+          /*axisCount=*/2));
+  // Verify both devices are tracked simultaneously.
+  commandQueue->runOnce([smHandle](CommandServer* server) {
+    auto* sm = server->getStateMachineInstance(smHandle);
+    REQUIRE(sm != nullptr);
+    auto* snap1 = sm->testing_getGamepadSnapshot(1);
+    REQUIRE(snap1 != nullptr);
+    CHECK(snap1->mapping == GamepadMappingKind::standard);
+    CHECK(snap1->buttonValues.size() == 17);
+    CHECK(snap1->axes.size() == 4);
+    auto* snap2 = sm->testing_getGamepadSnapshot(2);
+    REQUIRE(snap2 != nullptr);
+    CHECK(snap2->mapping == GamepadMappingKind::unknown);
+    CHECK(snap2->buttonValues.size() == 8);
+    CHECK(snap2->axes.size() == 2);
+  });
+
+  commandQueue->gamepadInputChanged(
+      smHandle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::button, 3, 1.f}});
+  commandQueue->gamepadInputChanged(
+      smHandle,
+      /*deviceId=*/2,
+      {{GamepadInputChangeKind::axis, 0, -0.5f}});
+  commandQueue->gamepadDisconnected(smHandle, /*deviceId=*/1);
+
+  commandQueue->runOnce([smHandle](CommandServer* server) {
+    auto* sm = server->getStateMachineInstance(smHandle);
+    REQUIRE(sm != nullptr);
+    CHECK(sm->testing_getGamepadSnapshot(1) == nullptr);
+    auto* snap2 = sm->testing_getGamepadSnapshot(2);
+    REQUIRE(snap2 != nullptr);
+    CHECK(snap2->mapping == GamepadMappingKind::unknown);
+    CHECK(snap2->buttonValues.size() == 8);
+    CHECK(snap2->axes.size() == 2);
+    CHECK(snap2->axes[0] == -0.5f);
+  });
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gamepad commands with invalid state machine handle report errors",
+    "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  TestStateMachineErrorListener badListener;
+  badListener.m_handle = commandQueue->instantiateDefaultStateMachine(
+      nullptr,
+      &badListener);
+
+  commandQueue->gamepadConnected(
+      badListener.m_handle,
+      make_gamepad_snapshot(/*deviceId=*/1));
+  commandQueue->gamepadInputChanged(
+      badListener.m_handle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::button, 0, 1.f}});
+  commandQueue->gamepadDisconnected(badListener.m_handle, /*deviceId=*/1);
+
+  wait_for_server(commandQueue.get());
+  commandQueue->processMessages();
+
+  CHECK(badListener.m_receivedErrors == 3);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gamepad commands rejected by the state machine report errors",
+    "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/gamepad_test.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+      fileHandle);
+  TestStateMachineErrorListener listener;
+  listener.m_handle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle,
+      &listener);
+  commandQueue->advanceStateMachine(listener.m_handle, 0.0f);
+
+  // A change for a device that never connected.
+  commandQueue->gamepadInputChanged(
+      listener.m_handle,
+      /*deviceId=*/7,
+      {{GamepadInputChangeKind::button, 0, 1.f}},
+      /*requestId=*/1);
+  // More buttons than a snapshot can hold.
+  commandQueue->gamepadConnected(
+      listener.m_handle,
+      make_gamepad_snapshot(
+          /*deviceId=*/2,
+          GamepadMappingKind::standard,
+          /*buttonCount=*/kGamepadBatchMaxButtons + 1,
+          /*axisCount=*/4),
+      /*requestId=*/2);
+  // More axes than a snapshot can hold.
+  commandQueue->gamepadConnected(
+      listener.m_handle,
+      make_gamepad_snapshot(
+          /*deviceId=*/3,
+          GamepadMappingKind::standard,
+          /*buttonCount=*/17,
+          /*axisCount=*/kGamepadBatchMaxAxes + 1),
+      /*requestId=*/3);
+  // A valid device, then a button and an axis past its connected counts.
+  commandQueue->gamepadConnected(
+      listener.m_handle,
+      make_gamepad_snapshot(/*deviceId=*/1),
+      /*requestId=*/4);
+  commandQueue->gamepadInputChanged(
+      listener.m_handle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::button, /*index=*/17, 1.f}},
+      /*requestId=*/5);
+  commandQueue->gamepadInputChanged(
+      listener.m_handle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::axis, /*index=*/4, 1.f}},
+      /*requestId=*/6);
+  // A press and a release of the same button in one call.
+  commandQueue->gamepadInputChanged(
+      listener.m_handle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::button, 0, 1.f},
+       {GamepadInputChangeKind::button, 0, 0.f}},
+      /*requestId=*/7);
+  // A disconnect for a device that never connected.
+  commandQueue->gamepadDisconnected(
+      listener.m_handle,
+      /*deviceId=*/7,
+      /*requestId=*/8);
+
+  commandQueue->runOnce([handle = listener.m_handle](CommandServer* server) {
+    auto* sm = server->getStateMachineInstance(handle);
+    REQUIRE(sm != nullptr);
+    // Rejected connections store nothing.
+    CHECK(sm->testing_getGamepadSnapshot(2) == nullptr);
+    CHECK(sm->testing_getGamepadSnapshot(3) == nullptr);
+    CHECK(sm->testing_getGamepadSnapshot(7) == nullptr);
+    // Rejected changes leave the connected device untouched.
+    auto* snap = sm->testing_getGamepadSnapshot(1);
+    REQUIRE(snap != nullptr);
+    CHECK(snap->buttonValues.size() == 17);
+    CHECK(snap->axes.size() == 4);
+    CHECK(snap->buttonMask == 0);
+  });
+
+  wait_for_server(commandQueue.get());
+  commandQueue->processMessages();
+
+  CHECK(
+      listener.m_errorRequestIds == std::vector<uint64_t>{1, 2, 3, 5, 6, 7, 8});
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+class GamepadLayersFixture : public CommandQueue::ViewModelInstanceListener
+{
+public:
+  explicit GamepadLayersFixture(CommandQueue* commandQueue)
+      : m_commandQueue(commandQueue)
+  {
+    std::ifstream stream(
+        "assets/gamepad_button_press_release.riv",
+        std::ios::binary);
+    FileHandle fileHandle = commandQueue->loadFile(
+        std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+    ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+        fileHandle);
+    m_stateMachine = commandQueue->instantiateDefaultStateMachine(
+        artboardHandle);
+    m_viewModel = commandQueue->instantiateDefaultViewModelInstance(
+        fileHandle,
+        artboardHandle,
+        this);
+    commandQueue->bindViewModelInstance(m_stateMachine, m_viewModel);
+    // Enters each layer's first state; Idle focuses the pad the gamepad
+    // listeners target.
+    commandQueue->advanceStateMachine(m_stateMachine, 0.0f);
+  }
+
+  StateMachineHandle stateMachine() const { return m_stateMachine; }
+
+  // Whether the state machine advanced between a press and a release.
+  bool sawPress() { return viewModelBool("sawPress"); }
+
+  // Whether the state machine advanced between a connect and a disconnect.
+  bool sawConnect() { return viewModelBool("sawConnect"); }
+
+  // Whether the state machine advanced between a disconnect and a connect.
+  bool sawDisconnect() { return viewModelBool("sawDisconnect"); }
+
+  void onViewModelDataReceived(
+      const ViewModelInstanceHandle,
+      uint64_t,
+      CommandQueue::ViewModelInstanceData data) override
+  {
+    m_received = data.boolValue;
+  }
+
+private:
+  // Reads the boolean at `path` from the bound view model instance.
+  bool viewModelBool(const char* path)
+  {
+    m_received.reset();
+    m_commandQueue->requestViewModelInstanceBool(m_viewModel, path);
+    wait_for_server(m_commandQueue);
+    m_commandQueue->processMessages();
+    REQUIRE(m_received.has_value());
+    return *m_received;
+  }
+
+  CommandQueue* m_commandQueue;
+  StateMachineHandle m_stateMachine;
+  ViewModelInstanceHandle m_viewModel;
+  std::optional<bool> m_received;
+};
+
+TEST_CASE(
+    "gamepad button press and release drained together reach the state machine",
+    "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  // Pressing the south button sets pressed and releasing it clears pressed.
+  // sawPress is set only if the machine advances while pressed is true.
+  GamepadLayersFixture fixture(commandQueue.get());
+  StateMachineHandle smHandle = fixture.stateMachine();
+
+  commandQueue->gamepadConnected(
+      smHandle,
+      make_gamepad_snapshot(/*deviceId=*/1));
+  // No advance between the press and the release.
+  commandQueue->gamepadInputChanged(
+      smHandle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::button,
+        static_cast<uint8_t>(StandardGamepadButton::south),
+        1.f}});
+  commandQueue->gamepadInputChanged(
+      smHandle,
+      /*deviceId=*/1,
+      {{GamepadInputChangeKind::button,
+        static_cast<uint8_t>(StandardGamepadButton::south),
+        0.f}});
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  CHECK(fixture.sawPress());
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gamepad connect and disconnect drained together reach the state machine",
+    "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  // A connection sets connected and a disconnection clears it. sawConnect is
+  // set only if the machine advances while connected is true.
+  GamepadLayersFixture fixture(commandQueue.get());
+  StateMachineHandle smHandle = fixture.stateMachine();
+
+  // No advance between the connection and the disconnection.
+  commandQueue->gamepadConnected(
+      smHandle,
+      make_gamepad_snapshot(/*deviceId=*/1));
+  commandQueue->gamepadDisconnected(smHandle, /*deviceId=*/1);
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  CHECK(fixture.sawConnect());
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "gamepad disconnect and reconnect drained together reach the state machine",
+    "[CommandQueue][gamepad]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  // Once connected has been set, sawDisconnect is set only if the machine
+  // advances while connected is false again.
+  GamepadLayersFixture fixture(commandQueue.get());
+  StateMachineHandle smHandle = fixture.stateMachine();
+  commandQueue->gamepadConnected(
+      smHandle,
+      make_gamepad_snapshot(/*deviceId=*/1));
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  // No advance between the disconnection and the next connection.
+  commandQueue->gamepadDisconnected(smHandle, /*deviceId=*/1);
+  commandQueue->gamepadConnected(
+      smHandle,
+      make_gamepad_snapshot(/*deviceId=*/2));
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  CHECK(fixture.sawDisconnect());
 
   commandQueue->disconnect();
   serverThread.join();

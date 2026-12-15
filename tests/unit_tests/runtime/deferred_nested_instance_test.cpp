@@ -3,6 +3,7 @@
 #include "rive/nested_artboard.hpp"
 #include "rive/node.hpp"
 #include "rive/focus_data.hpp"
+#include "rive/input/gamepad_snapshot.hpp"
 #include "rive/input/focus_manager.hpp"
 #include "rive/nested_artboard_layout.hpp"
 #include "rive/layout_component.hpp"
@@ -889,4 +890,37 @@ TEST_CASE(
   REQUIRE(cloned != nullptr);
   REQUIRE(cloned->is<Node>());
   CHECK(cloned->as<Node>()->x() == Approx(x));
+}
+
+// A deferred host's nested state machines have no instance for a gamepad
+// event to reach.
+TEST_CASE(
+    "a gamepad event skips a host that hasn't mounted",
+    "[deferredNested]")
+{
+  auto file = importDeferring("assets/runtime_nested_inputs.riv");
+  file->artboard("MainArtboard")
+      ->find<NestedArtboard>("CircleOuter")
+      ->collapse(true);
+
+  auto artboard = file->artboard("MainArtboard")->instance();
+  auto host = artboard->find<NestedArtboard>("CircleOuter");
+  REQUIRE(host != nullptr);
+  auto stateMachine = artboard->stateMachineAt(0);
+  REQUIRE(stateMachine != nullptr);
+  REQUIRE(host->isInstanceDeferred());
+
+  GamepadSnapshot snapshot;
+  snapshot.deviceId = 1;
+  snapshot.buttonValues.resize(17);
+  snapshot.axes.resize(6);
+  CHECK(
+      stateMachine->gamepadConnected(snapshot) == GamepadInputResult::success);
+  const std::vector<GamepadInputChange> changes = {
+      {GamepadInputChangeKind::button, 0, 1.f}};
+  CHECK(
+      stateMachine->gamepadInputChanged(1, changes) ==
+      GamepadInputResult::success);
+  CHECK(stateMachine->gamepadDisconnected(1) == GamepadInputResult::success);
+  CHECK(host->isInstanceDeferred());
 }

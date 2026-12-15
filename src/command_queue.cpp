@@ -747,6 +747,44 @@ void CommandQueue::textInput(
   m_names << std::move(text);
 }
 
+void CommandQueue::gamepadConnected(
+    StateMachineHandle stateMachineHandle,
+    GamepadSnapshot snapshot,
+    uint64_t requestId)
+{
+  AutoLockAndNotify lock(m_commandMutex, m_commandConditionVariable);
+  m_commandStream << Command::gamepadConnected;
+  m_commandStream << stateMachineHandle;
+  m_commandStream << requestId;
+  m_gamepadSnapshots << std::move(snapshot);
+}
+
+void CommandQueue::gamepadInputChanged(
+    StateMachineHandle stateMachineHandle,
+    int32_t deviceId,
+    std::vector<GamepadInputChange> changes,
+    uint64_t requestId)
+{
+  AutoLockAndNotify lock(m_commandMutex, m_commandConditionVariable);
+  m_commandStream << Command::gamepadInputChanged;
+  m_commandStream << stateMachineHandle;
+  m_commandStream << requestId;
+  m_commandStream << deviceId;
+  m_gamepadInputChanges << std::move(changes);
+}
+
+void CommandQueue::gamepadDisconnected(
+    StateMachineHandle stateMachineHandle,
+    int32_t deviceId,
+    uint64_t requestId)
+{
+  AutoLockAndNotify lock(m_commandMutex, m_commandConditionVariable);
+  m_commandStream << Command::gamepadDisconnected;
+  m_commandStream << stateMachineHandle;
+  m_commandStream << requestId;
+  m_commandStream << deviceId;
+}
+
 void CommandQueue::bindViewModelInstance(
     StateMachineHandle handle,
     ViewModelInstanceHandle viewModel,

@@ -7,6 +7,7 @@
 #include "rive/object_stream.hpp"
 #include "rive/file.hpp"
 #include "rive/input/focusable.hpp"
+#include "rive/input/gamepad_snapshot.hpp"
 #include "rive/refcnt.hpp"
 #include "rive/math/vec2d.hpp"
 #include "rive/pointer_button.hpp"
@@ -1132,6 +1133,57 @@ public:
       std::string text,
       uint64_t requestId = 0);
 
+  /**
+   * Enqueues a gamepad connection. The snapshot's values become the device's
+   * initial state and fix its button and axis counts; buttonMask is
+   * derived from buttonValues. Give each
+   * connection a new deviceId, and use it for every state machine the device
+   * connects to. Errors, including more buttons or axes than
+   * rive/input/gamepad_batch.hpp allows, are reported through
+   * StateMachineListener::onStateMachineError.
+   *
+   * @param stateMachineHandle The state machine receiving the gamepad.
+   * @param snapshot The device's identifier, mapping and initial values.
+   * @param requestId Identifier returned with an error.
+   */
+  void gamepadConnected(
+      StateMachineHandle stateMachineHandle,
+      GamepadSnapshot snapshot,
+      uint64_t requestId = 0);
+
+  /**
+   * Enqueues the button and axis changes from one controller poll, applied
+   * together before any is dispatched. Send at most one change per button or
+   * axis, and a press and a release in separate calls, as with pointer down
+   * and up. Errors, including an index past the connected counts, are
+   * reported through StateMachineListener::onStateMachineError and change
+   * nothing.
+   *
+   * @param stateMachineHandle The state machine receiving the changes.
+   * @param deviceId The identifier passed to gamepadConnected.
+   * @param changes New values: 0 to 1 for a button, -1 to 1 for an axis.
+   * @param requestId Identifier returned with an error.
+   */
+  void gamepadInputChanged(
+      StateMachineHandle stateMachineHandle,
+      int32_t deviceId,
+      std::vector<GamepadInputChange> changes,
+      uint64_t requestId = 0);
+
+  /**
+   * Enqueues a gamepad disconnection. An invalid handle or a device that is
+   * not connected is reported through
+   * StateMachineListener::onStateMachineError.
+   *
+   * @param stateMachineHandle The state machine losing the gamepad.
+   * @param deviceId The identifier passed to gamepadConnected.
+   * @param requestId Identifier returned with an error.
+   */
+  void gamepadDisconnected(
+      StateMachineHandle stateMachineHandle,
+      int32_t deviceId,
+      uint64_t requestId = 0);
+
   void deleteStateMachine(StateMachineHandle, uint64_t requestId = 0);
 
   // Fire a semantic action (tap / increase / decrease) on the given node.
@@ -1610,6 +1662,9 @@ private:
     pointerExit,
     keyInput,
     textInput,
+    gamepadConnected,
+    gamepadInputChanged,
+    gamepadDisconnected,
     disconnect,
     // This will cause processCommands to return once received. We want to
     // ensure that we do not indefinetly block the calling thread. This is
@@ -1719,6 +1774,8 @@ private:
   ObjectStream<ScriptingContextFactory> m_scriptingContextFactories;
 #endif
   ObjectStream<PointerEvent> m_pointerEvents;
+  ObjectStream<GamepadSnapshot> m_gamepadSnapshots;
+  ObjectStream<std::vector<GamepadInputChange>> m_gamepadInputChanges;
   ObjectStream<std::string> m_names;
   ObjectStream<CommandServerCallback> m_callbacks;
   ObjectStream<CommandServerDrawCallback> m_drawCallbacks;

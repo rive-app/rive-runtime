@@ -25,6 +25,7 @@
 #include "rive/lazy_vector.hpp"
 #include "rive/semantic/semantic_manager.hpp"
 #include "rive/sidecar.hpp"
+#include "rive/span.hpp"
 
 namespace rive
 {
@@ -583,6 +584,37 @@ public:
   /// buffer is invalid or truncated.
   bool submitGamepadsFromBuffer(const uint8_t* data, size_t length);
 
+  /// Stores `snapshot` as the state of gamepad `snapshot.deviceId`, replacing
+  /// any state already stored for it, and dispatches a connected event.
+  /// `buttonMask` is derived from `buttonValues`. Rejects a snapshot with
+  /// more than `kGamepadBatchMaxButtons` buttons or `kGamepadBatchMaxAxes`
+  /// axes (see `rive/input/gamepad_batch.hpp`). When `needsAdvance` is
+  /// given, it is set to whether a script received the connected event or
+  /// the state machine needs an advance, which is how a listener reports
+  /// receipt. It is false whenever the call is rejected.
+  GamepadInputResult gamepadConnected(
+      GamepadSnapshot snapshot,
+      bool* needsAdvance = nullptr);
+
+  /// Applies `changes` to the stored state of gamepad `deviceId`, then
+  /// dispatches one event per change, each carrying the fully updated state.
+  /// Rejects the whole call, applying nothing, if the device is not
+  /// connected or any index is past the counts it connected with. When
+  /// `pressOrReleaseNeedsAdvance` is given, it is set as `needsAdvance` is
+  /// above, counting only changes that pressed or released a button.
+  GamepadInputResult gamepadInputChanged(
+      int32_t deviceId,
+      Span<const GamepadInputChange> changes,
+      bool* pressOrReleaseNeedsAdvance = nullptr);
+
+  /// Removes the stored state of gamepad `deviceId` and dispatches a
+  /// disconnected event. Rejects a device that is not connected, dispatching
+  /// nothing. When `needsAdvance` is given, it is set as it is by
+  /// `gamepadConnected`.
+  GamepadInputResult gamepadDisconnected(
+      int32_t deviceId,
+      bool* needsAdvance = nullptr);
+
   /// Forward `invocation` to every `ScriptedDrawable` in this state machine
   /// whose script declares a gamepad handler (`wantsGamePad()`), skipping
   /// `alreadyDispatched` (typically the focus-tree recipient) so a script
@@ -682,6 +714,10 @@ public:
     return nullptr;
   }
   const LayerState* layerState(size_t index);
+  /// The embedder gamepad state submitted for deviceId, or null when no
+  /// such device is connected. Defined in gamepad_batch.cpp, where
+  /// SMIInputExtras is complete.
+  const GamepadSnapshot* testing_getGamepadSnapshot(int32_t deviceId) const;
   // Whether the layer would skip its next advance (see
   // StateMachineLayerInstance::isFrozen), given nothing changes before it.
   bool isLayerFrozen(size_t index) const;

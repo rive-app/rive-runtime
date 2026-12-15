@@ -14,6 +14,7 @@
 #include "rive/assets/text_asset.hpp"
 #include "rive/file.hpp"
 #include "rive/input/focus_manager.hpp"
+#include "rive/input/gamepad_batch.hpp"
 #include "rive/semantic/semantic_manager.hpp"
 #include "rive/viewmodel/runtime/viewmodel_runtime.hpp"
 #ifdef WITH_RIVE_SCRIPTING_LUAU
@@ -780,6 +781,73 @@ Vec2D CommandServer::cursorPosForPointerEvent(
   Mat2D inverse = forward.invertOrIdentity();
 
   return inverse * pointerEvent.position;
+}
+
+// Describes why a state machine rejected a gamepad command, for the error
+// reported back to the queue.
+static const char* gamepadInputResultDescription(GamepadInputResult result)
+{
+  switch (result)
+  {
+    case GamepadInputResult::success:
+      break;
+    case GamepadInputResult::unknownDevice:
+      return "is not connected";
+    case GamepadInputResult::tooManyInputs:
+      return "has too many buttons or axes";
+    case GamepadInputResult::indexOutOfRange:
+      return "has no button or axis at that index";
+  }
+  return "was rejected";
+}
+
+// Whether `changes` holds more than one change to the same button or axis.
+// A gamepadInputChanged call carries each input's latest value, as one
+// controller poll does, so a press and a release of the same button belong
+// in separate calls, as pointer down and up do.
+static bool hasRepeatedGamepadIndex(
+    const std::vector<GamepadInputChange>& changes)
+{
+  uint64_t seenButtons = 0;
+  uint64_t seenAxes = 0;
+  for (const auto& change : changes)
+  {
+    const bool isButton = change.kind == GamepadInputChangeKind::button;
+    // The state machine rejects an index at or past the limit.
+    if (change.index >=
+        (isButton ? kGamepadBatchMaxButtons : kGamepadBatchMaxAxes))
+    {
+      continue;
+    }
+    uint64_t& seen = isButton ? seenButtons : seenAxes;
+    const uint64_t bit = uint64_t(1) << change.index;
+    if ((seen & bit) != 0)
+    {
+      return true;
+    }
+    seen |= bit;
+  }
+  return false;
+}
+
+void CommandServer::reportGamepadResult(
+    StateMachineHandle handle,
+    uint64_t requestId,
+    int32_t deviceId,
+    GamepadInputResult result,
+    const char* commandName)
+{
+  if (result == GamepadInputResult::success)
+  {
+    return;
+  }
+  ErrorReporter<StateMachineHandle>(
+      this,
+      handle,
+      requestId,
+      CommandQueue::Message::stateMachineError)
+      << "Gamepad " << deviceId << " " << gamepadInputResultDescription(result)
+      << " for " << commandName << ".";
 }
 
 // Maps a semantics bounds payload from artboard space to view space.
@@ -4440,6 +4508,156 @@ bool CommandServer::processCommands()
               requestId,
               CommandQueue::Message::stateMachineError)
               << "State machine " << handle << " not found for textInput.";
+        }
+        break;
+      }
+
+      case CommandQueue::Command::gamepadConnected:
+      {
+        StateMachineHandle handle;
+        uint64_t requestId;
+        GamepadSnapshot snapshot;
+        commandStream >> handle;
+        commandStream >> requestId;
+        m_commandQueue->m_gamepadSnapshots >> snapshot;
+        lock.unlock();
+        const int32_t deviceId = snapshot.deviceId;
+        if (auto wrapper = getStateMachineWrapper(handle))
+        {
+          std::unique_lock<std::mutex> stateMachineLock(wrapper->m_mutex);
+          bool needsAdvance = false;
+          const GamepadInputResult result = wrapper->instance->gamepadConnected(
+              std::move(snapshot),
+              &needsAdvance);
+          // Process connect-driven state changes before a following command,
+          // as pointer down does when it hits something.
+          if (needsAdvance)
+          {
+            wrapper->instance->advanceAndApply(0.0f);
+          }
+          stateMachineLock.unlock();
+          reportGamepadResult(
+              handle,
+              requestId,
+              deviceId,
+              result,
+              "gamepadConnected");
+        }
+        else
+        {
+          ErrorReporter<StateMachineHandle>(
+              this,
+              handle,
+              requestId,
+              CommandQueue::Message::stateMachineError)
+              << "State machine " << handle
+              << " not found for gamepadConnected.";
+        }
+        break;
+      }
+
+      case CommandQueue::Command::gamepadInputChanged:
+      {
+        StateMachineHandle handle;
+        uint64_t requestId;
+        int32_t deviceId;
+        std::vector<GamepadInputChange> changes;
+        commandStream >> handle;
+        commandStream >> requestId;
+        commandStream >> deviceId;
+        m_commandQueue->m_gamepadInputChanges >> changes;
+        lock.unlock();
+        if (auto wrapper = getStateMachineWrapper(handle))
+        {
+          if (hasRepeatedGamepadIndex(changes))
+          {
+            ErrorReporter<StateMachineHandle>(
+                this,
+                handle,
+                requestId,
+                CommandQueue::Message::stateMachineError)
+                << "Gamepad " << deviceId
+                << " changes the same button or axis more than once for "
+                   "gamepadInputChanged.";
+            break;
+          }
+          std::unique_lock<std::mutex> stateMachineLock(wrapper->m_mutex);
+          bool pressOrReleaseNeedsAdvance = false;
+          const GamepadInputResult
+              result = wrapper->instance->gamepadInputChanged(
+                  deviceId,
+                  changes,
+                  &pressOrReleaseNeedsAdvance);
+          // Process a press or release before a following command,
+          // as pointer down and up do when they hit something, so a press
+          // and release drained together both reach the state machine.
+          // Changes that leave every button as it was, including analog
+          // button values and axes, coalesce like pointer moves.
+          if (pressOrReleaseNeedsAdvance)
+          {
+            wrapper->instance->advanceAndApply(0.0f);
+          }
+          stateMachineLock.unlock();
+          reportGamepadResult(
+              handle,
+              requestId,
+              deviceId,
+              result,
+              "gamepadInputChanged");
+        }
+        else
+        {
+          ErrorReporter<StateMachineHandle>(
+              this,
+              handle,
+              requestId,
+              CommandQueue::Message::stateMachineError)
+              << "State machine " << handle
+              << " not found for gamepadInputChanged.";
+        }
+        break;
+      }
+
+      case CommandQueue::Command::gamepadDisconnected:
+      {
+        StateMachineHandle handle;
+        uint64_t requestId;
+        int32_t deviceId;
+        commandStream >> handle;
+        commandStream >> requestId;
+        commandStream >> deviceId;
+        lock.unlock();
+        if (auto wrapper = getStateMachineWrapper(handle))
+        {
+          std::unique_lock<std::mutex> stateMachineLock(wrapper->m_mutex);
+          bool needsAdvance = false;
+          const GamepadInputResult result = wrapper->instance
+                                                ->gamepadDisconnected(
+                                                    deviceId,
+                                                    &needsAdvance);
+          // Process disconnect-driven state changes before a following
+          // command, as pointer up does when it hits something.
+          if (needsAdvance)
+          {
+            wrapper->instance->advanceAndApply(0.0f);
+          }
+          stateMachineLock.unlock();
+          reportGamepadResult(
+              handle,
+              requestId,
+              deviceId,
+              result,
+              "gamepadDisconnected");
+        }
+        else
+        {
+          ErrorReporter<StateMachineHandle>(
+              this,
+              handle,
+              requestId,
+              CommandQueue::Message::stateMachineError)
+              << "State machine " << handle
+              << " not found for gamepadDisconnected.";
         }
         break;
       }

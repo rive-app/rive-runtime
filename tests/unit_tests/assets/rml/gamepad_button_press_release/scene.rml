@@ -1,0 +1,264 @@
+<Rive version="1" kind="fragment">
+    <!--
+      Source markup for assets/gamepad_button_press_release.riv. README.md,
+      next to this file, says how to rebuild it.
+
+      Main: gamepad events that a command server drains before the state
+      machine's next advance still reach the state machine (see
+      command_queue_test.cpp). Pad owns a FocusData and the Idle state
+      focuses it, so gamepad listeners targeting it fire. Each layer ends in
+      a state with no way back, reachable only if the machine advanced in
+      between two events. That state's animation sets one of Pad's custom
+      booleans, which writes it to the view model for the test to read:
+        - Layer: pressing the standard south button sets pressed, releasing
+          it clears pressed, and Idle moves on once pressed is true, setting
+          sawPress.
+        - Connect: a connection sets connected, a disconnection clears it,
+          and Waiting moves on once connected is true, setting sawConnect.
+        - Disconnect: Waiting moves to Armed once connected is true, then on
+          once connected is false again, setting sawDisconnect.
+
+      ListHost: a list whose Row focuses itself and listens for the standard
+      south button, so a press reaches a list row (see gamepad_test.cpp).
+    -->
+    <Artboard defaultStateMachineId="0:7" viewModelId="0:40" viewModelInstanceId="0:41" width="100" height="100" styleId="0:3" name="Main" id="0:2">
+        <LayoutComponentStyle name="Artboard Style" id="0:3"/>
+        <Shape x="50" y="50" name="Pad" id="0:10">
+            <Rectangle width="100" height="100" name="Path" id="0:11"/>
+            <Fill name="Fill" id="0:12">
+                <SolidColor colorValue="FF5FBDB2" name="Color" id="0:13"/>
+            </Fill>
+            <FocusData name="Focus" id="0:14"/>
+            <CustomPropertyBoolean name="Saw Press" id="0:15">
+                <DataBindContext sourcePathIds="0:40-0:47" propertyKey="245" direction="true"/>
+            </CustomPropertyBoolean>
+            <CustomPropertyBoolean name="Saw Connect" id="0:16">
+                <DataBindContext sourcePathIds="0:40-0:48" propertyKey="245" direction="true"/>
+            </CustomPropertyBoolean>
+            <CustomPropertyBoolean name="Saw Disconnect" id="0:17">
+                <DataBindContext sourcePathIds="0:40-0:49" propertyKey="245" direction="true"/>
+            </CustomPropertyBoolean>
+        </Shape>
+        <StateMachine name="Main Machine" id="0:7">
+            <StateMachineLayer name="Layer" id="0:8">
+                <AnyState x="0" y="-100"/>
+                <ExitState x="200" y="-100"/>
+                <EntryState>
+                    <StateTransition stateToId="0:20"/>
+                </EntryState>
+                <AnimationState x="100" animationId="0:30" id="0:20">
+                    <FocusActionTarget targetId="0:10"/>
+                    <StateTransition stateToId="0:21">
+                        <TransitionViewModelCondition>
+                            <TransitionPropertyViewModelComparator>
+                                <BindablePropertyBoolean>
+                                    <DataBindContext sourcePathIds="0:40-0:45" propertyKey="634"/>
+                                </BindablePropertyBoolean>
+                            </TransitionPropertyViewModelComparator>
+                            <TransitionValueBooleanComparator value="true"/>
+                        </TransitionViewModelCondition>
+                    </StateTransition>
+                </AnimationState>
+                <AnimationState x="300" animationId="0:32" id="0:21"/>
+            </StateMachineLayer>
+            <StateMachineLayer name="Connect" id="0:60">
+                <AnyState x="0" y="-100"/>
+                <ExitState x="200" y="-100"/>
+                <EntryState>
+                    <StateTransition stateToId="0:61"/>
+                </EntryState>
+                <AnimationState x="100" animationId="0:30" id="0:61">
+                    <StateTransition stateToId="0:62">
+                        <TransitionViewModelCondition>
+                            <TransitionPropertyViewModelComparator>
+                                <BindablePropertyBoolean>
+                                    <DataBindContext sourcePathIds="0:40-0:46" propertyKey="634"/>
+                                </BindablePropertyBoolean>
+                            </TransitionPropertyViewModelComparator>
+                            <TransitionValueBooleanComparator value="true"/>
+                        </TransitionViewModelCondition>
+                    </StateTransition>
+                </AnimationState>
+                <AnimationState x="300" animationId="0:33" id="0:62"/>
+            </StateMachineLayer>
+            <StateMachineLayer name="Disconnect" id="0:70">
+                <AnyState x="0" y="-100"/>
+                <ExitState x="200" y="-100"/>
+                <EntryState>
+                    <StateTransition stateToId="0:71"/>
+                </EntryState>
+                <AnimationState x="100" animationId="0:30" id="0:71">
+                    <StateTransition stateToId="0:72">
+                        <TransitionViewModelCondition>
+                            <TransitionPropertyViewModelComparator>
+                                <BindablePropertyBoolean>
+                                    <DataBindContext sourcePathIds="0:40-0:46" propertyKey="634"/>
+                                </BindablePropertyBoolean>
+                            </TransitionPropertyViewModelComparator>
+                            <TransitionValueBooleanComparator value="true"/>
+                        </TransitionViewModelCondition>
+                    </StateTransition>
+                </AnimationState>
+                <AnimationState x="300" animationId="0:30" id="0:72">
+                    <StateTransition stateToId="0:73">
+                        <TransitionViewModelCondition>
+                            <TransitionPropertyViewModelComparator>
+                                <BindablePropertyBoolean>
+                                    <DataBindContext sourcePathIds="0:40-0:46" propertyKey="634"/>
+                                </BindablePropertyBoolean>
+                            </TransitionPropertyViewModelComparator>
+                            <TransitionValueBooleanComparator value="false"/>
+                        </TransitionViewModelCondition>
+                    </StateTransition>
+                </AnimationState>
+                <AnimationState x="500" animationId="0:34" id="0:73"/>
+            </StateMachineLayer>
+            <StateMachineListener targetId="0:10" name="Press" id="0:50">
+                <ListenerInputTypeGamepad listenerTypeValue="gamepad">
+                    <GamepadInput kind="button" mapping="standard" inputIndex="0" buttonPhase="1"/>
+                </ListenerInputTypeGamepad>
+                <ListenerViewModelChange>
+                    <BindablePropertyBoolean propertyValue="true">
+                        <DataBindContext sourcePathIds="0:40-0:45" propertyKey="634" direction="true"/>
+                    </BindablePropertyBoolean>
+                </ListenerViewModelChange>
+            </StateMachineListener>
+            <StateMachineListener targetId="0:10" name="Release" id="0:51">
+                <ListenerInputTypeGamepad listenerTypeValue="gamepad">
+                    <GamepadInput kind="button" mapping="standard" inputIndex="0" buttonPhase="2"/>
+                </ListenerInputTypeGamepad>
+                <ListenerViewModelChange>
+                    <BindablePropertyBoolean propertyValue="false">
+                        <DataBindContext sourcePathIds="0:40-0:45" propertyKey="634" direction="true"/>
+                    </BindablePropertyBoolean>
+                </ListenerViewModelChange>
+            </StateMachineListener>
+            <StateMachineListener targetId="0:10" name="Connected" id="0:52">
+                <ListenerInputTypeGamepad listenerTypeValue="gamepad">
+                    <GamepadInput kind="connected"/>
+                </ListenerInputTypeGamepad>
+                <ListenerViewModelChange>
+                    <BindablePropertyBoolean propertyValue="true">
+                        <DataBindContext sourcePathIds="0:40-0:46" propertyKey="634" direction="true"/>
+                    </BindablePropertyBoolean>
+                </ListenerViewModelChange>
+            </StateMachineListener>
+            <StateMachineListener targetId="0:10" name="Disconnected" id="0:53">
+                <ListenerInputTypeGamepad listenerTypeValue="gamepad">
+                    <GamepadInput kind="disconnected"/>
+                </ListenerInputTypeGamepad>
+                <ListenerViewModelChange>
+                    <BindablePropertyBoolean propertyValue="false">
+                        <DataBindContext sourcePathIds="0:40-0:46" propertyKey="634" direction="true"/>
+                    </BindablePropertyBoolean>
+                </ListenerViewModelChange>
+            </StateMachineListener>
+        </StateMachine>
+        <LinearAnimation duration="60" name="Idle" id="0:30"/>
+        <LinearAnimation duration="60" name="Saw Press" id="0:32">
+            <KeyedObject objectId="0:15">
+                <KeyedProperty property="propertyValue">
+                    <KeyFrameBool value="true"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+        <LinearAnimation duration="60" name="Saw Connect" id="0:33">
+            <KeyedObject objectId="0:16">
+                <KeyedProperty property="propertyValue">
+                    <KeyFrameBool value="true"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+        <LinearAnimation duration="60" name="Saw Disconnect" id="0:34">
+            <KeyedObject objectId="0:17">
+                <KeyedProperty property="propertyValue">
+                    <KeyFrameBool value="true"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+    </Artboard>
+
+    <ViewModel defaultInstanceId="0:41" name="Pad" id="0:40">
+        <ViewModelPropertyBoolean name="pressed" id="0:45"/>
+        <ViewModelPropertyBoolean name="connected" id="0:46"/>
+        <ViewModelPropertyBoolean name="sawPress" id="0:47"/>
+        <ViewModelPropertyBoolean name="sawConnect" id="0:48"/>
+        <ViewModelPropertyBoolean name="sawDisconnect" id="0:49"/>
+        <ViewModelInstance exports="true" name="Default" id="0:41">
+            <ViewModelInstanceBoolean propertyValue="false" viewModelPropertyId="0:45"/>
+            <ViewModelInstanceBoolean propertyValue="false" viewModelPropertyId="0:46"/>
+            <ViewModelInstanceBoolean propertyValue="false" viewModelPropertyId="0:47"/>
+            <ViewModelInstanceBoolean propertyValue="false" viewModelPropertyId="0:48"/>
+            <ViewModelInstanceBoolean propertyValue="false" viewModelPropertyId="0:49"/>
+        </ViewModelInstance>
+    </ViewModel>
+
+    <Artboard defaultStateMachineId="1:7" viewModelId="1:60" x="200" width="100" height="100" styleId="1:3" name="ListHost" id="1:2">
+        <LayoutComponentStyle name="Artboard Style" id="1:3"/>
+        <ArtboardComponentList name="Rows" id="1:10">
+            <DataBindContext sourcePathIds="1:60-1:61" propertyKey="800"/>
+        </ArtboardComponentList>
+        <StateMachine name="Host Machine" id="1:7">
+            <StateMachineLayer name="Layer" id="1:8">
+                <AnyState x="0" y="-100"/>
+                <ExitState x="200" y="-100"/>
+                <EntryState>
+                    <StateTransition stateToId="1:20"/>
+                </EntryState>
+                <AnimationState x="100" animationId="1:30" id="1:20"/>
+            </StateMachineLayer>
+        </StateMachine>
+        <LinearAnimation duration="60" name="Idle" id="1:30"/>
+    </Artboard>
+
+    <Artboard isComponent="true" defaultStateMachineId="2:7" viewModelId="2:40" x="400" width="100" height="40" styleId="2:4" name="Row" id="2:2">
+        <LayoutComponentStyle name="Artboard Style" id="2:4"/>
+        <Shape x="50" y="20" name="Button" id="2:10">
+            <Rectangle width="100" height="40" name="Path" id="2:11"/>
+            <Fill name="Fill" id="2:12">
+                <SolidColor colorValue="FF5FBDB2" name="Color" id="2:13"/>
+            </Fill>
+            <FocusData name="Focus" id="2:14"/>
+        </Shape>
+        <StateMachine name="Row Machine" id="2:7">
+            <StateMachineLayer name="Layer" id="2:8">
+                <AnyState x="0" y="-100"/>
+                <ExitState x="200" y="-100"/>
+                <EntryState>
+                    <StateTransition stateToId="2:20"/>
+                </EntryState>
+                <AnimationState x="100" animationId="2:30" id="2:20">
+                    <FocusActionTarget targetId="2:10"/>
+                </AnimationState>
+            </StateMachineLayer>
+            <StateMachineListener targetId="2:10" name="Press" id="2:50">
+                <ListenerInputTypeGamepad listenerTypeValue="gamepad">
+                    <GamepadInput kind="button" mapping="standard" inputIndex="0" buttonPhase="1"/>
+                </ListenerInputTypeGamepad>
+                <ListenerViewModelChange>
+                    <BindablePropertyBoolean propertyValue="true">
+                        <DataBindContext sourcePathIds="2:40-2:45" propertyKey="634" direction="true"/>
+                    </BindablePropertyBoolean>
+                </ListenerViewModelChange>
+            </StateMachineListener>
+        </StateMachine>
+        <LinearAnimation duration="60" name="Idle" id="2:30"/>
+    </Artboard>
+    <ComponentAsset artboardId="2:2" name="Row" id="2:3"/>
+
+    <ViewModel defaultInstanceId="2:41" name="RowData" id="2:40">
+        <ViewModelPropertyBoolean name="pressed" id="2:45"/>
+        <ViewModelInstance exports="true" name="One" id="2:41">
+            <ViewModelInstanceBoolean propertyValue="false" viewModelPropertyId="2:45"/>
+        </ViewModelInstance>
+    </ViewModel>
+
+    <ViewModel defaultInstanceId="1:62" name="Rows" id="1:60">
+        <ViewModelPropertyList name="items" id="1:61"/>
+        <ViewModelInstance exports="true" name="Default" id="1:62">
+            <ViewModelInstanceList viewModelPropertyId="1:61">
+                <ViewModelInstanceListItem viewModelId="2:40" viewModelInstanceId="2:41"/>
+            </ViewModelInstanceList>
+        </ViewModelInstance>
+    </ViewModel>
+</Rive>

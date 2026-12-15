@@ -2307,9 +2307,21 @@ public:
                        ->stateMachineInstance();
         if (smi != nullptr)
         {
-          smi->broadcastGamepadToScriptedDrawables(
+          auto nestedResult = smi->broadcastGamepadToScriptedDrawables(
               invocation,
               alreadyDispatched);
+          if (nestedResult == HitResult::hitOpaque ||
+              (nestedResult == HitResult::hit && hitResult == HitResult::none))
+          {
+            hitResult = nestedResult;
+          }
+          // Gamepad listeners mark only their own state machine, so pass
+          // that on for the parent to know a nested listener received the
+          // event.
+          if (smi->needsAdvance())
+          {
+            m_stateMachineInstance->markNeedsAdvance();
+          }
         }
       }
     }
@@ -3222,6 +3234,12 @@ public:
           itemHitResult = stateMachine->broadcastGamepadToScriptedDrawables(
               invocation,
               alreadyDispatched);
+        }
+        // Gamepad listeners mark only their own state machine, so pass that
+        // on for the list's state machine to know a row received the event.
+        if (stateMachine->needsAdvance())
+        {
+          m_stateMachineInstance->markNeedsAdvance();
         }
 
         if ((hitResult == HitResult::none &&

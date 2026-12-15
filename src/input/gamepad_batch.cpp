@@ -82,56 +82,185 @@ static bool readConnectedPayload(
   {
     outSnapshot.axes[a] = reader.readFloat32();
   }
-  if (reader.hasError())
-  {
-    return false;
-  }
-  // buttonMask is not on the wire — derive it from the per-button values.
-  recomputeButtonMaskFromValues(outSnapshot);
-  return true;
+  // buttonMask is not on the wire; StateMachineInstance::gamepadConnected
+  // derives it from the per-button values.
+  return !reader.hasError();
 }
 
-static bool applyUpdateChange(
+// Whether `change` names a button or axis `snapshot` connected with.
+static bool isChangeInRange(
+    const GamepadSnapshot& snapshot,
+    const GamepadInputChange& change)
+{
+  return change.kind == GamepadInputChangeKind::button
+             ? change.index < snapshot.buttonValues.size()
+             : change.index < snapshot.axes.size();
+}
+
+static void applyUpdateChange(
     GamepadSnapshot& snap,
     const GamepadInputChange& ch)
 {
   if (ch.kind == GamepadInputChangeKind::button)
   {
-    if (ch.index >= kGamepadBatchMaxButtons)
-    {
-      return false;
-    }
-    if (snap.buttonValues.size() <= ch.index)
-    {
-      snap.buttonValues.resize(ch.index + 1, 0.f);
-    }
     snap.buttonValues[ch.index] = ch.value;
-    recomputeButtonMaskFromValues(snap);
   }
   else
   {
-    if (ch.index >= kGamepadBatchMaxAxes)
-    {
-      return false;
-    }
-    if (snap.axes.size() <= ch.index)
-    {
-      snap.axes.resize(ch.index + 1, 0.f);
-    }
     snap.axes[ch.index] = ch.value;
   }
-  return true;
 }
 
 static GamepadEventInvocation makeEventInvocation(
-    const GamepadSnapshot& afterApply,
+    GamepadSnapshot afterApply,
     const GamepadInputChange& ch)
 {
   GamepadEventInvocation ev;
-  ev.fullState = afterApply;
+  ev.fullState = std::move(afterApply);
   ev.change = ch;
-  fillStandardIntent(afterApply, ev);
+  fillStandardIntent(ev.fullState, ev);
   return ev;
+}
+
+// Sends `invocation` up the focus chain, then to every gamepad-aware script
+// the focus chain did not already reach. Returns whether a script received
+// it or the state machine needs an advance. The second is how a state
+// machine listener reports receipt: its return value stays false so every
+// matching listener runs.
+static bool dispatchGamepadInvocation(
+    StateMachineInstance& stateMachine,
+    const ListenerInvocation& invocation)
+{
+  ScriptedDrawable* dispatched = nullptr;
+  bool received = false;
+  if (FocusManager* focusManager = stateMachine.focusManager())
+  {
+    received = focusManager->gamepadDispatch(invocation, &dispatched);
+  }
+  const HitResult broadcastResult = stateMachine
+                                        .broadcastGamepadToScriptedDrawables(
+                                            invocation,
+                                            dispatched);
+  return received || broadcastResult != HitResult::none ||
+         stateMachine.needsAdvance();
+}
+
+GamepadInputResult StateMachineInstance::gamepadConnected(
+    GamepadSnapshot snapshot,
+    bool* needsAdvance)
+{
+  if (needsAdvance != nullptr)
+  {
+    *needsAdvance = false;
+  }
+  if (snapshot.buttonValues.size() > kGamepadBatchMaxButtons ||
+      snapshot.axes.size() > kGamepadBatchMaxAxes)
+  {
+    return GamepadInputResult::tooManyInputs;
+  }
+  recomputeButtonMaskFromValues(snapshot);
+  GamepadSnapshot& stored = ensureInputExtras()
+                                .embedderGamepads[snapshot.deviceId];
+  stored = std::move(snapshot);
+  const bool dispatchNeedsAdvance = dispatchGamepadInvocation(
+      *this,
+      ListenerInvocation::gamepadConnected(stored));
+  if (needsAdvance != nullptr)
+  {
+    *needsAdvance = dispatchNeedsAdvance;
+  }
+  return GamepadInputResult::success;
+}
+
+GamepadInputResult StateMachineInstance::gamepadInputChanged(
+    int32_t deviceId,
+    Span<const GamepadInputChange> changes,
+    bool* pressOrReleaseNeedsAdvance)
+{
+  if (pressOrReleaseNeedsAdvance != nullptr)
+  {
+    *pressOrReleaseNeedsAdvance = false;
+  }
+  SMIInputExtras* extras = inputExtras();
+  if (extras == nullptr)
+  {
+    return GamepadInputResult::unknownDevice;
+  }
+  auto found = extras->embedderGamepads.find(deviceId);
+  if (found == extras->embedderGamepads.end())
+  {
+    return GamepadInputResult::unknownDevice;
+  }
+  GamepadSnapshot& stored = found->second;
+  for (const auto& change : changes)
+  {
+    if (!isChangeInRange(stored, change))
+    {
+      return GamepadInputResult::indexOutOfRange;
+    }
+  }
+  // Apply all changes to the stored snapshot first so that every
+  // dispatched event sees the same fully-updated `fullState`...
+  const uint64_t previousButtonMask = stored.buttonMask;
+  for (const auto& change : changes)
+  {
+    applyUpdateChange(stored, change);
+  }
+  recomputeButtonMaskFromValues(stored);
+  // A button is pressed or released when its bit differs between the masks.
+  const uint64_t flippedButtons = stored.buttonMask ^ previousButtonMask;
+  // ...then dispatch one event per change carrying that final state plus the
+  // specific change that occurred. Dispatch reads a copy, because a handler
+  // may connect or disconnect a gamepad and invalidate the stored snapshot.
+  // The last event takes the copy itself.
+  GamepadSnapshot finalSnapshot = stored;
+  bool anyPressOrReleaseNeedsAdvance = false;
+  for (size_t i = 0; i < changes.size(); i++)
+  {
+    const GamepadInputChange& change = changes[i];
+    const bool isLast = i + 1 == changes.size();
+    const bool dispatchNeedsAdvance = dispatchGamepadInvocation(
+        *this,
+        ListenerInvocation::gamepadEvent(makeEventInvocation(
+            isLast ? std::move(finalSnapshot) : finalSnapshot,
+            change)));
+    const bool pressesOrReleases = change.kind ==
+                                       GamepadInputChangeKind::button &&
+                                   (flippedButtons &
+                                    (uint64_t(1) << change.index)) != 0;
+    if (dispatchNeedsAdvance && pressesOrReleases)
+    {
+      anyPressOrReleaseNeedsAdvance = true;
+    }
+  }
+  if (pressOrReleaseNeedsAdvance != nullptr)
+  {
+    *pressOrReleaseNeedsAdvance = anyPressOrReleaseNeedsAdvance;
+  }
+  return GamepadInputResult::success;
+}
+
+GamepadInputResult StateMachineInstance::gamepadDisconnected(
+    int32_t deviceId,
+    bool* needsAdvance)
+{
+  if (needsAdvance != nullptr)
+  {
+    *needsAdvance = false;
+  }
+  SMIInputExtras* extras = inputExtras();
+  if (extras == nullptr || extras->embedderGamepads.erase(deviceId) == 0)
+  {
+    return GamepadInputResult::unknownDevice;
+  }
+  const bool dispatchNeedsAdvance = dispatchGamepadInvocation(
+      *this,
+      ListenerInvocation::gamepadDisconnected(deviceId));
+  if (needsAdvance != nullptr)
+  {
+    *needsAdvance = dispatchNeedsAdvance;
+  }
+  return GamepadInputResult::success;
 }
 
 // Decode a little-endian binary batch of gamepad events produced by the
@@ -180,15 +309,12 @@ bool StateMachineInstance::submitGamepadsFromBuffer(
   {
     return false;
   }
-  FocusManager* fm = focusManager();
-  if (fm == nullptr)
+  // The wire format rejects a batch for a state machine with no focus
+  // manager, which the typed calls above don't need.
+  if (focusManager() == nullptr)
   {
     return false;
   }
-  // An embedder submitting a batch is exactly the moment gamepad state
-  // starts existing on this instance, so allocate the cluster up front and
-  // keep the pointer for the whole drain.
-  SMIInputExtras& extras = ensureInputExtras();
   // reachedEnd() returns true once the cursor hits end-of-buffer OR the
   // reader has flagged an overflow, so any partial-record read inside the
   // loop will both `return false` and naturally terminate iteration.
@@ -205,16 +331,10 @@ bool StateMachineInstance::submitGamepadsFromBuffer(
       case GamepadRecordType::connected:
       {
         GamepadSnapshot snap;
-        if (!readConnectedPayload(reader, snap))
+        if (!readConnectedPayload(reader, snap) ||
+            gamepadConnected(std::move(snap)) != GamepadInputResult::success)
         {
           return false;
-        }
-        extras.embedderGamepads[snap.deviceId] = snap;
-        {
-          auto invocation = ListenerInvocation::gamepadConnected(snap);
-          ScriptedDrawable* dispatched = nullptr;
-          (void)fm->gamepadDispatch(invocation, &dispatched);
-          broadcastGamepadToScriptedDrawables(invocation, dispatched);
         }
         break;
       }
@@ -223,13 +343,6 @@ bool StateMachineInstance::submitGamepadsFromBuffer(
         const int32_t deviceId = static_cast<int32_t>(reader.readUint32());
         const uint8_t nChanges = reader.readByte();
         if (reader.hasError())
-        {
-          return false;
-        }
-        // Updates must target a gamepad we've previously seen
-        // connected; otherwise we have no snapshot to mutate.
-        auto it = extras.embedderGamepads.find(deviceId);
-        if (it == extras.embedderGamepads.end())
         {
           return false;
         }
@@ -251,26 +364,10 @@ bool StateMachineInstance::submitGamepadsFromBuffer(
           ch.value = fval;
           changes.push_back(ch);
         }
-        // Apply all changes to the stored snapshot first so that every
-        // dispatched event sees the same fully-updated `fullState`...
-        GamepadSnapshot& snap = it->second;
-        for (const auto& ch : changes)
+        if (gamepadInputChanged(deviceId, changes) !=
+            GamepadInputResult::success)
         {
-          if (!applyUpdateChange(snap, ch))
-          {
-            return false;
-          }
-        }
-        // ...then dispatch one event per change carrying that final
-        // state plus the specific change that occurred.
-        const GamepadSnapshot finalSnap = snap;
-        for (const auto& ch : changes)
-        {
-          GamepadEventInvocation evi = makeEventInvocation(finalSnap, ch);
-          auto invocation = ListenerInvocation::gamepadEvent(std::move(evi));
-          ScriptedDrawable* dispatched = nullptr;
-          (void)fm->gamepadDispatch(invocation, &dispatched);
-          broadcastGamepadToScriptedDrawables(invocation, dispatched);
+          return false;
         }
         break;
       }
@@ -281,13 +378,15 @@ bool StateMachineInstance::submitGamepadsFromBuffer(
         {
           return false;
         }
-        extras.embedderGamepads.erase(deviceId);
+        // Unlike gamepadDisconnected, the wire format dispatches a
+        // disconnect for any device ID, connected or not.
+        if (SMIInputExtras* extras = inputExtras())
         {
-          auto invocation = ListenerInvocation::gamepadDisconnected(deviceId);
-          ScriptedDrawable* dispatched = nullptr;
-          (void)fm->gamepadDispatch(invocation, &dispatched);
-          broadcastGamepadToScriptedDrawables(invocation, dispatched);
+          extras->embedderGamepads.erase(deviceId);
         }
+        dispatchGamepadInvocation(
+            *this,
+            ListenerInvocation::gamepadDisconnected(deviceId));
         break;
       }
       default:
@@ -369,4 +468,18 @@ HitResult StateMachineInstance::broadcastGamepadToScriptedDrawables(
   return hitSomething ? hitOpaque ? HitResult::hitOpaque : HitResult::hit
                       : HitResult::none;
 }
+
+#ifdef TESTING
+const GamepadSnapshot* StateMachineInstance::testing_getGamepadSnapshot(
+    int32_t deviceId) const
+{
+  const SMIInputExtras* extras = inputExtras();
+  if (extras == nullptr)
+  {
+    return nullptr;
+  }
+  auto found = extras->embedderGamepads.find(deviceId);
+  return found != extras->embedderGamepads.end() ? &found->second : nullptr;
+}
+#endif
 } // namespace rive

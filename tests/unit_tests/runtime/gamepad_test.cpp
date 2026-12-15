@@ -3,6 +3,10 @@
 #include "rive/artboard.hpp"
 #include "rive/backboard.hpp"
 #include "rive/file.hpp"
+#include "rive/animation/listener_invocation.hpp"
+#include "rive/input/focus_manager.hpp"
+#include "rive/input/focus_node.hpp"
+#include "rive/input/focusable.hpp"
 #include "rive/input/gamepad_batch.hpp"
 #include "rive/input/gamepad_snapshot.hpp"
 #include "rive/input/standard_gamepad.hpp"
@@ -275,6 +279,361 @@ TEST_CASE(
   wb.disconnected(/*deviceId*/ 1234);
 
   CHECK(stateMachine->submitGamepadsFromBuffer(wb.buf.data(), wb.buf.size()));
+}
+
+namespace
+{
+// Opens `path`, binds its default view model instance if it has one, and
+// advances once so entry states run. In listener_input_values.riv that
+// focuses the node its gamepad listeners are on.
+std::unique_ptr<StateMachineInstance> openStateMachine(
+    const char* path,
+    rcp<File>& fileOut,
+    std::unique_ptr<ArtboardInstance>& artboardOut,
+    const char* artboardName = nullptr)
+{
+  fileOut = ReadRiveFile(path);
+  artboardOut = artboardName == nullptr ? fileOut->artboardDefault()
+                                        : fileOut->artboardNamed(artboardName);
+  REQUIRE(artboardOut != nullptr);
+  auto stateMachine = artboardOut->stateMachineAt(0);
+  REQUIRE(stateMachine != nullptr);
+  if (auto vmi = fileOut->createDefaultViewModelInstance(artboardOut.get()))
+  {
+    stateMachine->bindViewModelInstance(vmi);
+  }
+  stateMachine->advanceAndApply(0.016f);
+  return stateMachine;
+}
+
+// A standard-layout snapshot with every button and axis at rest.
+GamepadSnapshot restingSnapshot(int32_t deviceId)
+{
+  GamepadSnapshot snapshot;
+  snapshot.deviceId = deviceId;
+  snapshot.buttonValues.assign(17, 0.f);
+  snapshot.axes.assign(4, 0.f);
+  return snapshot;
+}
+} // namespace
+
+TEST_CASE(
+    "gamepad input changed reports a press or release that reached a listener",
+    "[gamepad]")
+{
+  // A state machine listener on the focused node receives every gamepad
+  // change.
+  rcp<File> file;
+  std::unique_ptr<ArtboardInstance> artboard;
+  auto stateMachine = openStateMachine(
+      "assets/listener_input_values.riv",
+      file,
+      artboard);
+
+  constexpr int32_t kDeviceId = 1;
+  REQUIRE(
+      stateMachine->gamepadConnected(restingSnapshot(kDeviceId)) ==
+      GamepadInputResult::success);
+
+  // Sends `changes` to `deviceId` and returns whether a press or release
+  // reached a listener. The flag starts true so a call that leaves it
+  // untouched fails the checks that expect false. Advancing afterwards, as
+  // the server does, keeps one call's listener changes from counting for
+  // the next.
+  auto pressOrReleaseNeedsAdvance =
+      [&](int32_t deviceId,
+          std::vector<GamepadInputChange> changes,
+          GamepadInputResult expectedResult = GamepadInputResult::success) {
+        bool needsAdvance = true;
+        CHECK(
+            stateMachine->gamepadInputChanged(
+                deviceId,
+                changes,
+                &needsAdvance) == expectedResult);
+        stateMachine->advanceAndApply(0.0f);
+        return needsAdvance;
+      };
+
+  const auto south = static_cast<uint8_t>(StandardGamepadButton::south);
+  const auto button = GamepadInputChangeKind::button;
+  const auto axis = GamepadInputChangeKind::axis;
+
+  // A button counts as pressed from 0.5, so moving below that is not a press.
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(kDeviceId, {{button, south, 0.3f}}));
+  CHECK(pressOrReleaseNeedsAdvance(kDeviceId, {{button, south, 1.f}}));
+  // Still pressed, only the analog value changed.
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(kDeviceId, {{button, south, 0.8f}}));
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(kDeviceId, {{axis, 0, 0.5f}}));
+  CHECK(pressOrReleaseNeedsAdvance(kDeviceId, {{button, south, 0.f}}));
+
+  // Rejected calls change nothing, so they press nothing.
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(
+      /*deviceId=*/2,
+      {{button, south, 1.f}},
+      GamepadInputResult::unknownDevice));
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(
+      kDeviceId,
+      {{button, south, 1.f}, {button, kGamepadBatchMaxButtons, 1.f}},
+      GamepadInputResult::indexOutOfRange));
+  CHECK(stateMachine->testing_getGamepadSnapshot(kDeviceId)->buttonMask == 0);
+}
+
+TEST_CASE("a gamepad change past the connected counts is rejected", "[gamepad]")
+{
+  SerializingFactory silver;
+  rcp<File> file;
+  std::unique_ptr<ArtboardInstance> artboard;
+  auto stateMachine = openReadyStateMachine(file, artboard, silver);
+
+  const int32_t kDeviceId = 1;
+  const GamepadSnapshot connected = restingSnapshot(kDeviceId);
+  const auto buttonCount = static_cast<uint8_t>(connected.buttonValues.size());
+  const auto axisCount = static_cast<uint8_t>(connected.axes.size());
+  REQUIRE(
+      stateMachine->gamepadConnected(connected) == GamepadInputResult::success);
+
+  const auto button = GamepadInputChangeKind::button;
+  const auto axis = GamepadInputChangeKind::axis;
+  auto change = [&](std::vector<GamepadInputChange> changes) {
+    return stateMachine->gamepadInputChanged(kDeviceId, changes);
+  };
+
+  // The last connected index is accepted.
+  CHECK(
+      change(
+          {{button, static_cast<uint8_t>(buttonCount - 1), 1.f},
+           {axis, static_cast<uint8_t>(axisCount - 1), 1.f}}) ==
+      GamepadInputResult::success);
+  // The next is not, and rejects the whole call.
+  CHECK(
+      change({{button, 0, 1.f}, {button, buttonCount, 1.f}}) ==
+      GamepadInputResult::indexOutOfRange);
+  CHECK(
+      change({{axis, 0, 1.f}, {axis, axisCount, 1.f}}) ==
+      GamepadInputResult::indexOutOfRange);
+
+  // The wire format follows the same rule.
+  WireBuilder wb;
+  wb.header();
+  wb.updateOne(kDeviceId, button, buttonCount, 1.f);
+  CHECK_FALSE(
+      stateMachine->submitGamepadsFromBuffer(wb.buf.data(), wb.buf.size()));
+
+  const GamepadSnapshot* stored = stateMachine->testing_getGamepadSnapshot(
+      kDeviceId);
+  REQUIRE(stored != nullptr);
+  CHECK(stored->buttonValues.size() == buttonCount);
+  CHECK(stored->axes.size() == axisCount);
+  CHECK(stored->buttonValues[0] == 0.f);
+  CHECK(stored->axes[0] == 0.f);
+}
+
+namespace
+{
+// A focused recipient that keeps the state each gamepad event carries.
+class RecordingGamepadFocusable : public Focusable
+{
+public:
+  bool keyInput(Key, KeyModifiers, bool, bool) override { return false; }
+  bool textInput(const std::string&) override { return false; }
+  void focused() override {}
+  void blurred() override {}
+  bool gamepadDispatch(const ListenerInvocation& invocation, ScriptedDrawable**)
+      override
+  {
+    if (auto event = invocation.asGamepadEvent())
+    {
+      states.push_back(event->fullState);
+    }
+    return false;
+  }
+
+  std::vector<GamepadSnapshot> states;
+};
+} // namespace
+
+TEST_CASE(
+    "every event of a gamepad change carries all of the call's changes",
+    "[gamepad]")
+{
+  rcp<File> file;
+  std::unique_ptr<ArtboardInstance> artboard;
+  auto stateMachine = openStateMachine("assets/entry.riv", file, artboard);
+  RecordingGamepadFocusable recipient;
+  FocusManager* manager = artboard->ensureFocusManager();
+  auto node = make_rcp<FocusNode>(&recipient);
+  manager->addChild(nullptr, node);
+  manager->setFocus(std::move(node));
+  constexpr int32_t kDeviceId = 1;
+  REQUIRE(
+      stateMachine->gamepadConnected(restingSnapshot(kDeviceId)) ==
+      GamepadInputResult::success);
+
+  const std::vector<GamepadInputChange> changes = {
+      {GamepadInputChangeKind::button, 0, 1.f},
+      {GamepadInputChangeKind::axis, 2, 0.5f},
+  };
+  REQUIRE(
+      stateMachine->gamepadInputChanged(kDeviceId, changes) ==
+      GamepadInputResult::success);
+
+  // The first event already holds the axis change that follows it.
+  REQUIRE(recipient.states.size() == 2);
+  for (const GamepadSnapshot& state : recipient.states)
+  {
+    CHECK(state.buttonValues[0] == 1.f);
+    CHECK(state.axes[2] == 0.5f);
+  }
+}
+
+TEST_CASE(
+    "gamepad events that nothing receives don't report needing an advance",
+    "[gamepad]")
+{
+  // No listener or script in this file takes gamepad input.
+  rcp<File> file;
+  std::unique_ptr<ArtboardInstance> artboard;
+  auto stateMachine = openStateMachine("assets/entry.riv", file, artboard);
+
+  constexpr int32_t kDeviceId = 1;
+  bool needsAdvance = true;
+  CHECK(
+      stateMachine->gamepadConnected(
+          restingSnapshot(kDeviceId),
+          &needsAdvance) == GamepadInputResult::success);
+  CHECK_FALSE(needsAdvance);
+
+  // The press is stored but reaches nothing.
+  const std::vector<GamepadInputChange> press = {
+      {GamepadInputChangeKind::button,
+       static_cast<uint8_t>(StandardGamepadButton::south),
+       1.f}};
+  needsAdvance = true;
+  CHECK(
+      stateMachine->gamepadInputChanged(kDeviceId, press, &needsAdvance) ==
+      GamepadInputResult::success);
+  CHECK_FALSE(needsAdvance);
+  CHECK(stateMachine->testing_getGamepadSnapshot(kDeviceId)->buttonMask != 0);
+
+  needsAdvance = true;
+  CHECK(
+      stateMachine->gamepadDisconnected(kDeviceId, &needsAdvance) ==
+      GamepadInputResult::success);
+  CHECK_FALSE(needsAdvance);
+}
+
+TEST_CASE(
+    "gamepad events a nested listener receives report needing an advance",
+    "[gamepad]")
+{
+  // `Parent` nests an artboard with a listener on the right shoulder's
+  // release.
+  rcp<File> file;
+  std::unique_ptr<ArtboardInstance> artboard;
+  auto stateMachine = openStateMachine(
+      "assets/gamepad_inputs_test.riv",
+      file,
+      artboard,
+      "Parent");
+
+  constexpr int32_t kDeviceId = 1;
+  REQUIRE(
+      stateMachine->gamepadConnected(restingSnapshot(kDeviceId)) ==
+      GamepadInputResult::success);
+  stateMachine->advanceAndApply(0.0f);
+
+  auto pressOrReleaseNeedsAdvance = [&](StandardGamepadButton button,
+                                        float value) {
+    const std::vector<GamepadInputChange> changes = {
+        {GamepadInputChangeKind::button, static_cast<uint8_t>(button), value}};
+    bool needsAdvance = false;
+    CHECK(
+        stateMachine->gamepadInputChanged(kDeviceId, changes, &needsAdvance) ==
+        GamepadInputResult::success);
+    stateMachine->advanceAndApply(0.0f);
+    return needsAdvance;
+  };
+
+  // Nothing in either artboard listens to this button.
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(StandardGamepadButton::south, 1.f));
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(StandardGamepadButton::south, 0.f));
+
+  CHECK_FALSE(
+      pressOrReleaseNeedsAdvance(StandardGamepadButton::rightShoulder, 1.f));
+  CHECK(pressOrReleaseNeedsAdvance(StandardGamepadButton::rightShoulder, 0.f));
+}
+
+TEST_CASE(
+    "gamepad events a list row's listener receives report needing an advance",
+    "[gamepad]")
+{
+  // `ListHost` lists one `Row`, which focuses itself and listens for the
+  // south button's press.
+  rcp<File> file;
+  std::unique_ptr<ArtboardInstance> artboard;
+  auto stateMachine = openStateMachine(
+      "assets/gamepad_button_press_release.riv",
+      file,
+      artboard,
+      "ListHost");
+
+  constexpr int32_t kDeviceId = 1;
+  REQUIRE(
+      stateMachine->gamepadConnected(restingSnapshot(kDeviceId)) ==
+      GamepadInputResult::success);
+  stateMachine->advanceAndApply(0.0f);
+
+  auto pressOrReleaseNeedsAdvance = [&](StandardGamepadButton button,
+                                        float value) {
+    const std::vector<GamepadInputChange> changes = {
+        {GamepadInputChangeKind::button, static_cast<uint8_t>(button), value}};
+    bool needsAdvance = false;
+    CHECK(
+        stateMachine->gamepadInputChanged(kDeviceId, changes, &needsAdvance) ==
+        GamepadInputResult::success);
+    stateMachine->advanceAndApply(0.0f);
+    return needsAdvance;
+  };
+
+  // Nothing listens to this button.
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(StandardGamepadButton::east, 1.f));
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(StandardGamepadButton::east, 0.f));
+
+  CHECK(pressOrReleaseNeedsAdvance(StandardGamepadButton::south, 1.f));
+  CHECK_FALSE(pressOrReleaseNeedsAdvance(StandardGamepadButton::south, 0.f));
+}
+
+TEST_CASE(
+    "gamepad disconnected rejects a device that is not connected",
+    "[gamepad]")
+{
+  rcp<File> file;
+  std::unique_ptr<ArtboardInstance> artboard;
+  auto stateMachine = openStateMachine(
+      "assets/listener_input_values.riv",
+      file,
+      artboard);
+
+  bool needsAdvance = true;
+  CHECK(
+      stateMachine->gamepadDisconnected(/*deviceId=*/1, &needsAdvance) ==
+      GamepadInputResult::unknownDevice);
+  CHECK_FALSE(needsAdvance);
+
+  REQUIRE(
+      stateMachine->gamepadConnected(restingSnapshot(/*deviceId=*/1)) ==
+      GamepadInputResult::success);
+  CHECK(
+      stateMachine->gamepadDisconnected(/*deviceId=*/1) ==
+      GamepadInputResult::success);
+  CHECK(stateMachine->testing_getGamepadSnapshot(1) == nullptr);
+
+  // Disconnecting it a second time finds nothing to disconnect.
+  needsAdvance = true;
+  CHECK(
+      stateMachine->gamepadDisconnected(/*deviceId=*/1, &needsAdvance) ==
+      GamepadInputResult::unknownDevice);
+  CHECK_FALSE(needsAdvance);
 }
 
 // The test asset carries Luau bytecode scripts, which only the Luau
