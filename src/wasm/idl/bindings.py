@@ -7,7 +7,7 @@ the AnimaScript std and web import objects. generate.py --check fails when
 the generated files drift from this source.
 """
 
-from lane_layout import LANE_KINDS
+from lane_layout import COMPILER_LANE_KINDS, LANE_KINDS
 
 
 def u32(name):
@@ -272,6 +272,8 @@ PODS = [
 
 
 LANES = tuple(kind for kind, _, _ in LANE_KINDS)
+# Every lane kind the compiler knows, the runtime's first.
+ALL_LANES = LANES + tuple(COMPILER_LANE_KINDS)
 
 
 def op(name, params=(), ret=None, guard=None, boot=None,
@@ -1800,12 +1802,14 @@ def lane_import(module, lanes, name=None):
 
 # What lane modules may import besides the namespaces above: the natives the
 # host registers by hand for lanes, and the console. Starting a timer
-# allocates, so the audio thread keeps none.
+# allocates, so the audio thread keeps none. Server code reaches Rive Cloud
+# only through rive_server_v1, which the script host answers.
 LANE_IMPORTS = [
-    lane_import('rive_lane_v1', LANES),
+    lane_import('rive_lane_v1', ALL_LANES),
     lane_import('rive_job_v1', ('job',)),
     lane_import('rive_worker_v1', ('worker',)),
-] + [lane_import('env', LANES, 'console.' + level)
+    lane_import('rive_server_v1', ('backend',)),
+] + [lane_import('env', ALL_LANES, 'console.' + level)
      for level in ('caller', 'log', 'debug', 'info', 'warn', 'error')] + [
     lane_import('env', ('job', 'worker'), 'console.' + timer)
     for timer in ('time', 'timeLog', 'timeEnd')]

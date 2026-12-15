@@ -10,9 +10,10 @@ import textwrap
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bindings import (FEATURES, HOST_FEATURES, LANE_IMPORTS, LANES,
+from bindings import (ALL_LANES, FEATURES, HOST_FEATURES, LANE_IMPORTS, LANES,
                       NAMESPACES, PODS)
-from lane_layout import (BLOCK_BUDGET_MS, LANE_EXPORTS, LANE_KINDS,
+from lane_layout import (BLOCK_BUDGET_MS, COMPILER_LANE_KINDS, LANE_EXPORTS,
+                         LANE_KINDS,
                          LANE_LAYOUT, LANE_NAMES_SUFFIX, LANE_STATES,
                          LANE_TEXTS, WAIT_ANSWERS, WAIT_SETTLES)
 from shared_layout import SHARED_LAYOUT, SHARED_TEXTS
@@ -1303,10 +1304,10 @@ def emit_as_lane_codes():
                         'Where a job, worker or audio processor is in its'
                         ' life.', LANE_STATES) + [
         '',
-        '// The rive_lanes_v1 lane kinds.',
+        '// The rive_lanes_v1 lane kinds, then the compiler\'s own.',
         'export const enum LaneKind {',
-    ] + ['    %s = %d,' % (kind, value)
-         for value, (kind, _, _) in enumerate(LANE_KINDS)] + [
+    ] + ['    %s = %d,' % (kind, value) for value, kind in enumerate(
+        [kind for kind, _, _ in LANE_KINDS] + COMPILER_LANE_KINDS)] + [
         '}',
     ] + layout_constants('export const %s: u32 = %s;', codes) + [
         '',
@@ -1405,9 +1406,11 @@ def emit_web_shared_layout():
     ] + layout_constants('export const %s = %s;', keep=web_uses()) + [''])
 
 
-def lane_rules():
+def lane_rules(kinds=LANES):
     """(module, name or None for all of it, lane kinds, refusal or None),
-    where the first match decides, so an op comes before its namespace."""
+    where the first match decides, so an op comes before its namespace. Only
+    kinds count, so a rule for the compiler's own kinds alone is left out of
+    what a runtime reads."""
     rules = []
     for namespace in NAMESPACES:
         for op in namespace['ops']:
@@ -1419,34 +1422,38 @@ def lane_rules():
     for lane_import in LANE_IMPORTS:
         rules.append((lane_import['module'], lane_import['name'],
                       lane_import['lanes'], None))
-    for _, _, lanes, _ in rules:
-        assert set(lanes) <= set(LANES), lanes
-    return rules
+    kept = []
+    for module, name, lanes, refusal in rules:
+        assert set(lanes) <= set(ALL_LANES), lanes
+        own = tuple(lane for lane in lanes if lane in kinds)
+        if own or not lanes:
+            kept.append((module, name, own, refusal))
+    return kept
 
 
 def c_string(text):
     return 'nullptr' if text is None else '"%s"' % text
 
 
-def emit_lane_imports_header(namespace, consumer, kinds):
+def emit_lane_imports_header(namespace, consumer, lanes, kinds):
     rule_lines = []
-    for module, name, lanes, refusal in lane_rules():
-        mask = sum(1 << LANES.index(lane) for lane in lanes)
+    for module, name, rule_lanes, refusal in lane_rules(lanes):
+        mask = sum(1 << lanes.index(lane) for lane in rule_lanes)
         rule_lines.append('        {"%s", %s, 0x%x, %s},' % (
             module, c_string(name), mask, c_string(refusal)))
     kind_lines = []
     if kinds:
-        names = ', '.join('"%s"' % lane for lane in LANES)
+        names = ', '.join('"%s"' % lane for lane in lanes)
         kind_lines = lane_enum_lines(
-            'LaneKind', 'The rive_lanes_v1 lane kinds.',
-            [(lane, None) for lane in LANES], 'uint8_t') + [
+            'LaneKind', 'The rive_lanes_v1 lane kinds, then the compiler\'s'
+            ' own.', [(lane, None) for lane in lanes], 'uint8_t') + [
             '',
             '/// Each lane kind\'s name, by LaneKind.',
             'constexpr const char* kLaneKindNames[] = {%s};' % names,
             '',
             '/// The lane kinds as a sentence names them.',
             'constexpr const char* kLaneKindList = "%s or %s";' % (
-                ', '.join(LANES[:-1]), LANES[-1]),
+                ', '.join(lanes[:-1]), lanes[-1]),
             '',
             '/// The export the compiler writes for a job module\'s host to reset'
             ' it.',
@@ -1672,9 +1679,10 @@ def main():
         LANE_LAYOUT_HEADER_PATH: emit_lane_layout_header(),
         AS_LANE_CODES_PATH: emit_as_lane_codes(),
         LANE_IMPORTS_HEADER_PATH:
-            emit_lane_imports_header('rive', 'loadLaneModule', False),
+            emit_lane_imports_header('rive', 'loadLaneModule', LANES, False),
         RASC_LANE_IMPORTS_PATH:
-            emit_lane_imports_header('rasc', 'the compiler', True),
+            emit_lane_imports_header('rasc', 'the compiler', ALL_LANES,
+                                     True),
         WEB_LANE_IMPORTS_PATH: emit_web_lane_imports(),
     }
     check = '--check' in sys.argv

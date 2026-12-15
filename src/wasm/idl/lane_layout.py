@@ -16,6 +16,12 @@ LANE_KINDS = [
     ('processor', 'rive.audio', '__rive_processor_'),
 ]
 
+# Lane kinds only the compiler builds, numbered after LANE_KINDS. No runtime
+# loads them, so they ride in no section and only rasc's lane_imports_gen.h
+# names them. backend is a namespace's server functions, which Rive Cloud's
+# script host runs.
+COMPILER_LANE_KINDS = ['backend']
+
 # A kind's section with this added names its entries in order, as a wasm name
 # section does: the processor class, or job or worker function.
 LANE_NAMES_SUFFIX = '.names'
