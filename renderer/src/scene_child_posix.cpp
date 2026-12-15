@@ -12,7 +12,9 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <poll.h>
+#ifndef __ANDROID__
 #include <spawn.h>
+#endif
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
@@ -65,6 +67,7 @@ void sizeSocket(int socket)
       sizeof(kSocketBytes));
 }
 
+#ifndef __ANDROID__
 std::string executablePath()
 {
   char path[4096];
@@ -76,6 +79,7 @@ std::string executablePath()
   return size > 0 ? std::string(path, size) : "";
 #endif
 }
+#endif
 
 std::vector<std::string>& childArguments()
 {
@@ -86,6 +90,21 @@ std::vector<std::string>& childArguments()
 // A child whose host is gone ends, even inside a frame it never leaves. A
 // host gone before this is called left the child another parent to watch,
 // which never goes: the socket still says who the host was.
+#ifdef __ANDROID__
+// The system starts the child there, so the host is no parent to watch: its
+// end of the socket closing says it is gone.
+void endWithHost(int socket)
+{
+  std::thread([socket] {
+    pollfd host{socket, POLLRDHUP, 0};
+    while ((host.revents & (POLLRDHUP | POLLHUP | POLLERR)) == 0)
+    {
+      poll(&host, 1, -1);
+    }
+    _exit(0);
+  }).detach();
+}
+#else
 void endWithHost(int socket)
 {
   pid_t host = getppid();
@@ -117,6 +136,7 @@ void endWithHost(int socket)
   }).detach();
 #endif
 }
+#endif
 
 // In as few writes as it takes, waiting for the other end to take them.
 bool writeAllTo(int socket, const SceneLink::Bytes* bytes, size_t count)
@@ -243,11 +263,16 @@ public:
 
   ~ProcessChild() override
   {
+#ifdef __ANDROID__
+    // The child is the system's to end, which it does on losing its host.
+    shutdown(m_socket, SHUT_RDWR);
+#else
     kill(m_child, SIGKILL);
     int status;
     while (waitpid(m_child, &status, 0) < 0 && errno == EINTR)
     {
     }
+#endif
     // The loader's write ends once the child is gone, and only then may the
     // descriptor go.
     m_loader.join();
@@ -256,6 +281,11 @@ public:
 
   bool started() const override { return m_sent.load(); }
   int id() const override { return m_child; }
+
+#ifdef __ANDROID__
+  // What the app keeps the child's process by.
+  std::shared_ptr<void> process;
+#endif
 
 private:
   pid_t m_child;
@@ -290,6 +320,40 @@ void ProcessScene::setChildArguments(std::vector<std::string> arguments)
   childArguments() = std::move(arguments);
 }
 
+#ifdef __ANDROID__
+static std::function<ProcessScene::StartedChild()>& childStarter()
+{
+  static std::function<ProcessScene::StartedChild()> starter;
+  return starter;
+}
+
+void ProcessScene::setChildStarter(std::function<StartedChild()> start)
+{
+  childStarter() = std::move(start);
+}
+
+std::unique_ptr<SceneChild> SceneChild::start(
+    std::vector<uint8_t> head,
+    std::vector<uint8_t>& file,
+    const std::vector<std::string>&)
+{
+  ProcessScene::StartedChild started = childStarter()
+                                           ? childStarter()()
+                                           : ProcessScene::StartedChild();
+  if (started.socket < 0)
+  {
+    return nullptr;
+  }
+  sizeSocket(started.socket);
+  auto child = std::make_unique<ProcessChild>(
+      0,
+      started.socket,
+      std::move(head),
+      std::move(file));
+  child->process = std::move(started.process);
+  return child;
+}
+#else
 std::unique_ptr<SceneChild> SceneChild::start(
     std::vector<uint8_t> head,
     std::vector<uint8_t>& file,
@@ -355,6 +419,7 @@ std::unique_ptr<SceneChild> SceneChild::start(
       std::move(head),
       std::move(file));
 }
+#endif
 
 int runSceneChild(int socket, const ArtboardLaneOptions& options)
 {

@@ -10,6 +10,7 @@
 #include <unordered_map>
 #endif
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -42,6 +43,17 @@ public:
   // The arguments a child process is started with after this executable's
   // path, which must make it call runSceneChild.
   static void setChildArguments(std::vector<std::string> arguments);
+#endif
+#ifdef __ANDROID__
+  // Android starts no programs, so there the app starts each child: a
+  // process of its own that calls runSceneChild on the socket's other end.
+  // process is held for as long as the scene has the child.
+  struct StartedChild
+  {
+    int socket = -1;
+    std::shared_ptr<void> process;
+  };
+  static void setChildStarter(std::function<StartedChild()> start);
 #endif
 
   bool inProcess() const override { return true; }

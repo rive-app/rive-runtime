@@ -22,11 +22,11 @@
 #endif
 
 // A scene in a child of its own is built only where asked for
-// (--with_rive_process_isolation): a process on desktop POSIX, a Worker on
-// the web.
+// (--with_rive_process_isolation): a process on desktop POSIX and on
+// Android, a Worker on the web.
 #if defined(RIVE_SPLICED_SCENES) && defined(WITH_RIVE_PROCESS_ISOLATION) &&    \
-    ((defined(__APPLE__) && TARGET_OS_OSX) ||                                  \
-     (defined(__linux__) && !defined(__ANDROID__)) || defined(__EMSCRIPTEN__))
+    ((defined(__APPLE__) && TARGET_OS_OSX) || defined(__linux__) ||            \
+     defined(__EMSCRIPTEN__))
 #define RIVE_PROCESS_SCENE 1
 #endif
 
