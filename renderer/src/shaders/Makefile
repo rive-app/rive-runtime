@@ -153,8 +153,9 @@ $(OUT)/rive_renderer_appletvsimulator.metallib.c: $(OUT)/ios/rive_renderer_apple
 $(OUT)/spirv/.: | $(OUT)/.
 	@mkdir -p $@
 
-# All glsl source files that need to be built
-SPIRV_STANDARD_INPUTS := $(wildcard spirv/*.main) \
+# All glsl source files that need to be built. Vulkan tessellates with compute,
+# so tessellate.main is only built for WebGPU (below).
+SPIRV_STANDARD_INPUTS := $(filter-out spirv/tessellate.main,$(wildcard spirv/*.main)) \
 				 $(wildcard spirv/*.vert) \
 				 $(wildcard spirv/*.frag) \
 				 $(wildcard spirv/*.comp)

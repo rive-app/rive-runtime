@@ -149,8 +149,8 @@ bool PipelineManagerVulkan::init(
       },
 #endif
       {
-          .binding = TESS_VERTEX_TEXTURE_IDX,
-          .descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE,
+          .binding = TESS_VERTEX_BUFFER_IDX,
+          .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
           .descriptorCount = 1,
           .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
       },

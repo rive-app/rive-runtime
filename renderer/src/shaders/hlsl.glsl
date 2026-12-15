@@ -5,6 +5,9 @@
 // This header provides GLSL-specific #defines and declarations that enable our
 // shaders to be compiled on MSL and GLSL both.
 
+// Where the draw shaders read tessellated vertices from.
+#define @TESS_VERTEX_SOURCE TESS_VERTEX_SOURCE_TEXTURE
+
 // HLSL warns that it will unroll the loops through r,g,b values in
 // advanced_blend.glsl, but unrolling these loops is exactly what we want.
 #pragma $warning($disable : 3550)
@@ -126,8 +129,6 @@ $typedef float3 packed_float3;
 #ifdef @COMPUTE
   #define COMPUTE_TEXTURE_BLOCK_BEGIN
   #define COMPUTE_TEXTURE_BLOCK_END
-  #define COMPUTE_IMAGE_BLOCK_BEGIN
-  #define COMPUTE_IMAGE_BLOCK_END
   #define WORKGROUP_SHARED_BLOCK_BEGIN
   #define WORKGROUP_SHARED_BLOCK_END
 #endif
@@ -145,10 +146,6 @@ $typedef float3 packed_float3;
   uniform $Texture2D<half> NAME : $register($t##IDX)
 #define TEXTURE_R16F_1D_ARRAY(SET, IDX, NAME)                                  \
   uniform $Texture1DArray<half> NAME : $register($t##IDX)
-
-#define IMAGE_RGBA32UI_WRITEONLY(SET, IDX, NAME)                               \
-  uniform $RWTexture2D<uint4> NAME : $register($u##IDX)
-#define IMAGE_STOREUI(NAME, COORD, VALUE) NAME[COORD] = (VALUE)
 
 // SAMPLER_LINEAR is the same as SAMPLER because in d3d11, sampler
 // parameters are defined at the API level.
@@ -435,6 +432,10 @@ INLINE uint pls_atomic_add(PLS_TEX2D<uint> plane, int2 _plsCoord, uint x)
 #define STORAGE_BUFFER_LOAD4(NAME, I) NAME[I]
 #define STORAGE_BUFFER_LOAD2(NAME, I) NAME[I]
 #define STORAGE_BUFFER_LOAD1(NAME, I) NAME[I]
+
+#define STORAGE_BUFFER_U32x4_WRITEONLY(SET, IDX, GLSL_STRUCT_NAME, NAME)       \
+  $RWStructuredBuffer<uint4> NAME : $register($u##IDX)
+#define STORAGE_BUFFER_STORE4(NAME, I, VALUE) NAME[I] = (VALUE)
 
 INLINE half2 unpackHalf2x16(uint u)
 {

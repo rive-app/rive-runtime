@@ -1117,6 +1117,9 @@ public:
       {
         glsl << "#define " GLSL_DISABLE_SHADER_STORAGE_BUFFERS " true\n";
       }
+      // WebGPU tessellates with the raster pipeline.
+      glsl << "#define " GLSL_TESS_VERTEX_SOURCE " "
+           << TESS_VERTEX_SOURCE_TEXTURE << '\n';
       glsl << glsl::glsl << '\n';
       glsl << glsl::constants << '\n';
       glsl << glsl::flush_uniforms << '\n';
@@ -1435,6 +1438,10 @@ public:
         {
           addDefine(GLSL_BORROWED_COVERAGE_PASS);
         }
+        // WebGPU tessellates with the raster pipeline, even when Wagyu runs on
+        // Vulkan.
+        glsl << "#define " GLSL_TESS_VERTEX_SOURCE " "
+             << TESS_VERTEX_SOURCE_TEXTURE << '\n';
         glsl << gpu::glsl::glsl << '\n';
         glsl << gpu::glsl::constants << '\n';
         glsl << glsl::flush_uniforms << '\n';
@@ -3114,10 +3121,11 @@ void RenderContextWebGPUImpl::resizeGradientTexture(
   m_gradientTextureView = m_gradientTexture.CreateView();
 }
 
-void RenderContextWebGPUImpl::resizeTessellationTexture(
-    uint32_t width,
-    uint32_t height)
+void RenderContextWebGPUImpl::resizeTessellationStorage(uint32_t vertexCount)
 {
+  assert(vertexCount % kTessTextureWidth == 0);
+  uint32_t width = kTessTextureWidth;
+  uint32_t height = vertexCount / kTessTextureWidth;
   width = std::max(width, 1u);
   height = std::max(height, 1u);
 

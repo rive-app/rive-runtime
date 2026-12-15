@@ -1197,9 +1197,8 @@ private:
         uint32_t paddingVertexCount,
         uint32_t totalTessVertexCount); // Including padding.
 
-    // Wites out (potentially wrapped) TessVertexSpan(s) that tessellate
-    // a cubic curve & join at the current tessellation location(s).
-    // Advances the tessellation location(s).
+    // Writes out TessVertexSpan(s) that tessellate a cubic curve & join at the
+    // current tessellation location(s). Advances the tessellation location(s).
     //
     // The bottom 16 bits of contourIDWithFlags must match the most
     // recent contourID returned by pushContour(), but it may also have
@@ -1266,6 +1265,7 @@ private:
   private:
     LogicalFlush* const m_flush;
     WriteOnlyMappedMemory<gpu::TessVertexSpan>& m_tessSpanData;
+    const gpu::TessellationTarget m_tessellationTarget;
     const uint32_t m_pathID;
     const gpu::ContourPathParams m_pathParams;
     const uint8_t m_inkbleedComplement;

@@ -7,6 +7,18 @@
 
 #define TESS_WORKGROUP_SIZE 64
 
+// Values for @TESS_VERTEX_SOURCE:
+// - TESS_VERTEX_SOURCE_TEXTURE: tessellation vertices are stored in a texture
+//   filled out by the raster tessellation pipeline.
+// - TESS_VERTEX_SOURCE_BUFFER: tessellation vertices are stored in a buffer
+//   filled out by the compute tessellation pipeline.
+#define TESS_VERTEX_SOURCE_TEXTURE 0
+#define TESS_VERTEX_SOURCE_BUFFER 1
+
+// TessVertexPlacement::NoVertices. Marks a missing side of a span when
+// tessellating to a buffer.
+#define TESS_PLACEMENT_NO_VERTICES 0xffffffffu
+
 // # of tessellation segments spanned by each patch type. Kept in sync with
 // gpu::kMidpointFanPatchSegmentSpan and gpu::OuterCubicPatchSegmentSpan (see
 // the static_asserts in gpu.cpp).
@@ -264,7 +276,10 @@
 // Coverage buffer, enabled by RIVE_USE_COVERAGE_BUFFER.
 #define COVERAGE_BUFFER_IDX 4
 #define VIRTUAL_PATCH_BUFFER_IDX 5
+// TESS_VERTEX_TEXTURE_IDX and TESS_VERTEX_BUFFER_IDX share an index because
+// only one of them is in use at a time.
 #define TESS_VERTEX_TEXTURE_IDX 6
+#define TESS_VERTEX_BUFFER_IDX 6
 #define GRAD_TEXTURE_IDX 7
 #define GAUSSIAN_INTEGRAL_TEXTURE_IDX 8
 #define FEATHER_ATLAS_TEXTURE_IDX 9
@@ -296,10 +311,14 @@
 // Compute tessellation uses the per-flush resources in set 0 and its own
 // resources in set 1.
 #define TESS_COMPUTE_BINDINGS_SET 1
-#define TESS_VERTEX_IMAGE_IDX 0
 // Note: this index is shared with DRAW_ARGUMENTS_UNIFORM_BUFFER_IDX but the two
 // are never bound at the same time.
 #define TESS_SPAN_BUFFER_IDX 1
+// Note: this index is shared with COVERAGE_BUFFER_IDX but the two are never
+// bound at the same time. It can't be 0 because that would collide with
+// FLUSH_UNIFORM_BUFFER_IDX on Metal, where uniform and storage buffers share
+// one index space.
+#define TESS_VERTEX_OUTPUT_BUFFER_IDX 4
 
 // Index of each pixel local storage plane.
 #define COLOR_PLANE_IDX 0

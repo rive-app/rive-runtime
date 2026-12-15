@@ -1698,10 +1698,11 @@ void RenderContextD3DImpl::resizeGradientTexture(
   }
 }
 
-void RenderContextD3DImpl::resizeTessellationTexture(
-    uint32_t width,
-    uint32_t height)
+void RenderContextD3DImpl::resizeTessellationStorage(uint32_t vertexCount)
 {
+  assert(vertexCount % kTessTextureWidth == 0);
+  uint32_t width = kTessTextureWidth;
+  uint32_t height = vertexCount / kTessTextureWidth;
   if (width == 0 || height == 0)
   {
     m_tessTexture = nullptr;

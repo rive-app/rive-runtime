@@ -80,6 +80,8 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
     // (Where the "virtual patch idx" is the draw call's baseVertex
     //  (baseVirtualPatch << 5), plus the index buffer's repetition idx.)
     uint virtualPatchIdx = uint(vertexIdx) >> DS_VIRTUAL_STROKE_PATCH_IDX_SHIFT;
+    // Clamped for the same reason as LOAD_TESS_VERTEX.
+    virtualPatchIdx = min(virtualPatchIdx, uniforms.virtualPatchCount - 1u);
     int patchLocalVertexIdx = int(
         bitfieldExtract(uint(vertexIdx), 0, DS_VIRTUAL_STROKE_PATCH_IDX_SHIFT));
 
@@ -168,9 +170,7 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   // NOTE: In the case of the contour-closing spoke, this will be the wrong
   // data. It gets patched shortly after.
   int tessSpokeIdx = patchIdx * patchTessVertexStride + patchSpokeIdx;
-  uint4 tessVertexData = TEXEL_FETCH(
-      @tessVertexTexture,
-      tess_texel_coord(tessSpokeIdx));
+  uint4 tessVertexData = LOAD_TESS_VERTEX(tessSpokeIdx);
   uint contourIDWithFlags = tessVertexData.w;
   uint contourID = contourIDWithFlags & CONTOUR_ID_MASK;
   bool isContourClosingSpoke = false;
@@ -211,11 +211,9 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
     // The contour-closing spoke reached into our neighbor's contour. It needs
     // to either wrap back around to the starting spoke (fills, closed strokes),
     // or else stay clamped at the final vertex (open strokes).
-    tessVertexData = TEXEL_FETCH(
-        @tessVertexTexture,
-        tess_texel_coord(
-            isContourClosed(contourFlags) ? int(firstSpokeIndexMemory)
-                                          : tessSpokeIdx - 1));
+    tessVertexData = LOAD_TESS_VERTEX(
+        isContourClosed(contourFlags) ? int(firstSpokeIndexMemory)
+                                      : tessSpokeIdx - 1);
     contourIDWithFlags = tessVertexData.w;
   }
 

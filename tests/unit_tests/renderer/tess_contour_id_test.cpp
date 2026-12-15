@@ -2,21 +2,26 @@
  * Copyright 2026 Rive
  */
 
-// depthStencil vertex shaders step from the next contour's texel back to their
-// own by ID - 1, trusting the tessellation texture's layout instead of
-// fetching. These tests rasterize each flush's TessVertexSpans into a CPU copy
-// of that texture (the way the tessellator does, with its own flag narrowing
+// depthStencil vertex shaders step from the next contour's spoke back to their
+// own by ID - 1, trusting the tessellation layout instead of fetching. These
+// tests write each flush's TessVertexSpans into a CPU copy of the tessellation
+// texture or buffer (the way the tessellator does, with its own flag narrowing
 // compiled as C++) and walk it in memory order:
 //
 //   * Contour IDs start at 0 and increase by exactly 1 (or stay put).
-//   * Every ID increment has LAST_IN_MEMORY on the texel before it and
-//     FIRST_IN_MEMORY on the texel after it.
-//   * No texel has both FIRST_IN_MEMORY and LAST_IN_MEMORY.
+//   * Every ID increment has LAST_IN_MEMORY on the spoke before it and
+//     FIRST_IN_MEMORY on the spoke after it.
+//   * No spoke has both FIRST_IN_MEMORY and LAST_IN_MEMORY.
 //   * Every contour's record points where its draw wraps to: its logical first
-//     vertex for featherAtlas (which reads it as such), or its first texel in
+//     spoke for featherAtlas (which reads it as such), or its first spoke in
 //     memory for depthStencil (which walks every contour in memory order).
-//   * Every texel is written exactly once, through the final padding vertex,
-//     whose ID is one past the last contour.
+//   * Every spoke is written exactly once, through the final padding spoke,
+//     whose ID is one past the last contour, and the flush's tessVertexCount
+//     ends right after it.
+//
+// The walk's ordering checks only hold in depthStencil. Other interlock modes
+// draw some contours double-sided, with the reflection in its own region, so
+// those are covered by requiring the buffer layout to match the texture's.
 
 #include "common/render_context_null.hpp"
 #include "rive/renderer/rive_renderer.hpp"
@@ -54,6 +59,11 @@ constexpr uint32_t TargetSize = 1024;
 class TessCapturingRenderContext : public RenderContextNULL
 {
 public:
+  explicit TessCapturingRenderContext(TessellationTarget target)
+  {
+    m_platformFeatures.tessellationTarget = target;
+  }
+
   void* mapTessVertexSpanBuffer(size_t mapSizeInBytes) override
   {
     m_mappedSpans = static_cast<const TessVertexSpan*>(
@@ -122,22 +132,71 @@ public:
   {
     return m_mirroredDepthStencilContourCount;
   }
+  // Spans written, by placement. (A texture span that wraps rows counts once
+  // per row.)
+  size_t forwardOnlySpanCount() const { return m_forwardOnlySpanCount; }
+  size_t mirroredOnlySpanCount() const { return m_mirroredOnlySpanCount; }
+  size_t doubleSidedSpanCount() const { return m_doubleSidedSpanCount; }
+  // Spans of the padding contours, and spans with padding spokes at T=0.
+  size_t paddingContourSpanCount() const { return m_paddingContourSpanCount; }
+  size_t paddedSpanCount() const { return m_paddedSpanCount; }
+  // Each tessellating flush's contourIDWithFlags, spoke by spoke in memory
+  // order.
+  const std::vector<std::vector<uint32_t>>& flushSpokes() const
+  {
+    return m_flushSpokes;
+  }
 
 private:
-  struct Texel
+  struct Spoke
   {
     uint32_t contourIDWithFlags = 0;
     uint32_t writeCount = 0;
   };
 
-  // Rasterizes one half of a span (forward or reflection) the way
+  static float totalSpokeCountOf(const TessVertexSpan& span)
+  {
+    const uint32_t parametricSegmentCount = span.segmentCounts & 0x3ff;
+    const uint32_t polarSegmentCount = (span.segmentCounts >> 10) & 0x3ff;
+    const uint32_t joinSegmentCount = span.segmentCounts >> 20;
+    return static_cast<float>(
+        parametricSegmentCount + polarSegmentCount + joinSegmentCount - 1);
+  }
+
+  // Writes one spoke the way the tessellator does. Padding spokes
+  // (spokeIdx < 0) are colocated at T=0.
+  // (Ignores the tessellator's cull of excess outer-cubic segments. Culled
+  // spokes collapse onto T=0 and take the same boundary flag as the T=0 spoke,
+  // but they sit inside the contour, so no checked boundary changes.)
+  static void writeSpoke(
+      const TessVertexSpan& span,
+      size_t memoryIdx,
+      float spokeIdx,
+      bool mirrored,
+      std::vector<Spoke>* spokes)
+  {
+    REQUIRE(memoryIdx < spokes->size());
+    uint32_t contourIDWithFlags = span.contourIDWithFlags;
+    if (mirrored)
+    {
+      contourIDWithFlags |= TESS_FLAG_MIRRORED;
+    }
+    Spoke& spoke = (*spokes)[memoryIdx];
+    spoke.contourIDWithFlags = tess_glsl::resolveContourBoundaryFlags(
+        contourIDWithFlags,
+        std::max(spokeIdx, 0.f),
+        totalSpokeCountOf(span));
+    ++spoke.writeCount;
+  }
+
+  // Rasterizes one half of a texture span (forward or reflection) the way
   // tessellate.glsl does.
   static void rasterizeSpanHalf(
       const TessVertexSpan& span,
       float y,
       int32_t x0x1,
       uint32_t tessDataHeight,
-      std::vector<Texel>* texels)
+      std::vector<Spoke>* spokes)
   {
     if (std::isnan(y))
     {
@@ -146,106 +205,198 @@ private:
     const int32_t x0 = static_cast<int16_t>(x0x1 & 0xffff);
     const int32_t x1 = x0x1 >> 16;
     const int32_t row = static_cast<int32_t>(y);
+    const int32_t left = std::max(std::min(x0, x1), 0);
+    const int32_t right = std::min(
+        std::max(x0, x1),
+        static_cast<int32_t>(kTessTextureWidth));
+    if (left >= right)
+    {
+      // Entirely clipped. (When one side of a double-sided span wraps, the
+      // other side gets drawn again past the texture's edge, which can also be
+      // past its last row.)
+      return;
+    }
     REQUIRE(row >= 0);
     REQUIRE(static_cast<uint32_t>(row) < tessDataHeight);
-    const uint32_t parametricSegmentCount = span.segmentCounts & 0x3ff;
-    const uint32_t polarSegmentCount = (span.segmentCounts >> 10) & 0x3ff;
-    const uint32_t joinSegmentCount = span.segmentCounts >> 20;
-    // (Ignores the tessellator's cull of excess outer-cubic segments, which
-    // only spreads the start flags further into a contour's T=0 vertices.)
-    const float totalVertexCount = static_cast<float>(
-        parametricSegmentCount + polarSegmentCount + joinSegmentCount - 1);
-    uint32_t contourIDWithFlags = span.contourIDWithFlags;
-    if (x1 < x0) // Reflections are drawn right to left.
+    const float totalSpokeCount = totalSpokeCountOf(span);
+    for (int32_t x = left; x < right; ++x)
     {
-      contourIDWithFlags |= TESS_FLAG_MIRRORED;
-    }
-    for (int32_t x = std::max(std::min(x0, x1), 0);
-         x <
-         std::min(std::max(x0, x1), static_cast<int32_t>(kTessTextureWidth));
-         ++x)
-    {
-      // Floored and clamped like the tessellator's fragment shader.
-      const float vertexIdx = std::max(
+      // Floored like the tessellator's fragment shader. Reflections are drawn
+      // right to left.
+      writeSpoke(
+          span,
+          row * kTessTextureWidth + x,
           std::floor(
-              totalVertexCount - std::abs(static_cast<float>(x1) - (x + .5f))),
-          0.f);
-      Texel& texel = (*texels)[row * kTessTextureWidth + x];
-      texel.contourIDWithFlags = tess_glsl::resolveContourBoundaryFlags(
-          contourIDWithFlags,
-          vertexIdx,
-          totalVertexCount);
-      ++texel.writeCount;
+              totalSpokeCount - std::abs(static_cast<float>(x1) - (x + .5f))),
+          /*mirrored=*/x1 < x0,
+          spokes);
     }
+  }
+
+  // Writes one side of a buffer span the way tessellate.comp does: forward
+  // spokes in order, the reflection's in reverse.
+  static void writeBufferSpanSide(
+      const TessVertexSpan& span,
+      uint32_t firstSpoke,
+      uint32_t spokeCount,
+      bool mirrored,
+      std::vector<Spoke>* spokes)
+  {
+    const float totalSpokeCount = totalSpokeCountOf(span);
+    for (uint32_t i = 0; i < spokeCount; ++i)
+    {
+      writeSpoke(
+          span,
+          size_t(firstSpoke) + i,
+          mirrored ? totalSpokeCount - 1.f - static_cast<float>(i)
+                   : totalSpokeCount - static_cast<float>(spokeCount) +
+                         static_cast<float>(i),
+          mirrored,
+          spokes);
+    }
+  }
+
+  // Writes a span to its target, and tallies its placement.
+  void writeSpan(
+      const FlushDescriptor& desc,
+      const TessVertexSpan& span,
+      std::vector<Spoke>* spokes)
+  {
+    const uint32_t* placement = span.vertexPlacement.data;
+    bool hasForward, hasReflection;
+    uint32_t spokeCount;
+    if (platformFeatures().tessellationTarget == TessellationTarget::buffer)
+    {
+      // [firstVertex, reflectionFirstVertex, vertexCount, 0]
+      hasForward = placement[0] != TessVertexPlacement::NoVertices;
+      hasReflection = placement[1] != TessVertexPlacement::NoVertices;
+      spokeCount = placement[2];
+      CHECK(placement[3] == 0);
+      if (hasForward)
+      {
+        writeBufferSpanSide(span, placement[0], spokeCount, false, spokes);
+      }
+      if (hasReflection)
+      {
+        writeBufferSpanSide(span, placement[1], spokeCount, true, spokes);
+      }
+    }
+    else
+    {
+      // [y, reflectionY, x0x1, reflectionX0X1]
+      // A mirrored-only span goes in the first slot, drawn right to left.
+      const float y = math::bit_cast<float>(placement[0]);
+      const float reflectionY = math::bit_cast<float>(placement[1]);
+      const int32_t x0x1 = static_cast<int32_t>(placement[2]);
+      const int32_t x0 = static_cast<int16_t>(x0x1 & 0xffff);
+      const int32_t x1 = x0x1 >> 16;
+      hasForward = !std::isnan(y) && x0 < x1;
+      hasReflection = !std::isnan(reflectionY) || (!std::isnan(y) && x1 < x0);
+      spokeCount = std::abs(x1 - x0);
+      rasterizeSpanHalf(
+          span,
+          y,
+          static_cast<int32_t>(placement[2]),
+          desc.tessDataHeight,
+          spokes);
+      rasterizeSpanHalf(
+          span,
+          reflectionY,
+          static_cast<int32_t>(placement[3]),
+          desc.tessDataHeight,
+          spokes);
+    }
+    REQUIRE((hasForward || hasReflection));
+    m_forwardOnlySpanCount += hasForward && !hasReflection;
+    m_mirroredOnlySpanCount += !hasForward && hasReflection;
+    m_doubleSidedSpanCount += hasForward && hasReflection;
+    m_paddedSpanCount += spokeCount > totalSpokeCountOf(span);
+    const uint32_t contourID = span.contourIDWithFlags & CONTOUR_ID_MASK;
+    m_paddingContourSpanCount += contourID == 0 ||
+                                 pathIDOf(desc, contourID) == 0;
+  }
+
+  // The padding contours are the only contour records with no path.
+  uint32_t pathIDOf(const FlushDescriptor& desc, uint32_t contourID) const
+  {
+    return m_contourWords
+               [(desc.firstContour + contourID - 1) * ContourWords + 2] &
+           0xffffu;
   }
 
   void checkTessInvariants(const FlushDescriptor& desc)
   {
     REQUIRE(
         desc.firstTessVertexSpan + desc.tessVertexSpanCount <= m_spans.size());
-    std::vector<Texel> texels(size_t(desc.tessDataHeight) * kTessTextureWidth);
+    REQUIRE(
+        (desc.firstContour + desc.contourCount) * ContourWords <=
+        m_contourWords.size());
+    // Buffers are allocated in whole texture rows too.
+    std::vector<Spoke> spokes(size_t(desc.tessDataHeight) * kTessTextureWidth);
     for (size_t i = 0; i < desc.tessVertexSpanCount; ++i)
     {
-      const TessVertexSpan& span = m_spans[desc.firstTessVertexSpan + i];
-      rasterizeSpanHalf(span, span.y, span.x0x1, desc.tessDataHeight, &texels);
-      rasterizeSpanHalf(
-          span,
-          span.reflectionY,
-          span.reflectionX0X1,
-          desc.tessDataHeight,
-          &texels);
+      writeSpan(desc, m_spans[desc.firstTessVertexSpan + i], &spokes);
     }
 
-    size_t end = texels.size();
-    while (end > 0 && texels[end - 1].writeCount == 0)
+    size_t end = spokes.size();
+    while (end > 0 && spokes[end - 1].writeCount == 0)
     {
       --end;
     }
     REQUIRE(end > 0);
+    // The draw shaders clamp their tessellation loads to this.
+    CHECK(end == desc.tessVertexCount);
+    m_flushSpokes.emplace_back();
+    for (size_t i = 0; i < end; ++i)
+    {
+      m_flushSpokes.back().push_back(spokes[i].contourIDWithFlags);
+    }
 
     auto describe = [&](size_t i) {
       std::ostringstream s;
-      s << "texel " << i << ": id "
-        << (texels[i].contourIDWithFlags & CONTOUR_ID_MASK)
-        << ((texels[i].contourIDWithFlags & TESS_FLAG_FIRST_IN_MEMORY)
+      s << "spoke " << i << ": id "
+        << (spokes[i].contourIDWithFlags & CONTOUR_ID_MASK)
+        << ((spokes[i].contourIDWithFlags & TESS_FLAG_FIRST_IN_MEMORY)
                 ? " FIRST"
                 : "")
-        << ((texels[i].contourIDWithFlags & TESS_FLAG_LAST_IN_MEMORY) ? " LAST"
+        << ((spokes[i].contourIDWithFlags & TESS_FLAG_LAST_IN_MEMORY) ? " LAST"
                                                                       : "")
-        << ", written " << texels[i].writeCount << "x";
+        << ", written " << spokes[i].writeCount << "x";
       return s.str();
     };
 
     for (size_t i = 0; i < end; ++i)
     {
-      if (texels[i].writeCount != 1)
+      if (spokes[i].writeCount != 1)
       {
         FAIL_CHECK("written other than once: " << describe(i));
         return;
       }
       constexpr uint32_t BothBoundaries = TESS_FLAG_FIRST_IN_MEMORY |
                                           TESS_FLAG_LAST_IN_MEMORY;
-      if ((texels[i].contourIDWithFlags & BothBoundaries) == BothBoundaries)
+      if ((spokes[i].contourIDWithFlags & BothBoundaries) == BothBoundaries)
       {
-        FAIL_CHECK("FIRST and LAST on the same texel: " << describe(i));
+        FAIL_CHECK("FIRST and LAST on the same spoke: " << describe(i));
         return;
       }
     }
-    if ((texels[0].contourIDWithFlags & CONTOUR_ID_MASK) != 0)
+    if ((spokes[0].contourIDWithFlags & CONTOUR_ID_MASK) != 0)
     {
       FAIL_CHECK("contour IDs don't start at 0: " << describe(0));
       return;
     }
-    REQUIRE(
-        (desc.firstContour + desc.contourCount) * ContourWords <=
-        m_contourWords.size());
-    // The padding between the midpoint-fan and outer-cubic regions is the
-    // only contour record with no path.
-    auto pathIDOf = [&](uint32_t contourID) {
-      return m_contourWords
-                 [(desc.firstContour + contourID - 1) * ContourWords + 2] &
-             0xffffu;
-    };
+    // The final padding spoke takes the last ID, after every contour and the
+    // padding between the patch types. Like that padding, its record has no
+    // path, since the tessellator loads it.
+    CHECK(
+        (spokes[end - 1].contourIDWithFlags & CONTOUR_ID_MASK) ==
+        desc.contourCount);
+    CHECK(pathIDOf(desc, desc.contourCount) == 0);
+    if (desc.interlockMode != InterlockMode::depthStencil)
+    {
+      return;
+    }
+
     auto vertexIndex0Of = [&](uint32_t contourID) {
       return m_contourWords
           [(desc.firstContour + contourID - 1) * ContourWords + 3];
@@ -257,22 +408,21 @@ private:
                  [(desc.firstContour + contourID - 1) * ContourWords + 7] !=
              0; // Any nonzero float.
     };
-    // Checks a finished contour's record, given its texels in memory.
+    // Checks a finished contour's record, given its spokes in memory.
     auto checkVertexIndex0 =
         [&](uint32_t contourID, size_t first, size_t last) {
-          const uint32_t pathID = pathIDOf(contourID);
-          if (pathID == 0)
+          if (pathIDOf(desc, contourID) == 0)
           {
             return true; // Padding: nothing wraps to it.
           }
           const bool feathered = isFeathered(contourID);
-          const bool mirrored = (texels[first].contourIDWithFlags &
+          const bool mirrored = (spokes[first].contourIDWithFlags &
                                  TESS_FLAG_MIRRORED) != 0;
           ++m_pathContourCount;
           m_featheredContourCount += feathered;
           m_mirroredFeatheredContourCount += feathered && mirrored;
           m_mirroredDepthStencilContourCount += !feathered && mirrored;
-          // A mirrored contour is written top-down, so its logical first vertex
+          // A mirrored contour is written top-down, so its logical first spoke
           // is its last in memory.
           const size_t expected = feathered && mirrored ? last : first;
           if (vertexIndex0Of(contourID) != expected)
@@ -283,7 +433,7 @@ private:
                                          : " (not "
                                            "feathered")
                            << (mirrored ? ", mirrored)" : ")")
-                           << "'s record points at texel "
+                           << "'s record points at spoke "
                            << vertexIndex0Of(contourID) << ", expected "
                            << expected << ": " << describe(first));
             return false;
@@ -293,11 +443,11 @@ private:
     size_t contourBegin = 0;
     uint32_t paddingContourID = 0;
     size_t paddingContourBegin = 0;
-    size_t paddingContourTexelCount = 0;
+    size_t paddingContourSpokeCount = 0;
     for (size_t i = 1; i < end; ++i)
     {
-      const uint32_t prev = texels[i - 1].contourIDWithFlags;
-      const uint32_t curr = texels[i].contourIDWithFlags;
+      const uint32_t prev = spokes[i - 1].contourIDWithFlags;
+      const uint32_t curr = spokes[i].contourIDWithFlags;
       const uint32_t prevID = prev & CONTOUR_ID_MASK;
       const uint32_t currID = curr & CONTOUR_ID_MASK;
       if (currID == prevID)
@@ -306,9 +456,9 @@ private:
       }
       if (prevID != 0 && prevID == paddingContourID)
       {
-        paddingContourTexelCount = i - paddingContourBegin;
+        paddingContourSpokeCount = i - paddingContourBegin;
       }
-      if (currID < desc.contourCount && pathIDOf(currID) == 0)
+      if (currID < desc.contourCount && pathIDOf(desc, currID) == 0)
       {
         if (paddingContourID != 0)
         {
@@ -347,21 +497,14 @@ private:
       }
       contourBegin = i;
     }
-    // The final padding vertex takes the last ID, after every contour and the
-    // padding between the patch types. Like that padding, its record has no
-    // path, since the tessellator loads it.
-    CHECK(
-        (texels[end - 1].contourIDWithFlags & CONTOUR_ID_MASK) ==
-        desc.contourCount);
-    CHECK(pathIDOf(desc.contourCount) == 0);
-    // The padding between patch types is always there, and at least 2 texels
-    // (so its FIRST and LAST land on different ones).
+    // The padding between patch types is always there, and at least 2
+    // spokes (so its FIRST and LAST land on different ones).
     if (paddingContourID == 0)
     {
       FAIL_CHECK("no padding contour between the patch types");
       return;
     }
-    CHECK(paddingContourTexelCount >= 2);
+    CHECK(paddingContourSpokeCount >= 2);
     // Midpoint-fan contours take the IDs below it, outer cubics the ones above.
     m_mixedPatchFlushCount += paddingContourID > 1 &&
                               paddingContourID + 1 < desc.contourCount;
@@ -376,6 +519,12 @@ private:
   size_t m_featheredContourCount = 0;
   size_t m_mirroredFeatheredContourCount = 0;
   size_t m_mirroredDepthStencilContourCount = 0;
+  size_t m_forwardOnlySpanCount = 0;
+  size_t m_mirroredOnlySpanCount = 0;
+  size_t m_doubleSidedSpanCount = 0;
+  size_t m_paddingContourSpanCount = 0;
+  size_t m_paddedSpanCount = 0;
+  std::vector<std::vector<uint32_t>> m_flushSpokes;
   std::vector<TessVertexSpan> m_spans;
   std::set<DrawType> m_drawTypes;
   size_t m_tessFlushCount = 0;
@@ -795,17 +944,24 @@ void drawScene(RenderContext* ctx, RiveRenderer* renderer)
   }
 }
 
+const char* targetName(TessellationTarget target)
+{
+  return target == TessellationTarget::buffer ? "buffer" : "texture";
+}
+
 std::unique_ptr<RenderContext> drawFrame(
     const RenderContext::FrameDescriptor& frameDesc,
+    TessellationTarget tessellationTarget,
     const Mat2D& sceneMatrix,
     TessCapturingRenderContext** capture,
-    const std::function<void(RenderContext*, RiveRenderer*)>& scene = drawScene)
+    const std::function<void(RenderContext*, RiveRenderer*)>& scene = drawScene,
+    InterlockMode expectedInterlockMode = InterlockMode::depthStencil)
 {
-  auto impl = std::make_unique<TessCapturingRenderContext>();
+  auto impl = std::make_unique<TessCapturingRenderContext>(tessellationTarget);
   *capture = impl.get();
   auto ctx = std::make_unique<RenderContext>(std::move(impl));
   ctx->beginFrame(frameDesc);
-  REQUIRE(ctx->frameInterlockMode() == InterlockMode::depthStencil);
+  REQUIRE(ctx->frameInterlockMode() == expectedInterlockMode);
   RiveRenderer renderer(ctx.get());
   renderer.transform(sceneMatrix);
   scene(ctx.get(), &renderer);
@@ -817,6 +973,9 @@ std::unique_ptr<RenderContext> drawFrame(
 // (forward fills turn mirrored and vice versa).
 // The walk saw feathered (featherAtlas) contours, and under a left-handed
 // matrix, mirrored ones of both kinds.
+// The scene also writes forward-only and mirrored-only spans (but no
+// double-sided ones, which depthStencil doesn't draw), padding contours, and
+// spans with padding spokes.
 void checkContourKinds(
     const TessCapturingRenderContext& capture,
     const Mat2D& matrix)
@@ -827,6 +986,11 @@ void checkContourKinds(
     CHECK(capture.mirroredFeatheredContourCount() > 0);
     CHECK(capture.mirroredDepthStencilContourCount() > 0);
   }
+  CHECK(capture.forwardOnlySpanCount() > 0);
+  CHECK(capture.mirroredOnlySpanCount() > 0);
+  CHECK(capture.doubleSidedSpanCount() == 0);
+  CHECK(capture.paddingContourSpanCount() > 0);
+  CHECK(capture.paddedSpanCount() > 0);
 }
 
 Mat2D sceneMatrix(int i)
@@ -852,12 +1016,16 @@ TEST_CASE("tess contour IDs: inkbleed", "[tess_contour_ids]")
   frameDesc.clockwiseFillOverride = true;
   frameDesc.enableInkbleed = true;
   frameDesc.inkbleedOverride = 0xff;
+  const TessellationTarget target = GENERATE(
+      TessellationTarget::texture,
+      TessellationTarget::buffer);
+  INFO("target: " << targetName(target));
   TessCapturingRenderContext* capture;
   const Mat2D matrix = sceneMatrix(GENERATE(0, 1, 2, 3));
   INFO(
       "scene matrix: " << matrix.xx() << " " << matrix.xy() << " "
                        << matrix.yx() << " " << matrix.yy());
-  auto ctx = drawFrame(frameDesc, matrix, &capture);
+  auto ctx = drawFrame(frameDesc, target, matrix, &capture);
   CHECK(capture->tessFlushCount() > 0);
   checkContourKinds(*capture, matrix);
 }
@@ -872,12 +1040,16 @@ TEST_CASE("tess contour IDs: msaa with outer cubics", "[tess_contour_ids]")
   // outer cubics.
   frameDesc.triangulationThresholds
       .frameBudgetMs = std::numeric_limits<float>::infinity();
+  const TessellationTarget target = GENERATE(
+      TessellationTarget::texture,
+      TessellationTarget::buffer);
+  INFO("target: " << targetName(target));
   TessCapturingRenderContext* capture;
   const Mat2D matrix = sceneMatrix(GENERATE(0, 1, 2, 3));
   INFO(
       "scene matrix: " << matrix.xx() << " " << matrix.xy() << " "
                        << matrix.yx() << " " << matrix.yy());
-  auto ctx = drawFrame(frameDesc, matrix, &capture);
+  auto ctx = drawFrame(frameDesc, target, matrix, &capture);
   CHECK(capture->tessFlushCount() > 0);
   checkContourKinds(*capture, matrix);
   CHECK(
@@ -927,9 +1099,14 @@ TEST_CASE(
   INFO(
       "position " << static_cast<int>(position) << ", feather " << feather
                   << ", join " << static_cast<int>(join));
+  const TessellationTarget target = GENERATE(
+      TessellationTarget::texture,
+      TessellationTarget::buffer);
+  INFO("target: " << targetName(target));
   TessCapturingRenderContext* capture;
   auto ctx = drawFrame(
       inkbleedFrame(),
+      target,
       Mat2D(),
       &capture,
       [=](RenderContext* ctx, RiveRenderer* renderer) {
@@ -954,9 +1131,14 @@ TEST_CASE(
   // Segments that start and end on the same point pass the "has segments"
   // check, but softening a feathered fill prunes them, leaving nothing to
   // tessellate. (addRawPath() keeps them, unlike lineTo().)
+  const TessellationTarget target = GENERATE(
+      TessellationTarget::texture,
+      TessellationTarget::buffer);
+  INFO("target: " << targetName(target));
   TessCapturingRenderContext* capture;
   auto ctx = drawFrame(
       inkbleedFrame(),
+      target,
       Mat2D(),
       &capture,
       [](RenderContext* ctx, RiveRenderer* renderer) {
@@ -981,9 +1163,14 @@ TEST_CASE(
   // The determinant is nonzero in double (so the draw proceeds) but
   // underflows in float, so inverting the path for the outside stroke's clip
   // comes back empty.
+  const TessellationTarget target = GENERATE(
+      TessellationTarget::texture,
+      TessellationTarget::buffer);
+  INFO("target: " << targetName(target));
   TessCapturingRenderContext* capture;
   auto ctx = drawFrame(
       inkbleedFrame(),
+      target,
       Mat2D(1e-25f, 0, 0, 1e-25f, 0, 0),
       &capture,
       [](RenderContext* ctx, RiveRenderer* renderer) {
@@ -995,4 +1182,100 @@ TEST_CASE(
         renderer->drawPath(path.get(), stroke.get());
       });
   CHECK(capture->pathContourCount() == 0);
+}
+
+TEST_CASE(
+    "tess contour IDs: buffer layout matches the texture",
+    "[tess_contour_ids]")
+{
+  // The walk's ordering checks only run in depthStencil, so this covers the
+  // other interlock modes (and double-sided spans) by requiring the buffer
+  // target to write the same contour IDs and flags, spoke for spoke, as the
+  // texture. depthStencil frames are included too, as a cross-check.
+  struct Frame
+  {
+    const char* name;
+    InterlockMode interlockMode;
+    RenderContext::FrameDescriptor desc;
+  };
+  RenderContext::FrameDescriptor base;
+  base.renderTargetWidth = TargetSize;
+  base.renderTargetHeight = TargetSize;
+  RenderContext::FrameDescriptor atomics = base;
+  atomics.disableRasterOrdering = true;
+  RenderContext::FrameDescriptor clockwise = base;
+  clockwise.clockwiseFillOverride = true;
+  RenderContext::FrameDescriptor msaa = base;
+  msaa.msaaSampleCount = 4;
+  msaa.triangulationThresholds
+      .frameBudgetMs = std::numeric_limits<float>::infinity();
+  const Frame frame = GENERATE_COPY(
+      Frame{"rasterOrdering", InterlockMode::rasterOrdering, base},
+      Frame{"atomics", InterlockMode::atomics, atomics},
+      Frame{"clockwise", InterlockMode::clockwise, clockwise},
+      Frame{"msaa", InterlockMode::depthStencil, msaa},
+      Frame{"inkbleed", InterlockMode::depthStencil, inkbleedFrame()});
+  const Mat2D matrix = sceneMatrix(GENERATE(0, 1));
+  INFO("frame: " << frame.name << ", flip x: " << (matrix.xx() < 0));
+
+  TessCapturingRenderContext* textureCapture;
+  auto textureCtx = drawFrame(
+      frame.desc,
+      TessellationTarget::texture,
+      matrix,
+      &textureCapture,
+      drawScene,
+      frame.interlockMode);
+  TessCapturingRenderContext* bufferCapture;
+  auto bufferCtx = drawFrame(
+      frame.desc,
+      TessellationTarget::buffer,
+      matrix,
+      &bufferCapture,
+      drawScene,
+      frame.interlockMode);
+
+  const auto& textureFlushes = textureCapture->flushSpokes();
+  const auto& bufferFlushes = bufferCapture->flushSpokes();
+  REQUIRE(!textureFlushes.empty());
+  REQUIRE(bufferFlushes.size() == textureFlushes.size());
+  for (size_t flush = 0; flush < textureFlushes.size(); ++flush)
+  {
+    INFO("flush " << flush);
+    const auto& texture = textureFlushes[flush];
+    const auto& buffer = bufferFlushes[flush];
+    REQUIRE(buffer.size() == texture.size());
+    for (size_t i = 0; i < texture.size(); ++i)
+    {
+      if (buffer[i] != texture[i])
+      {
+        FAIL_CHECK(
+            "spoke " << i << ": buffer has id " << (buffer[i] & CONTOUR_ID_MASK)
+                     << " flags 0x" << std::hex
+                     << (buffer[i] & ~CONTOUR_ID_MASK) << std::dec
+                     << ", texture has id " << (texture[i] & CONTOUR_ID_MASK)
+                     << " flags 0x" << std::hex
+                     << (texture[i] & ~CONTOUR_ID_MASK));
+        break;
+      }
+    }
+  }
+
+  // Both targets should see every kind of span. Only depthStencil draws no
+  // double-sided ones.
+  for (const TessCapturingRenderContext* capture :
+       {textureCapture, bufferCapture})
+  {
+    CHECK(capture->forwardOnlySpanCount() > 0);
+    CHECK(capture->paddingContourSpanCount() > 0);
+    CHECK(capture->paddedSpanCount() > 0);
+    if (frame.interlockMode == InterlockMode::depthStencil)
+    {
+      CHECK(capture->mirroredOnlySpanCount() > 0);
+    }
+    else
+    {
+      CHECK(capture->doubleSidedSpanCount() > 0);
+    }
+  }
 }

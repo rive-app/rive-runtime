@@ -68,8 +68,6 @@ rive::Span<const uint32_t> loadNewShaderFileData()
   std::filesystem::path spirvFileNames[] = {
       riveSpirvPath / "color_ramp.vert.spv",
       riveSpirvPath / "color_ramp.frag.spv",
-      riveSpirvPath / "tessellate.vert.spv",
-      riveSpirvPath / "tessellate.frag.spv",
       riveSpirvPath / "tessellate.comp.spv",
       riveSpirvPath / "render_atlas.vert.spv",
       riveSpirvPath / "render_atlas_fill.frag.spv",

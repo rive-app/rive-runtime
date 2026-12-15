@@ -25,6 +25,7 @@ namespace rive::gpu
 static_assert(kGradTextureWidth == GRAD_TEXTURE_WIDTH);
 static_assert(kTessTextureWidth == TESS_TEXTURE_WIDTH);
 static_assert(kTessTextureWidthLog2 == TESS_TEXTURE_WIDTH_LOG2);
+static_assert(TessVertexPlacement::NoVertices == TESS_PLACEMENT_NO_VERTICES);
 static_assert(StorageTextureWidth == STORAGE_TEXTURE_WIDTH);
 static_assert(kMidpointFanPatchSegmentSpan == MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
 static_assert(OuterCubicPatchSegmentSpan == OUTER_CUBIC_PATCH_SEGMENT_SPAN);
@@ -1134,6 +1135,8 @@ FlushUniforms::FlushUniforms(
     , m_tessVertexSpanCount(flushDesc.tessVertexSpanCount)
     , m_tessWorkgroupGridWidth(
           std::get<0>(tessComputeWorkgroupGrid(flushDesc.tessVertexSpanCount)))
+    , m_tessVertexCount(flushDesc.tessVertexCount)
+    , m_virtualPatchCount(flushDesc.virtualPatchCount)
 {}
 
 static uint32_t divideRoundingUp(uint32_t numerator, uint32_t denominator)

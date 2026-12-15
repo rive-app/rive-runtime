@@ -76,4 +76,8 @@ DECLARE_UNIFORM_UINT(tessVertexSpanCount)
 // Number of workgroups in each row of the compute tessellation grid. Used to
 // turn a 2D workgroup ID into a 1D index.
 DECLARE_UNIFORM_UINT(tessWorkgroupGridWidth)
+// Number of tessellation vertices written by this flush, including padding.
+DECLARE_UNIFORM_UINT(tessVertexCount)
+// Number of virtual patches written by this flush.
+DECLARE_UNIFORM_UINT(virtualPatchCount)
 UNIFORM_BLOCK_END(uniforms)

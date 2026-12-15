@@ -61,6 +61,7 @@ tokens = [
     "IFDEF",
     "DEFINED_ID",
     "TOKEN_PASTE",
+    "ERROR",
     "DIRECTIVE",
     "LINE_COMMENT",
     "BLOCK_COMMENT",
@@ -119,6 +120,10 @@ def t_DEFINED_ID(tok):
 
 def t_TOKEN_PASTE(tok):
     r"\#\#"
+    return tok
+
+def t_ERROR(tok):
+    r"\#[ \t]*error\b[^\n]*"
     return tok
 
 def t_DIRECTIVE(tok):
@@ -398,7 +403,7 @@ class Minifier:
                     lasttoken_needs_whitespace = False
                 continue
 
-            is_directive = tok.type in ["DEFINE", "IFDEF", "DIRECTIVE"]
+            is_directive = tok.type in ["DEFINE", "IFDEF", "ERROR", "DIRECTIVE"]
             needs_whitespace = tok.type in ["FLOAT", "INT", "HEX", "ID", "DEFINED_ID"]
             # Adding this calling_token_type != 'DEFINE' prevents us from adding a new line to stringify macros
             if is_directive and not is_newline and calling_token_type != 'DEFINE':
@@ -449,6 +454,9 @@ class Minifier:
                 out.write('defined(')
                 self.write_identifier(out, tok.defined_id, preserve_exported_switches)
                 out.write(')')
+
+            elif tok.type == "ERROR":
+                out.write(tok.value.rstrip())
 
             elif tok.type == "DIRECTIVE":
                 out.write("#")

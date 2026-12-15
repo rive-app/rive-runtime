@@ -944,10 +944,12 @@ void rive::gpu::RenderContextD3D12Impl::resizeGradientTexture(
   }
 }
 
-void rive::gpu::RenderContextD3D12Impl::resizeTessellationTexture(
-    uint32_t width,
-    uint32_t height)
+void rive::gpu::RenderContextD3D12Impl::resizeTessellationStorage(
+    uint32_t vertexCount)
 {
+  assert(vertexCount % kTessTextureWidth == 0);
+  uint32_t width = kTessTextureWidth;
+  uint32_t height = vertexCount / kTessTextureWidth;
   if (width == 0 || height == 0)
   {
     m_tesselationTexture = nullptr;

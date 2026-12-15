@@ -8,6 +8,7 @@
 #include "rive/math/aabb.hpp"
 #include "rive/math/bitwise.hpp"
 #include "rive/math/mat2d.hpp"
+#include "rive/math/math_types.hpp"
 #include "rive/math/vec2d.hpp"
 #include "rive/math/simd.hpp"
 #include "rive/shapes/paint/blend_mode.hpp"
@@ -115,8 +116,18 @@ constexpr static size_t kMaxContourID = 65535;
 constexpr static uint32_t kContourIDMask = 0xffff;
 static_assert((kMaxContourID & kContourIDMask) == kMaxContourID);
 
-// Tessellation is performed by rendering vertices into a data texture. These
-// values define the dimensions of the tessellation data texture.
+// Where the backend writes tessellated vertices.
+enum class TessellationTarget : bool
+{
+  // Spans are rasterized into rows of a kTessTextureWidth-wide texture.
+  texture,
+  // A compute shader writes the vertices to a buffer, in order.
+  buffer,
+};
+
+// Width of the tessellation texture for TessellationTarget::texture.
+// RenderContext sizes tessellation storage in whole multiples of this width for
+// either TessellationTarget.
 constexpr static size_t
     kTessTextureWidth = 2048; // GL_MAX_TEXTURE_SIZE spec minimum on ES3/WebGL2.
 constexpr static size_t kTessTextureWidthLog2 = 11;
@@ -164,6 +175,9 @@ struct PlatformFeatures
   // The backend supports compute shaders. This is fixed for some backends and
   // can vary on others (OpenGL).
   bool supportsCompute = false;
+  // Where tessellated vertices go. This determines how TessVertexSpans encode
+  // their TessVertexPlacement.
+  TessellationTarget tessellationTarget = TessellationTarget::texture;
   bool avoidFlatVaryings = false;
   // Vivo Y21 (PowerVR Rogue GE8320; OpenGL ES 3.2 build 1.13@5776728a) seems
   // to hit some sort of reset condition that corrupts pixel local storage
@@ -295,53 +309,76 @@ constexpr static size_t kGradSpanBufferAlignmentInElements = 256 /
 // Gradient spans are drawn as 1px-tall triangle strips with 3 sub-rectangles.
 constexpr uint32_t GRAD_SPAN_TRI_STRIP_VERTEX_COUNT = 8;
 
-// Each curve gets tessellated into vertices. This is performed by rendering a
-// horizontal span of positions and normals into the tessellation data texture,
-// GP-GPU style. TessVertexSpan defines one instance of a horizontal
-// tessellation span for rendering.
+// Where a TessVertexSpan's vertices (and reflection vertices) are written.
+struct TessVertexPlacement
+{
+  // TessellationTarget::texture: [y, reflectionY, x0x1, reflectionX0X1].
+  // - y/reflectionY: the row index
+  // - x0x1/reflectionX0X1: packed signed 16-bit ints. For reflections, x1 < x0.
+  RIVE_ALWAYS_INLINE static TessVertexPlacement Texture(
+      float y,
+      int32_t x0,
+      int32_t x1,
+      float reflectionY,
+      int32_t reflectionX0,
+      int32_t reflectionX1)
+  {
+    TessVertexPlacement placement = {{
+        math::bit_cast<uint32_t>(y),
+        math::bit_cast<uint32_t>(reflectionY),
+        static_cast<uint32_t>(x1 << 16 | (x0 & 0xffff)),
+        static_cast<uint32_t>(reflectionX1 << 16 | (reflectionX0 & 0xffff)),
+    }};
+    // Ensure we didn't lose any data from packing.
+    assert(static_cast<int32_t>(placement.data[2]) << 16 >> 16 == x0);
+    assert(static_cast<int32_t>(placement.data[2]) >> 16 == x1);
+    assert(static_cast<int32_t>(placement.data[3]) << 16 >> 16 == reflectionX0);
+    assert(static_cast<int32_t>(placement.data[3]) >> 16 == reflectionX1);
+    return placement;
+  }
+
+  RIVE_ALWAYS_INLINE static TessVertexPlacement Texture(
+      float y,
+      int32_t x0,
+      int32_t x1)
+  {
+    return Texture(y, x0, x1, std::numeric_limits<float>::quiet_NaN(), -1, -1);
+  }
+
+  // TessellationTarget::buffer: [firstVertex, reflectionFirstVertex,
+  //   vertexCount, 0].
+  // - firstVertex/reflectionFirstVertex: vertex index within the buffer.
+  // - vertexCount: number of vertices (reflection vertices are written in
+  //   reverse).
+  constexpr static uint32_t NoVertices = ~0u;
+
+  RIVE_ALWAYS_INLINE static TessVertexPlacement Buffer(
+      uint32_t firstVertex,
+      uint32_t reflectionFirstVertex,
+      uint32_t vertexCount)
+  {
+    return {{firstVertex, reflectionFirstVertex, vertexCount, 0}};
+  }
+
+  uint32_t data[4];
+};
+
+// Each curve gets tessellated into vertices. TessVertexSpan holds one curve and
+// join, and where to write its vertices (see TessellationTarget).
 //
-// Each span has an optional reflection, rendered right to left, with the same
-// vertices in reverse order. These are used to draw mirrored patches with
-// negative coverage when we have back-face culling enabled. This emits every
-// triangle twice, once clockwise and once counterclockwise, and back-face
-// culling naturally selects the triangle with the appropriately signed coverage
-// (discarding the other).
+// Each span has an optional reflection with the same vertices in reverse order.
+// These are used to draw mirrored patches with negative coverage when we have
+// back-face culling enabled. This emits every triangle twice, once clockwise
+// and once counterclockwise, and back-face culling naturally selects the
+// triangle with the appropriately signed coverage (discarding the other). This
+// is only used in legacy rendering modes (rasterOrdering, atomics, etc.) and
+// can be removed once those modes are no longer present.
 struct TessVertexSpan
 {
   RIVE_ALWAYS_INLINE void set(
       const Vec2D pts_[4],
       Vec2D joinTangent_,
-      float y_,
-      int32_t x0,
-      int32_t x1,
-      uint32_t parametricSegmentCount,
-      uint32_t polarSegmentCount,
-      uint32_t joinSegmentCount,
-      uint32_t contourIDWithFlags_)
-  {
-    set(pts_,
-        joinTangent_,
-        y_,
-        x0,
-        x1,
-        std::numeric_limits<float>::quiet_NaN(), // Discard the reflection.
-        -1,
-        -1,
-        parametricSegmentCount,
-        polarSegmentCount,
-        joinSegmentCount,
-        contourIDWithFlags_);
-  }
-
-  RIVE_ALWAYS_INLINE void set(
-      const Vec2D pts_[4],
-      Vec2D joinTangent_,
-      float y_,
-      int32_t x0,
-      int32_t x1,
-      float reflectionY_,
-      int32_t reflectionX0,
-      int32_t reflectionX1,
+      const TessVertexPlacement& vertexPlacement_,
       uint32_t parametricSegmentCount,
       uint32_t polarSegmentCount,
       uint32_t joinSegmentCount,
@@ -358,20 +395,13 @@ struct TessVertexSpan
 #endif
     RIVE_INLINE_MEMCPY(LOCAL(pts), pts_, sizeof(LOCAL(pts)));
     LOCAL(joinTangent) = joinTangent_;
-    LOCAL(y) = y_;
-    LOCAL(reflectionY) = reflectionY_;
-    LOCAL(x0x1) = (x1 << 16 | (x0 & 0xffff));
-    LOCAL(reflectionX0X1) = (reflectionX1 << 16 | (reflectionX0 & 0xffff));
+    LOCAL(vertexPlacement) = vertexPlacement_;
     LOCAL(segmentCounts) = (joinSegmentCount << 20) |
                            (polarSegmentCount << 10) | parametricSegmentCount;
     LOCAL(contourIDWithFlags) = contourIDWithFlags_;
 #undef LOCAL
 
     // Ensure we didn't lose any data from packing.
-    assert(localCopy.x0x1 << 16 >> 16 == x0);
-    assert(localCopy.x0x1 >> 16 == x1);
-    assert(localCopy.reflectionX0X1 << 16 >> 16 == reflectionX0);
-    assert(localCopy.reflectionX0X1 >> 16 == reflectionX1);
     assert((localCopy.segmentCounts & 0x3ff) == parametricSegmentCount);
     assert(((localCopy.segmentCounts >> 10) & 0x3ff) == polarSegmentCount);
     assert(localCopy.segmentCounts >> 20 == joinSegmentCount);
@@ -387,10 +417,7 @@ struct TessVertexSpan
   // Shrinkbleed fills: Arriving & departing tans (manhattan-encoded in x & y).
   // Retrofit tri strips: 5th point of the strip.
   Vec2D joinTangent;
-  float y;
-  float reflectionY;
-  int32_t x0x1;
-  int32_t reflectionX0X1;
+  TessVertexPlacement vertexPlacement;
   // [joinSegmentCount, polarSegmentCount, parametricSegmentCount]
   uint32_t segmentCounts;
   // TESS_FLAG_* | contourID
@@ -1723,6 +1750,7 @@ struct FlushDescriptor
   uint32_t gradDataHeight = 0;
   uint32_t gradTextureHeight = 0;
   uint32_t tessDataHeight = 0;
+  uint32_t tessVertexCount = 0;
   // Override path fill rules with "clockwise".
   bool clockwiseFillOverride = false;
   bool hasTriangleVertices = false;
@@ -1878,8 +1906,12 @@ private:
   // Number of workgroups in each row of the compute tessellation grid. Used to
   // turn a 2D workgroup ID into a 1D index.
   WRITEONLY uint32_t m_tessWorkgroupGridWidth;
+  // Number of tessellation vertices written by this flush, including padding.
+  WRITEONLY uint32_t m_tessVertexCount;
+  // Number of virtual patches written by this flush.
+  WRITEONLY uint32_t m_virtualPatchCount;
   // Uniform blocks must be multiples of 256 bytes in size.
-  WRITEONLY uint8_t m_padTo256Bytes[256 - 128];
+  WRITEONLY uint8_t m_padTo256Bytes[256 - 136];
 };
 static_assert(sizeof(FlushUniforms) == 256);
 

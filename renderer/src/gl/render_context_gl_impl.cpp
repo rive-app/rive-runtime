@@ -1231,10 +1231,11 @@ void RenderContextGLImpl::resizeGradientTexture(uint32_t width, uint32_t height)
       0);
 }
 
-void RenderContextGLImpl::resizeTessellationTexture(
-    uint32_t width,
-    uint32_t height)
+void RenderContextGLImpl::resizeTessellationStorage(uint32_t vertexCount)
 {
+  assert(vertexCount % kTessTextureWidth == 0);
+  uint32_t width = kTessTextureWidth;
+  uint32_t height = vertexCount / kTessTextureWidth;
   glDeleteTextures(1, &m_tessVertexTexture);
   if (width == 0 || height == 0)
   {
@@ -2436,7 +2437,8 @@ void RenderContextGLImpl::flush(const FlushDescriptor& desc)
           GL_UNSIGNED_INT,
           sizeof(TessVertexSpan),
           reinterpret_cast<const void*>(
-              tessSpanOffsetInBytes + offsetof(TessVertexSpan, x0x1)));
+              tessSpanOffsetInBytes +
+              offsetof(TessVertexSpan, vertexPlacement.data[2])));
       flushInjector.flushBeforeInstancedDrawIfNeeded(chunkInstanceCount);
       glDrawElementsInstanced(
           GL_TRIANGLES,

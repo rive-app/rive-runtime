@@ -1378,12 +1378,15 @@ void RenderContext::LogicalFlush::layoutResources(
           totalTessVertexCountWithPadding));
   if (m_resourceCounts.maxTessellatedSegmentCount != 0)
   {
-    // Conservatively account for line breaks and padding in the
-    // tessellation span count. Line breaks potentially introduce a new
-    // span. Count the maximum number of line breaks we might encounter,
-    // which is at most TWO for every line in the tessellation texture (one
-    // for a forward span, and one for its reflection.)
-    size_t maxSpanBreakCount = tessDataHeight * 2;
+    // Conservatively account for line breaks and padding in the tessellation
+    // span count. In a texture, line breaks potentially introduce a new span.
+    // Count the maximum number of line breaks we might encounter, which is at
+    // most TWO for every line in the tessellation texture (one for a forward
+    // span, and one for its reflection.)
+    size_t maxSpanBreakCount = platformFeatures().tessellationTarget ==
+                                       gpu::TessellationTarget::texture
+                                   ? tessDataHeight * 2
+                                   : 0;
     // The tessellation texture requires 3 separate spans of padding
     // vertices (see above and below).
     constexpr size_t kPaddingSpanCount = 3;
@@ -1551,6 +1554,8 @@ void RenderContext::LogicalFlush::layoutResources(
   m_flushDesc.gradDataHeight = math::lossless_numeric_cast<uint32_t>(
       m_gradTextureLayout.complexOffsetY + pendingComplexGradCount);
   m_flushDesc.tessDataHeight = tessDataHeight;
+  m_flushDesc.tessVertexCount = math::lossless_numeric_cast<uint32_t>(
+      totalTessVertexCountWithPadding);
   m_flushDesc.clockwiseFillOverride = frameDescriptor.clockwiseFillOverride;
   m_flushDesc.wireframe = frameDescriptor.wireframe;
   m_flushDesc.ditherMode = m_ctx->frameDescriptor().ditherMode;
@@ -3031,9 +3036,8 @@ void RenderContext::setResourceSizes(
           m_currentResourceAllocations.tessTextureHeight ||
       forceRealloc)
   {
-    m_impl->resizeTessellationTexture(
-        gpu::kTessTextureWidth,
-        math::lossless_numeric_cast<uint32_t>(allocs.tessTextureHeight));
+    m_impl->resizeTessellationStorage(math::lossless_numeric_cast<uint32_t>(
+        allocs.tessTextureHeight * gpu::kTessTextureWidth));
   }
 
   assert(
@@ -3375,6 +3379,7 @@ RenderContext::TessellationWriter::TessellationWriter(
     bool isDepthStencil)
     : m_flush(flush)
     , m_tessSpanData(m_flush->m_ctx->m_tessSpanData)
+    , m_tessellationTarget(m_flush->platformFeatures().tessellationTarget)
     , m_pathID(pathID)
     , m_pathParams(pathParams)
     , m_inkbleedComplement(inkbleedComplement)
@@ -3645,34 +3650,50 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
   RIVE_PROF_SCOPE_L(3)
   assert(totalVertexCount > 0);
 
-  uint32_t y = m_pathTessLocation / kTessTextureWidth;
-  int32_t x0 = m_pathTessLocation % kTessTextureWidth;
-  int32_t x1 = x0 + totalVertexCount;
-  for (;;)
+  if (m_tessellationTarget == gpu::TessellationTarget::buffer)
   {
     m_tessSpanData.set_back(
         pts,
         joinTangent,
-        static_cast<float>(y),
-        x0,
-        x1,
+        gpu::TessVertexPlacement::Buffer(
+            m_pathTessLocation,
+            gpu::TessVertexPlacement::NoVertices,
+            totalVertexCount),
         parametricSegmentCount,
         polarSegmentCount,
         joinSegmentCount,
         contourIDWithFlags);
-    if (x1 > static_cast<int32_t>(kTessTextureWidth))
-    {
-      // The span was too long to fit on the current line. Wrap and draw
-      // it again, this time behind the left edge of the texture so we
-      // capture what got clipped off last time.
-      ++y;
-      x0 -= kTessTextureWidth;
-      x1 -= kTessTextureWidth;
-      continue;
-    }
-    break;
   }
-  assert(y == (m_pathTessLocation + totalVertexCount - 1) / kTessTextureWidth);
+  else
+  {
+    uint32_t y = m_pathTessLocation / kTessTextureWidth;
+    int32_t x0 = m_pathTessLocation % kTessTextureWidth;
+    int32_t x1 = x0 + totalVertexCount;
+    for (;;)
+    {
+      m_tessSpanData.set_back(
+          pts,
+          joinTangent,
+          gpu::TessVertexPlacement::Texture(static_cast<float>(y), x0, x1),
+          parametricSegmentCount,
+          polarSegmentCount,
+          joinSegmentCount,
+          contourIDWithFlags);
+      if (x1 > static_cast<int32_t>(kTessTextureWidth))
+      {
+        // The span was too long to fit on the current line. Wrap and draw
+        // it again, this time behind the left edge of the texture so we
+        // capture what got clipped off last time.
+        ++y;
+        x0 -= kTessTextureWidth;
+        x1 -= kTessTextureWidth;
+        continue;
+      }
+      break;
+    }
+    assert(
+        y == (m_pathTessLocation + totalVertexCount - 1) / kTessTextureWidth);
+  }
 
   m_pathTessLocation += totalVertexCount;
   assert(m_pathTessLocation <= m_expectedPathTessEndLocation);
@@ -3690,31 +3711,52 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
 {
   assert(totalVertexCount > 0);
 
-  uint32_t reflectionY = (m_pathMirroredTessLocation - 1) / kTessTextureWidth;
-  int32_t reflectionX0 = (m_pathMirroredTessLocation - 1) % kTessTextureWidth +
-                         1;
-  int32_t reflectionX1 = reflectionX0 - totalVertexCount;
-
-  for (;;)
+  if (m_tessellationTarget == gpu::TessellationTarget::buffer)
   {
+    // In a buffer, the reflection is what marks vertices as mirrored, so a
+    // mirrored-only span has no forward side.
     m_tessSpanData.set_back(
         pts,
         joinTangent,
-        static_cast<float>(reflectionY),
-        reflectionX0,
-        reflectionX1,
+        gpu::TessVertexPlacement::Buffer(
+            gpu::TessVertexPlacement::NoVertices,
+            m_pathMirroredTessLocation - totalVertexCount,
+            totalVertexCount),
         parametricSegmentCount,
         polarSegmentCount,
         joinSegmentCount,
         contourIDWithFlags);
-    if (reflectionX1 < 0)
+  }
+  else
+  {
+    uint32_t reflectionY = (m_pathMirroredTessLocation - 1) / kTessTextureWidth;
+    int32_t reflectionX0 = (m_pathMirroredTessLocation - 1) %
+                               kTessTextureWidth +
+                           1;
+    int32_t reflectionX1 = reflectionX0 - totalVertexCount;
+
+    for (;;)
     {
-      --reflectionY;
-      reflectionX0 += kTessTextureWidth;
-      reflectionX1 += kTessTextureWidth;
-      continue;
+      m_tessSpanData.set_back(
+          pts,
+          joinTangent,
+          gpu::TessVertexPlacement::Texture(
+              static_cast<float>(reflectionY),
+              reflectionX0,
+              reflectionX1),
+          parametricSegmentCount,
+          polarSegmentCount,
+          joinSegmentCount,
+          contourIDWithFlags);
+      if (reflectionX1 < 0)
+      {
+        --reflectionY;
+        reflectionX0 += kTessTextureWidth;
+        reflectionX1 += kTessTextureWidth;
+        continue;
+      }
+      break;
     }
-    break;
   }
 
   m_pathMirroredTessLocation -= totalVertexCount;
@@ -3733,46 +3775,65 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
 {
   assert(totalVertexCount > 0);
 
-  int32_t y = m_pathTessLocation / kTessTextureWidth;
-  int32_t x0 = m_pathTessLocation % kTessTextureWidth;
-  int32_t x1 = x0 + totalVertexCount;
-
-  uint32_t reflectionY = (m_pathMirroredTessLocation - 1) / kTessTextureWidth;
-  int32_t reflectionX0 = (m_pathMirroredTessLocation - 1) % kTessTextureWidth +
-                         1;
-  int32_t reflectionX1 = reflectionX0 - totalVertexCount;
-
-  for (;;)
+  if (m_tessellationTarget == gpu::TessellationTarget::buffer)
   {
     m_tessSpanData.set_back(
         pts,
         joinTangent,
-        static_cast<float>(y),
-        x0,
-        x1,
-        static_cast<float>(reflectionY),
-        reflectionX0,
-        reflectionX1,
+        gpu::TessVertexPlacement::Buffer(
+            m_pathTessLocation,
+            m_pathMirroredTessLocation - totalVertexCount,
+            totalVertexCount),
         parametricSegmentCount,
         polarSegmentCount,
         joinSegmentCount,
         contourIDWithFlags);
-    if (x1 > static_cast<int32_t>(kTessTextureWidth) || reflectionX1 < 0)
-    {
-      // Either the span or its reflection was too long to fit on the
-      // current line. Wrap and draw both of them again, this time beyond
-      // the opposite edge of the texture so we capture what got clipped
-      // off last time.
-      ++y;
-      x0 -= kTessTextureWidth;
-      x1 -= kTessTextureWidth;
+  }
+  else
+  {
+    int32_t y = m_pathTessLocation / kTessTextureWidth;
+    int32_t x0 = m_pathTessLocation % kTessTextureWidth;
+    int32_t x1 = x0 + totalVertexCount;
 
-      --reflectionY;
-      reflectionX0 += kTessTextureWidth;
-      reflectionX1 += kTessTextureWidth;
-      continue;
+    uint32_t reflectionY = (m_pathMirroredTessLocation - 1) / kTessTextureWidth;
+    int32_t reflectionX0 = (m_pathMirroredTessLocation - 1) %
+                               kTessTextureWidth +
+                           1;
+    int32_t reflectionX1 = reflectionX0 - totalVertexCount;
+
+    for (;;)
+    {
+      m_tessSpanData.set_back(
+          pts,
+          joinTangent,
+          gpu::TessVertexPlacement::Texture(
+              static_cast<float>(y),
+              x0,
+              x1,
+              static_cast<float>(reflectionY),
+              reflectionX0,
+              reflectionX1),
+          parametricSegmentCount,
+          polarSegmentCount,
+          joinSegmentCount,
+          contourIDWithFlags);
+      if (x1 > static_cast<int32_t>(kTessTextureWidth) || reflectionX1 < 0)
+      {
+        // Either the span or its reflection was too long to fit on the
+        // current line. Wrap and draw both of them again, this time beyond
+        // the opposite edge of the texture so we capture what got clipped
+        // off last time.
+        ++y;
+        x0 -= kTessTextureWidth;
+        x1 -= kTessTextureWidth;
+
+        --reflectionY;
+        reflectionX0 += kTessTextureWidth;
+        reflectionX1 += kTessTextureWidth;
+        continue;
+      }
+      break;
     }
-    break;
   }
 
   m_pathTessLocation += totalVertexCount;

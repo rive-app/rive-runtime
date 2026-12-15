@@ -25,11 +25,19 @@
   (HORIZONTAL_COTANGENT_THRESHOLD * HORIZONTAL_COTANGENT_THRESHOLD)
 
 #ifdef @VERTEX
+  // The dialect header (glsl.glsl, metal.glsl, etc.) or the backend that builds
+  // the shader chooses the source.
+  #ifndef @TESS_VERTEX_SOURCE
+    #error TESS_VERTEX_SOURCE must be defined.
+  #endif
+
 VERTEX_TEXTURE_BLOCK_BEGIN
+  #if @TESS_VERTEX_SOURCE == TESS_VERTEX_SOURCE_TEXTURE
 TEXTURE_RGBA32UI(
     PER_FLUSH_BINDINGS_SET,
     TESS_VERTEX_TEXTURE_IDX,
     @tessVertexTexture);
+  #endif
   #ifdef @ENABLE_FEATHER
 TEXTURE_R16F_1D_ARRAY(
     PER_FLUSH_BINDINGS_SET,
@@ -49,6 +57,13 @@ STORAGE_BUFFER_U32x4(
     CONTOUR_BUFFER_IDX,
     ContourBuffer,
     @contourBuffer);
+  #if @TESS_VERTEX_SOURCE == TESS_VERTEX_SOURCE_BUFFER
+STORAGE_BUFFER_U32x4(
+    PER_FLUSH_BINDINGS_SET,
+    TESS_VERTEX_BUFFER_IDX,
+    TessVertexBuffer,
+    @tessVertexBuffer);
+  #endif
 // clang-format off
 // The Qualcomm compiler can't handle line breaks in #ifs.
   #if defined(@RENDER_MODE_DEPTH_STENCIL) && defined(@DS_STROKE)
@@ -287,12 +302,28 @@ INLINE half eval_feathered_stroke(float4 coverages TEXTURE_CONTEXT_DECL)
 #endif // @ENABLE_FEATHER
 
 #ifdef @VERTEX
+  // Loads the tessellated vertex at index IDX. We clamp to the vertices this
+  // flush wrote because Mali runs the vertex shader past the end of the draw,
+  // where IDX is garbage.
+  #define CLAMP_TESS_VERTEX_IDX(IDX)                                           \
+    clamp(int(IDX), 0, int(uniforms.tessVertexCount) - 1)
+  #if @TESS_VERTEX_SOURCE == TESS_VERTEX_SOURCE_BUFFER
+    #define LOAD_TESS_VERTEX(IDX)                                              \
+      STORAGE_BUFFER_LOAD4(@tessVertexBuffer, CLAMP_TESS_VERTEX_IDX(IDX))
+  #else
+// The texture holds the vertices in order, wrapped into rows of
+// TESS_TEXTURE_WIDTH.
 INLINE int2 tess_texel_coord(int texelIndex)
 {
   return int2(
       texelIndex & ((1 << TESS_TEXTURE_WIDTH_LOG2) - 1),
       texelIndex >> TESS_TEXTURE_WIDTH_LOG2);
 }
+    #define LOAD_TESS_VERTEX(IDX)                                              \
+      TEXEL_FETCH(                                                             \
+          @tessVertexTexture,                                                  \
+          tess_texel_coord(CLAMP_TESS_VERTEX_IDX(IDX)))
+  #endif
 
 // The tessellator packs "tangentAngle:miterRatio" in tessVertex.z, both 16-bit
 // unorm.
@@ -345,9 +376,7 @@ INLINE bool unpack_tessellated_path_vertex(
   // Fetch a vertex that definitely belongs to the contour we're drawing.
   int vertexIDOnContour = min(localVertexID, patchSegmentSpan - 1);
   int tessVertexIdx = _instanceID * patchSegmentSpan + vertexIDOnContour;
-  uint4 tessVertexData = TEXEL_FETCH(
-      @tessVertexTexture,
-      tess_texel_coord(tessVertexIdx));
+  uint4 tessVertexData = LOAD_TESS_VERTEX(tessVertexIdx);
   uint contourIDWithFlags = tessVertexData.w;
 
   // Fetch and unpack the contour referenced by the tessellation vertex.
@@ -400,9 +429,8 @@ INLINE bool unpack_tessellated_path_vertex(
     // the beginning and end of the data.
     int replacementTessVertexIdx = tessVertexIdx + localVertexID -
                                    vertexIDOnContour;
-    uint4 replacementTessVertexData = TEXEL_FETCH(
-        @tessVertexTexture,
-        tess_texel_coord(replacementTessVertexIdx));
+    uint4 replacementTessVertexData = LOAD_TESS_VERTEX(
+        replacementTessVertexIdx);
     if ((replacementTessVertexData.w & (TESS_FLAG_MIRRORED | 0xffffu)) !=
         (contourIDWithFlags & (TESS_FLAG_MIRRORED | 0xffffu)))
     {
@@ -413,9 +441,7 @@ INLINE bool unpack_tessellated_path_vertex(
       if (isClosed)
       {
         tessVertexIdx = int(vertexIndex0);
-        tessVertexData = TEXEL_FETCH(
-            @tessVertexTexture,
-            tess_texel_coord(tessVertexIdx));
+        tessVertexData = LOAD_TESS_VERTEX(tessVertexIdx);
       }
     }
     else
@@ -454,20 +480,16 @@ INLINE bool unpack_tessellated_path_vertex(
         joinSegmentCount - joinVertexID + 1.);
     if ((contourIDWithFlags & TESS_FLAG_MIRRORED) != 0u)
       edgeVertexOffsets = -edgeVertexOffsets;
-    uint4 tessDataBeforeJoin = TEXEL_FETCH(
-        @tessVertexTexture,
-        tess_texel_coord(tessVertexIdx + edgeVertexOffsets.x));
-    uint4 tessDataAfterJoin = TEXEL_FETCH(
-        @tessVertexTexture,
-        tess_texel_coord(tessVertexIdx + edgeVertexOffsets.y));
+    uint4 tessDataBeforeJoin = LOAD_TESS_VERTEX(
+        tessVertexIdx + edgeVertexOffsets.x);
+    uint4 tessDataAfterJoin = LOAD_TESS_VERTEX(
+        tessVertexIdx + edgeVertexOffsets.y);
     if ((tessDataAfterJoin.w & (TESS_FLAG_MIRRORED | 0xffffu)) !=
         (tessDataBeforeJoin.w & (TESS_FLAG_MIRRORED | 0xffffu)))
     {
       // We reached over into a new contour. The edge immediately after
       // this feather join is actually the first vertex in the countour.
-      tessDataAfterJoin = TEXEL_FETCH(
-          @tessVertexTexture,
-          tess_texel_coord(int(vertexIndex0)));
+      tessDataAfterJoin = LOAD_TESS_VERTEX(int(vertexIndex0));
     }
 
     featherJoinEdge0Theta = unpackTessTheta(tessDataBeforeJoin.z);

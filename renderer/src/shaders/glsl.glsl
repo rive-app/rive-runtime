@@ -13,6 +13,19 @@
   #define @GLSL_VERSION __VERSION__
 #endif
 
+// Where the draw shaders read tessellated vertices from. Backends that compile
+// GLSL at runtime (GL, Wagyu) define this before the shader source, so only the
+// offline SPIR-V targets define it here.
+#if defined(@TARGET_SPIRV) && !defined(@TESS_VERTEX_SOURCE)
+  #ifdef @TARGET_WGSL
+    // WebGPU tessellates with the raster pipeline.
+    #define @TESS_VERTEX_SOURCE TESS_VERTEX_SOURCE_TEXTURE
+  #else
+    // Vulkan always tessellates with compute.
+    #define @TESS_VERTEX_SOURCE TESS_VERTEX_SOURCE_BUFFER
+  #endif
+#endif
+
 #define float2 vec2
 #define float3 vec3
 #define packed_float3 vec3
@@ -155,8 +168,6 @@
 #ifdef @COMPUTE
   #define COMPUTE_TEXTURE_BLOCK_BEGIN
   #define COMPUTE_TEXTURE_BLOCK_END
-  #define COMPUTE_IMAGE_BLOCK_BEGIN
-  #define COMPUTE_IMAGE_BLOCK_END
   #define WORKGROUP_SHARED_BLOCK_BEGIN
   #define WORKGROUP_SHARED_BLOCK_END
 #endif
@@ -375,17 +386,27 @@
 
 #endif // DISABLE_SHADER_STORAGE_BUFFERS
 
-#ifdef @TARGET_SPIRV
-  #define IMAGE_RGBA32UI_WRITEONLY(SET, IDX, NAME)                             \
-    layout(set = SET, binding = IDX, rgba32ui)                                 \
-        uniform highp writeonly uimage2D NAME
-#else
-  #define IMAGE_RGBA32UI_WRITEONLY(SET, IDX, NAME)                             \
-    layout(binding = IDX, rgba32ui) uniform highp writeonly uimage2D NAME
+// Writable storage buffers don't have a texture polyfill, so they aren't
+// defined with DISABLE_SHADER_STORAGE_BUFFERS.
+#ifndef @DISABLE_SHADER_STORAGE_BUFFERS
+  #ifdef @TARGET_SPIRV
+    #define STORAGE_BUFFER_U32x4_WRITEONLY(SET, IDX, GLSL_STRUCT_NAME, NAME)   \
+      layout(std430, set = SET, binding = IDX)                                 \
+          writeonly buffer GLSL_STRUCT_NAME                                    \
+      {                                                                        \
+        uint4 _values[];                                                       \
+      }                                                                        \
+      NAME
+  #else
+    #define STORAGE_BUFFER_U32x4_WRITEONLY(SET, IDX, GLSL_STRUCT_NAME, NAME)   \
+      layout(std430, binding = IDX) writeonly buffer GLSL_STRUCT_NAME          \
+      {                                                                        \
+        uint4 _values[];                                                       \
+      }                                                                        \
+      NAME
+  #endif
+  #define STORAGE_BUFFER_STORE4(NAME, I, VALUE) NAME._values[I] = (VALUE)
 #endif
-
-#define IMAGE_STOREUI(NAME, COORD, VALUE)                                      \
-  imageStore(NAME, int2(COORD), uint4(VALUE))
 
 #ifdef @PLS_IMPL_STORAGE_BUFFER
 

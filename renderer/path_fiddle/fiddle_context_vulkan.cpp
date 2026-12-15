@@ -73,6 +73,7 @@ public:
         m_instance->vkInstance(),
         m_device->vkPhysicalDevice(),
         m_device->vkDevice(),
+        m_device->graphicsQueueFamilyIndex(),
         m_device->vulkanFeatures(),
         m_instance->getVkGetInstanceProcAddrPtr(),
         {

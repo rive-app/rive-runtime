@@ -44,10 +44,13 @@ public:
     Span<const uint8_t> pipelineCacheData;
   };
 
+  // queueFamilyIndex is the family of the queue that the client submits
+  // Rive's command buffers on. It must support graphics and compute.
   static std::unique_ptr<RenderContext> MakeContext(
       VkInstance,
       VkPhysicalDevice,
       VkDevice,
+      uint32_t queueFamilyIndex,
       const VulkanFeatures&,
       PFN_vkGetInstanceProcAddr,
       const ContextOptions&);
@@ -56,6 +59,7 @@ public:
       VkInstance instance,
       VkPhysicalDevice physicalDevice,
       VkDevice device,
+      uint32_t queueFamilyIndex,
       const VulkanFeatures& vulkanFeatures,
       PFN_vkGetInstanceProcAddr fp_vkGetInstanceProcAddr)
   {
@@ -63,6 +67,7 @@ public:
         instance,
         physicalDevice,
         device,
+        queueFamilyIndex,
         vulkanFeatures,
         fp_vkGetInstanceProcAddr,
         ContextOptions{});
@@ -199,7 +204,7 @@ private:
 #undef IMPLEMENT_PLS_STRUCTURED_BUFFER
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override;
-  void resizeTessellationTexture(uint32_t width, uint32_t height) override;
+  void resizeTessellationStorage(uint32_t vertexCount) override;
   void resizeFeatherAtlasTexture(uint32_t width, uint32_t height) override;
   void resizeTransientPLSBacking(
       uint32_t width,
@@ -419,6 +424,13 @@ private:
     // NOTE: This isn't about the swapchain. A plain offscreen texture also
     // fails in the same way when it's the renderTarget.
     bool avoidDstReadFromNonMRTRenderTarget = false;
+    // Adreno (observed on the 640, Vulkan 1.1.128) applies pending dynamic
+    // state such as the viewport or scissor during vkCmdDispatch, through the
+    // bound graphics pipeline, and crashes if none has been bound in the
+    // command buffer yet. Earlier commands in the command buffer, ours or the
+    // client's, can leave that state pending. Binding any graphics pipeline
+    // before the dispatch avoids the crash.
+    bool needsGraphicsPipelineBeforeDispatch = false;
   };
 
   const DriverWorkarounds m_workarounds;
@@ -463,18 +475,11 @@ private:
   rcp<vkutil::Texture2D> m_gradTexture;
   rcp<vkutil::Framebuffer> m_gradTextureFramebuffer;
 
-  // Renders tessellated vertices to the tessellation texture.
-  class TessellatePipeline;
-  std::unique_ptr<TessellatePipeline> m_tessellatePipeline;
-  rcp<vkutil::Buffer> m_tessSpanIndexBuffer;
-  rcp<vkutil::Texture2D> m_tessTexture;
-  rcp<vkutil::Texture2D> m_tessellationSyncIssueWorkaroundTexture;
-  rcp<vkutil::Framebuffer> m_tessTextureFramebuffer;
-
-  // Writes the tessellation texture from a compute shader instead. Null when
-  // the device doesn't support compute.
+  // Writes tessellated vertices to m_tessVertexBuffer from a compute shader.
   class TessellateComputePipeline;
   std::unique_ptr<TessellateComputePipeline> m_tessellateComputePipeline;
+  // Sized by resizeTessellationStorage().
+  rcp<vkutil::Buffer> m_tessVertexBuffer;
 
   // Renders feathers to the feather atlas.
   class FeatherAtlasPipeline;

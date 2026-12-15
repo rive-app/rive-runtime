@@ -123,6 +123,13 @@ STORAGE_BUFFER_U32x4(
     TESS_SPAN_BUFFER_IDX,
     TessVertexSpanBuffer,
     @tessVertexSpanBuffer);
+// The tessellated vertices, in order. The raster path stores the same order in
+// a texture by wrapping it into rows of TESS_TEXTURE_WIDTH.
+STORAGE_BUFFER_U32x4_WRITEONLY(
+    TESS_COMPUTE_BINDINGS_SET,
+    TESS_VERTEX_OUTPUT_BUFFER_IDX,
+    TessVertexOutputBuffer,
+    @tessVertexOutputBuffer);
 COMPUTE_STORAGE_BUFFER_BLOCK_END
 
   // Resources for tessSpanSetup(), called by both vertex and compute shaders

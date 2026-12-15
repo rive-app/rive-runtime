@@ -2,14 +2,7 @@
  * Copyright 2026 Rive
  */
 
-// Tessellates curves into a texture with a compute shader.
-
-COMPUTE_IMAGE_BLOCK_BEGIN
-IMAGE_RGBA32UI_WRITEONLY(
-    TESS_COMPUTE_BINDINGS_SET,
-    TESS_VERTEX_IMAGE_IDX,
-    @tessVertexImage);
-COMPUTE_IMAGE_BLOCK_END
+// Tessellates curves into a buffer with a compute shader.
 
 WORKGROUP_SHARED_BLOCK_BEGIN
 // One entry per span in the workgroup. The ith entry is the sum of the spoke
@@ -28,33 +21,6 @@ WORKGROUP_SHARED_ARRAY(float4, setupDSViewMatrices, TESS_WORKGROUP_SIZE);
 //  radsPerPolarSegment, dsInsets]
 WORKGROUP_SHARED_ARRAY(uint4, setupArgs, TESS_WORKGROUP_SIZE);
 WORKGROUP_SHARED_BLOCK_END
-
-// Unpacks [x0, x1] from TessVertexSpan.x0x1 or reflectionX0X1.
-INLINE int2 unpack_x0x1(uint packedX0X1)
-{
-  int x0x1 = int(packedX0X1);
-#ifdef GLSL
-  // Pixel 8 with ARM Mali-G715 throws away "x0x1 << 16 >> 16" in the vertex
-  // shader. Compute shaders need ES 3.1, which has bitfieldExtract(), so use
-  // that instead.
-  int x0 = bitfieldExtract(x0x1, 0, 16);
-#else
-  int x0 = x0x1 << 16 >> 16;
-#endif
-  return int2(x0, x0x1 >> 16);
-}
-
-// The leftmost texel a span writes, and how many texels it writes. Both are
-// clipped to the texture, matching how the viewport clips the raster path. A
-// span that runs past the end of a row is pushed again on the next row and
-// shifted left so each copy writes only the texels in its own row. A missing
-// reflection has x0 == x1 == -1, so it doesn't write any texels.
-INLINE int clipped_x_begin(int2 x0x1) { return max(min(x0x1.x, x0x1.y), 0); }
-INLINE uint clipped_texel_count(int2 x0x1)
-{
-  int xEnd = min(max(x0x1.x, x0x1.y), int(TESS_TEXTURE_WIDTH));
-  return uint(max(xEnd - clipped_x_begin(x0x1), 0));
-}
 
 // Each workgroup tessellates (up to) TESS_WORKGROUP_SIZE consecutive
 // TessVertexSpans. First, each thread sets up one span. Then the threads split
@@ -76,9 +42,12 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
         STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u));
     float4 p2p3 = uintBitsToFloat(
         STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u + 1u));
-    float2 joinTangent = uintBitsToFloat(
-        STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u + 2u).xy);
-    // [x0x1, reflectionX0X1, segmentCounts, contourIDWithFlags]
+    // [joinTangent, firstVertex, reflectionFirstVertex]
+    uint4 joinTan_and_firstVertices = STORAGE_BUFFER_LOAD4(
+        @tessVertexSpanBuffer,
+        spanIdx * 4u + 2u);
+    float2 joinTangent = uintBitsToFloat(joinTan_and_firstVertices.xy);
+    // [vertexCount, 0, segmentCounts, contourIDWithFlags]
     uint4 args = STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u + 3u);
 
     float2 p0 = p0p1.xy;
@@ -93,13 +62,14 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
     float dsStrokeOutsetScale;
     float4 dsViewMatrix;
     uint dsInsets;
-    int2 x0x1 = unpack_x0x1(args.x);
-    int2 reflectionX0X1 = unpack_x0x1(args.y);
-    // The only spans that care about "isBackwards" are depthStencil fills.
-    // NOTE: Backward and forward spans both use x0x1, with x1 < x0 denoting the
-    // backward case. depthStencil mode never uses reflectionX0X1, which is only
-    // used by double-sided tessellations.
-    bool isBackwards = x0x1.y < x0x1.x;
+    bool hasForwardVertices = joinTan_and_firstVertices.z !=
+                              TESS_PLACEMENT_NO_VERTICES;
+    bool hasReflectionVertices = joinTan_and_firstVertices.w !=
+                                 TESS_PLACEMENT_NO_VERTICES;
+    // The only spans that care about "isBackwards" are depthStencil fills,
+    // which are never double-sided. A backwards span only has reflection
+    // vertices.
+    bool isBackwards = !hasForwardVertices;
     tessSpanSetup(
         p0,
         p1,
@@ -133,8 +103,14 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
         parametricSegmentCount | (joinSegmentCount << 16),
         floatBitsToUint(radsPerPolarSegment),
         dsInsets);
-    spokeCount = clipped_texel_count(x0x1) +
-                 clipped_texel_count(reflectionX0X1);
+    if (hasForwardVertices)
+    {
+      spokeCount += args.x;
+    }
+    if (hasReflectionVertices)
+    {
+      spokeCount += args.x;
+    }
   }
   WORKGROUP_SHARED(spokeCountPrefixes)[_localIndex] = spokeCount;
   WORKGROUP_BARRIER;
@@ -175,12 +151,14 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
                                : 0u);
     uint ownerSpanIdx = firstSpanIdx + i;
 
-    // Setup doesn't change the ys, x ranges or contour flags, so they come
+    // Setup doesn't change the placement or contour flags, so they come
     // straight from the span buffer instead of shared memory.
-    // [joinTangent, y, reflectionY]
-    float4 joinTan_and_ys = uintBitsToFloat(
-        STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, ownerSpanIdx * 4u + 2u));
-    // [x0x1, reflectionX0X1, segmentCounts, contourIDWithFlags]
+    // [firstVertex, reflectionFirstVertex]
+    uint2 firstVertices = STORAGE_BUFFER_LOAD4(
+                              @tessVertexSpanBuffer,
+                              ownerSpanIdx * 4u + 2u)
+                              .zw;
+    // [vertexCount, 0, segmentCounts, contourIDWithFlags]
     uint4 args = STORAGE_BUFFER_LOAD4(
         @tessVertexSpanBuffer,
         ownerSpanIdx * 4u + 3u);
@@ -190,29 +168,29 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
     float4 dsViewMatrix = WORKGROUP_SHARED(setupDSViewMatrices)[i];
     uint4 setup = WORKGROUP_SHARED(setupArgs)[i];
 
-    // The forward span's spokes come first, then its reflection's.
-    int2 x0x1 = unpack_x0x1(args.x);
-    uint forwardCount = clipped_texel_count(x0x1);
-    float y = joinTan_and_ys.z;
-    if (spokeIdxInSpan >= forwardCount)
-    {
-      x0x1 = unpack_x0x1(args.y);
-      spokeIdxInSpan -= forwardCount;
-      y = joinTan_and_ys.w;
-    }
-
+    // The forward spokes come first, then the reflection's. Each side writes
+    // vertexCount vertices, including any padding spokes (vertexIdx < 0).
+    uint vertexCount = args.x;
+    uint forwardCount = firstVertices.x != TESS_PLACEMENT_NO_VERTICES
+                            ? vertexCount
+                            : 0u;
+    float totalVertexCount = float(setup.x);
     uint contourIDWithFlags = args.w;
-    if (x0x1.y < x0x1.x) // Reflections are drawn right to left.
+    uint globalVertexIdx;
+    float vertexIdx;
+    if (spokeIdxInSpan < forwardCount)
     {
+      globalVertexIdx = firstVertices.x + spokeIdxInSpan;
+      vertexIdx = totalVertexCount - float(vertexCount) + float(spokeIdxInSpan);
+    }
+    else
+    {
+      // The reflection writes the same vertices in reverse order.
+      spokeIdxInSpan -= forwardCount;
+      globalVertexIdx = firstVertices.y + spokeIdxInSpan;
+      vertexIdx = totalVertexCount - 1. - float(spokeIdxInSpan);
       contourIDWithFlags |= TESS_FLAG_MIRRORED;
     }
-
-    int x = clipped_x_begin(x0x1) + int(spokeIdxInSpan);
-    float totalVertexCount = float(setup.x);
-    // Match the vertexIdx that the raster path interpolates at this texel's
-    // center.
-    float vertexIdx = floor(
-        totalVertexCount - abs(float(x0x1.y) - (float(x) + .5)));
     uint4 tessData = processTessSpoke(
         p0p1.xy,
         p0p1.zw,
@@ -230,6 +208,6 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
         setup.w,
         contourIDWithFlags,
         uniforms.tessellationMode);
-    IMAGE_STOREUI(@tessVertexImage, int2(x, int(y)), tessData);
+    STORAGE_BUFFER_STORE4(@tessVertexOutputBuffer, globalVertexIdx, tessData);
   }
 }

@@ -193,7 +193,9 @@ public:
 
   // Allocate resources that are updated and used during flush().
   virtual void resizeGradientTexture(uint32_t width, uint32_t height) = 0;
-  virtual void resizeTessellationTexture(uint32_t width, uint32_t height) = 0;
+  // vertexCount should be a multiple of kTessTextureWidth because texture
+  // targets allocate vertexCount / kTessTextureWidth rows.
+  virtual void resizeTessellationStorage(uint32_t vertexCount) = 0;
   virtual void resizeFeatherAtlasTexture(uint32_t width, uint32_t height)
   {
     // Override this method to support atlas feathering.

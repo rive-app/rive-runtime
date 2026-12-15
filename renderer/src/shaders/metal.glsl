@@ -7,6 +7,9 @@
 
 #define METAL
 
+// Where the draw shaders read tessellated vertices from.
+#define @TESS_VERTEX_SOURCE TESS_VERTEX_SOURCE_TEXTURE
+
 // #define native metal types if their names are being rewritten.
 #define _ARE_TOKEN_NAMES_PRESERVED
 #ifndef $_ARE_TOKEN_NAMES_PRESERVED
@@ -128,6 +131,10 @@
 #define STORAGE_BUFFER_LOAD2(NAME, I) _buffers.NAME[I]
 #define STORAGE_BUFFER_LOAD1(NAME, I) _buffers.NAME[I]
 
+#define STORAGE_BUFFER_U32x4_WRITEONLY(SET, IDX, GLSL_STRUCT_NAME, NAME)       \
+  $device uint4* NAME [[$buffer(METAL_BUFFER_IDX(IDX))]]
+#define STORAGE_BUFFER_STORE4(NAME, I, VALUE) _buffers.NAME[I] = (VALUE)
+
 #define VERTEX_TEXTURE_BLOCK_BEGIN                                             \
   struct VertexTextures                                                        \
   {
@@ -146,14 +153,6 @@
   struct ComputeTextures                                                       \
   {
 #define COMPUTE_TEXTURE_BLOCK_END                                              \
-  }                                                                            \
-  ;
-
-// Writable images. These are in a separate struct from the sampled textures.
-#define COMPUTE_IMAGE_BLOCK_BEGIN                                              \
-  struct ComputeImages                                                         \
-  {
-#define COMPUTE_IMAGE_BLOCK_END                                                \
   }                                                                            \
   ;
 
@@ -184,11 +183,6 @@
 #define TEXTURE_R16F(SET, IDX, NAME) [[$texture(IDX)]] $texture2d<half> NAME
 #define TEXTURE_R16F_1D_ARRAY(SET, IDX, NAME)                                  \
   [[$texture(IDX)]] $texture1d_array<half> NAME
-
-#define IMAGE_RGBA32UI_WRITEONLY(SET, IDX, NAME)                               \
-  [[$texture(IDX)]] $texture2d<uint, $access::$write> NAME
-#define IMAGE_STOREUI(NAME, COORD, VALUE)                                      \
-  _images.NAME.$write(VALUE, uint2(COORD))
 
 #define SAMPLER_LINEAR(TEXTURE_IDX, NAME)                                      \
   $constexpr $sampler NAME($filter::$linear, $mip_filter::$none);
@@ -644,8 +638,7 @@ INLINE uint pls_atomic_add($thread uint& dst, uint x)
         $constant @FlushUniforms& uniforms                                     \
         [[$buffer(METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX))]],               \
         ComputeTextures _textures,                                             \
-        ComputeStorageBuffers _buffers,                                        \
-        ComputeImages _images)
+        ComputeStorageBuffers _buffers)
 #endif
 
 #define PLS_DECL4F_READONLY PLS_DECL4F

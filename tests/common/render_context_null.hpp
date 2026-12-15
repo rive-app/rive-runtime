@@ -61,7 +61,7 @@ private:
       size_t capacityInBytes) override;
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override {}
-  void resizeTessellationTexture(uint32_t width, uint32_t height) override {}
+  void resizeTessellationStorage(uint32_t vertexCount) override {}
   void resizeFeatherAtlasTexture(uint32_t width, uint32_t height) override {}
 #if RIVE_USE_COVERAGE_BUFFER
   void resizeCoverageBuffer(size_t) override {}

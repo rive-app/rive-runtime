@@ -15,6 +15,7 @@
 #endif
 
 #include "generated/shaders/glsl.glsl.hpp"
+#include "shaders/constants.glsl"
 
 #ifdef RIVE_GL_NAMES_ARE_PER_CONTEXT
 #include <atomic>
@@ -265,6 +266,9 @@ GLuint CompileShader(
   {
     shaderSource += "#define " GLSL_COMPUTE "\n";
   }
+  // GL tessellates with the raster pipeline.
+  shaderSource += "#define " GLSL_TESS_VERTEX_SOURCE " " +
+                  std::to_string(TESS_VERTEX_SOURCE_TEXTURE) + "\n";
   for (size_t i = 0; i < numDefines; ++i)
   {
     shaderSource += "#define ";

@@ -1248,9 +1248,11 @@ void RenderContextMetalImpl::resizeGradientTexture(
   m_gradientTexture = [m_gpu newTextureWithDescriptor:desc];
 }
 
-void RenderContextMetalImpl::resizeTessellationTexture(
-    uint32_t width, uint32_t height)
+void RenderContextMetalImpl::resizeTessellationStorage(uint32_t vertexCount)
 {
+  assert(vertexCount % kTessTextureWidth == 0);
+  uint32_t width = kTessTextureWidth;
+  uint32_t height = vertexCount / kTessTextureWidth;
   if (width == 0 || height == 0)
   {
     m_tessVertexTexture = nil;
