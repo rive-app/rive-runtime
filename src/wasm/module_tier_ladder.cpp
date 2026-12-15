@@ -717,10 +717,19 @@ void ModuleTierLadder::configure(
   }
 }
 
+void ModuleTierLadder::setCompiler(Compiler compiler, const std::string& build)
+{
+  std::unique_lock<std::mutex> lock(m_mutex);
+  m_compiler = std::move(compiler);
+  m_compilerBuild = build;
+  m_versionProbed = false;
+}
+
 void ModuleTierLadder::unconfigure()
 {
   std::unique_lock<std::mutex> lock(m_mutex);
   m_wamrcPath.clear();
+  m_compiler = nullptr;
   m_cacheDir.clear();
   m_failures.clear();
   m_compiled.clear();
@@ -736,7 +745,7 @@ bool ModuleTierLadder::enabled()
 
 bool ModuleTierLadder::enabledLocked()
 {
-  if (m_wamrcPath.empty())
+  if (m_wamrcPath.empty() && !m_compiler)
   {
     m_disabledReason =
         "no wamrc, set RIVE_WAMRC or pass --aot with our wamrc on PATH";
@@ -790,8 +799,11 @@ const std::string& ModuleTierLadder::wamrcVersion()
     m_versionProbed = true;
     m_wamrcVersion = "unknown";
 #ifndef RIVE_NX
-    std::string v;
-    probeWamrc(m_wamrcPath, nullptr, &v);
+    std::string v = m_compilerBuild;
+    if (!m_compiler)
+    {
+      probeWamrc(m_wamrcPath, nullptr, &v);
+    }
     while (!v.empty() &&
            (v.back() == '\n' || v.back() == '\r' || v.back() == ' '))
     {
@@ -808,6 +820,13 @@ const std::string& ModuleTierLadder::wamrcVersion()
     {
       m_wamrcVersion = v;
     }
+    m_wamrcProblem.clear();
+    if (m_compiler)
+    {
+      m_wamrcUsable = true;
+      m_wamrcTunes = false;
+      return m_wamrcVersion;
+    }
     // Every build of our patched wamrc prints the same version.
     uint64_t binaryKey = 0;
     fileContentKey(m_wamrcPath, binaryKey);
@@ -819,7 +838,6 @@ const std::string& ModuleTierLadder::wamrcVersion()
     };
     // Only a current build of our patched wamrc takes the guard flag; say
     // so once rather than fail each compile quietly.
-    m_wamrcProblem.clear();
     if (!accepts(wamrcHwGuardFlag().c_str()))
     {
       m_wamrcProblem = "is not our patched wamrc, or predates our current "
@@ -840,6 +858,17 @@ const std::string& ModuleTierLadder::wamrcVersion()
   }
   return m_wamrcVersion;
 }
+
+#ifdef __ANDROID__
+static const char* const kDeviceTarget =
+#if defined(__aarch64__)
+    kAotTargetAndroidAarch64;
+#elif defined(__arm__)
+    kAotTargetAndroidArm;
+#else
+    kAotTargetAndroidX64;
+#endif
+#endif
 
 // wamrc flags naming a device target, null for one we cannot compile for.
 static const char* const* crossTargetArgs(const std::string& target)
@@ -929,7 +958,7 @@ std::string ModuleTierLadder::artifactPath(
 {
   std::unique_lock<std::mutex> lock(m_mutex);
   // Targets come from link peers, so only known ones reach a path.
-  if (m_wamrcPath.empty() || m_cacheDir.empty() ||
+  if ((m_wamrcPath.empty() && !m_compiler) || m_cacheDir.empty() ||
       !trustedCacheDir(m_cacheDir) ||
       (!target.empty() && crossTargetArgs(target) == nullptr))
   {
@@ -1076,9 +1105,15 @@ static void pruneCache(
 
 // The cache is shared across processes and a name must never be visible
 // half-written: write a process-unique temp, then atomically rename.
-static bool writeFileAtomic(const std::string& path, Span<const uint8_t> bytes)
+static bool writeFileAtomic(
+    const std::string& path,
+    Span<const uint8_t> bytes,
+    std::string tmpPath = std::string())
 {
-  std::string tmpPath = path + "." + std::to_string(processId()) + ".tmp";
+  if (tmpPath.empty())
+  {
+    tmpPath = path + "." + std::to_string(processId()) + ".tmp";
+  }
   FILE* f = fopen(tmpPath.c_str(), "wb");
   if (f == nullptr)
   {
@@ -1123,6 +1158,7 @@ TierCompile ModuleTierLadder::compileSync(
     cacheDir = m_cacheDir;
     keyedDir = keyedCacheDir();
     job.wasmPath = keyedDir + "/" + wasmModuleName(moduleKey);
+    job.module = moduleBytes;
     if (!fileExists(job.wasmPath) &&
         !writeFileAtomic(job.wasmPath, moduleBytes))
     {
@@ -1358,11 +1394,13 @@ std::string ModuleTierLadder::runWamrc(Job& job)
   // lock.
   const std::string& finalPath = job.finalPath;
   std::string wamrc;
+  Compiler compiler;
   std::string cacheDir;
   [[maybe_unused]] bool tunes = false;
   {
     std::unique_lock<std::mutex> lock(m_mutex);
     wamrc = m_wamrcPath;
+    compiler = m_compiler;
     cacheDir = m_cacheDir;
     tunes = m_wamrcTunes;
   }
@@ -1395,12 +1433,18 @@ std::string ModuleTierLadder::runWamrc(Job& job)
   {
     args.push_back("--opt-level=3");
   }
-  if (!job.target.empty())
+#ifdef __ANDROID__
+  // On a device, as a host compiles for it.
+  const std::string target = job.target.empty() ? kDeviceTarget : job.target;
+#else
+  const std::string& target = job.target;
+#endif
+  if (!target.empty())
   {
-    const char* const* targetArgs = crossTargetArgs(job.target);
+    const char* const* targetArgs = crossTargetArgs(target);
     if (targetArgs == nullptr)
     {
-      return "wamrc cannot compile for " + job.target;
+      return "wamrc cannot compile for " + target;
     }
     for (; *targetArgs != nullptr; targetArgs++)
     {
@@ -1452,6 +1496,37 @@ std::string ModuleTierLadder::runWamrc(Job& job)
 #endif
   }
 #endif
+  if (compiler)
+  {
+    std::vector<uint8_t> artifact;
+    std::string failure = compiler(
+        std::vector<std::string>(args.begin() + 1, args.end()),
+        job.module,
+        job.cancel,
+        artifact);
+    {
+      std::unique_lock<std::mutex> lock(m_mutex);
+      // The compiler may see the flag before cancelCompiles marks the job.
+      if (job.cancel != nullptr && job.cancel->load())
+      {
+        job.cancelled = true;
+      }
+      if (job.cancelled)
+      {
+        return kCancelledReason;
+      }
+    }
+    if (!failure.empty())
+    {
+      fprintf(stderr, "[wasm] %s\n", failure.c_str());
+      return failure;
+    }
+    if (!writeFileAtomic(finalPath, artifact, tmpPath))
+    {
+      return "could not write the artifact into the aot cache " + cacheDir;
+    }
+    return std::string();
+  }
   // wamrc keeps a stack usage temp file in its working directory and dies
   // where it cannot make one, as in System32, where a packaged Windows app
   // runs. The artifact dir takes the artifact, so it takes that file too.

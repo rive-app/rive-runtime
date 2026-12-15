@@ -1,14 +1,21 @@
 #ifdef WITH_RIVE_SCRIPTING_WASM
 
+#include "rive/wasm/aot_compile_process.hpp"
 #include "rive/wasm/module_tier_ladder.hpp"
 #include "rive/wasm/wasm_scripting_vm.hpp"
 
 #include <catch.hpp>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iterator>
+#include <thread>
 #include <unistd.h>
+#ifdef RIVE_AOT_COMPILE_PROCESS
+#include <sys/socket.h>
+#endif
 
 using namespace rive;
 
@@ -107,5 +114,199 @@ TEST_CASE("tier ladder compiles a module to an artifact", "[.][tier-ladder]")
 
   ladder.unconfigure();
 }
+
+#ifdef RIVE_WASM_TIER_LADDER
+TEST_CASE("an app's compiler stands in for wamrc", "[tier-ladder]")
+{
+  char dirTemplate[] = "/tmp/rive_tier_ladder_XXXXXX";
+  char* cacheDir = mkdtemp(dirTemplate);
+  REQUIRE(cacheDir != nullptr);
+
+  int calls = 0;
+  std::string answer;
+  std::vector<std::string> seenFlags;
+  auto& ladder = ModuleTierLadder::instance();
+  ladder.setCompiler(
+      [&](const std::vector<std::string>& flags,
+          Span<const uint8_t> module,
+          const std::atomic<bool>*,
+          std::vector<uint8_t>& artifact) {
+        calls++;
+        seenFlags = flags;
+        artifact.assign(module.begin(), module.end());
+        return answer;
+      },
+      "test build/1");
+  ladder.configure(std::string(), cacheDir);
+  REQUIRE(ladder.enabled());
+
+  Span<const uint8_t> module(kTinyModule, sizeof(kTinyModule));
+  TierCompile compile = ladder.compileSync(1, module, TierSpecies::o0);
+  CHECK(compile.compiled);
+  REQUIRE(!compile.path.empty());
+  CHECK(compile.path.find("test-build-1") != std::string::npos);
+  CHECK(
+      std::find(seenFlags.begin(), seenFlags.end(), "--opt-level=0") !=
+      seenFlags.end());
+  std::ifstream file(compile.path, std::ios::binary);
+  std::vector<uint8_t> artifact(
+      (std::istreambuf_iterator<char>(file)),
+      std::istreambuf_iterator<char>());
+  CHECK(artifact == std::vector<uint8_t>(module.begin(), module.end()));
+
+  CHECK(ladder.compileSync(1, module, TierSpecies::o0).path == compile.path);
+  CHECK(calls == 1);
+  CHECK(ladder.artifactPath(1, TierSpecies::o0) == compile.path);
+
+  // A cancelled compile is no failure, so the module may compile later.
+  answer = "stopped";
+  std::atomic<bool> cancel{true};
+  TierCompile cancelled = ladder.compileSync(
+      2,
+      module,
+      TierSpecies::o0,
+      std::string(),
+      &cancel);
+  CHECK(cancelled.path.empty());
+  CHECK_FALSE(ladder.failed(2, TierSpecies::o0));
+
+  answer = "no room";
+  TierCompile failed = ladder.compileSync(3, module, TierSpecies::o0);
+  CHECK(failed.path.empty());
+  CHECK(failed.reason == "no room");
+  CHECK(ladder.failed(3, TierSpecies::o0));
+
+  ladder.unconfigure();
+  CHECK_FALSE(ladder.enabled());
+}
+#endif
+
+#ifdef RIVE_AOT_COMPILE_PROCESS
+namespace
+{
+std::atomic<bool> s_holdCompile{false};
+
+// Answers with its flags joined and the module, or fails an empty module.
+bool echoCompile(
+    const uint8_t* wasm,
+    uint32_t wasmSize,
+    int argc,
+    char* argv[],
+    uint8_t** aot,
+    uint32_t* aotSize,
+    char* error,
+    uint32_t errorSize)
+{
+  while (s_holdCompile.load())
+  {
+    std::this_thread::yield();
+  }
+  if (wasmSize == 0)
+  {
+    snprintf(error, errorSize, "empty module");
+    return false;
+  }
+  std::string out;
+  for (int i = 0; i < argc; i++)
+  {
+    out += argv[i];
+    out += ' ';
+  }
+  out.append((const char*)wasm, wasmSize);
+  *aotSize = (uint32_t)out.size();
+  *aot = (uint8_t*)malloc(out.size());
+  memcpy(*aot, out.data(), out.size());
+  return true;
+}
+
+struct CompileProcess
+{
+  int sockets[2];
+  std::thread thread;
+
+  CompileProcess()
+  {
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+    thread = std::thread([this] {
+      serveAotCompile(sockets[1], echoCompile);
+      close(sockets[1]);
+    });
+  }
+  ~CompileProcess() { thread.join(); }
+};
+} // namespace
+
+TEST_CASE("a compile crosses to its process and back", "[tier-ladder]")
+{
+  std::vector<uint8_t> module(300000);
+  for (size_t i = 0; i < module.size(); i++)
+  {
+    module[i] = (uint8_t)(i * 7);
+  }
+  std::vector<uint8_t> artifact;
+  {
+    CompileProcess process;
+    CHECK(requestAotCompile(
+              process.sockets[0],
+              {"--opt-level=3", "--bounds-checks=1"},
+              module,
+              nullptr,
+              artifact)
+              .empty());
+  }
+  std::string flags = "--opt-level=3 --bounds-checks=1 ";
+  REQUIRE(artifact.size() == flags.size() + module.size());
+  CHECK(memcmp(artifact.data(), flags.data(), flags.size()) == 0);
+  CHECK(
+      memcmp(artifact.data() + flags.size(), module.data(), module.size()) ==
+      0);
+
+  {
+    CompileProcess process;
+    CHECK(
+        requestAotCompile(
+            process.sockets[0],
+            {},
+            Span<const uint8_t>(),
+            nullptr,
+            artifact) == "wamrc: empty module");
+  }
+
+  // A cancel returns while the compile still runs.
+  {
+    s_holdCompile = true;
+    CompileProcess process;
+    std::atomic<bool> cancel{true};
+    CHECK_FALSE(
+        requestAotCompile(process.sockets[0], {}, module, &cancel, artifact)
+            .empty());
+    s_holdCompile = false;
+  }
+
+  // As does one of a process that never reads what it is asked.
+  {
+    int deaf[2];
+    REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, deaf) == 0);
+    std::vector<uint8_t> large(8 << 20);
+    std::atomic<bool> cancel{false};
+    std::thread later([&] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      cancel = true;
+    });
+    CHECK(
+        requestAotCompile(deaf[0], {}, large, &cancel, artifact) ==
+        "the compile was cancelled");
+    later.join();
+    close(deaf[1]);
+  }
+
+  // A process that dies leaves a reason, not a wait.
+  int sockets[2];
+  REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
+  close(sockets[1]);
+  CHECK_FALSE(
+      requestAotCompile(sockets[0], {}, module, nullptr, artifact).empty());
+}
+#endif
 
 #endif // WITH_RIVE_SCRIPTING_WASM

@@ -17,6 +17,7 @@
 #include <vector>
 
 #ifdef RIVE_WASM_TIER_LADDER
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -96,6 +97,17 @@ public:
       bool compileOnBoot = false);
   // Back to the inert state a process starts in.
   void unconfigure();
+  // Where wamrc cannot run as a program, as on Android, the app compiles
+  // instead: wamrc's flags and a module in, its artifact out, or why not.
+  // The call blocks, and returns early once cancel is set. build names the
+  // compiler's build for the cache. Set before configure, which then needs
+  // a cache dir and no wamrc.
+  using Compiler = std::function<std::string(
+      const std::vector<std::string>& flags,
+      Span<const uint8_t> module,
+      const std::atomic<bool>* cancel,
+      std::vector<uint8_t>& artifact)>;
+  void setCompiler(Compiler compiler, const std::string& build);
   bool enabled();
   // Why enabled() is false, for a log line; empty when it is true.
   std::string disabledReason();
@@ -164,6 +176,7 @@ private:
     uint64_t moduleKey = 0;
     TierSpecies species = TierSpecies::o0;
     std::string wasmPath;
+    Span<const uint8_t> module;
     std::string finalPath;
     std::string target;
     // The child's pid, or its process handle on Windows.
@@ -185,6 +198,8 @@ private:
 
   std::mutex m_mutex;
   std::string m_wamrcPath;
+  Compiler m_compiler;
+  std::string m_compilerBuild;
   std::string m_cacheDir;
   std::string m_wamrcVersion;
   std::string m_disabledReason;
