@@ -539,6 +539,8 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
     bd.MiscFlags |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
   if (buffer->hasUsage(BufferUsage::vertex))
     bd.BindFlags |= D3D11_BIND_VERTEX_BUFFER;
+  if (buffer->hasUsage(BufferUsage::index))
+    bd.BindFlags |= D3D11_BIND_INDEX_BUFFER;
 
   D3D11_SUBRESOURCE_DATA initData{};
   initData.pSysMem = desc.data;

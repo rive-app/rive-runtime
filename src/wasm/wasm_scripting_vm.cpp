@@ -3774,7 +3774,8 @@ bool refusesStorageGeometry(
       : usage == ore::BufferUsage::vertex
           ? "%s: a storage buffer holds vertices only when made a vertex "
             "buffer too"
-          : "%s: a storage buffer binds through a bind group only",
+          : "%s: a storage buffer holds indices only when made an index "
+            "buffer too",
       call);
   vm->raiseModuleError(message);
   return true;
@@ -3906,6 +3907,12 @@ void gpuPassSetIndexBufferImpl(
           offset,
           ore::indexFormatSize((ore::IndexFormat)indexFormat)))
   {
+    return;
+  }
+  std::string error;
+  if (!host->drawBindings.joinIndexBuffer(buffer->buffer.get(), &error))
+  {
+    vm->raiseModuleError(("setIndexBuffer: " + error).c_str());
     return;
   }
   host->pass->setIndexBuffer(
@@ -4089,6 +4096,51 @@ void gpuPassDrawImpl(
   host->pass->draw(vertexCount, instanceCount, firstVertex, firstInstance);
 }
 
+// True where `host`'s pass draws indices a shader may have written that
+// nothing keeps to the vertices held: a device that bounds draws does.
+static bool clampsIndices(
+    const ore::Context* oreContext,
+    const HostGpuPass* host)
+{
+  return ore::boundsScriptDraws(*oreContext, false) &&
+         host->drawBindings.indicesUnknown();
+}
+
+// Where `host`'s pass reads the arguments of a draw whose indices a kernel
+// keeps to the vertices held. A null buffer with why not in `outError`.
+static ore::IndirectDrawBounds::Checked clampedIndexedDraw(
+    ore::Context* oreContext,
+    HostGpuPass* host,
+    ore::Buffer* args,
+    uint32_t offset,
+    const uint32_t* given,
+    std::string* outError)
+{
+  if (oreContext->featuresKnown() && !oreContext->features().indirectDraw)
+  {
+    *outError = "drawing indices a shader may have written takes indirect "
+                "draws, which this device lacks";
+    return {};
+  }
+  oreContext->clearLastError();
+  const ore::IndirectDrawBounds::Clamped clamped = oreContext->boundIndexedDraw(
+      host->pass.get(),
+      host->drawBindings.indexRange(),
+      args,
+      offset,
+      given,
+      host->drawBindings.indirectLimits(true));
+  if (clamped.indices == nullptr)
+  {
+    *outError = oreContext->lastError().empty()
+                    ? "the indices cannot be checked on this device"
+                    : oreContext->lastError();
+    return {};
+  }
+  host->drawBindings.replaceIndexBuffer(*host->pass, clamped.indices);
+  return clamped.arguments;
+}
+
 void gpuPassDrawIndexedImpl(
     WasmScriptingVM* vm,
     uint32_t passHandle,
@@ -4105,6 +4157,8 @@ void gpuPassDrawIndexedImpl(
     return;
   }
   ore::Context* oreContext = gpuOreContext(vm);
+  const bool bounded = oreContext == nullptr ||
+                       ore::boundsScriptDraws(*oreContext);
   std::string error;
   if (raisesDrawError(
           vm,
@@ -4115,10 +4169,36 @@ void gpuPassDrawIndexedImpl(
               firstIndex,
               baseVertex,
               firstInstance,
-              oreContext == nullptr || ore::boundsScriptDraws(*oreContext),
+              bounded,
               &error),
           error))
   {
+    return;
+  }
+  if (oreContext != nullptr && clampsIndices(oreContext, host))
+  {
+    // A draw of nothing has no indices to keep.
+    if (indexCount == 0 || instanceCount == 0)
+    {
+      return;
+    }
+    const uint32_t given[] = {
+        indexCount,
+        instanceCount,
+        firstIndex,
+        static_cast<uint32_t>(baseVertex),
+        firstInstance};
+    const ore::IndirectDrawBounds::Checked checked = clampedIndexedDraw(
+        oreContext,
+        host,
+        nullptr,
+        0,
+        given,
+        &error);
+    if (!raisesDrawError(vm, "drawIndexed", checked.buffer != nullptr, error))
+    {
+      host->pass->drawIndexedIndirect(checked.buffer, checked.offset);
+    }
     return;
   }
   host->drawBindings.refreshIndexBuffer(*host->pass);
@@ -4181,6 +4261,7 @@ static ore::IndirectDrawBounds::Checked checkedIndirectDraw(
     }
     return checked;
   }
+  const bool clamps = indexed && clampsIndices(oreContext, host);
   if (buffer->arguments != nullptr)
   {
     uint32_t words[5] = {};
@@ -4206,15 +4287,38 @@ static ore::IndirectDrawBounds::Checked checkedIndirectDraw(
     {
       return {};
     }
+    if (clamps && words[0] != 0 && words[1] != 0)
+    {
+      return clampedIndexedDraw(
+          oreContext,
+          host,
+          args,
+          offset,
+          words,
+          outError);
+    }
+  }
+  else if (clamps)
+  {
+    return clampedIndexedDraw(
+        oreContext,
+        host,
+        args,
+        offset,
+        nullptr,
+        outError);
   }
   else
   {
     oreContext->clearLastError();
-    checked = oreContext->boundIndirectDraw(
-        host->pass.get(),
-        args,
-        offset,
-        host->drawBindings.indirectLimits(indexed));
+    ore::DrawLimits limits = host->drawBindings.indirectLimits(indexed);
+    // The device keeps a shader's indices to the vertices here.
+    if (indexed && host->drawBindings.indicesUnknown())
+    {
+      limits.vertices = ore::DrawLimits::kUnbounded;
+    }
+    checked = oreContext
+                  ->boundIndirectDraw(host->pass.get(), args, offset, limits);
     if (checked.buffer == nullptr)
     {
       *outError = oreContext->lastError().empty()

@@ -5696,6 +5696,226 @@ void drawIndirectBounded(TestingWindow* window)
   }
 }
 
+// A recorded draw of indices a shader may have written reads them where a
+// kernel keeps each to a vertex held, or draws nothing when none could be.
+void drawClampedIndices(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (lacksCompute(ctx) || !ctx.features().indirectDraw)
+  {
+    WARN("this device draws from no buffer a shader writes; skipping");
+    return;
+  }
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  ore::cmd::DeferredOreContext recorder(&ctx);
+  ore::cmd::OreResident replayed;
+  const Shader shader = bakedShaderAt(recorder, 21);
+  rcp<BindGroupLayout> writeLayout;
+  rcp<ComputePipeline> write = computePipelineFor(
+      recorder,
+      shader.moduleFor("cs_indices"),
+      shader.physical("cs_indices"),
+      writeLayout);
+  ore::VertexAttribute corner{};
+  corner.format = VertexFormat::float2;
+  VertexBufferLayout layout{};
+  layout.stride = 2 * sizeof(float);
+  layout.attributes = &corner;
+  layout.attributeCount = 1;
+  rcp<Pipeline> draw = drawPipelineFor(
+      recorder,
+      shader.moduleFor("vs_corner"),
+      shader.physical("vs_corner"),
+      shader.moduleFor("fs_plain"),
+      shader.physical("fs_plain"),
+      nullptr,
+      0,
+      TextureFormat::rgba8unorm,
+      &layout);
+
+  // Three vertices that fill nothing, then three that fill the viewport.
+  const float corners[12] = {0, 0, 0, 0, 0, 0, -1, -1, 3, -1, -1, 3};
+  constexpr uint32_t kVertices = 6;
+  const uint32_t kFar[3] = {3, 4, 5};
+  rcp<Buffer> vertices = makeBuffer(
+      recorder,
+      BufferUsage::vertex,
+      corners,
+      sizeof(corners));
+  // Zeros until cs_indices writes its twelve.
+  constexpr uint32_t kIndices = 12;
+  const uint32_t none[kIndices] = {};
+  BufferDesc indicesDesc{};
+  indicesDesc.usage = BufferUsage::storage;
+  indicesDesc.extraUsage = bufferUsageBit(BufferUsage::index);
+  indicesDesc.size = sizeof(none);
+  indicesDesc.data = none;
+  rcp<Buffer> wide = recorder.makeBuffer(indicesDesc);
+  INFO("makeBuffer: " << recorder.lastError());
+  REQUIRE(wide != nullptr);
+  // A triangle from the second half of a word that ends past every vertex,
+  // then one for a base of -4.
+  const uint16_t halves[8] = {9, 3, 4, 65535, 7, 8, 9, 0};
+  indicesDesc.size = sizeof(halves);
+  indicesDesc.data = halves;
+  rcp<Buffer> narrow = recorder.makeBuffer(indicesDesc);
+  REQUIRE(narrow != nullptr);
+  // Its last triangle is past the first row of the kernel's dispatch.
+  constexpr uint32_t kLong = 200001;
+  std::vector<uint32_t> many(kLong);
+  std::copy_n(std::begin(kFar), 3, many.end() - 3);
+  indicesDesc.size = kLong * sizeof(uint32_t);
+  indicesDesc.data = many.data();
+  rcp<Buffer> rows = recorder.makeBuffer(indicesDesc);
+  REQUIRE(rows != nullptr);
+  const uint32_t asked[15] =
+      {3, 1, 3, 0, 0, 3, 1, 10, 0, 0, 3, 1, kLong - 3, 0, 0};
+  BufferDesc argsDesc{};
+  argsDesc.usage = BufferUsage::storage;
+  argsDesc.extraUsage = bufferUsageBit(BufferUsage::indirect);
+  argsDesc.size = sizeof(asked);
+  argsDesc.data = asked;
+  rcp<Buffer> args = recorder.makeBuffer(argsDesc);
+  REQUIRE(args != nullptr);
+  const BindGroupDesc::StorageEntry written[] = {{2, wide.get(), 0, 0}};
+  rcp<BindGroup> writes = storageGroup(recorder, writeLayout, written, 1);
+
+  constexpr uint32_t kBack = static_cast<uint32_t>(-4);
+  constexpr uint32_t kLast = UINT32_MAX;
+  struct Draw
+  {
+    Buffer* indices;
+    IndexFormat format;
+    // A script's arguments, or where a shader's are in `args`.
+    bool given;
+    uint32_t words[5];
+    uint32_t offset;
+    // Whether the far triangle fills its column once the indices are written.
+    bool drawn;
+    uint32_t instances = DrawLimits::kUnbounded;
+  };
+  const Draw kDraws[] = {
+      {wide.get(), IndexFormat::uint32, true, {3, 1, 0, 0, 0}, 0, true},
+      // The index past every vertex names the last.
+      {wide.get(), IndexFormat::uint32, true, {3, 1, 3, 0, 0}, 0, true},
+      {wide.get(), IndexFormat::uint32, true, {3, 1, 6, 3, 0}, 0, true},
+      {wide.get(), IndexFormat::uint32, true, {3, 1, 9, kBack, 0}, 0, true},
+      // Each index below the base names the first vertex.
+      {wide.get(), IndexFormat::uint32, true, {3, 1, 6, kBack, 0}, 0, false},
+      // No index names a vertex from a base past them all.
+      {wide.get(),
+       IndexFormat::uint32,
+       true,
+       {3, 1, 0, kVertices, 0},
+       0,
+       false},
+      {wide.get(), IndexFormat::uint32, false, {}, 0, true},
+      // Its arguments read past the indices held.
+      {wide.get(), IndexFormat::uint32, false, {}, 20, false},
+      {narrow.get(), IndexFormat::uint16, true, {3, 1, 1, 0, 0}, 0, true},
+      {narrow.get(), IndexFormat::uint16, true, {3, 1, 4, kBack, 0}, 0, true},
+      // More instances than a buffer stepped by them holds.
+      {wide.get(), IndexFormat::uint32, true, {3, 2, 0, 0, 0}, 0, false, 1},
+      {rows.get(), IndexFormat::uint32, false, {}, 40, true},
+      // No buffer is stepped by instances, so the last instance of all draws.
+      {wide.get(), IndexFormat::uint32, true, {3, 1, 0, 0, kLast}, 0, true},
+  };
+  constexpr int kColumn = kSize / static_cast<int>(std::size(kDraws));
+
+  // Before the indices are written, as they are, and into the same places
+  // again.
+  for (int frame = 0; frame < 3; ++frame)
+  {
+    beginOreFrame(window, oreGM, renderContext);
+    ctx.clearLastError();
+    recorder.clearLastError();
+    if (frame == 1)
+    {
+      auto computePass = recorder.beginComputePass({});
+      REQUIRE(computePass != nullptr);
+      computePass->setPipeline(write.get());
+      computePass->setBindGroup(0, writes.get());
+      computePass->dispatchWorkgroups(1);
+      computePass->finish();
+    }
+    auto pass = recorder.beginRenderPass(clearInto(target.get()));
+    REQUIRE(pass != nullptr);
+    pass->setPipeline(draw.get());
+    pass->setVertexBuffer(0, vertices.get());
+    const uint32_t beyond[5] = {3, 1, kIndices - 2, 0, 0};
+    CHECK(
+        recorder
+            .boundIndexedDraw(
+                pass.get(),
+                IndexRange{wide.get(), IndexFormat::uint32, 0, kIndices},
+                nullptr,
+                0,
+                beyond,
+                DrawLimits{})
+            .indices == nullptr);
+    CHECK(recorder.lastError() == "the draw reads past the index buffer");
+    recorder.clearLastError();
+    for (uint32_t i = 0; i < std::size(kDraws); ++i)
+    {
+      const Draw& d = kDraws[i];
+      pass->setViewport(i * kColumn, 0, kColumn, kSize);
+      pass->setScissorRect(i * kColumn, 0, kColumn, kSize);
+      const uint32_t held = d.indices->size() / indexFormatSize(d.format);
+      DrawLimits limits;
+      limits.instances = d.instances;
+      limits.vertices = kVertices;
+      const IndirectDrawBounds::Clamped clamped = recorder.boundIndexedDraw(
+          pass.get(),
+          IndexRange{d.indices, d.format, 0, held},
+          d.given ? nullptr : args.get(),
+          d.offset,
+          d.given ? d.words : nullptr,
+          limits);
+      INFO("check: " << recorder.lastError());
+      REQUIRE(clamped.indices != nullptr);
+      pass->setIndexBuffer(clamped.indices, d.format);
+      pass->drawIndexedIndirect(
+          clamped.arguments.buffer,
+          clamped.arguments.offset);
+    }
+    pass->finish();
+    INFO("record: " << recorder.lastError());
+    CHECK(recorder.lastError().empty());
+    ore::cmd::replayOreStream(
+        ctx,
+        recorder.stream(),
+        replayed,
+        [&](ore::cmd::ResourceHandle h) {
+          return recorder.realResources()[h & ore::cmd::kRealResourceMask]
+              .get();
+        });
+    recorder.resetFrame();
+    INFO("replay: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    oreGM.endFrame(renderContext);
+    window->endFrame();
+
+    const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+    for (uint32_t i = 0; i < std::size(kDraws); ++i)
+    {
+      const Draw& d = kDraws[i];
+      // Only the wide buffer waits for a dispatch to write its indices.
+      const bool drawn = d.drawn && (frame > 0 || d.indices != wide.get());
+      const uint8_t seen[3] = {0, static_cast<uint8_t>(drawn ? 255 : 0), 0};
+      INFO("frame " << frame << " draw " << i);
+      expectPixel(px, i * kColumn + kColumn / 2, kSize / 2, seen);
+    }
+  }
+}
+
 void drawIndirectComputed(TestingWindow* window)
 {
   drawWithComputedArguments(window, false);
@@ -5993,6 +6213,12 @@ TEST_CASE(
   if (ore_test::runOnBackends(kMetal, drawIndirectBounded) == 0)
     WARN("Metal is not available headless; skipping");
 }
+
+TEST_CASE("ore metal draws indices a shader may have written", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, drawClampedIndices) == 0)
+    WARN("Metal is not available headless; skipping");
+}
 #endif // ORE_BACKEND_METAL
 
 #if defined(ORE_BACKEND_VK)
@@ -6206,6 +6432,12 @@ TEST_CASE(
   if (ore_test::runOnBackends(kVulkan, drawIndirectBounded) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
+
+TEST_CASE("ore vulkan draws indices a shader may have written", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, drawClampedIndices) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
 #endif // ORE_BACKEND_VK
 
 #if defined(ORE_BACKEND_D3D11)
@@ -6415,6 +6647,12 @@ TEST_CASE(
   if (ore_test::runOnBackends(kD3D11, drawIndirectBounded) == 0)
     WARN("Direct3D 11 is not available headless; skipping");
 }
+
+TEST_CASE("ore d3d11 draws indices a shader may have written", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, drawClampedIndices) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
 #endif // ORE_BACKEND_D3D11
 
 #if defined(ORE_BACKEND_D3D12)
@@ -6622,6 +6860,12 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawIndirectBounded) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 draws indices a shader may have written", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, drawClampedIndices) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 #endif // ORE_BACKEND_D3D12

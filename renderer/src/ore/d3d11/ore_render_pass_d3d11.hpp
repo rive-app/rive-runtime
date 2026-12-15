@@ -91,6 +91,7 @@ private:
   std::vector<uint32_t> m_d3d11StorageVS;
   std::vector<uint32_t> m_d3d11StoragePS;
   std::vector<uint32_t> m_d3d11StorageVertices;
+  bool m_d3d11StorageIndices = false;
   bool m_d3d11UAVsDirty = false;
   // The range the last draw set, to clear when the pass finishes.
   uint32_t m_d3d11FirstUAV = 0;

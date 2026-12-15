@@ -208,6 +208,7 @@ void RenderPassD3D11::setIndexBuffer(
       buffer->m_d3d11Buffer.Get(),
       m_d3d11IndexFormat,
       offset);
+  m_d3d11StorageIndices = buffer->gpuOwned();
 }
 
 void RenderPassD3D11::setBindGroup(
@@ -456,6 +457,9 @@ void RenderPassD3D11::unbindStorage()
   for (uint32_t slot : m_d3d11StorageVertices)
     m_d3d11Context->IASetVertexBuffers(slot, 1, &noBuffer, &zero, &zero);
   m_d3d11StorageVertices.clear();
+  if (m_d3d11StorageIndices)
+    m_d3d11Context->IASetIndexBuffer(nullptr, DXGI_FORMAT_UNKNOWN, 0);
+  m_d3d11StorageIndices = false;
 }
 
 void RenderPassD3D11::setViewport(

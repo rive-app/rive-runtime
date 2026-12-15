@@ -75,6 +75,8 @@ void RenderPassVulkan::setIndexBuffer(
   auto buffer = lite_rtti_cast<BufferVulkan*>(inBuffer);
   assert(buffer != nullptr);
   buffer->markBound();
+  // A later write of the indices waits for this pass to read them.
+  m_vkBoundStorage |= buffer->gpuOwned();
   m_vkIndexBuffer = buffer->current();
   m_vkIndexType = (format == IndexFormat::uint32) ? VK_INDEX_TYPE_UINT32
                                                   : VK_INDEX_TYPE_UINT16;

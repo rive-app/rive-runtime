@@ -1764,6 +1764,8 @@ rcp<Buffer> ContextVulkan::makeBuffer(const BufferDesc& desc)
     usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
   if (buffer->hasUsage(BufferUsage::vertex))
     usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+  if (buffer->hasUsage(BufferUsage::index))
+    usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
   // copyBufferToBuffer reads either, and an indirect dispatch copies its
   // counts out to bound them.
   if (buffer->gpuOwned())
@@ -1897,7 +1899,8 @@ void ContextVulkan::vkBarrierAfter(
                           VK_ACCESS_TRANSFER_READ_BIT |
                           VK_ACCESS_TRANSFER_WRITE_BIT |
                           VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
-                          VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+                          VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+                          VK_ACCESS_INDEX_READ_BIT;
   m_vk->CmdPipelineBarrier(
       m_vkCommandBuffer,
       stages,

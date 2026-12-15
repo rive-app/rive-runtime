@@ -244,6 +244,8 @@ void RenderPassD3D12::setIndexBuffer(
   m_d3dIndexOffset = offset;
 
   buffer->markBound();
+  if (buffer->gpuOwned())
+    m_d3dContext->d3d12UseStorage(buffer, D3D12_RESOURCE_STATE_INDEX_BUFFER);
   D3D12_INDEX_BUFFER_VIEW ibv = {};
   ibv.BufferLocation = buffer->currentGpuVA() + offset;
   ibv.SizeInBytes = buffer->m_size - offset;

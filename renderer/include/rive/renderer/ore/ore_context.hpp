@@ -308,6 +308,20 @@ public:
     return {};
   }
 
+  // As boundIndirectDraw, for a draw of indices a shader may have written
+  // too. The arguments are as IndirectDrawBounds::reserveIndexed takes them.
+  virtual IndirectDrawBounds::Clamped boundIndexedDraw(
+      const Pass* /*pass*/,
+      const IndexRange& /*indices*/,
+      Buffer* /*args*/,
+      uint32_t /*offset*/,
+      const uint32_t* /*given*/,
+      const DrawLimits& /*limits*/)
+  {
+    setLastError("this context cannot check indices a shader may write");
+    return {};
+  }
+
   // Receives a desc whose ranges are already checked and non-zero.
   virtual rcp<TextureView> makeTextureViewImpl(const TextureViewDesc& desc) = 0;
 
@@ -1059,15 +1073,17 @@ protected:
     const uint16_t usages = bufferUsages(desc);
     const uint16_t storage = bufferUsageBit(BufferUsage::storage);
     const uint16_t indirect = bufferUsageBit(BufferUsage::indirect);
-    const uint16_t vertex = bufferUsageBit(BufferUsage::vertex);
+    const uint16_t geometry = bufferUsageBit(BufferUsage::vertex) |
+                              bufferUsageBit(BufferUsage::index);
     const char* problem = nullptr;
     // Backends make one of several usages in the form of the one named
-    // first, which a vertex buffer's is not.
+    // first, which a vertex or index buffer's is not.
     if (desc.extraUsage != 0 &&
         ((usages & storage) == 0 ||
-         (usages & ~(storage | indirect | vertex)) != 0 ||
-         desc.usage == BufferUsage::vertex))
-      problem = "storage usage combines only with indirect and vertex usage";
+         (usages & ~(storage | indirect | geometry)) != 0 ||
+         (bufferUsageBit(desc.usage) & geometry) != 0))
+      problem = "storage usage combines only with indirect, vertex and index "
+                "usage";
     // Direct3D 11 makes no smaller one, and no draw's arguments fit.
     else if ((usages & indirect) != 0 && desc.size < 16)
       problem = "an indirect buffer holds at least 16 bytes";

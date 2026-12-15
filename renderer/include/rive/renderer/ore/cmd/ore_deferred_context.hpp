@@ -369,6 +369,30 @@ public:
     return checked;
   }
 
+  IndirectDrawBounds::Clamped boundIndexedDraw(
+      const Pass* pass,
+      const IndexRange& indices,
+      Buffer* args,
+      uint32_t offset,
+      const uint32_t* given,
+      const DrawLimits& limits) override
+  {
+    const IndirectDrawBounds::Clamped checked = m_drawBounds.reserveIndexed(
+        *this,
+        pass,
+        indices,
+        args,
+        offset,
+        given,
+        limits);
+    if (checked.indices == nullptr)
+      return checked;
+    noteReadBuffer(pass, indices.buffer);
+    if (args != nullptr)
+      noteReadBuffer(pass, args);
+    return checked;
+  }
+
   ResourceHandle recordedHandle(Buffer* buffer) override
   {
     return recordsHere(buffer) ? handleFor(buffer) : kInvalidHandle;

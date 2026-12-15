@@ -585,6 +585,8 @@ rcp<Buffer> ContextWGPU::makeBuffer(const BufferDesc& desc)
     usage |= wgpu::BufferUsage::Indirect;
   if (buffer->hasUsage(BufferUsage::vertex))
     usage |= wgpu::BufferUsage::Vertex;
+  if (buffer->hasUsage(BufferUsage::index))
+    usage |= wgpu::BufferUsage::Index;
   buffer->m_wgpuUsage = usage;
 
   // Past the device's limit WebGPU hands back an invalid buffer, and a size

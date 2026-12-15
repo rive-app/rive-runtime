@@ -148,7 +148,9 @@ bool contains(const std::string& s, const char* part)
 }
 } // namespace
 
-TEST_CASE("a buffer combines storage with indirect and vertex usage", "[ore]")
+TEST_CASE(
+    "a buffer combines storage with indirect, vertex and index usage",
+    "[ore]")
 {
   IndirectDevice device;
 
@@ -179,13 +181,29 @@ TEST_CASE("a buffer combines storage with indirect and vertex usage", "[ore]")
       device.makeBuffer(bufferOf(BufferUsage::storage, kIndirect | kVertex)) !=
       nullptr);
 
+  const uint16_t kIndex = bufferUsageBit(BufferUsage::index);
+  rcp<Buffer> indexed = device.makeBuffer(
+      bufferOf(BufferUsage::storage, kIndex));
+  REQUIRE(indexed != nullptr);
+  CHECK(indexed->hasUsage(BufferUsage::index));
+  CHECK(indexed->gpuOwned());
+  CHECK(
+      device.makeBuffer(
+          bufferOf(BufferUsage::storage, kIndirect | kVertex | kIndex)) !=
+      nullptr);
+
   const char* refused = "makeBuffer: storage usage combines only with "
-                        "indirect and vertex usage";
+                        "indirect, vertex and index usage";
   CHECK(device.makeBuffer(bufferOf(BufferUsage::vertex, kIndirect)) == nullptr);
   CHECK(contains(device.lastError(), refused));
   CHECK(
+      device.makeBuffer(bufferOf(
+          BufferUsage::storage,
+          bufferUsageBit(BufferUsage::uniform))) == nullptr);
+  CHECK(contains(device.lastError(), refused));
+  CHECK(
       device.makeBuffer(
-          bufferOf(BufferUsage::storage, bufferUsageBit(BufferUsage::index))) ==
+          bufferOf(BufferUsage::index, bufferUsageBit(BufferUsage::storage))) ==
       nullptr);
   CHECK(contains(device.lastError(), refused));
   // Backends make it in the form of the usage named first.
@@ -348,7 +366,8 @@ TEST_CASE("a render pass reads the buffer its indirect draws use", "[ore]")
   CHECK(!drawnFirst.joinRenderPass(group.get(), &error));
   CHECK(contains(
       error,
-      "cannot bind read_write a buffer it draws arguments or vertices from"));
+      "cannot bind read_write a buffer it draws arguments, vertices or "
+      "indices from"));
 
   // Bound read_write first, then drawn from.
   DrawBindings boundFirst;

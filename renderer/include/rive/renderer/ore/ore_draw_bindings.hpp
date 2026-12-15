@@ -126,6 +126,33 @@ public:
     m_indexFormat = format;
     m_indexOffset = offset;
     m_indexVersion = indices != nullptr ? indices->version() : 0;
+    m_indexReplaced = false;
+  }
+
+  // True when a shader may have written the indices set and they could name
+  // a vertex that is not held, which only the GPU can then keep them from.
+  bool indicesUnknown() const
+  {
+    uint32_t slot = 0;
+    return m_indexBuffer != nullptr && m_indexBuffer->gpuOwned() &&
+           m_pipeline != nullptr &&
+           leastHeld(VertexStepMode::vertex, &slot) != kUnbounded;
+  }
+
+  IndexRange indexRange() const
+  {
+    return {
+        m_indexBuffer.get(),
+        m_indexFormat,
+        m_indexOffset / indexFormatSize(m_indexFormat),
+        limit(indicesHeld())};
+  }
+
+  // Sets `clamped` on `pass` for one draw to read in place of those set.
+  void replaceIndexBuffer(RenderPass& pass, Buffer* clamped)
+  {
+    pass.setIndexBuffer(clamped, m_indexFormat, 0);
+    m_indexReplaced = true;
   }
 
   // False when the draw would read past a vertex buffer the pipeline's
@@ -183,6 +210,29 @@ public:
     }
     if (!reach)
       return true;
+    uint32_t slot = 0;
+    const uint64_t vertices = leastHeld(VertexStepMode::vertex, &slot);
+    // The GPU keeps a shader's indices to the vertices held, where the base
+    // leaves an index one to name.
+    if (m_indexBuffer->gpuOwned())
+    {
+      const int64_t lowest = std::max<int64_t>(0, -int64_t(baseVertex));
+      const int64_t widest = m_indexFormat == IndexFormat::uint32 ? UINT32_MAX
+                                                                  : UINT16_MAX;
+      if (vertices == kUnbounded)
+        return true;
+      if (!boundsStep(VertexStepMode::vertex, 1, outError))
+        return false;
+      if (baseVertex < int64_t(vertices) && lowest <= widest)
+        return true;
+      return refuse(
+          outError,
+          "baseVertex=%d leaves no index a vertex to name: vertex buffer slot "
+          "%u holds %llu",
+          baseVertex,
+          slot,
+          static_cast<unsigned long long>(vertices));
+    }
     if (m_indices == nullptr || !m_indices->bounded())
       return refuse(outError, "the index buffer's contents are not known");
     const uint64_t stride = indexFormatSize(m_indexFormat);
@@ -192,8 +242,6 @@ public:
     {
       return refuse(outError, "the draw reads indices nothing has written");
     }
-    uint32_t slot = 0;
-    const uint64_t vertices = leastHeld(VertexStepMode::vertex, &slot);
     if (vertices == kUnbounded)
       return true;
     const IndexBounds::Reach indices = m_indices->reach(m_indexFormat);
@@ -268,9 +316,13 @@ public:
   // draw reads the bytes its indices were bounded by on every backend.
   void refreshIndexBuffer(RenderPass& pass)
   {
-    if (m_indices == nullptr || m_indexVersion == m_indices->version())
+    const bool written = m_indices != nullptr &&
+                         m_indexVersion != m_indices->version();
+    if (!written && !m_indexReplaced)
       return;
-    m_indexVersion = m_indices->version();
+    if (written)
+      m_indexVersion = m_indices->version();
+    m_indexReplaced = false;
     pass.setIndexBuffer(m_indexBuffer.get(), m_indexFormat, m_indexOffset);
   }
 
@@ -309,7 +361,7 @@ public:
             group->groupIndex(),
             use.slot,
             "a render pass cannot bind read_write a buffer it draws "
-            "arguments or vertices from");
+            "arguments, vertices or indices from");
       }
       bool mixed = bindsWithOtherAccess(*group, use);
       for (const rcp<BindGroup>& set : m_passGroups)
@@ -348,6 +400,17 @@ public:
            joinRead(
                buffer,
                "a render pass cannot take vertices from a buffer it binds "
+               "read_write",
+               outError);
+  }
+
+  // As joinVertexBuffer, for its indices.
+  bool joinIndexBuffer(Buffer* buffer, std::string* outError)
+  {
+    return !buffer->hasUsage(BufferUsage::storage) ||
+           joinRead(
+               buffer,
+               "a render pass cannot take indices from a buffer it binds "
                "read_write",
                outError);
   }
@@ -719,13 +782,15 @@ private:
   IndexFormat m_indexFormat = IndexFormat::uint16;
   uint32_t m_indexOffset = 0;
   uint64_t m_indexVersion = 0;
+  // A draw set its clamped indices on the pass, which the next takes back.
+  bool m_indexReplaced = false;
   // Every buffer whose indices this pass's draws hold.
   std::vector<rcp<IndexBounds>> m_held;
   // Every group with a storage buffer, or a texture made for storing to,
   // that the render pass has set.
   std::vector<rcp<BindGroup>> m_passGroups;
-  // The buffers a shader can write that its draws read arguments or
-  // vertices from.
+  // The buffers a shader can write that its draws read arguments, vertices
+  // or indices from.
   std::vector<rcp<Buffer>> m_passDrawn;
   // What the render pass draws into of textures made for storing to.
   std::vector<BindGroup::TextureUse> m_attached;

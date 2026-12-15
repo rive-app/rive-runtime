@@ -989,7 +989,8 @@ void ContextD3D12::d3d12UseStorage(
       reads = kD3D12ShaderResourceStates |
               D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT |
               D3D12_RESOURCE_STATE_COPY_SOURCE |
-              D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+              D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER |
+              D3D12_RESOURCE_STATE_INDEX_BUFFER;
   if (((buffer->m_d3dState | state) & ~reads) == 0)
     state |= buffer->m_d3dState;
   d3d12MoveStorage(
