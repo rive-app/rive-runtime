@@ -83,7 +83,7 @@ protected:
   // none is left.
   std::vector<bool> m_unfilled;
   void nothingFilled();
-  // Zeros what an upload leaves of a mip nothing has filled.
+  // Zeros what an upload or a copy leaves of a mip nothing has filled.
   void zeroAround(const TextureDataDesc& data);
   void zeroUnfilled();
   // For an uploadImpl that could not upload: `upload` returns false with it.

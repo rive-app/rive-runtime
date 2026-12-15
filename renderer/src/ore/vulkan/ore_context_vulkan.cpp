@@ -512,12 +512,11 @@ VkDescriptorSetLayout ContextVulkan::vkGetOrCreateEmptyDSL()
   return m_vkEmptyDSL;
 }
 
-LoadOp ContextVulkan::firstUseLoadOp(TextureView* view, LoadOp loadOp)
+bool ContextVulkan::vkFirstUse(TextureView* view)
 {
   auto tex = lite_rtti_cast<TextureVulkan*>(view->texture());
   // The framebuffer renders one layer, so only the base layer gets contents.
-  bool written = tex->vkMarkWritten(view->baseMipLevel(), view->baseLayer());
-  return loadOp == LoadOp::load && !written ? LoadOp::clear : loadOp;
+  return !tex->vkMarkWritten(view->baseMipLevel(), view->baseLayer());
 }
 
 static bool sameRange(
@@ -1649,9 +1648,10 @@ VkRenderPass ContextVulkan::getOrCreateRenderPass(const VKRenderPassKey& key)
     a.samples = static_cast<VkSampleCountFlagBits>(key.sampleCount);
     a.loadOp = oreLoadOpToVk(key.depthLoadOp);
     a.storeOp = oreStoreOpToVk(key.depthStoreOp);
-    a.stencilLoadOp = oreLoadOpToVk(key.depthLoadOp);
-    a.stencilStoreOp = oreStoreOpToVk(key.depthStoreOp);
-    a.initialLayout = (key.depthLoadOp == LoadOp::load)
+    a.stencilLoadOp = oreLoadOpToVk(key.stencilLoadOp);
+    a.stencilStoreOp = oreStoreOpToVk(key.stencilStoreOp);
+    a.initialLayout = (key.depthLoadOp == LoadOp::load ||
+                       key.stencilLoadOp == LoadOp::load)
                           ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                           : VK_IMAGE_LAYOUT_UNDEFINED;
     a.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -2682,7 +2682,7 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
     assert(ca.view != nullptr);
     auto tex = lite_rtti_cast<TextureVulkan*>(ca.view->texture());
     key.colorFormats[i] = tex->format();
-    key.colorLoadOps[i] = firstUseLoadOp(ca.view, ca.loadOp);
+    key.colorLoadOps[i] = vkFirstUse(ca.view) ? LoadOp::clear : ca.loadOp;
     key.colorStoreOps[i] = ca.storeOp;
     if (ca.resolveTarget != nullptr)
     {
@@ -2773,10 +2773,15 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
         desc.depthStencil.view->texture());
     key.hasDepth = true;
     key.depthFormat = dsTex->format();
-    key.depthLoadOp = firstUseLoadOp(
-        desc.depthStencil.view,
-        desc.depthStencil.depthLoadOp);
+    const bool first = vkFirstUse(desc.depthStencil.view);
+    key.depthLoadOp = first ? LoadOp::clear : desc.depthStencil.depthLoadOp;
     key.depthStoreOp = desc.depthStencil.depthStoreOp;
+    if (hasStencilLocal(dsTex->format()))
+    {
+      key.stencilLoadOp = first ? LoadOp::clear
+                                : desc.depthStencil.stencilLoadOp;
+      key.stencilStoreOp = desc.depthStencil.stencilStoreOp;
+    }
     auto view = lite_rtti_cast<TextureViewVulkan*>(desc.depthStencil.view);
     attachViews[attachCount++] = view->m_vkImageView;
     // Store depth image handle and layer range for finish() barrier.
@@ -2787,7 +2792,7 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
         (hasStencilLocal(dsTex->format()) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0));
     pass->m_vkDepthTexture = ref_rcp(dsTex);
     // Same loadOp=load pre-transition as colors.
-    if (key.depthLoadOp == LoadOp::load)
+    if (key.depthLoadOp == LoadOp::load || key.stencilLoadOp == LoadOp::load)
     {
       vkQueueTransitionToLayout(
           dsTex,
@@ -2822,8 +2827,9 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
   VkClearValue clearValues[9]{};
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {
-    // A first use that loads clears instead, to the zeros a new texture holds.
-    if (desc.colorAttachments[i].loadOp == LoadOp::load)
+    // A first use that does not clear does so anyway, to the zeros a new
+    // texture holds.
+    if (desc.colorAttachments[i].loadOp != LoadOp::clear)
       continue;
     const ClearColor& c = desc.colorAttachments[i].clearColor;
     std::array<uint32_t, 4> whole;
@@ -2846,12 +2852,12 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
         if (key.colorHasResolve[i])
           ++resolveCount;
     }
-    // As a color, an aspect that loads clears to zero on a first use.
+    // As a color, an aspect that does not clear holds zeros on a first use.
     VkClearDepthStencilValue&
         value = clearValues[desc.colorCount + resolveCount].depthStencil;
-    if (desc.depthStencil.depthLoadOp != LoadOp::load)
+    if (desc.depthStencil.depthLoadOp == LoadOp::clear)
       value.depth = desc.depthStencil.depthClearValue;
-    if (desc.depthStencil.stencilLoadOp != LoadOp::load)
+    if (desc.depthStencil.stencilLoadOp == LoadOp::clear)
       value.stencil = desc.depthStencil.stencilClearValue;
   }
 

@@ -1531,7 +1531,7 @@ bool ContextGL::copyTextureImpl(
                 "is open";
     return false;
   }
-  zeroNewTextures();
+  zeroForCopy(source, &destination, size);
   // A compressed level's last block reaches past its texels, and the box is
   // counted in the source's.
   const GLsizei width = std::min(
@@ -1749,7 +1749,7 @@ bool ContextGL::copyTextureToBufferImpl(
   {
   }
 #endif
-  zeroNewTextures();
+  zeroForCopy(source, nullptr, size);
 
   GLint read = 0;
   glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);

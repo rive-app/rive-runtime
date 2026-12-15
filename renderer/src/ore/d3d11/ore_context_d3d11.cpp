@@ -1565,9 +1565,12 @@ bool ContextD3D11::copyTextureImpl(
                 "is open";
     return false;
   }
-  zeroNewTextures();
   const bool fromVolume = from->type() == TextureType::texture3D;
   const bool toVolume = to->type() == TextureType::texture3D;
+  // A copy across kinds can fail, leaving what it was to fill unwritten.
+  if (fromVolume != toVolume)
+    to->zeroUnfilled();
+  zeroForCopy(source, &destination, size);
   // Direct3D 11 documents a copy only between resources of one type.
   if (fromVolume != toVolume)
     return d3d11CopyAcrossKinds(source, destination, size, outError);
@@ -1751,7 +1754,7 @@ bool ContextD3D11::copyTextureToBufferImpl(
                 "pass is open";
     return false;
   }
-  zeroNewTextures();
+  zeroForCopy(source, nullptr, size);
   ComPtr<ID3D11Resource> staging = d3d11StageTexels(source, size);
   if (staging == nullptr)
   {

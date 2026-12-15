@@ -77,6 +77,8 @@ struct VKRenderPassKey
   TextureFormat depthFormat = TextureFormat::depth24plusStencil8;
   LoadOp depthLoadOp = LoadOp::dontCare;
   StoreOp depthStoreOp = StoreOp::discard;
+  LoadOp stencilLoadOp = LoadOp::dontCare;
+  StoreOp stencilStoreOp = StoreOp::discard;
   bool hasDepth = false;
   uint32_t sampleCount = 1;
 
@@ -95,7 +97,8 @@ struct VKRenderPassKey
     }
     if (hasDepth &&
         (depthFormat != o.depthFormat || depthLoadOp != o.depthLoadOp ||
-         depthStoreOp != o.depthStoreOp))
+         depthStoreOp != o.depthStoreOp || stencilLoadOp != o.stencilLoadOp ||
+         stencilStoreOp != o.stencilStoreOp))
       return false;
     return true;
   }
@@ -339,9 +342,9 @@ private:
   std::vector<TextureVulkan*> m_vkRiveWrapped;
   void vkSyncRiveTextures();
   // Loading a never written subresource reads undefined contents, and
-  // some ICDs then reject every fragment of the pass, so clear instead.
-  // Marks the view's range written either way.
-  static LoadOp firstUseLoadOp(TextureView* view, LoadOp loadOp);
+  // some ICDs then reject every fragment of the pass, so a first use clears.
+  // Marks the view's mip and layer written either way.
+  static bool vkFirstUse(TextureView* view);
   // A store gives its mip and layer contents, which a later pass that loads
   // them has to keep.
   static void vkMarkStored(const BindGroup& group);

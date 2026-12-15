@@ -89,6 +89,33 @@ void Context::zeroNewTextures()
   m_newTextures.clear();
 }
 
+void Context::zeroForCopy(
+    const TextureCopySide& source,
+    const TextureCopySide* destination,
+    const TextureCopySize& size)
+{
+  source.texture->zeroUnfilled();
+  if (destination == nullptr)
+    return;
+  Texture* to = destination->texture;
+  TextureDataDesc filled;
+  filled.mipLevel = destination->mipLevel;
+  filled.x = destination->x;
+  filled.y = destination->y;
+  filled.z = destination->z;
+  filled.width = size.width;
+  filled.height = size.height;
+  filled.depth = size.depthOrArrayLayers;
+  const uint32_t layers = to->type() == TextureType::texture3D
+                              ? 1
+                              : size.depthOrArrayLayers;
+  for (uint32_t i = 0; i < layers; ++i)
+  {
+    filled.layer = destination->z + i;
+    to->zeroAround(filled);
+  }
+}
+
 static void markFilled(TextureView* view)
 {
   view->texture()->markFilled(view->baseMipLevel(), view->baseLayer());

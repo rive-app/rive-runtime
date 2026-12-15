@@ -1220,9 +1220,9 @@ void readUnwrittenTextures(TestingWindow* window)
   frames.drain();
 }
 
-// The rest of a new texture reads back as zeros where an upload filled part of
-// one layer or slice, and all of it where nothing did, whatever a backend
-// zeroes that kind of texture through.
+// The rest of a new texture reads back as zeros where an upload or a copy
+// filled part of one layer or slice, and all of it where nothing did,
+// whatever a backend zeroes that kind of texture through.
 void readAroundUploads(TestingWindow* window)
 {
   ReadbackFrames frames(window, false);
@@ -1282,8 +1282,16 @@ void readAroundUploads(TestingWindow* window)
       continue;
     }
     const uint32_t last = desc.depthOrArrayLayers - 1;
-    // Metal keeps a render target where the CPU cannot write it.
-    const bool uploaded = !kind.renderTarget;
+    // Metal keeps a render target where the CPU cannot write it, so the box
+    // reaches one through a copy.
+    const bool uploaded = !kind.renderTarget || has.textureCopy;
+    rcp<ore::Texture> staged = texture;
+    if (kind.renderTarget && uploaded)
+    {
+      desc.renderTarget = false;
+      staged = ctx.makeTexture(desc);
+      REQUIRE(staged != nullptr);
+    }
     if (uploaded)
     {
       const std::vector<uint8_t> texels(box.width * box.height * 4, 0xCD);
@@ -1295,7 +1303,17 @@ void readAroundUploads(TestingWindow* window)
       else
         data.layer = last;
       INFO("upload: " << error);
-      REQUIRE(texture->upload(data, &error));
+      REQUIRE(staged->upload(data, &error));
+    }
+    if (staged != texture)
+    {
+      const bool copied = ctx.copyTextureToTexture(
+          {staged.get(), 0, box.x, box.y, last},
+          {texture.get(), 0, box.x, box.y, last},
+          {box.width, box.height, 1},
+          &error);
+      INFO("copyTextureToTexture: " << error);
+      REQUIRE(copied);
     }
     rcp<BufferRead> reads[2];
     for (uint32_t i = 0; i < 2; ++i)
@@ -4045,6 +4063,104 @@ void drawAgainstUploadedDepth(TestingWindow* window)
   }
 }
 
+// A pass loads or clears stencil by its own op, whatever depth's is, and a
+// new target's stencil is zero to a pass that does not clear it.
+void loadStencilByItsOwnOp(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+
+  const Shader shader = bakedShaderAt(ctx, 17);
+  const std::string cover = shader.physical("vs_cover");
+  const std::string green = shader.physical("fs_green");
+  PipelineDesc pipelineDesc{};
+  pipelineDesc.vertexModule = shader.moduleFor("vs_cover");
+  pipelineDesc.fragmentModule = shader.moduleFor("fs_green");
+  pipelineDesc.vertexEntryPoint = cover.c_str();
+  pipelineDesc.fragmentEntryPoint = green.c_str();
+  pipelineDesc.colorTargets[0].format = TextureFormat::rgba8unorm;
+  pipelineDesc.colorCount = 1;
+  pipelineDesc.depthStencil.format = TextureFormat::depth24plusStencil8;
+  pipelineDesc.stencilFront.compare = CompareFunction::equal;
+  pipelineDesc.stencilBack.compare = CompareFunction::equal;
+  std::string error;
+  rcp<Pipeline> whereEqual = ctx.makePipeline(pipelineDesc, &error);
+  INFO("makePipeline: " << error);
+  REQUIRE(whereEqual != nullptr);
+
+  struct Round
+  {
+    bool stored;
+    LoadOp depth;
+    LoadOp stencil;
+    uint32_t holds;
+  };
+  const uint32_t kStored = 5, kCleared = 2;
+  const Round rounds[] = {
+      {true, LoadOp::load, LoadOp::clear, kCleared},
+      {true, LoadOp::clear, LoadOp::load, kStored},
+      {false, LoadOp::dontCare, LoadOp::load, 0},
+  };
+  for (const Round& round : rounds)
+  {
+    INFO(
+        "stored " << round.stored << " depth " << static_cast<int>(round.depth)
+                  << " stencil " << static_cast<int>(round.stencil));
+    rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvas != nullptr);
+    rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+    REQUIRE(target != nullptr);
+    TextureDesc desc{};
+    desc.width = kSize;
+    desc.height = kSize;
+    desc.format = TextureFormat::depth24plusStencil8;
+    desc.renderTarget = true;
+    rcp<ore::Texture> stencil = ctx.makeTexture(desc);
+    INFO("makeTexture: " << ctx.lastError());
+    REQUIRE(stencil != nullptr);
+    TextureViewDesc viewDesc{};
+    viewDesc.texture = stencil.get();
+    rcp<TextureView> stencilView = ctx.makeTextureView(viewDesc);
+    REQUIRE(stencilView != nullptr);
+
+    beginOreFrame(window, oreGM, renderContext);
+    ctx.clearLastError();
+    RenderPassDesc passDesc = clearInto(target.get());
+    passDesc.depthStencil.view = stencilView.get();
+    passDesc.depthStencil.stencilStoreOp = StoreOp::store;
+    if (round.stored)
+    {
+      passDesc.depthStencil.stencilClearValue = kStored;
+      auto first = ctx.beginRenderPass(passDesc);
+      REQUIRE(first != nullptr);
+      first->finish();
+    }
+    passDesc.depthStencil.depthLoadOp = round.depth;
+    passDesc.depthStencil.stencilLoadOp = round.stencil;
+    passDesc.depthStencil.stencilClearValue = kCleared;
+    auto pass = ctx.beginRenderPass(passDesc);
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(whereEqual.get());
+    pass->setStencilReference(round.holds);
+    pass->draw(3);
+    pass->finish();
+    INFO("frame: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    oreGM.endFrame(renderContext);
+    // GL shares its state with the renderer that draws the canvas next.
+    ore_gm::invalidateGLStateAfterOre(renderContext);
+    window->endFrame();
+
+    const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+    const uint8_t kDrawn[3] = {0, 255, 0};
+    expectPixel(px, kSize / 2, kSize / 2, kDrawn);
+  }
+}
+
 // A pass tests depth against the one layer or face its view picks, and that
 // layer keeps what the pass left when another has been attached since. A
 // copy out of each by its index then says which layer it was. It needs no
@@ -6340,6 +6456,12 @@ TEST_CASE("ore metal draws against uploaded depth16unorm", "[ore]")
     WARN("no Ore metal backend available headless; skipping");
 }
 
+TEST_CASE("ore metal loads stencil by its own op", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, loadStencilByItsOwnOp) == 0)
+    WARN("no Ore metal backend available headless; skipping");
+}
+
 TEST_CASE("ore metal attaches the layer a view picks", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, drawAgainstDepthLayers) == 0)
@@ -6560,6 +6682,12 @@ TEST_CASE(
 TEST_CASE("ore vulkan draws against uploaded depth16unorm", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawAgainstUploadedDepth) == 0)
+    WARN("no Ore vulkan backend available headless; skipping");
+}
+
+TEST_CASE("ore vulkan loads stencil by its own op", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, loadStencilByItsOwnOp) == 0)
     WARN("no Ore vulkan backend available headless; skipping");
 }
 
@@ -6786,6 +6914,12 @@ TEST_CASE("ore d3d11 draws against uploaded depth16unorm", "[ore]")
     WARN("no Ore d3d11 backend available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 loads stencil by its own op", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, loadStencilByItsOwnOp) == 0)
+    WARN("no Ore d3d11 backend available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 attaches the layer a view picks", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, drawAgainstDepthLayers) == 0)
@@ -7007,6 +7141,12 @@ TEST_CASE("ore d3d12 draws against uploaded depth16unorm", "[ore]")
     WARN("no Ore d3d12 backend available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 loads stencil by its own op", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, loadStencilByItsOwnOp) == 0)
+    WARN("no Ore d3d12 backend available headless; skipping");
+}
+
 TEST_CASE("ore d3d12 attaches the layer a view picks", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawAgainstDepthLayers) == 0)
@@ -7090,6 +7230,13 @@ TEST_CASE("ore gl draws against uploaded depth16unorm", "[ore][gl]")
   if (ore_test::runOnBackends(
           ore_test::kGLBackends,
           drawAgainstUploadedDepth) == 0)
+    WARN("no Ore gl backend available headless; skipping");
+}
+
+TEST_CASE("ore gl loads stencil by its own op", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, loadStencilByItsOwnOp) ==
+      0)
     WARN("no Ore gl backend available headless; skipping");
 }
 
