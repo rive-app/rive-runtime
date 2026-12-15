@@ -11,7 +11,8 @@ wamrc.h adds wamrc_compile, for when wamrc is linked as a library. It takes
 the wasm bytes and the flags the command line takes, and returns the AOT
 image, or the reason it failed. main and wamrc_compile both run wamrc_run,
 so there is one flag parser. Building main.c with WAMRC_LIBRARY defined
-leaves out main.
+leaves out main. wamrc_compile refuses --mllvm: LLVM's own option parser can
+exit the process, and its options do not last past the first compile.
 
 The stack usage report no longer needs a file. LLVM only writes it to a file
 it opens by name, so unless --stack-usage names one the compiler leaves
@@ -221,7 +222,7 @@ diff --git a/core/iwasm/compilation/aot_llvm_extra2.cpp b/core/iwasm/compilation
  #if LLVM_VERSION_MAJOR >= 14
  #include <llvm/MC/TargetRegistry.h>
  #else
-@@ -173,6 +181,96 @@ LLVMCreateTargetMachineWithOpts(LLVMTargetRef ctarget, const char *triple,
+@@ -173,6 +181,101 @@ LLVMCreateTargetMachineWithOpts(LLVMTargetRef ctarget, const char *triple,
      return reinterpret_cast<LLVMTargetMachineRef>(targetmachine);
  }
  
@@ -295,8 +296,13 @@ diff --git a/core/iwasm/compilation/aot_llvm_extra2.cpp b/core/iwasm/compilation
 +    HeldPassManager Passes;
 +
 +    Mod->setDataLayout(TM->createDataLayout());
-+    bool Failed = TM->addPassesToEmitFile(Passes, CodeStream, nullptr,
-+                                          llvm::CodeGenFileType::ObjectFile);
++#if LLVM_VERSION_MAJOR >= 18
++    auto ObjectFile = llvm::CodeGenFileType::ObjectFile;
++#else
++    auto ObjectFile = llvm::CGFT_ObjectFile;
++#endif
++    bool Failed =
++        TM->addPassesToEmitFile(Passes, CodeStream, nullptr, ObjectFile);
 +    /* The pass added last frees each function's machine code, so the stack
 +       sizes are read just before it. */
 +    if (!Failed)
@@ -405,19 +411,21 @@ diff --git a/wamr-compiler/main.c b/wamr-compiler/main.c
          if (!strcmp(argv[0], "-o")) {
              argc--, argv++;
              if (argc < 2)
-@@ -707,7 +731,10 @@ main(int argc, char *argv[])
+@@ -707,7 +731,12 @@ main(int argc, char *argv[])
              PRINT_HELP_AND_EXIT();
      }
  
 -    if (!use_dummy_wasm && (argc == 0 || !out_file_name))
-+    /* rive patch: in memory there are flags alone, for one AOT image */
++    /* rive patch: in memory there are flags alone, for one AOT image, and
++       no --mllvm, since LLVM's parser can exit and is gone after a compile */
 +    if (memory ? (argc != 0 || out_file_name || use_dummy_wasm
++                  || llvm_options_count > 0
 +                  || option.output_format != AOT_FORMAT_FILE)
 +               : (!use_dummy_wasm && (argc == 0 || !out_file_name)))
          PRINT_HELP_AND_EXIT();
  
      if (option.aux_stack_frame_type == AOT_STACK_FRAME_TYPE_STANDARD
-@@ -771,7 +798,7 @@ main(int argc, char *argv[])
+@@ -771,7 +800,7 @@ main(int argc, char *argv[])
          option.bounds_checks = true;
      }
  
@@ -426,7 +434,7 @@ diff --git a/wamr-compiler/main.c b/wamr-compiler/main.c
          wasm_file_name = argv[0];
  
          if (!strcmp(wasm_file_name, out_file_name)) {
-@@ -792,7 +819,7 @@ main(int argc, char *argv[])
+@@ -792,7 +821,7 @@ main(int argc, char *argv[])
  
      /* initialize runtime environment */
      if (!wasm_runtime_full_init(&init_args)) {
@@ -435,7 +443,7 @@ diff --git a/wamr-compiler/main.c b/wamr-compiler/main.c
          return -1;
      }
  
-@@ -815,6 +842,15 @@ main(int argc, char *argv[])
+@@ -815,6 +844,15 @@ main(int argc, char *argv[])
          wasm_file_size = sizeof(dummy_wasm_file);
          wasm_file = dummy_wasm_file;
      }
@@ -451,7 +459,7 @@ diff --git a/wamr-compiler/main.c b/wamr-compiler/main.c
      else {
          /* load WASM byte buffer from WASM bin file */
          if (!(wasm_file = (uint8 *)bh_read_file_to_buffer(wasm_file_name,
-@@ -825,25 +861,25 @@ main(int argc, char *argv[])
+@@ -825,25 +863,25 @@ main(int argc, char *argv[])
      if (wasm_file_size >= 4 /* length of MAGIC NUMBER */
          && get_package_type(wasm_file, wasm_file_size)
                 != Wasm_Module_Bytecode) {
@@ -481,7 +489,7 @@ diff --git a/wamr-compiler/main.c b/wamr-compiler/main.c
          printf("%s:create dwarf extractor failed\n", wasm_file_name);
      }
  #endif
-@@ -851,14 +887,14 @@ main(int argc, char *argv[])
+@@ -851,14 +889,14 @@ main(int argc, char *argv[])
      bh_print_time("Begin to create compile context");
  
      if (!(comp_ctx = aot_create_comp_context(comp_data, &option))) {
@@ -498,7 +506,7 @@ diff --git a/wamr-compiler/main.c b/wamr-compiler/main.c
          goto fail5;
      }
  
-@@ -866,19 +902,22 @@ main(int argc, char *argv[])
+@@ -866,19 +904,22 @@ main(int argc, char *argv[])
          case AOT_LLVMIR_UNOPT_FILE:
          case AOT_LLVMIR_OPT_FILE:
              if (!aot_emit_llvm_file(comp_ctx, out_file_name)) {
@@ -525,7 +533,7 @@ diff --git a/wamr-compiler/main.c b/wamr-compiler/main.c
                  goto fail5;
              }
              break;
-@@ -888,7 +927,8 @@ main(int argc, char *argv[])
+@@ -888,7 +929,8 @@ main(int argc, char *argv[])
  
      bh_print_time("Compile end");
  
@@ -535,7 +543,7 @@ diff --git a/wamr-compiler/main.c b/wamr-compiler/main.c
      exit_status = EXIT_SUCCESS;
  
  fail5:
-@@ -926,3 +966,30 @@ fail0:
+@@ -926,3 +968,30 @@ fail0:
      bh_print_time("wamrc return");
      return exit_status;
  }
@@ -570,7 +578,7 @@ diff --git a/wamr-compiler/wamrc.h b/wamr-compiler/wamrc.h
 new file mode 100644
 --- /dev/null
 +++ b/wamr-compiler/wamrc.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,37 @@
 +/* rive patch: wamrc as a library */
 +
 +#ifndef _WAMRC_H
@@ -585,11 +593,13 @@ new file mode 100644
 +
 +/**
 + * Compile a wasm module to the AOT image the wamrc command line makes from
-+ * the same flags, in memory. No file is opened unless a flag names one.
++ * the same flags, in memory. No file is opened unless a flag names one, the
++ * target is arc, or the environment sets WAMRC_LLC_COMPILER or
++ * WAMRC_ASM_COMPILER.
 + *
-+ * argv holds wamrc's flags alone, with no program name, no -o and no input
-+ * file, and may be written to. Only the aot format is made. One compile runs
-+ * at a time in a process.
++ * argv holds wamrc's flags alone, with no program name, no -o, no --mllvm and
++ * no input file, and may be written to. Only the aot format is made. One
++ * compile runs at a time in a process.
 + *
 + * Build main.c with WAMRC_LIBRARY defined to leave out main.
 + *
