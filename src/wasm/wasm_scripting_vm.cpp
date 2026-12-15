@@ -12437,8 +12437,11 @@ void datagramSignalImpl(
     const uint8_t* bytes,
     uint32_t byteCount)
 {
+  // A signal steers where packets go (a WebRTC answer names addresses), so
+  // only one a node sent on an open socket is passed on.
   scriptnet::Datagram* found = resolveDatagram(vm, datagram);
-  if (found != nullptr && byteCount <= scriptnet::kDatagramMaxSignalBytes)
+  if (found != nullptr && byteCount <= scriptnet::kDatagramMaxSignalBytes &&
+      vm->socketSentDatagram(scriptnet::DatagramSent::answer, bytes, byteCount))
   {
     found->signal(bytes, byteCount);
   }
@@ -15596,6 +15599,23 @@ bool WasmScriptingVM::hasOpenSocket() const
   return false;
 }
 
+bool WasmScriptingVM::socketSentDatagram(
+    scriptnet::DatagramSent kind,
+    const uint8_t* bytes,
+    size_t size) const
+{
+  for (const auto& entry : m_sockets)
+  {
+    const scriptnet::SocketInbox& inbox = entry.second->inbox();
+    if (inbox.state() == scriptnet::SocketState::open &&
+        inbox.sentDatagram(kind, bytes, size))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 void WasmScriptingVM::closeDatagrams()
 {
   while (!m_datagrams.empty())
@@ -15644,6 +15664,13 @@ uint32_t WasmScriptingVM::openDatagram(
   if (!m_fetchAllowed || onArtboardLane() || !hasOpenSocket() ||
       m_datagrams.size() >= kMaxDatagrams ||
       setupSize > scriptnet::kDatagramMaxSignalBytes)
+  {
+    return 0;
+  }
+  // A setup names where packets go, so it must be one a node sent on an open
+  // socket, never bytes the script made up (WebRTC's is empty).
+  if (setupSize != 0 &&
+      !socketSentDatagram(scriptnet::DatagramSent::setup, setup, setupSize))
   {
     return 0;
   }

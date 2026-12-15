@@ -58,6 +58,7 @@ struct HttpResponse;
 struct NetError;
 class Socket;
 class Datagram;
+enum class DatagramSent : uint8_t;
 } // namespace scriptnet
 
 /// A debugger's view of a module baked with rasc's line probes. Everything
@@ -453,6 +454,11 @@ public:
   // Whether a socket is open, which datagrams need: they open beside one and
   // close when none is left.
   bool hasOpenSocket() const;
+  // Whether a node sent these bytes on an open socket of this VM.
+  bool socketSentDatagram(
+      scriptnet::DatagramSent kind,
+      const uint8_t* bytes,
+      size_t size) const;
   void closeDatagrams();
 #endif
   /// scriptnet listener callback: more of a streamed body arrived, or it

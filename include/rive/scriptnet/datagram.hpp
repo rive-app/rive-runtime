@@ -116,6 +116,9 @@ public:
   virtual void close() = 0;
 
 protected:
+  /// For a datagram that wraps another: both read the same inbox.
+  void shareInbox(const Datagram& other) { m_inbox = other.m_inbox; }
+
   // A transport's callbacks share it, as they can outlive the datagram.
   std::shared_ptr<DatagramInbox> m_inbox = std::make_shared<DatagramInbox>();
 };
@@ -132,8 +135,9 @@ struct DatagramRequest
 };
 
 /// Opens one, or null where this host has no such transport. The caller has
-/// checked that the script holds a socket to `cloud`; a transport checks
-/// each address it sends to with cloudDatagramAllowed.
+/// checked that the script holds a socket to `cloud` and that a node sent
+/// the setup on it (SocketInbox::sentDatagram); a transport still
+/// checks each address it sends to with cloudDatagramAllowed.
 std::unique_ptr<Datagram> openDatagram(const DatagramRequest& request);
 /// Whether openDatagram can open `transport` here.
 bool hasDatagramTransport(const std::string& transport);

@@ -3,6 +3,8 @@
 #include "catch.hpp"
 #include "rive/scriptnet/datagram.hpp"
 #include "rive/scriptnet/net_policy.hpp"
+#include "rive/scriptnet/socket.hpp"
+#include "rive/manifest_sections.hpp"
 
 #include <vector>
 
@@ -128,6 +130,120 @@ TEST_CASE(
   CHECK(NetPolicy::checkDatagramAddress(loopbackV6, 16, 8443, true));
   CHECK_FALSE(NetPolicy::checkDatagramAddress(publicV4, 4, 443, true));
   CHECK_FALSE(NetPolicy::checkDatagramAddress(publicV4, 3, 443, false));
+}
+
+namespace
+{
+// A room's udp_token frame: lane 0, type 0xc2, transport, LEB128 length.
+std::vector<uint8_t> tokenFrame(
+    const std::vector<uint8_t>& token,
+    uint8_t transport = 2,
+    uint8_t type = 0xc2)
+{
+  std::vector<uint8_t> frame{0x00, type, transport};
+  rive::manifest_detail::appendVarUint(frame, token.size());
+  frame.insert(frame.end(), token.begin(), token.end());
+  return frame;
+}
+} // namespace
+
+TEST_CASE("a socket keeps the netcode token a node sent", "[scriptnet]")
+{
+  std::vector<uint8_t> token(2048);
+  for (size_t i = 0; i < token.size(); i++)
+  {
+    token[i] = uint8_t(i * 7);
+  }
+  SocketInbox inbox;
+  inbox.opened();
+  CHECK_FALSE(
+      inbox.sentDatagram(DatagramSent::setup, token.data(), token.size()));
+
+  std::vector<uint8_t> frame = tokenFrame(token);
+  REQUIRE(inbox.received(frame.data(), frame.size()));
+  CHECK(inbox.sentDatagram(DatagramSent::setup, token.data(), token.size()));
+  // Only those exact bytes.
+  std::vector<uint8_t> forged = token;
+  forged[100] ^= 1;
+  CHECK_FALSE(
+      inbox.sentDatagram(DatagramSent::setup, forged.data(), forged.size()));
+  CHECK_FALSE(
+      inbox.sentDatagram(DatagramSent::setup, token.data(), token.size() - 1));
+  CHECK_FALSE(inbox.sentDatagram(DatagramSent::setup, token.data(), 0));
+
+  // A newer token replaces it.
+  REQUIRE(inbox.received(tokenFrame(forged).data(), frame.size()));
+  CHECK(inbox.sentDatagram(DatagramSent::setup, forged.data(), forged.size()));
+  CHECK_FALSE(
+      inbox.sentDatagram(DatagramSent::setup, token.data(), token.size()));
+}
+
+TEST_CASE("a socket ignores what only looks like a token", "[scriptnet]")
+{
+  std::vector<uint8_t> token(300, 0x5a);
+  std::vector<std::vector<uint8_t>> frames = {
+      // Another frame type, such as a member's message carrying the bytes.
+      tokenFrame(token, 2, 0xc3),
+      // WebRTC's transport.
+      tokenFrame(token, 1),
+      // A batch lane.
+      [&] {
+        auto f = tokenFrame(token);
+        f[0] = 1;
+        return f;
+      }(),
+      // A byte past the token.
+      [&] {
+        auto f = tokenFrame(token);
+        f.push_back(0);
+        return f;
+      }(),
+      // A length longer than the message.
+      [&] {
+        auto f = tokenFrame(token);
+        f.pop_back();
+        return f;
+      }(),
+      // The token buried inside a larger message.
+      [&] {
+        std::vector<uint8_t> f{0x00, 0x10};
+        auto inner = tokenFrame(token);
+        f.insert(f.end(), inner.begin(), inner.end());
+        return f;
+      }(),
+  };
+  for (const auto& frame : frames)
+  {
+    SocketInbox inbox;
+    inbox.opened();
+    REQUIRE(inbox.received(frame.data(), frame.size()));
+    CHECK_FALSE(
+        inbox.sentDatagram(DatagramSent::setup, token.data(), token.size()));
+  }
+}
+
+TEST_CASE("a socket keeps the WebRTC answer a node sent", "[scriptnet]")
+{
+  const std::string sdp = "v=0\r\na=candidate:1 1 udp 1 203.0.113.9 443 typ "
+                          "host\r\n";
+  std::vector<uint8_t> answer(sdp.begin(), sdp.end());
+  // udp_answer: lane 0, 0xc3, then the SDP as a string.
+  std::vector<uint8_t> frame{0x00, 0xc3, uint8_t(answer.size())};
+  frame.insert(frame.end(), answer.begin(), answer.end());
+
+  SocketInbox inbox;
+  inbox.opened();
+  CHECK_FALSE(
+      inbox.sentDatagram(DatagramSent::answer, answer.data(), answer.size()));
+  REQUIRE(inbox.received(frame.data(), frame.size()));
+  CHECK(inbox.sentDatagram(DatagramSent::answer, answer.data(), answer.size()));
+  // Not a setup, and a made-up answer is not it.
+  CHECK_FALSE(
+      inbox.sentDatagram(DatagramSent::setup, answer.data(), answer.size()));
+  std::vector<uint8_t> forged = answer;
+  forged[forged.size() - 12] = '8';
+  CHECK_FALSE(
+      inbox.sentDatagram(DatagramSent::answer, forged.data(), forged.size()));
 }
 
 #endif

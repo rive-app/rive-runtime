@@ -7,12 +7,52 @@
 #include "rive/scriptnet/socket.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <cstring>
+
+#include "rive/core/reader.h"
 
 namespace rive::scriptnet
 {
 // What keeping a message costs besides its bytes, so that empty ones count.
 constexpr size_t kMessageOverhead = 64;
+
+#ifdef WITH_RIVE_DATAGRAM
+// A room protocol frame that sets up a datagram, alone in its message: lane
+// 0, then udp_token (0xc2) with transport netcode (2), or udp_answer (0xc3);
+// then a LEB128 length and that many bytes, nothing after (as the engine's
+// room_protocol.cpp writes them). Only a node writes these frame types; what
+// members send reaches others inside other frames, so a script cannot make
+// one arrive. Returns how many bytes `kind`'s value takes, or 0.
+static size_t datagramSentIn(
+    const uint8_t* data,
+    size_t size,
+    DatagramSent* kind)
+{
+  if (size < 3 || data[0] != 0x00)
+  {
+    return 0;
+  }
+  size_t at = 2;
+  if (data[1] == 0xc2 && data[2] == 2)
+  {
+    *kind = DatagramSent::setup;
+    at = 3;
+  }
+  else if (data[1] == 0xc3)
+  {
+    *kind = DatagramSent::answer;
+  }
+  else
+  {
+    return 0;
+  }
+  uint64_t length = 0;
+  const size_t read = decode_uint_leb(data + at, data + size, &length);
+  return read != 0 && length != 0 && length == size - at - read ? size_t(length)
+                                                                : 0;
+}
+#endif
 
 void SocketInbox::opened()
 {
@@ -36,6 +76,14 @@ bool SocketInbox::received(const uint8_t* data, size_t size)
     {
       m_messages.emplace_back(data, data + size);
       m_unreadBytes += size + kMessageOverhead;
+#ifdef WITH_RIVE_DATAGRAM
+      DatagramSent kind = DatagramSent::setup;
+      if (size_t length = datagramSentIn(data, size, &kind))
+      {
+        const uint8_t* end = data + size;
+        m_datagramSent[size_t(kind)].assign(end - length, end);
+      }
+#endif
       return true;
     }
   }
@@ -97,6 +145,19 @@ bool SocketInbox::finished() const
   std::lock_guard<std::mutex> lock(m_mutex);
   return m_closeSeen && m_messages.empty();
 }
+
+#ifdef WITH_RIVE_DATAGRAM
+bool SocketInbox::sentDatagram(
+    DatagramSent kind,
+    const uint8_t* bytes,
+    size_t size) const
+{
+  std::lock_guard<std::mutex> lock(m_mutex);
+  const std::vector<uint8_t>& sent = m_datagramSent[size_t(kind)];
+  return size != 0 && size == sent.size() &&
+         memcmp(bytes, sent.data(), size) == 0;
+}
+#endif
 
 SocketState SocketInbox::stateSeen()
 {

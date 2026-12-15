@@ -43,6 +43,15 @@ enum class SocketState : uint32_t
   closed = 2,
 };
 
+/// What a node sends on a room's socket to set up a datagram.
+enum class DatagramSent : uint8_t
+{
+  /// A netcode connect token (udp_token).
+  setup = 0,
+  /// A WebRTC answer (udp_answer).
+  answer = 1,
+};
+
 /// What a transport hears, kept for the script. Any thread.
 class SocketInbox
 {
@@ -69,6 +78,12 @@ public:
   uint32_t take(uint8_t* out, uint32_t capacity);
   /// The script has heard of the close, and taken every message.
   bool finished() const;
+#ifdef WITH_RIVE_DATAGRAM
+  /// Whether `bytes` are the last of `kind` a node sent on this socket. A
+  /// script may open a datagram, or hand it a signal, only with what a node
+  /// sent, so packets go only where a node chose.
+  bool sentDatagram(DatagramSent kind, const uint8_t* bytes, size_t size) const;
+#endif
 
 private:
   mutable std::mutex m_mutex;
@@ -77,6 +92,9 @@ private:
   bool m_closeSeen = false;
   std::deque<std::vector<uint8_t>> m_messages;
   size_t m_unreadBytes = 0;
+#ifdef WITH_RIVE_DATAGRAM
+  std::vector<uint8_t> m_datagramSent[2];
+#endif
 };
 
 /// One thread's, the script's.
