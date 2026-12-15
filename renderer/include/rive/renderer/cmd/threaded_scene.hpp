@@ -70,6 +70,12 @@ class SceneBody
 public:
   using State = ArtboardLane::State;
   using Target = ore::Context::TargetDesc;
+  // What of the scene's offscreen work its host's device draws.
+  struct Offscreen
+  {
+    uint8_t canvases;
+    uint8_t layerMasks;
+  };
 
   // Imports bytes. options outlives the body. caps are those of the device
   // its host replays on, and target what the host draws to, zero wide while
@@ -115,6 +121,8 @@ private:
     bool keepGoing = true;
     // What its host reported for it alone, 0 while it has the lane's.
     float displayScale = 0;
+    // The transform its host last drew it under.
+    Mat2D placement;
     ArtboardLane::Answers answers;
     // Set once the host mirrors it.
     std::unique_ptr<LaneData> data;
@@ -131,7 +139,7 @@ private:
   LaneSchema m_schema;
   // In the order opened, which is the order drawn.
   std::map<uint32_t, std::unique_ptr<Root>> m_roots;
-  std::unique_ptr<Renderer> m_renderer;
+  std::unique_ptr<DeferredRenderer> m_renderer;
   void take(scene_wire::Reader& reader);
   void advance(Root& root);
   void frame(SceneFrame& finished);
@@ -235,6 +243,8 @@ protected:
   // What the host draws to now.
   static SceneBody::Target targetOf(DeferredFactory& host);
   SceneBody::Target target() const { return targetOf(m_host); }
+  // What of a scene's offscreen work the host's device draws now.
+  static SceneBody::Offscreen offscreenOf(DeferredFactory& host);
 
   // A turn's whole messages for the lane, the last of them its tick.
   virtual void send(std::vector<uint8_t>&& messages) = 0;
@@ -316,6 +326,9 @@ private:
     Vec2D size;
     bool frameOrigin = false;
     float displayScale = 0;
+    // The transform of its first draw in the host frame it was last drawn in.
+    Mat2D placement;
+    uint32_t placedFrame = UINT32_MAX;
     float seconds = 0;
     bool advanced = false;
     bool keepGoing = true;
@@ -355,13 +368,14 @@ private:
   };
   std::vector<Pending> m_changes;
   // The next turn asks for a frame: an instance was opened or advanced, or
-  // a draw found steps it has no picture of (see advance() and draw()).
+  // a draw found steps or a placement it has no picture of (see advance()
+  // and draw()).
   bool m_frameDue = false;
   // The next turn asks for a step: an instance was advanced that its host
   // is not drawing (see advance()).
   bool m_stepDue = false;
-  // A step was asked for since a frame last was.
-  bool m_stepped = false;
+  // A step was asked for, or an instance placed anew, since a frame last was.
+  bool m_undrawn = false;
   // settle() ran since the last turn was sent.
   bool m_synced = false;
   // The last few frames' times, a spike among which the wait ignores.

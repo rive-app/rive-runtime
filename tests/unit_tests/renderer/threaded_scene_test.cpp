@@ -20,6 +20,7 @@
 #ifdef WITH_RIVE_SCRIPTING_WASM
 #include "rive/wasm/wasm_lane_policy.hpp"
 #endif
+#include "common/render_context_null.hpp"
 #include "splice_test_helpers.hpp"
 
 #include <atomic>
@@ -67,6 +68,7 @@ std::vector<uint8_t> drawnByHost(const std::vector<uint8_t>& bytes, int frames)
 struct LaneCaps : cmd::SplicedScene
 {
   using cmd::SplicedScene::capsOf;
+  using cmd::SplicedScene::offscreenOf;
 };
 
 TEST_CASE(
@@ -1091,6 +1093,122 @@ TEST_CASE(
 }
 
 #ifdef RIVE_CANVAS
+TEST_CASE(
+    "a scene on a lane of its own is told what its host's device rasters",
+    "[deferred][splice]")
+{
+  ore::ReplayCaps caps;
+  caps.featuresKnown = true;
+  cmd::DeferredSession host(caps);
+  CHECK(LaneCaps::offscreenOf(host).canvases == 0);
+  CHECK(LaneCaps::offscreenOf(host).layerMasks == 0);
+  auto renderContext = RenderContextNULL::MakeContext();
+  host.bindRenderContext(renderContext.get());
+  CHECK(LaneCaps::offscreenOf(host).canvases == 1);
+  CHECK(LaneCaps::offscreenOf(host).layerMasks == 1);
+  // A device that failed to compose a mask.
+  host.layerMaskFailed()->store(true);
+  CHECK(LaneCaps::offscreenOf(host).canvases == 1);
+  CHECK(LaneCaps::offscreenOf(host).layerMasks == 0);
+}
+
+// A session that says how large each canvas drawn into was.
+struct RasterHost : cmd::DeferredSession
+{
+  RasterHost() : cmd::DeferredSession(ore::ReplayCaps()) {}
+  std::vector<uint32_t> widths;
+  Renderer* beginCanvasContent(gpu::RenderCanvas* canvas, uint32_t clearColor)
+      override
+  {
+    widths.push_back(canvas->width());
+    return cmd::DeferredSession::beginCanvasContent(canvas, clearColor);
+  }
+};
+
+TEST_CASE(
+    "what a scene on a lane rasters offscreen reaches a canvas of its host's",
+    "[deferred][splice][thread][canvas]")
+{
+  // An artboard cached as a bitmap, and one that fills a shape with another.
+  struct Rastered
+  {
+    const char* path;
+    const char* artboard;
+  };
+  const Rastered rastered = GENERATE(
+      Rastered{"assets/cache_as_bitmap_test.riv", nullptr},
+      Rastered{"assets/paint_artboard_bind.riv", "Host"});
+  // A host with no device draws no canvas, so the scene draws vectors.
+  const bool device = GENERATE(false, true);
+  auto renderContext = RenderContextNULL::MakeContext();
+  RasterHost host;
+  host.bindRenderContext(device ? renderContext.get() : nullptr);
+  auto renderer = host.makeScreenRenderer();
+  cmd::ThreadedScene scene(host, read(rastered.path));
+  untilLoaded(scene);
+  REQUIRE(scene.state() == ArtboardLane::State::ready);
+  size_t artboard = 0;
+  if (rastered.artboard != nullptr)
+  {
+    while (artboard < scene.artboards().size() &&
+           scene.artboards()[artboard].name != rastered.artboard)
+    {
+      artboard++;
+    }
+    REQUIRE(artboard < scene.artboards().size());
+  }
+  auto root = scene.open(artboard);
+  INFO(rastered.path);
+  frame(scene, root, *renderer);
+  REQUIRE(scene.current());
+  CHECK(host.widths.empty() != device);
+  host.resetFrame();
+  if (!device)
+  {
+    return;
+  }
+
+  // Drawn twice as large, it rasters again near twice the size: a fill's
+  // raster comes in steps of 64. Its frame may be asked for before the draw
+  // that places it, as a script's host does, or by the draw alone.
+  enum class Asked
+  {
+    withDraw,
+    beforeDraw,
+    byDraw,
+  };
+  const Asked asked = GENERATE(
+      Asked::withDraw,
+      Asked::beforeDraw,
+      Asked::byDraw);
+  const uint32_t width = host.widths.back();
+  bool moving = true;
+  for (int i = 0; i < 100 && (i < 3 || moving); i++)
+  {
+    renderer->save();
+    renderer->transform(Mat2D::fromScale(2, 2));
+    if (asked != Asked::byDraw || i >= 3)
+    {
+      moving = scene.advance(root, kFrame);
+    }
+    if (asked == Asked::beforeDraw)
+    {
+      scene.flush();
+    }
+    scene.draw(root, *renderer, kPlenty);
+    // A second draw elsewhere in the same host frame places nothing.
+    renderer->transform(Mat2D::fromScale(4, 4));
+    scene.draw(root, *renderer, kPlenty);
+    renderer->restore();
+    scene.settle();
+    host.resetFrame();
+  }
+  CHECK(host.widths.back() * 2 > width * 3);
+  CHECK(host.widths.back() < width * 3);
+  // Placed by both draws in turn, it would never come to rest.
+  CHECK_FALSE(moving);
+}
+
 // Built from assets/rml/canvas_game.
 constexpr const char* kCanvasGame = "assets/canvas_game.riv";
 

@@ -971,9 +971,35 @@ void SplicedStream::transcode(const SplicedFrame::View& frame)
         }
         break;
       case RenderCmd::composeLayerMask:
-        reader.read<ComposeLayerMaskPOD>();
-        m_lostContent = true;
+      {
+        auto c = reader.read<ComposeLayerMaskPOD>();
+        gpu::RenderCanvas* content = nullptr;
+        gpu::RenderCanvas* coverage = nullptr;
+        gpu::RenderCanvas* result = nullptr;
+        hostImage(c.content, &content);
+        hostImage(c.coverage, &coverage);
+        hostImage(c.result, &result);
+        // Its recorder counted it as a run that starts its result's frame.
+        canvasRun++;
+        // Not inside a run, whose draws would follow it into the wrong range,
+        // nor into a canvas it samples.
+        if (screen && canvasHost != nullptr && content != nullptr &&
+            coverage != nullptr && result != nullptr && content != result &&
+            coverage != result &&
+            canvasHost->composeLayerMask(
+                content,
+                coverage,
+                result,
+                static_cast<LayerMaskMode>(c.mode)))
+        {
+          holdHostFrame();
+        }
+        else
+        {
+          m_lostContent = true;
+        }
         break;
+      }
     }
   }
   if (into != nullptr)

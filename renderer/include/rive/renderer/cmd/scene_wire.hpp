@@ -39,6 +39,7 @@ enum class Kind : uint8_t
   resize,
   frameOrigin,
   instanceScale,
+  placed,
   set,
   advance,
   // From it: one answer a turn, a frame where one was asked for, else an

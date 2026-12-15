@@ -222,10 +222,16 @@ void SceneBody::take(Reader& reader)
   switch (kind)
   {
     case Kind::tick:
+    {
       m_turn = reader.pod<uint64_t>();
       m_want = std::max(m_want, reader.pod<Want>());
       m_target = reader.pod<Target>();
+      auto offscreen = reader.pod<Offscreen>();
+      m_recorder.replaysOnHost(
+          offscreen.canvases != 0,
+          offscreen.layerMasks != 0);
       return;
+    }
     case Kind::playing:
       scriptsPlaying(*m_file, reader.pod<uint8_t>() != 0);
       return;
@@ -363,6 +369,9 @@ void SceneBody::take(Reader& reader)
       root.displayScale = reader.pod<float>();
       artboard->displayScale(root.displayScale);
       break;
+    case Kind::placed:
+      root.placement = reader.pod<Mat2D>();
+      break;
     case Kind::set:
       if (root.data != nullptr)
       {
@@ -481,6 +490,7 @@ void SceneBody::frame(SceneFrame& finished)
     // A top level save to restore run is what tells its draws from the
     // next instance's.
     m_renderer->save();
+    m_renderer->placeUnder(root->placement);
     artboard->drawInternal(m_renderer.get());
     m_renderer->restore();
     groups.push_back(id);
@@ -500,6 +510,17 @@ ore::ReplayCaps SplicedScene::capsOf(DeferredFactory& host)
   caps.features.bufferReadback = false;
   caps.features.textureReadback = false;
   return caps;
+}
+
+SceneBody::Offscreen SplicedScene::offscreenOf(DeferredFactory& host)
+{
+  // As the host's own artboards find them.
+  DeferredCanvasHost* canvases = host.renderContext() != nullptr
+                                     ? host.deferredCanvasHost()
+                                     : nullptr;
+  return {
+      canvases != nullptr,
+      canvases != nullptr && canvases->supportsLayerMask()};
 }
 
 SceneBody::Target SplicedScene::targetOf(DeferredFactory& host)
@@ -1096,17 +1117,18 @@ void SplicedScene::post()
   tick.pod(++m_turn);
   tick.pod(m_frameDue ? Want::frame : m_stepDue ? Want::step : Want::answer);
   tick.pod(target());
+  tick.pod(offscreenOf(m_host));
   tick.finish();
   if (m_frameDue)
   {
     m_frameTurn = m_turn;
     m_frameDue = false;
     m_asked = true;
-    m_stepped = false;
+    m_undrawn = false;
   }
   else if (m_stepDue)
   {
-    m_stepped = true;
+    m_undrawn = true;
   }
   m_stepDue = false;
   m_synced = false;
@@ -1132,12 +1154,30 @@ void SplicedScene::draw(
     Renderer& renderer,
     std::chrono::microseconds patience)
 {
+  Hosted* found = hosted(instance);
+  const uint32_t hostFrame = m_host.commandBuffer().frameId();
+  Mat2D placement;
+  // One placement a host frame, or two draws of it would take turns.
+  if (found != nullptr && found->placedFrame != hostFrame &&
+      renderer.currentTransform(&placement))
+  {
+    found->placedFrame = hostFrame;
+    if (placement != found->placement)
+    {
+      // What it rasters offscreen is sized by where its draws land.
+      found->placement = placement;
+      Writer message = say(Kind::placed, instance);
+      message.pod(placement);
+      message.finish();
+      m_undrawn = true;
+    }
+  }
   if (state() == State::ready)
   {
-    // Steps it took undrawn are not in its newest frame, where this host
-    // frame can still take another.
+    // Steps it took undrawn and a new placement are not in its newest frame,
+    // where this host frame can still take another.
     m_frameDue = m_frameDue ||
-                 (m_stepped && m_takenFrame >= m_frameTurn && mayTake());
+                 (m_undrawn && m_takenFrame >= m_frameTurn && mayTake());
     post();
   }
   pump(true);

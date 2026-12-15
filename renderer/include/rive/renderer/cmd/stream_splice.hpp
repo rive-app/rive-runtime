@@ -143,9 +143,9 @@ public:
   // Frees in the host everything the stream still holds there.
   void release();
 
-  // A frame carried what a splice can't yet: a layer mask, or an image that
-  // is neither decoded by its recorder nor a canvas of its. Those draws
-  // were left out.
+  // A frame carried what a splice can't: a layer mask its host cannot
+  // compose, or an image that is neither decoded by its recorder nor a canvas
+  // of its. Those draws were left out.
   bool lostContent() const { return m_lostContent; }
 
   // An image of the other recorder's, by its id there, and its size.

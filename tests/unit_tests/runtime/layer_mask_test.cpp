@@ -43,6 +43,7 @@
 #include "rive/renderer/cmd/deferred_replayer.hpp"
 #include "rive/renderer/cmd/deferred_session.hpp"
 #include "rive/renderer/cmd/render_commands.hpp"
+#include "rive/renderer/cmd/stream_splice.hpp"
 #endif
 
 namespace
@@ -832,6 +833,72 @@ TEST_CASE("a replay that cannot composite turns masks off", "[layer-mask]")
   session.bindReplayCaps(knownCaps());
   CHECK(session.supportsLayerMask());
 }
+
+#ifdef RIVE_SPLICED_SCENES
+TEST_CASE(
+    "a mask recorded on a lane composes on its host's device",
+    "[layer-mask][splice]")
+{
+  auto renderContext = RenderContextNULL::MakeContext();
+  rive::cmd::DeferredSession host{knownCaps()};
+  host.bindRenderContext(renderContext.get());
+  // A lane binds no device, and masks once its host says its own composes.
+  rive::cmd::DeferredSession lane{rive::ore::ReplayCaps()};
+  CHECK_FALSE(lane.supportsLayerMask());
+  lane.replaysOnHost(true, false);
+  CHECK_FALSE(lane.supportsLayerMask());
+  lane.replaysOnHost(true, true);
+  REQUIRE(lane.supportsLayerMask());
+
+  rive::Artboard artboard(&lane);
+  MaskFixture f = buildMaskFixture(artboard);
+  REQUIRE(artboard.initialize() == rive::StatusCode::Ok);
+  artboard.width(200.0f);
+  artboard.height(200.0f);
+  artboard.advance(0.0f);
+  auto laneRenderer = lane.makeScreenRenderer();
+  artboard.drawInternal(laneRenderer.get());
+  REQUIRE(f.mask->testWidthPx() > 0);
+
+  rive::cmd::SplicedStream stream(host);
+  stream.submit(rive::cmd::takeSplicedFrame(lane));
+  stream.draw(*host.screenRenderer());
+  host.closeOpenRange();
+  CHECK_FALSE(stream.lostContent());
+  using rive::cmd::RenderCmd;
+  // Content and coverage, then their composite, then its result drawn.
+  CHECK(countCanvasOpens(host.commandBuffer()) == 2);
+  CHECK(countCommands(host.commandBuffer(), RenderCmd::composeLayerMask) == 1);
+  CHECK(countCommands(host.commandBuffer(), RenderCmd::drawImage) == 1);
+  CHECK(host.replaysOre());
+}
+
+TEST_CASE(
+    "a host leaves out a lane's mask that composes into what it samples",
+    "[layer-mask][splice]")
+{
+  auto renderContext = RenderContextNULL::MakeContext();
+  rive::cmd::DeferredSession host{knownCaps()};
+  host.bindRenderContext(renderContext.get());
+  // Only a child that lies sends one.
+  rive::cmd::DeferredSession lane{rive::ore::ReplayCaps()};
+  auto content = lane.makeUnboundContentCanvas(8, 8);
+  auto coverage = lane.makeUnboundContentCanvas(8, 8);
+  REQUIRE(lane.composeLayerMask(
+      content.get(),
+      coverage.get(),
+      content.get(),
+      rive::LayerMaskMode::alpha));
+
+  rive::cmd::SplicedStream stream(host);
+  stream.submit(rive::cmd::takeSplicedFrame(lane));
+  CHECK(stream.lostContent());
+  CHECK(
+      countCommands(
+          host.commandBuffer(),
+          rive::cmd::RenderCmd::composeLayerMask) == 0);
+}
+#endif
 
 TEST_CASE("a frame that only masks still replays ore", "[layer-mask]")
 {

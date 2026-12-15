@@ -550,6 +550,13 @@ public:
     return true;
   }
 
+  // Where a host that draws this recording itself will place it, for what
+  // sizes a raster by the transform. Records nothing and ends at restore.
+  void placeUnder(const Mat2D& placement)
+  {
+    m_transformStack.back() = placement * m_transformStack.back();
+  }
+
   // Screen recorders outlive a frame (FFI hosts hold a raw pointer across
   // frames), so the shadow has to drop back to identity at the frame
   // boundary or a top level transform accumulates into the next frame.

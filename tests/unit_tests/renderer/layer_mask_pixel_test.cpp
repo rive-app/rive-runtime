@@ -24,6 +24,7 @@
 #include "rive/node.hpp"
 #include "rive/renderer/cmd/deferred_replayer.hpp"
 #include "rive/renderer/cmd/deferred_session.hpp"
+#include "rive/renderer/cmd/stream_splice.hpp"
 #include "rive/renderer/ore/ore_render_pass.hpp"
 #include "rive/shapes/paint/feather.hpp"
 #include "rive/shapes/paint/fill.hpp"
@@ -248,6 +249,9 @@ struct MaskSpec
   bool scriptDrawsTarget = false;
   // Frames drawn on one session. Masks reuse their rasters after the first.
   int frames = 1;
+  // Records on a session with no device, spliced into the one that replays,
+  // as a file on a lane of its own does.
+  bool lane = false;
 };
 
 // Records a script drawing the screen target beneath Rive's content.
@@ -283,8 +287,17 @@ std::vector<uint8_t> renderOnce(
   cmd::DeferredSession session(
       rive::ore::ReplayCaps::from(*rc->getOreContext()));
   session.bindRenderContext(rc);
+#ifdef RIVE_SPLICED_SCENES
+  cmd::DeferredSession lane{rive::ore::ReplayCaps()};
+  lane.replaysOnHost(true, true);
+  auto laneScreen = lane.makeScreenRenderer();
+  cmd::SplicedStream spliced(session);
+#else
+  REQUIRE_FALSE(spec.lane);
+  cmd::DeferredSession& lane = session;
+#endif
 
-  Artboard artboard(&session);
+  Artboard artboard(spec.lane ? &lane : &session);
   artboard.addObject(&artboard);
 
   Node* masked = nullptr;
@@ -469,7 +482,28 @@ std::vector<uint8_t> renderOnce(
       screen->transform(Mat2D::fromRotation(rotationRadians));
       screen->translate(-mid, -mid);
     }
-    artboard.drawInternal(screen);
+#ifdef RIVE_SPLICED_SCENES
+    if (spec.lane)
+    {
+      // One frame of the lane's, which later host frames draw again.
+      if (f == 0)
+      {
+        Mat2D placement;
+        screen->currentTransform(&placement);
+        laneScreen->save();
+        laneScreen->placeUnder(placement);
+        artboard.drawInternal(laneScreen.get());
+        laneScreen->restore();
+        spliced.submit(cmd::takeSplicedFrame(lane));
+      }
+      spliced.draw(*screen);
+      CHECK_FALSE(spliced.lostContent());
+    }
+    else
+#endif
+    {
+      artboard.drawInternal(screen);
+    }
     screen->restore();
 
     cmd::DeferredFrame frame = cmd::snapshotFrame(session);
@@ -1004,6 +1038,47 @@ TEST_CASE(
     CHECK(d.significantFraction == 0.0);
   }
 }
+
+#ifdef RIVE_SPLICED_SCENES
+TEST_CASE(
+    "a mask recorded on a lane draws as one its host records",
+    "[layer-mask-pixel][splice]")
+{
+  const MaskWindow kind = GENERATE(MaskWindow::metal, MaskWindow::angleMSAA);
+  auto window = makeWindow(kind);
+  if (window == nullptr)
+  {
+    SUCCEED("no " << windowName(kind) << " testing window here");
+    return;
+  }
+  printf("[layer-mask] on %s\n", windowName(kind));
+
+  // The second frame draws the first's result again and rasters nothing.
+  const int frames = GENERATE(1, 2);
+  const LayerMaskMode mode = GENERATE(
+      LayerMaskMode::alpha,
+      LayerMaskMode::invertedLuminance);
+  const bool nested = GENERATE(false, true);
+  const MaskSpec spec{.mode = mode, .nested = nested, .frames = frames};
+  MaskSpec onLane = spec;
+  onLane.lane = true;
+  // Larger than the lane draws itself, so its rasters follow its placement.
+  const float deviceScale = GENERATE(1.0f, 2.0f);
+  auto host = renderOnce(window.get(), spec, 1.0f, deviceScale);
+  auto lane = renderOnce(window.get(), onLane, 1.0f, deviceScale);
+  REQUIRE(nonBackgroundPixels(host) > 100);
+  // Masked, not drawn inline.
+  auto vectors = renderOnce(
+      window.get(),
+      {.present = false},
+      1.0f,
+      deviceScale);
+  CHECK(Diff::between(host, vectors).significantFraction > 0.01);
+  Diff d = Diff::between(lane, host);
+  d.report("lane vs host");
+  CHECK(d.maxChannel <= Diff::kChannelEpsilon);
+}
+#endif
 
 TEST_CASE("a partial mask only ever removes content", "[layer-mask-pixel]")
 {

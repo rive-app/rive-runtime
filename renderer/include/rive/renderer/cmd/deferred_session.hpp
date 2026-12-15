@@ -217,14 +217,25 @@ public:
   }
   Factory* renderContext() override { return m_renderContext; }
 
+  // A lane binds no device: its host replays what it records, and says
+  // what of its offscreen work that device draws.
+  void replaysOnHost(bool canvases, bool layerMasks)
+  {
+    m_hostCanvases = canvases;
+    m_hostLayerMasks = layerMasks;
+  }
+
   // Masks composite in Ore with our embedded shaders, so the bound replay
   // device has to run them.
   bool supportsLayerMask() const override
   {
 #ifdef RIVE_SESSION_LAYER_MASK
+    if (m_renderContext == nullptr)
+    {
+      return m_hostLayerMasks;
+    }
     const ore::ReplayCaps& caps = m_ore.caps();
-    return m_renderContext != nullptr && caps.featuresKnown &&
-           caps.embeddedShaders &&
+    return caps.featuresKnown && caps.embeddedShaders &&
            !m_layerMaskFailed->load(std::memory_order_relaxed);
 #else
     return false;
@@ -284,8 +295,9 @@ public:
   rcp<gpu::RenderCanvas> makeContentCanvas(uint32_t width, uint32_t height)
       override
   {
-    return m_renderContext != nullptr ? makeUnboundContentCanvas(width, height)
-                                      : nullptr;
+    return m_renderContext != nullptr || m_hostCanvases
+               ? makeUnboundContentCanvas(width, height)
+               : nullptr;
   }
   rcp<gpu::RenderCanvas> makeUnboundContentCanvas(
       uint32_t width,
@@ -302,7 +314,7 @@ public:
 
   // Routed so a screen draw issued while a canvas range is open lands in a
   // screen range, not the canvas's.
-  std::unique_ptr<Renderer> makeScreenRenderer(uint64_t target = 0)
+  std::unique_ptr<DeferredRenderer> makeScreenRenderer(uint64_t target = 0)
   {
     return std::make_unique<DeferredRenderer>(
         &commandBuffer(),
@@ -861,6 +873,8 @@ private:
   // on different threads in the worker build, exactly as m_ore's real
   // binding already is.
   Factory* m_renderContext = nullptr;
+  bool m_hostCanvases = false;
+  bool m_hostLayerMasks = false;
   ForeignImageRegistry m_canvases;
   // Canvas id to real canvas, retained so it lives to replay. Per frame.
   std::unordered_map<RenderHandle, rcp<gpu::RenderCanvas>> m_contentCanvases;
