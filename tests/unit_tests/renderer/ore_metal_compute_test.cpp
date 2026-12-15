@@ -1220,6 +1220,186 @@ void readUnwrittenTextures(TestingWindow* window)
   frames.drain();
 }
 
+// The rest of a new texture reads back as zeros where an upload filled part of
+// one layer or slice, and all of it where nothing did, whatever a backend
+// zeroes that kind of texture through.
+void readAroundUploads(TestingWindow* window)
+{
+  ReadbackFrames frames(window, false);
+  Context& ctx = frames.ctx;
+  const Features& has = ctx.features();
+  if (!has.textureReadback)
+    return;
+  struct Kind
+  {
+    TextureType type;
+    bool renderTarget;
+    bool storage;
+  };
+  const Kind kinds[] = {
+      {TextureType::array2D, false, false},
+      {TextureType::texture3D, false, false},
+      {TextureType::texture2D, false, true},
+      {TextureType::texture3D, false, true},
+      {TextureType::array2D, true, false},
+      {TextureType::texture3D, true, false},
+  };
+  const uint32_t side = 8;
+  const TextureDataDesc box = [] {
+    TextureDataDesc data{};
+    data.x = 2;
+    data.y = 3;
+    data.width = 4;
+    data.height = 2;
+    data.depth = 1;
+    return data;
+  }();
+  std::string error;
+  uint32_t read = 0;
+  for (const Kind& kind : kinds)
+  {
+    INFO(
+        "type " << static_cast<int>(kind.type) << " target "
+                << kind.renderTarget << " storage " << kind.storage);
+    if ((kind.type == TextureType::texture3D && !has.texture3D) ||
+        (kind.storage && !has.storageTextures))
+    {
+      continue;
+    }
+    frames.begin();
+    TextureDesc desc{};
+    desc.type = kind.type;
+    desc.width = side;
+    desc.height = side;
+    desc.depthOrArrayLayers = kind.type == TextureType::texture2D ? 1 : 3;
+    desc.renderTarget = kind.renderTarget;
+    desc.storageBinding = kind.storage;
+    rcp<ore::Texture> texture = ctx.makeTexture(desc);
+    if (texture == nullptr)
+    {
+      ctx.clearLastError();
+      frames.endFrame();
+      continue;
+    }
+    const uint32_t last = desc.depthOrArrayLayers - 1;
+    // Metal keeps a render target where the CPU cannot write it.
+    const bool uploaded = !kind.renderTarget;
+    if (uploaded)
+    {
+      const std::vector<uint8_t> texels(box.width * box.height * 4, 0xCD);
+      TextureDataDesc data = box;
+      data.data = texels.data();
+      data.dataSize = static_cast<uint32_t>(texels.size());
+      if (kind.type == TextureType::texture3D)
+        data.z = last;
+      else
+        data.layer = last;
+      INFO("upload: " << error);
+      REQUIRE(texture->upload(data, &error));
+    }
+    rcp<BufferRead> reads[2];
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+      BufferDesc backDesc{};
+      backDesc.usage = BufferUsage::readback;
+      backDesc.size = 256 * (side - 1) + side * 4;
+      rcp<Buffer> back = ctx.makeBuffer(backDesc);
+      REQUIRE(back != nullptr);
+      const bool copied = ctx.copyTextureToBuffer(
+          {texture.get(), 0, 0, 0, i * last},
+          {side, side, 1},
+          back.get(),
+          {0, 256, 0},
+          &error);
+      INFO("copyTextureToBuffer: " << error);
+      REQUIRE(copied);
+      reads[i] = make_rcp<BufferRead>();
+      REQUIRE(ctx.readBuffer(back.get(), 0, back->size(), reads[i], &error));
+    }
+    frames.endFrame();
+    for (uint32_t i = 0; i < 2; ++i)
+    {
+      const std::vector<uint8_t> bytes = frames.bytesOf(*reads[i]);
+      for (uint32_t at = 0; at < side * side * 4; ++at)
+      {
+        const uint32_t x = at / 4 % side;
+        const uint32_t y = at / 4 / side;
+        const bool inBox = uploaded && i * last == last && x >= box.x &&
+                           x < box.x + box.width && y >= box.y &&
+                           y < box.y + box.height;
+        if (bytes[256 * y + at % (side * 4)] != (inBox ? 0xCD : 0))
+        {
+          FAIL_CHECK("layer " << i * last << " texel " << x << ", " << y);
+          break;
+        }
+      }
+    }
+    ++read;
+  }
+  CHECK(read >= 2);
+
+  // A pass that clears a new target leaves its color, one that loads it
+  // leaves zeros, and so does a target made while a pass is open.
+  frames.begin();
+  TextureDesc desc{};
+  desc.width = side;
+  desc.height = side;
+  desc.renderTarget = true;
+  rcp<ore::Texture> targets[3];
+  rcp<TextureView> views[2];
+  for (uint32_t i = 0; i < 2; ++i)
+  {
+    targets[i] = ctx.makeTexture(desc);
+    REQUIRE(targets[i] != nullptr);
+    TextureViewDesc viewDesc{};
+    viewDesc.texture = targets[i].get();
+    views[i] = ctx.makeTextureView(viewDesc);
+    REQUIRE(views[i] != nullptr);
+  }
+  RenderPassDesc passDesc = clearInto(views[0].get());
+  passDesc.colorAttachments[0].clearColor = {1.f, 0.f, 0.f, 1.f};
+  auto pass = ctx.beginRenderPass(passDesc);
+  REQUIRE(pass != nullptr);
+  targets[2] = ctx.makeTexture(desc);
+  REQUIRE(targets[2] != nullptr);
+  pass->finish();
+  passDesc.colorAttachments[0].view = views[1].get();
+  passDesc.colorAttachments[0].loadOp = LoadOp::load;
+  pass = ctx.beginRenderPass(passDesc);
+  REQUIRE(pass != nullptr);
+  pass->finish();
+  rcp<BufferRead> reads[3];
+  for (uint32_t i = 0; i < 3; ++i)
+  {
+    BufferDesc backDesc{};
+    backDesc.usage = BufferUsage::readback;
+    backDesc.size = 256 * (side - 1) + side * 4;
+    rcp<Buffer> back = ctx.makeBuffer(backDesc);
+    REQUIRE(back != nullptr);
+    const bool copied = ctx.copyTextureToBuffer(
+        {targets[i].get()},
+        {side, side, 1},
+        back.get(),
+        {0, 256, 0},
+        &error);
+    INFO("copyTextureToBuffer: " << error);
+    REQUIRE(copied);
+    reads[i] = make_rcp<BufferRead>();
+    REQUIRE(ctx.readBuffer(back.get(), 0, back->size(), reads[i], &error));
+  }
+  frames.endFrame();
+  const uint8_t red[] = {255, 0, 0, 255};
+  const uint8_t none[] = {0, 0, 0, 0};
+  for (uint32_t i = 0; i < 3; ++i)
+  {
+    INFO("target " << i);
+    const std::vector<uint8_t> bytes = frames.bytesOf(*reads[i]);
+    for (size_t at : {size_t(0), size_t(256 * (side - 1) + (side - 1) * 4)})
+      CHECK(memcmp(&bytes[at], i == 0 ? red : none, 4) == 0);
+  }
+  frames.drain();
+}
+
 // Each format's texels come back as the bytes they were uploaded, or the copy
 // says GL cannot read that format.
 void readFormatsBack(TestingWindow* window)
@@ -6136,6 +6316,12 @@ TEST_CASE("ore metal reads zeros from a texture nothing wrote", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal reads zeros around an upload to a new texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, readAroundUploads) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, computeReadsTextures) == 0)
@@ -6348,6 +6534,12 @@ TEST_CASE("ore vulkan reads textures back", "[ore]")
 TEST_CASE("ore vulkan reads zeros from a texture nothing wrote", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, readUnwrittenTextures) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan reads zeros around an upload to a new texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, readAroundUploads) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -6570,6 +6762,12 @@ TEST_CASE("ore d3d11 reads zeros from a texture nothing wrote", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 reads zeros around an upload to a new texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, readAroundUploads) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, computeReadsTextures) == 0)
@@ -6785,6 +6983,12 @@ TEST_CASE("ore d3d12 reads zeros from a texture nothing wrote", "[ore]")
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 reads zeros around an upload to a new texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, readAroundUploads) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d12 compute reads textures a pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, computeReadsTextures) == 0)
@@ -6955,6 +7159,12 @@ TEST_CASE("ore gl reads zeros from a texture nothing wrote", "[ore][gl]")
 {
   if (ore_test::runOnBackends(ore_test::kGLBackends, readUnwrittenTextures) ==
       0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl reads zeros around an upload to a new texture", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, readAroundUploads) == 0)
     WARN("no Ore GL backend available headless; skipping");
 }
 

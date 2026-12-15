@@ -13,12 +13,14 @@ public:
   TextureD3D11(const TextureDesc& desc) : lite_rtti_override(desc) {}
   ~TextureD3D11() override = default; // ComPtr released automatically
   void uploadImpl(const TextureDataDesc& data) override;
+  void zeroImpl(uint32_t mip, uint32_t layer) override;
 
 private:
   friend class ContextD3D11;
   // ID3D11Resource accommodates both ID3D11Texture2D and ID3D11Texture3D.
   Microsoft::WRL::ComPtr<ID3D11Resource> m_d3d11Texture;
   ID3D11DeviceContext* m_d3d11Context = nullptr; // Weak ref.
+  ContextD3D11* m_d3d11OreContext = nullptr;     // Weak ref.
   bool m_d3d11IsExternal = false; // Wraps a texture its owner made.
 };
 

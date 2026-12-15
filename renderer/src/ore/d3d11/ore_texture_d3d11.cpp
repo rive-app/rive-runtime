@@ -3,6 +3,7 @@
  */
 
 #include "ore_texture_d3d11.hpp"
+#include "rive/renderer/ore/ore_context_d3d11.hpp"
 #include "rive/rive_types.hpp"
 
 #include <d3d11.h>
@@ -39,6 +40,11 @@ void TextureD3D11::uploadImpl(const TextureDataDesc& data)
       data.data,
       data.bytesPerRow,
       data.bytesPerRow * data.rowsPerImage);
+}
+
+void TextureD3D11::zeroImpl(uint32_t mip, uint32_t layer)
+{
+  m_d3d11OreContext->d3d11Zero(this, mip, layer);
 }
 
 #endif // ORE_BACKEND_D3D11

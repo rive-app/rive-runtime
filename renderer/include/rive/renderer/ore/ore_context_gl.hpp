@@ -188,12 +188,8 @@ private:
       uint32_t width,
       uint32_t height);
   void releaseScratchFBO(uint32_t colorCount, unsigned int depthAttachment);
-  // Textures made since a pass or a copy last ran, zeroed before the next
-  // reads them.
-  std::vector<rcp<Texture>> m_glNewTextures;
-  void glZeroNewTextures();
-  // The same, but for what the clears of a pass with a `complete` framebuffer
-  // fill.
+  // Zeroes the new textures but for what the clears of a pass with a
+  // `complete` framebuffer fill.
   void glZeroNewTextures(const RenderPassDesc& desc, bool complete);
   void glZeroRenderbuffer(TextureGL* texture);
   // Readback buffers with texels still to land, and the reads that wait.

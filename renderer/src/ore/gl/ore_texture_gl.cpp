@@ -262,83 +262,11 @@ struct GLUnpackRows
   GLint m_rowLength = 0, m_imageHeight = 0, m_alignment = 4;
 };
 
-// A volume's mip is filled as one, its slices together.
-static uint32_t filledPerMip(const TextureGL& texture)
-{
-  switch (texture.type())
-  {
-    case TextureType::cube:
-      return 6;
-    case TextureType::array2D:
-      return texture.depthOrArrayLayers();
-    case TextureType::texture2D:
-    case TextureType::texture3D:
-      break;
-  }
-  return 1;
-}
-
-static uint32_t mipDepth(const TextureGL& texture, uint32_t mip)
-{
-  return texture.type() == TextureType::texture3D
-             ? std::max(1u, texture.depthOrArrayLayers() >> mip)
-             : 1;
-}
-
-void TextureGL::glNothingFilled()
-{
-  m_glUnfilled.assign(std::max(1u, m_numMipmaps) * filledPerMip(*this), true);
-}
-
-void TextureGL::glMarkFilled(uint32_t mip, uint32_t layer)
-{
-  if (m_glUnfilled.empty() || mipDepth(*this, mip) > 1)
-    return;
-  if (type() == TextureType::texture3D)
-    layer = 0;
-  m_glUnfilled[mip * filledPerMip(*this) + layer] = false;
-}
-
-void TextureGL::glZeroAround(const TextureDataDesc& data)
-{
-  if (m_glUnfilled.empty())
-    return;
-  const bool volume = type() == TextureType::texture3D;
-  const bool whole = data.x == 0 && data.y == 0 &&
-                     uploadWidth(data) ==
-                         std::max(1u, m_width >> data.mipLevel) &&
-                     uploadHeight(data) ==
-                         std::max(1u, m_height >> data.mipLevel) &&
-                     (!volume ||
-                      (data.z == 0 &&
-                       data.depth == mipDepth(*this, data.mipLevel)));
-  const uint32_t layer = volume ? 0 : data.layer;
-  const size_t at = data.mipLevel * filledPerMip(*this) + layer;
-  if (!m_glUnfilled[at])
-    return;
-  m_glUnfilled[at] = false;
-  if (!whole)
-    glZero(data.mipLevel, layer);
-}
-
-void TextureGL::glZeroUnfilled()
-{
-  const uint32_t perMip = filledPerMip(*this);
-  for (size_t at = 0; at < m_glUnfilled.size(); ++at)
-  {
-    if (m_glUnfilled[at])
-      glZero(
-          static_cast<uint32_t>(at / perMip),
-          static_cast<uint32_t>(at % perMip));
-  }
-  m_glUnfilled.clear();
-}
-
-void TextureGL::glZero(uint32_t mip, uint32_t layer)
+void TextureGL::zeroImpl(uint32_t mip, uint32_t layer)
 {
   const GLsizei width = std::max(1u, m_width >> mip);
   const GLsizei height = std::max(1u, m_height >> mip);
-  const GLsizei depth = mipDepth(*this, mip);
+  const GLsizei depth = mipDepth(mip);
   const bool stacked = m_glTarget == GL_TEXTURE_3D ||
                        m_glTarget == GL_TEXTURE_2D_ARRAY;
   const GLenum face = m_glTarget == GL_TEXTURE_CUBE_MAP
@@ -432,7 +360,6 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
       "GLES3 cannot upload BGRA pixels — "
       "pre-swizzle to rgba8unorm or use a different format");
 
-  glZeroAround(data);
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(m_glTarget, m_glTexture);
 

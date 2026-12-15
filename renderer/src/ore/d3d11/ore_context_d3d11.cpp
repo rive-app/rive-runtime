@@ -683,7 +683,100 @@ rcp<Texture> ContextD3D11::d3d11MakeTexture(const TextureDesc& desc)
         desc.label);
   }
 
+  texture->m_d3d11OreContext = this;
+  texture->nothingFilled();
+  // An open pass may read it at once.
+  if (m_d3d11PassOpen)
+    texture->zeroUnfilled();
+  else
+    m_newTextures.push_back(texture);
   return texture;
+}
+
+void ContextD3D11::d3d11Zero(
+    TextureD3D11* texture,
+    uint32_t mip,
+    uint32_t layer)
+{
+  const TextureFormat format = texture->format();
+  const bool volume = texture->type() == TextureType::texture3D;
+  const uint32_t depth = texture->mipDepth(mip);
+  ID3D11Resource* resource = texture->m_d3d11Texture.Get();
+  if (texture->isRenderTarget() || textureFormatIsDepthStencil(format))
+  {
+    TextureViewDesc viewDesc;
+    viewDesc.texture = texture;
+    if (volume)
+      viewDesc.dimension = TextureViewDimension::texture3D;
+    // A 2D view of an array or a cube cannot name its layer.
+    else if (texture->arrayLayers() > 1)
+      viewDesc.dimension = TextureViewDimension::array2D;
+    viewDesc.baseMipLevel = mip;
+    viewDesc.baseLayer = layer;
+    viewDesc.layerCount = depth;
+    rcp<TextureView> made = d3d11MakeTextureView(viewDesc);
+    auto* view = static_cast<TextureViewD3D11*>(made.get());
+    if (view != nullptr && view->m_d3dDSV != nullptr)
+    {
+      m_d3d11Context->ClearDepthStencilView(
+          view->m_d3dDSV.Get(),
+          textureFormatHasStencil(format)
+              ? D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL
+              : D3D11_CLEAR_DEPTH,
+          0,
+          0);
+      return;
+    }
+    if (view != nullptr && view->m_d3dRTV != nullptr)
+    {
+      const float zeros[4] = {};
+      m_d3d11Context->ClearRenderTargetView(view->m_d3dRTV.Get(), zeros);
+      return;
+    }
+  }
+  if (texture->isStorageBinding())
+  {
+    D3D11_UNORDERED_ACCESS_VIEW_DESC viewDesc{};
+    viewDesc.Format = oreFormatInfo(format).srv;
+    if (volume)
+    {
+      viewDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE3D;
+      viewDesc.Texture3D.MipSlice = mip;
+      viewDesc.Texture3D.WSize = UINT_MAX;
+    }
+    else
+    {
+      viewDesc.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+      viewDesc.Texture2DArray.MipSlice = mip;
+      viewDesc.Texture2DArray.FirstArraySlice = layer;
+      viewDesc.Texture2DArray.ArraySize = 1;
+    }
+    ComPtr<ID3D11UnorderedAccessView> view;
+    if (SUCCEEDED(m_d3d11Device->CreateUnorderedAccessView(
+            resource,
+            &viewDesc,
+            view.GetAddressOf())))
+    {
+      // Copies bits whatever the format, where the float clear converts.
+      const UINT zeros[4] = {};
+      m_d3d11Context->ClearUnorderedAccessViewUint(view.Get(), zeros);
+      return;
+    }
+  }
+  const uint32_t side = textureFormatBlockSide(format);
+  const uint32_t width = std::max(1u, texture->width() >> mip);
+  const uint32_t height = std::max(1u, texture->height() >> mip);
+  const UINT rowBytes = (width + side - 1) / side *
+                        textureFormatBlockBytes(format);
+  const UINT sliceBytes = rowBytes * ((height + side - 1) / side);
+  const std::vector<uint8_t> zeros(size_t(sliceBytes) * depth);
+  m_d3d11Context->UpdateSubresource(
+      resource,
+      D3D11CalcSubresource(mip, layer, texture->numMipmaps()),
+      nullptr,
+      zeros.data(),
+      rowBytes,
+      sliceBytes);
 }
 
 // ============================================================================
@@ -1420,6 +1513,7 @@ std::unique_ptr<ComputePass> ContextD3D11::beginComputePass(
   }
   m_d3d11PassOpen = true;
   m_d3d11ComputeOpen = true;
+  zeroNewTextures();
   // A texture still bound for output, as a target or as the writable view
   // our renderer draws through, would reach a compute shader as null.
   m_d3d11Context->OMSetRenderTargetsAndUnorderedAccessViews(
@@ -1460,8 +1554,7 @@ bool ContextD3D11::copyTextureImpl(
   auto* from = static_cast<TextureD3D11*>(source.texture);
   auto* to = static_cast<TextureD3D11*>(destination.texture);
   if (from->m_d3d11IsExternal || to->m_d3d11IsExternal ||
-      from->m_d3d11Context != m_d3d11Context.Get() ||
-      to->m_d3d11Context != m_d3d11Context.Get())
+      from->m_d3d11OreContext != this || to->m_d3d11OreContext != this)
   {
     *outError = "GPUTexture.copyTo: only a texture made here can be copied";
     return false;
@@ -1472,6 +1565,7 @@ bool ContextD3D11::copyTextureImpl(
                 "is open";
     return false;
   }
+  zeroNewTextures();
   const bool fromVolume = from->type() == TextureType::texture3D;
   const bool toVolume = to->type() == TextureType::texture3D;
   // Direct3D 11 documents a copy only between resources of one type.
@@ -1644,7 +1738,7 @@ bool ContextD3D11::copyTextureToBufferImpl(
 {
   auto* from = static_cast<TextureD3D11*>(source.texture);
   auto* to = static_cast<BufferD3D11*>(destination);
-  if (from->m_d3d11IsExternal || from->m_d3d11Context != m_d3d11Context.Get() ||
+  if (from->m_d3d11IsExternal || from->m_d3d11OreContext != this ||
       to->m_ctx != this)
   {
     *outError = "GPUTexture.copyToBuffer: only a texture and a buffer made "
@@ -1657,6 +1751,7 @@ bool ContextD3D11::copyTextureToBufferImpl(
                 "pass is open";
     return false;
   }
+  zeroNewTextures();
   ComPtr<ID3D11Resource> staging = d3d11StageTexels(source, size);
   if (staging == nullptr)
   {
@@ -1991,6 +2086,12 @@ std::unique_ptr<RenderPass> ContextD3D11::d3d11BeginRenderPass(
   {
     dsv = view->m_d3dDSV.Get();
   }
+
+  // A clear reaches only an attachment with the view for one.
+  bool clears = desc.depthStencil.view == nullptr || dsv != nullptr;
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+    clears = clears && rtvs[i] != nullptr;
+  zeroNewTextures(desc, clears);
 
   m_d3d11Context->OMSetRenderTargets(desc.colorCount, rtvs, dsv);
 
@@ -2369,6 +2470,7 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
 void ContextD3D11::beginFrame(const FrameDescriptor&)
 {
   d3d11SettleReads();
+  dropUnheldNewTextures();
   m_d3d11FrameOpen = true;
   ++m_d3d11FrameSerial;
   m_d3d11PassOpen = false;

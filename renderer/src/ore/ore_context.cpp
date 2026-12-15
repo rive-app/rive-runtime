@@ -74,4 +74,55 @@ void Context::publishGpuPassTimings(const std::vector<GpuPassTiming>& rows)
   m_gpuProfileFrames = 0;
 }
 
+static bool heldOnlyHere(const rcp<Texture>& texture)
+{
+  return texture->unique();
+}
+
+void Context::zeroNewTextures()
+{
+  for (const rcp<Texture>& texture : m_newTextures)
+  {
+    if (!heldOnlyHere(texture))
+      texture->zeroUnfilled();
+  }
+  m_newTextures.clear();
+}
+
+static void markFilled(TextureView* view)
+{
+  view->texture()->markFilled(view->baseMipLevel(), view->baseLayer());
+}
+
+void Context::zeroNewTextures(const RenderPassDesc& desc, bool whole)
+{
+  if (m_newTextures.empty())
+    return;
+  const DepthStencilAttachment& depth = desc.depthStencil;
+  for (uint32_t i = 0; whole && i < desc.colorCount; ++i)
+  {
+    const ColorAttachment& color = desc.colorAttachments[i];
+    if (color.view != nullptr && color.loadOp == LoadOp::clear)
+      markFilled(color.view);
+  }
+  if (whole && depth.view != nullptr && depth.depthLoadOp == LoadOp::clear)
+  {
+    const TextureFormat format = depth.view->texture()->format();
+    if (depth.stencilLoadOp == LoadOp::clear ||
+        (textureFormatIsDepthStencil(format) &&
+         !textureFormatHasStencil(format)))
+    {
+      markFilled(depth.view);
+    }
+  }
+  zeroNewTextures();
+}
+
+void Context::dropUnheldNewTextures()
+{
+  m_newTextures.erase(
+      std::remove_if(m_newTextures.begin(), m_newTextures.end(), heldOnlyHere),
+      m_newTextures.end());
+}
+
 } // namespace rive::ore

@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 namespace rive::ore
 {
@@ -61,12 +62,30 @@ public:
         data.height,
         std::max(1u, m_height >> data.mipLevel) - data.y);
   }
+  // A clear or a whole upload fills it, so it needs no zeros.
+  void markFilled(uint32_t mip, uint32_t layer);
 
   virtual ~Texture() = default;
 
 protected:
   // Receives a desc whose fields are all filled and checked.
   virtual void uploadImpl(const TextureDataDesc& data) = 0;
+  // Zeroes one mip of a layer or face, or of a volume whole.
+  virtual void zeroImpl(uint32_t mip, uint32_t layer) {}
+  uint32_t mipDepth(uint32_t mip) const
+  {
+    return m_type == TextureType::texture3D
+               ? std::max(1u, m_depthOrArrayLayers >> mip)
+               : 1;
+  }
+  // Native GL and Direct3D 11 make a texture holding what its memory held.
+  // One flag per mip of each layer or face nothing has filled yet, empty once
+  // none is left.
+  std::vector<bool> m_unfilled;
+  void nothingFilled();
+  // Zeros what an upload leaves of a mip nothing has filled.
+  void zeroAround(const TextureDataDesc& data);
+  void zeroUnfilled();
   // For an uploadImpl that could not upload: `upload` returns false with it.
   void failUpload(const char* why) { m_uploadFailure = why; }
 
@@ -354,9 +373,59 @@ inline bool Texture::upload(TextureDataDesc data, std::string* outError)
         static_cast<unsigned long long>(required));
   }
   m_uploadFailure.clear();
+  zeroAround(data);
   uploadImpl(data);
   return m_uploadFailure.empty() ||
          uploadFail(outError, "%s", m_uploadFailure.c_str());
+}
+
+// A volume's mip is filled as one, its slices together.
+inline void Texture::nothingFilled()
+{
+  m_unfilled.assign(std::max(1u, m_numMipmaps) * arrayLayers(), true);
+}
+
+inline void Texture::markFilled(uint32_t mip, uint32_t layer)
+{
+  if (m_unfilled.empty() || mipDepth(mip) > 1)
+    return;
+  if (m_type == TextureType::texture3D)
+    layer = 0;
+  m_unfilled[mip * arrayLayers() + layer] = false;
+}
+
+inline void Texture::zeroAround(const TextureDataDesc& data)
+{
+  if (m_unfilled.empty())
+    return;
+  const bool volume = m_type == TextureType::texture3D;
+  const bool whole = data.x == 0 && data.y == 0 &&
+                     uploadWidth(data) ==
+                         std::max(1u, m_width >> data.mipLevel) &&
+                     uploadHeight(data) ==
+                         std::max(1u, m_height >> data.mipLevel) &&
+                     (!volume ||
+                      (data.z == 0 && data.depth == mipDepth(data.mipLevel)));
+  const uint32_t layer = volume ? 0 : data.layer;
+  const size_t at = data.mipLevel * arrayLayers() + layer;
+  if (!m_unfilled[at])
+    return;
+  m_unfilled[at] = false;
+  if (!whole)
+    zeroImpl(data.mipLevel, layer);
+}
+
+inline void Texture::zeroUnfilled()
+{
+  const uint32_t perMip = arrayLayers();
+  for (size_t at = 0; at < m_unfilled.size(); ++at)
+  {
+    if (m_unfilled[at])
+      zeroImpl(
+          static_cast<uint32_t>(at / perMip),
+          static_cast<uint32_t>(at % perMip));
+  }
+  m_unfilled.clear();
 }
 
 // The clear value of an attachment whose format is an unsigned integer one,

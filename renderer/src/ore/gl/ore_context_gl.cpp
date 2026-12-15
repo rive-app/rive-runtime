@@ -386,12 +386,6 @@ static GLenum attachmentPoint(TextureFormat format)
   }
 }
 
-static void markFilled(TextureView* view)
-{
-  static_cast<TextureGL*>(view->texture())
-      ->glMarkFilled(view->baseMipLevel(), view->baseLayer());
-}
-
 static bool sameSize(const TextureView* a, const TextureView* b)
 {
   return b == nullptr ||
@@ -400,11 +394,10 @@ static bool sameSize(const TextureView* a, const TextureView* b)
 
 void ContextGL::glZeroNewTextures(const RenderPassDesc& desc, bool complete)
 {
-  if (m_glNewTextures.empty())
+  if (m_newTextures.empty())
     return;
-  const DepthStencilAttachment& depth = desc.depthStencil;
   // A clear reaches only where every attachment does.
-  const TextureView* first = depth.view;
+  const TextureView* first = desc.depthStencil.view;
   bool whole = complete;
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {
@@ -414,34 +407,7 @@ void ContextGL::glZeroNewTextures(const RenderPassDesc& desc, bool complete)
     whole = whole && sameSize(view, first);
     first = view;
   }
-  for (uint32_t i = 0; whole && i < desc.colorCount; ++i)
-  {
-    const ColorAttachment& color = desc.colorAttachments[i];
-    if (color.view != nullptr && color.loadOp == LoadOp::clear)
-      markFilled(color.view);
-  }
-  if (whole && depth.view != nullptr && depth.depthLoadOp == LoadOp::clear &&
-      (depth.stencilLoadOp == LoadOp::clear ||
-       attachmentPoint(depth.view->texture()->format()) == GL_DEPTH_ATTACHMENT))
-  {
-    markFilled(depth.view);
-  }
-  glZeroNewTextures();
-}
-
-static bool heldOnlyHere(const rcp<Texture>& texture)
-{
-  return texture->unique();
-}
-
-void ContextGL::glZeroNewTextures()
-{
-  for (const rcp<Texture>& texture : m_glNewTextures)
-  {
-    if (!heldOnlyHere(texture))
-      static_cast<TextureGL*>(texture.get())->glZeroUnfilled();
-  }
-  m_glNewTextures.clear();
+  zeroNewTextures(desc, whole);
 }
 
 void ContextGL::glZeroRenderbuffer(TextureGL* texture)
@@ -541,7 +507,7 @@ TextureGL* ContextGL::resolvedCopy(TextureGL* texture)
       desc.width,
       desc.height);
   glDeleteFramebuffers(1, &source);
-  texture->m_resolved->m_glUnfilled.clear();
+  texture->m_resolved->m_unfilled.clear();
 
   glBindFramebuffer(GL_READ_FRAMEBUFFER, read);
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
@@ -742,12 +708,7 @@ void ContextGL::reapParkedBuilds()
 void ContextGL::beginFrame(const FrameDescriptor&)
 {
   glSettleReads();
-  m_glNewTextures.erase(
-      std::remove_if(
-          m_glNewTextures.begin(),
-          m_glNewTextures.end(),
-          heldOnlyHere),
-      m_glNewTextures.end());
+  dropUnheldNewTextures();
   // Save GL state that Ore will modify, so Rive's PLS renderer state is
   // preserved across an Ore render pass.
   glGetIntegerv(GL_CURRENT_PROGRAM, &m_savedState.program);
@@ -1007,12 +968,12 @@ rcp<Texture> ContextGL::makeTexture(const TextureDesc& desc)
   }
   else
   {
-    texture->glNothingFilled();
+    texture->nothingFilled();
     // An open pass may read it at once.
     if (m_scratchFBOLent)
-      texture->glZeroUnfilled();
+      texture->zeroUnfilled();
     else
-      m_glNewTextures.push_back(texture);
+      m_newTextures.push_back(texture);
   }
 #endif
   return texture;
@@ -1570,7 +1531,7 @@ bool ContextGL::copyTextureImpl(
                 "is open";
     return false;
   }
-  glZeroNewTextures();
+  zeroNewTextures();
   // A compressed level's last block reaches past its texels, and the box is
   // counted in the source's.
   const GLsizei width = std::min(
@@ -1788,7 +1749,7 @@ bool ContextGL::copyTextureToBufferImpl(
   {
   }
 #endif
-  glZeroNewTextures();
+  zeroNewTextures();
 
   GLint read = 0;
   glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
@@ -2129,7 +2090,7 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
   // (WebGL2, unlike Metal, also rejects attachments of differing sizes),
   // so report it instead of silently rendering nothing.
   // A stale match must not count a new texture's clear as filling it.
-  bool knownComplete = m_glNewTextures.empty() &&
+  bool knownComplete = m_newTextures.empty() &&
                        m_completeAttachmentKeys.count(attachmentKey) != 0;
   GLenum fboStatus = knownComplete ? GL_FRAMEBUFFER_COMPLETE
                                    : glCheckFramebufferStatus(GL_FRAMEBUFFER);

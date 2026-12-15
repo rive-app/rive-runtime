@@ -16,6 +16,7 @@ namespace rive::ore
 // Defined in src/ore/d3d11/ore_shader_module_d3d11.hpp.
 class D3D11ShaderCache;
 class BufferD3D11;
+class TextureD3D11;
 struct D3D11Arriving;
 
 class ContextD3D11 : public Context
@@ -159,6 +160,8 @@ private:
   ID3D11Buffer* d3d11WorkgroupCountsBuffer();
   Microsoft::WRL::ComPtr<ID3D11Buffer> m_d3d11WorkgroupCounts;
 
+  // Zeroes by a clear where the texture takes one, which uploads nothing.
+  void d3d11Zero(TextureD3D11* texture, uint32_t mip, uint32_t layer);
   // A staging texture holding a copy's texels, since the immediate context
   // copies no texture to a buffer. Null when Direct3D made none.
   Microsoft::WRL::ComPtr<ID3D11Resource> d3d11StageTexels(

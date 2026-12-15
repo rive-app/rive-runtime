@@ -1043,6 +1043,15 @@ protected:
   uint32_t m_bufferMoves = 0;
   // Emptied by a backend's destructor while its device still lives.
   DispatchBounds m_dispatchBounds;
+  // Textures made since a pass or a copy last ran, zeroed before the next
+  // reads them.
+  std::vector<rcp<Texture>> m_newTextures;
+  void zeroNewTextures();
+  // The same, but for what the clears of a pass fill when they reach the
+  // `whole` of each attachment.
+  void zeroNewTextures(const RenderPassDesc& desc, bool whole = true);
+  // Lets go of the ones nothing else holds.
+  void dropUnheldNewTextures();
 
   static constexpr const char*
       kNoCompute = "this backend does not run compute shaders";

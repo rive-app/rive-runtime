@@ -143,6 +143,12 @@ inline bool textureFormatIsDepthStencil(TextureFormat fmt)
          fmt == TextureFormat::depth32floatStencil8;
 }
 
+inline bool textureFormatHasStencil(TextureFormat fmt)
+{
+  return fmt == TextureFormat::depth24plusStencil8 ||
+         fmt == TextureFormat::depth32floatStencil8;
+}
+
 // The formats core WebGPU writes through a storage texture.
 constexpr TextureFormat kStorageTextureFormats[] = {
     TextureFormat::rgba8unorm,

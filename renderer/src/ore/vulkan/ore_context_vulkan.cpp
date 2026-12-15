@@ -2822,6 +2822,9 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
   VkClearValue clearValues[9]{};
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {
+    // A first use that loads clears instead, to the zeros a new texture holds.
+    if (desc.colorAttachments[i].loadOp == LoadOp::load)
+      continue;
     const ClearColor& c = desc.colorAttachments[i].clearColor;
     std::array<uint32_t, 4> whole;
     if (integerClearColor(desc.colorAttachments[i], whole))
@@ -2843,9 +2846,13 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
         if (key.colorHasResolve[i])
           ++resolveCount;
     }
-    clearValues[desc.colorCount + resolveCount].depthStencil = {
-        desc.depthStencil.depthClearValue,
-        desc.depthStencil.stencilClearValue};
+    // As a color, an aspect that loads clears to zero on a first use.
+    VkClearDepthStencilValue&
+        value = clearValues[desc.colorCount + resolveCount].depthStencil;
+    if (desc.depthStencil.depthLoadOp != LoadOp::load)
+      value.depth = desc.depthStencil.depthClearValue;
+    if (desc.depthStencil.stencilLoadOp != LoadOp::load)
+      value.stencil = desc.depthStencil.stencilClearValue;
   }
 
   VkRenderPassBeginInfo rpBI{};
