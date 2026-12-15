@@ -595,6 +595,14 @@ void DataBind::addDirt(ComponentDirt value, bool recurse)
   // A hidden slot's bind still runs, to let go of its artboard and the sounds
   // it plays.
   bool releases = hasFlag(Flag::Collapsed) && slotSource() != nullptr;
+#ifdef WITH_RIVE_TOOLS
+  // Before the already marked return: what marked it may have had no cause.
+  if (WriteAttribution::enabled() && !hasFlag(Flag::SuppressDirt) &&
+      enums::is_flag_set(value, ComponentDirt::BindingsTarget))
+  {
+    WriteAttribution::note(m_targetCause);
+  }
+#endif
   if (hasFlag(Flag::SuppressDirt) || ((m_Dirt & value) == value && !releases))
   {
     // Already marked.
@@ -624,10 +632,6 @@ void DataBind::addDirt(ComponentDirt value, bool recurse)
 
   m_Dirt |= value;
 #ifdef WITH_RIVE_TOOLS
-  if (hasTarget)
-  {
-    WriteAttribution::note(m_targetCause);
-  }
   if (m_changedCallback != nullptr)
   {
     m_changedCallback();

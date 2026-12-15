@@ -9,7 +9,9 @@ std::atomic<uint32_t> WriteAttribution::s_age{0};
 
 void WriteAttribution::note(WriteCause& cause)
 {
-  if (!enabled() || s_sources.empty())
+  const uint32_t age = s_age.load(std::memory_order_relaxed);
+  // The first to move it keeps the cause until it is read or expires.
+  if (s_sources.empty() || (cause.age == age && !cause.sources.empty()))
   {
     return;
   }
@@ -22,7 +24,7 @@ void WriteAttribution::note(WriteCause& cause)
       cause.sources.push_back(source);
     }
   }
-  cause.age = s_age.load(std::memory_order_relaxed);
+  cause.age = age;
 }
 } // namespace rive
 #endif
