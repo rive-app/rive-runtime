@@ -176,6 +176,12 @@ TEST_CASE("an app's compiler stands in for wamrc", "[tier-ladder]")
   CHECK(failed.reason == "no room");
   CHECK(ladder.failed(3, TierSpecies::o0));
 
+  // Which holds until the compile is asked for again.
+  answer.clear();
+  CHECK(ladder.compileSync(3, module, TierSpecies::o0).path.empty());
+  ladder.forgetFailure(3, TierSpecies::o0);
+  CHECK_FALSE(ladder.compileSync(3, module, TierSpecies::o0).path.empty());
+
   ladder.unconfigure();
   CHECK_FALSE(ladder.enabled());
 }

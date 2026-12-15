@@ -1346,6 +1346,12 @@ bool ModuleTierLadder::failed(
   return m_failures.count({moduleKey, species, target}) != 0;
 }
 
+void ModuleTierLadder::forgetFailure(uint64_t moduleKey, TierSpecies species)
+{
+  std::unique_lock<std::mutex> lock(m_mutex);
+  m_failures.erase({moduleKey, species, std::string()});
+}
+
 void ModuleTierLadder::rejectArtifact(
     uint64_t moduleKey,
     TierSpecies species,

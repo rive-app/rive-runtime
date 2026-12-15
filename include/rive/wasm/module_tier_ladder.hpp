@@ -162,6 +162,8 @@ public:
       uint64_t moduleKey,
       TierSpecies species,
       const std::string& target = std::string());
+  // For a compile asked for again, as one that failed for want of memory may.
+  void forgetFailure(uint64_t moduleKey, TierSpecies species);
   void rejectArtifact(
       uint64_t moduleKey,
       TierSpecies species,
@@ -287,6 +289,7 @@ public:
   {
     return false;
   }
+  void forgetFailure(uint64_t, TierSpecies) {}
   void rejectArtifact(uint64_t, TierSpecies, const std::string&) {}
 
 private:
