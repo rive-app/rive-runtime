@@ -972,8 +972,7 @@ bool ContextWGPU::readBufferImpl(
 bool ContextWGPU::uploadFollowsFrame(const TextureWGPU* texture) const
 {
   return m_wgpuCommandEncoder != nullptr &&
-         (texture->m_wgpuCopyFrame == m_frameSerial ||
-          (m_wgpuFrameHasPass && !m_wgpuPassOpen));
+         (texture->m_wgpuCopyFrame == m_frameSerial || m_wgpuFrameHasPass);
 }
 
 void ContextWGPU::uploadInOrder(
@@ -982,8 +981,8 @@ void ContextWGPU::uploadInOrder(
 {
   if (m_wgpuPassOpen)
   {
-    texture->failUpload("upload: an upload after a copy of the same frame "
-                        "cannot go inside a pass");
+    texture->failUpload("upload: an upload cannot go inside a pass of the "
+                        "device's own");
     return;
   }
   // The encoder wants rows a multiple of 256 bytes apart, where a queue

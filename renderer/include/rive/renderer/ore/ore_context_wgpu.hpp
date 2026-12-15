@@ -161,7 +161,7 @@ private:
       uint32_t count,
       const char* label);
   // True where a queue write would overtake what the open frame's encoder
-  // holds: a copy of `texture`, or a pass with none open now.
+  // holds: a copy of `texture`, or a pass.
   bool uploadFollowsFrame(const TextureWGPU* texture) const;
   // Writes an upload's bytes after the commands recorded so far.
   void uploadInOrder(TextureWGPU* texture, const TextureDataDesc& data);
