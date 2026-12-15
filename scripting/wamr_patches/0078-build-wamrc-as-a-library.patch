@@ -1,0 +1,58 @@
+From: rive
+Subject: [PATCH 0078] build wamrc as a library
+
+Patch 0077 gave wamrc an entry to compile in memory when linked as a
+library. Configuring wamr-compiler with WAMRC_LIBRARY now builds that
+library, shared, with wamrc_compile the one symbol it exports, so an app
+that loads it meets none of LLVM's.
+
+An Android link names liblog and no libpthread, which Android does not have.
+
+diff --git a/wamr-compiler/CMakeLists.txt b/wamr-compiler/CMakeLists.txt
+--- a/wamr-compiler/CMakeLists.txt
++++ b/wamr-compiler/CMakeLists.txt
+@@ -376,7 +376,16 @@ add_library (vmlib
+ 
+ add_library (aotclib ${IWASM_COMPL_SOURCE})
+ 
+-add_executable (wamrc main.c)
++# rive patch: WAMRC_LIBRARY makes the shared library an app loads to compile
++# in a process of its own, exporting wamrc_compile alone
++if (WAMRC_LIBRARY)
++  add_library (wamrc SHARED main.c)
++  target_compile_definitions (wamrc PRIVATE WAMRC_LIBRARY)
++  target_link_options (wamrc PRIVATE
++                       -Wl,--version-script=${CMAKE_CURRENT_LIST_DIR}/wamrc.map)
++else ()
++  add_executable (wamrc main.c)
++endif ()
+ check_pie_supported()
+ set_target_properties (wamrc vmlib aotclib PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ set_version_info (wamrc)
+@@ -389,7 +398,13 @@ endif()
+ 
+ if (NOT MSVC)
+   target_link_libraries (wamrc aotclib vmlib ${WAMRC_LINK_LLVM_LIBS} ${lib_ubsan}
+-                         -lm -lpthread ${lib_lldb} ${UV_A_LIBS})
++                         -lm ${lib_lldb} ${UV_A_LIBS})
++  # rive patch: Android keeps threads in its libc and logs through liblog
++  if (ANDROID)
++    target_link_libraries (wamrc -llog)
++  else ()
++    target_link_libraries (wamrc -lpthread)
++  endif ()
+   if (MINGW)
+       target_link_libraries (wamrc ssp.a ws2_32)
+   else()
+diff --git a/wamr-compiler/wamrc.map b/wamr-compiler/wamrc.map
+new file mode 100644
+--- /dev/null
++++ b/wamr-compiler/wamrc.map
+@@ -0,0 +1,7 @@
++/* rive patch: what the wamrc library exports */
++{
++  global:
++    wamrc_compile;
++  local:
++    *;
++};
