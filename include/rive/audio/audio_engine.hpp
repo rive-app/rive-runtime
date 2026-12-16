@@ -21,6 +21,7 @@ class AudioSound;
 class AudioSource;
 class LevelsNode;
 class AudioRendererNode;
+struct AudioRing;
 class Artboard;
 
 /// A source the engine pulls blocks from on the audio thread and mixes with
@@ -54,6 +55,14 @@ public:
   /// The device buffer in frames engines open with, 0 for the default. Set
   /// after an engine opens, it applies the next time one is made.
   static void SetBufferFrames(uint32_t frames);
+
+#ifdef __linux__
+  /// Engines made from here on open no device and render at rate into ring,
+  /// memory another process plays with an AudioRingPlayer. For a process
+  /// that can reach no device, as a sandboxed one cannot. ring stays for the
+  /// life of the process.
+  static void SetOutputRing(AudioRing* ring, uint32_t rate);
+#endif
 
   ma_device* device() { return m_device; }
   ma_engine* engine() { return m_engine; }

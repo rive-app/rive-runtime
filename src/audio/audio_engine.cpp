@@ -11,6 +11,8 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "rive/audio/audio_ring.hpp"
+
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__) &&             \
     defined(WITH_RIVE_PROCESS_ISOLATION)
 #include "rive/wasm/wasm_shared_layout_gen.hpp"
@@ -18,54 +20,103 @@
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
 #include <cstddef>
-#include <memory>
-#include <mutex>
-#include <thread>
 
 // A file in a Worker of its own has no audio device: its page's audio thread
 // plays a ring its engine renders into (see audioEngineRing in the runner).
 #define RIVE_AUDIO_PAGE_OUTPUT 1
+#define RIVE_AUDIO_RING_OUTPUT 1
+#elif defined(__linux__)
+#include <chrono>
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
+// Nor has a file in a sandboxed process, whose app plays the ring (see
+// AudioEngine::SetOutputRing).
+#define RIVE_AUDIO_RING_OUTPUT 1
+#endif
+
+#ifdef RIVE_AUDIO_RING_OUTPUT
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#ifdef RIVE_AUDIO_PAGE_OUTPUT
 // clang-format off
 // The rate of the page's output, -1 where the page plays nothing, and 0 where
 // this is no such Worker.
-EM_JS(double, rivePageAudioRate, (), {
+EM_JS(double, ringOutputRate, (), {
     return Module['riveScripting']?.['audioEngineRate']?.(wasmMemory) ?? 0;
 });
 EM_JS(void, rivePageAudioRing, (void* ring, uint32_t frames, double rate), {
     Module['riveScripting']['audioEngineRing'](ring, frames, rate);
 });
 // clang-format on
+#endif
 
 namespace
 {
-// The ring's frames, a power of two: what the largest block an output takes
-// at once may need of the engine.
-constexpr uint32_t kRingFrames = 16384;
+using rive::AudioRing;
+
+// Never freed on the web: the page's audio thread reads it for as long as
+// it runs.
+AudioRing* s_ring = nullptr;
+
+#ifdef RIVE_AUDIO_PAGE_OUTPUT
+namespace layout = rive::shared_layout;
+static_assert(offsetof(AudioRing, read) == layout::kPageRingRead * 4);
+static_assert(offsetof(AudioRing, written) == layout::kPageRingWritten * 4);
+static_assert(offsetof(AudioRing, ahead) == layout::kPageRingAhead * 4);
+static_assert(offsetof(AudioRing, samples) == layout::kPageRingSamples * 4);
+
+double nowMs() { return emscripten_get_now(); }
+
+// Until read is no longer what the ring holds, a wake, or ms pass.
+void awaitRead(AudioRing& ring, uint32_t read, double ms)
+{
+  emscripten_atomic_wait_u32(
+      &ring.read,
+      read,
+      static_cast<int64_t>(ms * 1000 * 1000));
+}
+
+void wakeRead(AudioRing& ring) { emscripten_atomic_notify(&ring.read, 1); }
+#else
+uint32_t s_ringRate = 0;
+
+double ringOutputRate() { return s_ring != nullptr ? s_ringRate : 0; }
+
+double nowMs()
+{
+  return std::chrono::duration<double, std::milli>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// Not private futexes: the ring's player is another process.
+void awaitRead(AudioRing& ring, uint32_t read, double ms)
+{
+  timespec patience;
+  patience.tv_sec = static_cast<time_t>(ms / 1000);
+  patience.tv_nsec = static_cast<long>(std::fmod(ms, 1000) * 1000 * 1000);
+  syscall(SYS_futex, &ring.read, FUTEX_WAIT, read, &patience, nullptr, 0);
+}
+
+void wakeRead(AudioRing& ring)
+{
+  syscall(SYS_futex, &ring.read, FUTEX_WAKE, 1, nullptr, nullptr, 0);
+}
+#endif
+
 constexpr uint32_t kBlockFrames = 128;
 // With no output, a thread this late renders from now, not all it missed,
 // and it wakes this often for the few blocks due: nobody hears them late.
 constexpr double kLateMs = 100;
 constexpr double kIdleMs = 20;
 
-// Never freed: the page's audio thread reads it for as long as it runs.
-struct PageRing
+struct RingPump
 {
-  std::atomic<uint32_t> read{0};
-  std::atomic<uint32_t> written{0};
-  // How far past read the engine renders, which the runner sets per output
-  // and its mixer raises to what a block takes. 0 with no output.
-  std::atomic<uint32_t> ahead{0};
-  float samples[kRingFrames * 2];
-};
-namespace layout = rive::shared_layout;
-static_assert(offsetof(PageRing, read) == layout::kPageRingRead * 4);
-static_assert(offsetof(PageRing, written) == layout::kPageRingWritten * 4);
-static_assert(offsetof(PageRing, ahead) == layout::kPageRingAhead * 4);
-static_assert(offsetof(PageRing, samples) == layout::kPageRingSamples * 4);
-
-struct PagePump
-{
+  AudioRing* ring;
   ma_engine* engine;
   double blockMs;
   // Held while a block renders, so a stop waits out at most one.
@@ -73,19 +124,18 @@ struct PagePump
   bool stopped = false;
 };
 
-PageRing* s_pageRing = nullptr;
-std::shared_ptr<PagePump> s_pagePump;
+std::shared_ptr<RingPump> s_ringPump;
 
-void pumpPage(std::shared_ptr<PagePump> pump)
+void pumpRing(std::shared_ptr<RingPump> pump)
 {
-  PageRing& ring = *s_pageRing;
+  AudioRing& ring = *pump->ring;
   float block[kBlockFrames * 2];
   // When the next block is due while no output paces them.
   double due = 0;
   for (;;)
   {
     uint32_t read = ring.read;
-    // Until the page takes a block, or long enough to see a stop.
+    // Until the output takes a block, or long enough to see a stop.
     double patienceMs = 50;
     {
       std::lock_guard<std::mutex> lock(pump->rendering);
@@ -96,13 +146,13 @@ void pumpPage(std::shared_ptr<PagePump> pump)
       // Never so far that a block would overwrite one not yet read.
       uint32_t ahead = std::min<uint32_t>(
           ring.ahead,
-          kRingFrames - kBlockFrames);
+          AudioRing::kFrames - kBlockFrames);
       uint32_t written = ring.written;
       bool render = written - read < ahead;
       if (ahead == 0)
       {
         // No output: the engine plays on to nowhere, as into a device.
-        double now = emscripten_get_now();
+        double now = nowMs();
         if (due == 0 || now - due > kLateMs)
         {
           due = now;
@@ -124,54 +174,57 @@ void pumpPage(std::shared_ptr<PagePump> pump)
           std::fill(block + got * 2, block + kBlockFrames * 2, 0.0f);
           for (uint32_t i = 0; i < kBlockFrames * 2; i++)
           {
-            ring.samples[(written * 2 + i) & (kRingFrames * 2 - 1)] = block[i];
+            ring.samples
+                [(written * 2 + i) & (AudioRing::kFrames * 2 - 1)] = block[i];
           }
           ring.written = written + kBlockFrames;
         }
         continue;
       }
     }
-    emscripten_atomic_wait_u32(
-        &ring.read,
-        read,
-        static_cast<int64_t>(patienceMs * 1000 * 1000));
+    awaitRead(ring, read, patienceMs);
   }
 }
 
-// One engine at a time renders for the page, which the ring is laid out for.
-void playThroughPage(ma_engine* engine)
+// One engine at a time renders into the ring, which is laid out for it.
+void playThroughRing(ma_engine* engine)
 {
-  if (s_pagePump != nullptr || ma_engine_get_channels(engine) != 2)
+  if (s_ringPump != nullptr || ma_engine_get_channels(engine) != 2)
   {
     return;
-  }
-  if (s_pageRing == nullptr)
-  {
-    s_pageRing = new PageRing();
   }
   uint32_t rate = ma_engine_get_sample_rate(engine);
-  rivePageAudioRing(s_pageRing, kRingFrames, rate);
-  s_pagePump = std::make_shared<PagePump>();
-  s_pagePump->engine = engine;
-  s_pagePump->blockMs = kBlockFrames * 1000.0 / rate;
+#ifdef RIVE_AUDIO_PAGE_OUTPUT
+  if (s_ring == nullptr)
+  {
+    s_ring = new AudioRing();
+  }
+  rivePageAudioRing(s_ring, AudioRing::kFrames, rate);
+#endif
+  s_ringPump = std::make_shared<RingPump>();
+  s_ringPump->ring = s_ring;
+  s_ringPump->engine = engine;
+  s_ringPump->blockMs = kBlockFrames * 1000.0 / rate;
   // Never joined: with every pool thread busy it starts only once this
   // thread returns to its event loop, which a join would then wait on.
-  std::thread(pumpPage, s_pagePump).detach();
+  std::thread(pumpRing, s_ringPump).detach();
 }
 
-void stopPlayingThroughPage(ma_engine* engine)
+void stopPlayingThroughRing(ma_engine* engine)
 {
-  if (s_pagePump == nullptr || s_pagePump->engine != engine)
+  if (s_ringPump == nullptr || s_ringPump->engine != engine)
   {
     return;
   }
   {
-    std::lock_guard<std::mutex> lock(s_pagePump->rendering);
-    s_pagePump->stopped = true;
+    std::lock_guard<std::mutex> lock(s_ringPump->rendering);
+    s_ringPump->stopped = true;
   }
-  emscripten_atomic_notify(&s_pageRing->read, 1);
-  s_pagePump = nullptr;
+  wakeRead(*s_ringPump->ring);
+  s_ringPump = nullptr;
+#ifdef RIVE_AUDIO_PAGE_OUTPUT
   rivePageAudioRing(nullptr, 0, 0);
+#endif
 }
 } // namespace
 #endif
@@ -181,6 +234,14 @@ using namespace rive;
 static std::atomic<uint32_t> s_bufferFrames{0};
 
 void AudioEngine::SetBufferFrames(uint32_t frames) { s_bufferFrames = frames; }
+
+#ifdef __linux__
+void AudioEngine::SetOutputRing(AudioRing* ring, uint32_t rate)
+{
+  s_ring = ring;
+  s_ringRate = rate;
+}
+#endif
 
 void AudioEngine::SoundCompleted(void* pUserData, ma_sound* pSound)
 {
@@ -401,17 +462,17 @@ rcp<AudioEngine> AudioEngine::Make(uint32_t numChannels, uint32_t sampleRate)
     engineConfig.noDevice = MA_TRUE;
   }
 #endif
-#ifdef RIVE_AUDIO_PAGE_OUTPUT
-  double pageRate = rivePageAudioRate();
-  if (pageRate < 0)
+#ifdef RIVE_AUDIO_RING_OUTPUT
+  double ringRate = ringOutputRate();
+  if (ringRate < 0)
   {
     // Nothing to play it, for now: the next sound asks the page again.
     return nullptr;
   }
-  if (pageRate > 0)
+  if (ringRate > 0)
   {
     engineConfig.noDevice = MA_TRUE;
-    sampleRate = static_cast<uint32_t>(pageRate);
+    sampleRate = static_cast<uint32_t>(ringRate);
   }
 #endif
   engineConfig.sampleRate = sampleRate == 0 && engineConfig.noDevice
@@ -452,10 +513,10 @@ rcp<AudioEngine> AudioEngine::Make(uint32_t numChannels, uint32_t sampleRate)
     delete engine;
     return nullptr;
   }
-#ifdef RIVE_AUDIO_PAGE_OUTPUT
-  if (pageRate > 0)
+#ifdef RIVE_AUDIO_RING_OUTPUT
+  if (ringRate > 0)
   {
-    playThroughPage(engine);
+    playThroughRing(engine);
   }
 #endif
 
@@ -773,8 +834,8 @@ AudioEngine::~AudioEngine()
   }
   m_completedSounds.clear();
 
-#ifdef RIVE_AUDIO_PAGE_OUTPUT
-  stopPlayingThroughPage(m_engine);
+#ifdef RIVE_AUDIO_RING_OUTPUT
+  stopPlayingThroughRing(m_engine);
 #endif
   ma_engine_uninit(m_engine);
   delete m_engine;
@@ -926,6 +987,79 @@ void AudioEngine::detachRenderer(AudioRendererNode* node)
     delete node;
   }
 }
+
+#ifdef __linux__
+std::unique_ptr<AudioRingPlayer> AudioRingPlayer::Make(
+    AudioRing* ring,
+    rcp<AudioEngine> engine)
+{
+  if (engine == nullptr || engine->channels() != 2)
+  {
+    return nullptr;
+  }
+  std::unique_ptr<AudioRingPlayer> player(
+      new AudioRingPlayer(ring, std::move(engine)));
+  player->m_node = player->m_engine->attachRenderer(player.get());
+  return player->m_node != nullptr ? std::move(player) : nullptr;
+}
+
+AudioRingPlayer::AudioRingPlayer(AudioRing* ring, rcp<AudioEngine> engine)
+    : m_ring(ring)
+    , m_engine(std::move(engine))
+    , m_read(ring->written)
+{
+  m_ring->read = m_read;
+  // A block's worth for most devices; one that takes more raises it.
+  lead(1024);
+}
+
+AudioRingPlayer::~AudioRingPlayer()
+{
+  m_engine->detachRenderer(m_node);
+  // Its engine plays on to nowhere.
+  lead(0);
+}
+
+void AudioRingPlayer::lead(uint32_t frames)
+{
+  m_ahead = frames;
+  m_ring->ahead = frames;
+  wakeRead(*m_ring);
+}
+
+void AudioRingPlayer::render(float* out, uint32_t frames, uint64_t)
+{
+  std::fill(out, out + frames * 2, 0.0f);
+  if (frames > AudioRing::kFrames / 2)
+  {
+    return;
+  }
+  uint32_t held = m_ring->written - m_read;
+  // A whole block or none: a late engine costs silence, not a torn block.
+  if (held < frames || held > AudioRing::kFrames)
+  {
+    // The engine keeps what a block takes ahead, and a block more each
+    // time it ran dry mid play: a device takes several at once.
+    uint32_t more = std::max(
+        frames,
+        m_played ? std::min(m_ahead + frames, AudioRing::kFrames / 2) : 0);
+    if (m_ahead < more)
+    {
+      lead(more);
+    }
+    return;
+  }
+  for (uint32_t i = 0; i < frames * 2; i++)
+  {
+    out[i] = m_ring->samples[(m_read * 2 + i) & (AudioRing::kFrames * 2 - 1)];
+  }
+  m_read += frames;
+  m_played = true;
+  m_ring->read = m_read;
+  // Its engine renders on once there is room.
+  wakeRead(*m_ring);
+}
+#endif
 
 #if defined(EXTERNAL_RIVE_AUDIO_ENGINE) || defined(WITH_RIVE_TOOLS)
 bool AudioEngine::readAudioFrames(

@@ -2,6 +2,7 @@
 #include "rive/audio/audio_source.hpp"
 #include "rive/audio/audio_sound.hpp"
 #include "rive/audio/audio_reader.hpp"
+#include "rive/audio/audio_ring.hpp"
 #include "rive/audio_event.hpp"
 #include "rive/assets/audio_asset.hpp"
 #include "rive_file_reader.hpp"
@@ -15,9 +16,11 @@
 #include "rive/lua/rive_lua_libs.hpp"
 #endif
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -146,6 +149,36 @@ int64_t lastHeard(const std::vector<float>& stereo)
   return -1;
 }
 } // namespace
+
+#ifdef __linux__
+TEST_CASE(
+    "an engine with no device plays through a ring another engine mixes",
+    "[audio]")
+{
+  // Its engine's thread reads it past the engine's end.
+  static AudioRing ring;
+  AudioEngine::SetOutputRing(&ring, 48000);
+  rcp<AudioEngine> renders = AudioEngine::Make(2, 0);
+  AudioEngine::SetOutputRing(nullptr, 0);
+  REQUIRE(renders != nullptr);
+  CHECK(renders->sampleRate() == 48000);
+  rcp<AudioEngine> plays = engineWithBuffer(512);
+  std::unique_ptr<AudioRingPlayer> player = AudioRingPlayer::Make(&ring, plays);
+  REQUIRE(player != nullptr);
+  CHECK(ring.ahead == 1024);
+  renders->play(fullScale(48000), 0, 0, 0);
+  bool heard = false;
+  for (int pull = 0; pull < 400 && !heard; pull++)
+  {
+    heard = firstHeard(mix(plays.get(), 512)) >= 0;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(heard);
+  CHECK(ring.read != 0);
+  player = nullptr;
+  CHECK(ring.ahead == 0);
+}
+#endif
 
 TEST_CASE("an engine mixes in blocks of the buffer it opens with", "[audio]")
 {
