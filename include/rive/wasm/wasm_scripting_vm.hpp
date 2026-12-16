@@ -1119,6 +1119,9 @@ public:
   /// can count on, as an editor needs.
   static void requireBounds(bool on);
   static void requireAot(bool on);
+  /// While on, a file a script asks a process for loads in one or not at
+  /// all, for a host whose files must stay out of its own process.
+  static void requireProcess(bool on);
 #ifdef __ANDROID__
   // Compiled code for a module, from an app, for a process that can read
   // none itself, as a sandboxed one. A load takes it as it takes a library

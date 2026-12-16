@@ -224,7 +224,7 @@ thread_local const std::function<void(const char*, size_t)>*
 // The VM whose module is starting, for the natives its top level reaches.
 thread_local WasmScriptingVM* s_booting = nullptr;
 std::atomic<bool> s_requireBounds{false}, s_requireAot{false},
-    s_bootQuickTier{false};
+    s_requireProcess{false}, s_bootQuickTier{false};
 thread_local WasmScriptingVM::BootHook s_bootHook;
 thread_local bool s_startModules = true;
 
@@ -11821,6 +11821,7 @@ uint32_t fileDecodeApartImpl(
     }
     ArtboardLaneOptions options;
     options.process = mode == IsolationWire::process;
+    options.processOnly = options.process && s_requireProcess.load();
     options.displayScale = vm->displayScale();
     limitFrom(stopAfterMs, options.stopAfter);
     // A file on a lane is apart from its host already, and what it decodes
@@ -11841,6 +11842,14 @@ uint32_t fileDecodeApartImpl(
           new HostRiveFile{
               nullptr,
               std::make_shared<HostArtboardLane>(vm, std::move(lane))});
+    }
+    if (options.processOnly)
+    {
+      if (statusCount > 0)
+      {
+        statusOut[0] = FileDecodeWire::statusLaneEnded;
+      }
+      return 0;
     }
     static const char warning[] =
         "decodeFile: a file cannot run apart from its host here, so the file "
@@ -16904,6 +16913,7 @@ void WasmScriptingVM::startModules(bool on) { s_startModules = on; }
 bool WasmScriptingVM::startsModules() { return s_startModules; }
 void WasmScriptingVM::requireBounds(bool on) { s_requireBounds.store(on); }
 void WasmScriptingVM::requireAot(bool on) { s_requireAot.store(on); }
+void WasmScriptingVM::requireProcess(bool on) { s_requireProcess.store(on); }
 void WasmScriptingVM::bootQuickTier(bool on) { s_bootQuickTier.store(on); }
 
 bool WasmScriptingVM::endCallLetGo()
