@@ -59,6 +59,7 @@ class HitDrawable;
 class HitNestedArtboard;
 class HitComponentList;
 class HostDispatchScope;
+class DraggableConstraintListenerGroup;
 class DraggableProxy;
 class ListenerViewModel;
 class ScriptedListenerAction;
@@ -193,6 +194,21 @@ private:
   /// passes pointer events on to (see HitComponent::hostedMachines), and
   /// its Texts' styles'.
   template <typename F> void forEachHostedMachine(F&& visit);
+  /// Calls visit(other, inside) with each scroll view pointerId is pressed
+  /// on that is nested with group's: inside it, or around it, here and in
+  /// the machines hosted in it and hosting this one.
+  /// One walk for every caller: a template here costs its whole body
+  /// again for each of them.
+  using DragRivalVisitor = void (*)(
+      void* context,
+      DraggableConstraintListenerGroup* other,
+      bool inside);
+  void forEachDragRival(
+      int pointerId,
+      DraggableConstraintListenerGroup* group,
+      DragRivalVisitor visit,
+      void* context,
+      bool anyPress = false);
   /// Applies what this machine and the machines it hosts have pending,
   /// deepest first. True if there was anything.
   bool applyHostedReports();
@@ -767,6 +783,28 @@ public:
   /// a listener from seeing the pointer leave: there is no release to wait
   /// for.
   HitResult dropPointer(Vec2D position, int pointerId = 0);
+  /// Nested drag arbitration, for a scroll view's listener group (see
+  /// DraggableConstraintListenerGroup::DragRole). travel and delta are in
+  /// the group's own space.
+  ///
+  /// Whether group, past its threshold, should leave the drag to a view it
+  /// is nested with: one scrolling the axis most of travel is on, or one
+  /// around it that can move when it can't.
+  bool deferDrag(
+      int pointerId,
+      DraggableConstraintListenerGroup* group,
+      Vec2D travel);
+  /// Makes group the one view pointerId drags.
+  void claimDrag(int pointerId, DraggableConstraintListenerGroup* group);
+  /// Whether a view group is nested with, with pointerId pressed on it, has
+  /// the drag.
+  bool dragOwnedAround(int pointerId, DraggableConstraintListenerGroup* group);
+  /// Has the views group is nested with follow toPointerId in place of
+  /// fromPointerId, for a finger that took group's drag.
+  void passDrag(
+      int fromPointerId,
+      int toPointerId,
+      DraggableConstraintListenerGroup* group);
   /// Delivers what this machine and the machines it hosts reported since
   /// their advances (events, view model listener reports), deepest first as
   /// their advances would, for a machine its host is about to drop or reset
@@ -928,6 +966,54 @@ public:
   }
   void onDataBindChanged(DataBindChanged callback);
   InputChanged m_inputChangedCallback = nullptr;
+
+  /// Nested scroll drag arbitration (see DraggableConstraintListenerGroup)
+  /// with a host that isn't a StateMachineInstance: the editor, whose own
+  /// artboard runs in Dart and hosts this machine. The host describes its
+  /// scroll views around this machine that could still take the drag before
+  /// each pointer event it passes in, and asks after it whether a view in
+  /// here did. Travel and directions cross as they are, as between machines.
+  struct HostDragRival
+  {
+    // A DraggableConstraintDirection.
+    uint8_t direction;
+    // The ways the view can still move: bits for right, left, down and up,
+    // as the pointer travels.
+    uint8_t ways;
+    float threshold;
+  };
+  void clearHostDragRivals() { m_hostDragRivals.clear(); }
+  void addHostDragRival(uint8_t direction, uint8_t ways, float threshold)
+  {
+    m_hostDragRivals.push_back({direction, ways, threshold});
+  }
+  /// Whether a view in here claimed the drag since the last call, which
+  /// locks the host's.
+  bool takeHostDragClaim()
+  {
+    bool claimed = m_hostDragClaimed;
+    m_hostDragClaimed = false;
+    return claimed;
+  }
+  /// Whether a host view scrolling direction, past its threshold, should
+  /// leave the drag to a view in here (deferDrag, for the host's view).
+  bool hostDragDefers(int pointerId, uint8_t direction, Vec2D travel);
+  /// A host view claimed the drag (claimDrag).
+  void hostDragClaimed(int pointerId);
+
+  /// Calls visit with each scroll view here pointerId is pressed on, and
+  /// adds the machines hosted here to machines.
+  template <typename F>
+  void visitDragParticipants(
+      int pointerId,
+      F&& visit,
+      std::vector<StateMachineInstance*>& machines);
+
+private:
+  // The machine the host passes events to, which holds its views.
+  StateMachineInstance* hostDragRoot();
+  LazyVector<HostDragRival> m_hostDragRivals;
+  bool m_hostDragClaimed = false;
 #endif
 };
 

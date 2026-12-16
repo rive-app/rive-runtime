@@ -121,6 +121,10 @@ public:
   /// Whether the delta would actually move this view; an edge-stuck one
   /// declines so the gesture chains outward.
   bool canConsume(Vec2D delta);
+  /// The same test for a pointer drag, which the wheel switch doesn't gate.
+  /// Nested views use it to leave a drag that starts at their end to the view
+  /// around them.
+  bool canDrag(Vec2D delta);
   /// Whether a precise gesture can stretch this view at its edge.
   bool canStretch(Vec2D delta);
   /// Whether the offset currently sits outside the scrollable range.

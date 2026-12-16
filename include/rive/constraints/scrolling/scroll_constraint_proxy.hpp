@@ -25,6 +25,14 @@ public:
   bool startDrag(Vec2D mousePosition, float timeStamp = 0) override;
   bool drag(Vec2D mousePosition, float timeStamp = 0) override;
   bool endDrag(Vec2D mousePosition, float timeStamp = 0) override;
+  // False while the view isn't interactive: it can't be dragged, so it must
+  // not take the drag from a view that can.
+  bool arbitratesDrag() override;
+  bool wantsDrag(Vec2D position) override;
+  bool wantsDragBy(Vec2D travel) override;
+  Vec2D dragDelta(Vec2D position) override { return position - m_lastPosition; }
+  bool canDragBy(Vec2D delta) override;
+  void haltDrag() override;
   bool wantsScroll(const ScrollEvent& event) override;
   bool acceptsScroll() override;
   void cancelScroll() override;

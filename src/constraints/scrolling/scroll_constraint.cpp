@@ -737,8 +737,13 @@ bool ScrollConstraint::canStretch(Vec2D rawDelta)
 
 bool ScrollConstraint::canConsume(Vec2D rawDelta)
 {
+  return wheelEnabled() && canDrag(rawDelta);
+}
+
+bool ScrollConstraint::canDrag(Vec2D rawDelta)
+{
   Vec2D delta = scaledDelta(rawDelta);
-  if (!wheelEnabled() || !hasLayoutParent() || parent()->parent() == nullptr ||
+  if (!interactive() || !hasLayoutParent() || parent()->parent() == nullptr ||
       !parent()->parent()->is<LayoutComponent>())
   {
     return false;

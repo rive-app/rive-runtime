@@ -1235,13 +1235,19 @@ static Component* hierarchyComponent(HitComponent* hitComponent)
 class HostDispatchScope
 {
 public:
-  HostDispatchScope(StateMachineInstance* stateMachineInstance)
+  // host is who a nested scroll view's drag arbitration reaches outward
+  // through (forEachDragRival), for as long as the event is in the machine.
+  HostDispatchScope(
+      StateMachineInstance* stateMachineInstance,
+      StateMachineInstance* host)
       : m_stateMachineInstance(stateMachineInstance)
   {
     if (m_stateMachineInstance != nullptr)
     {
       m_previous = m_stateMachineInstance->m_hostDispatching;
+      m_previousHost = m_stateMachineInstance->m_parentStateMachineInstance;
       m_stateMachineInstance->m_hostDispatching = true;
+      m_stateMachineInstance->m_parentStateMachineInstance = host;
     }
   }
   ~HostDispatchScope()
@@ -1249,11 +1255,13 @@ public:
     if (m_stateMachineInstance != nullptr)
     {
       m_stateMachineInstance->m_hostDispatching = m_previous;
+      m_stateMachineInstance->m_parentStateMachineInstance = m_previousHost;
     }
   }
 
 private:
   StateMachineInstance* m_stateMachineInstance;
+  StateMachineInstance* m_previousHost = nullptr;
   bool m_previous = false;
 };
 
@@ -1587,13 +1595,13 @@ static HitResult forwardExit(
 /// The host's capture traversal skipped this subtree. On cancel, run its
 /// capture phase before normal dispatch clears the outstanding hover records.
 static void finishSkippedHostPress(
-    const StateMachineInstance* host,
+    StateMachineInstance* host,
     StateMachineInstance* nested,
     ListenerType hitType,
     Vec2D position,
     int pointerId)
 {
-  HostDispatchScope dispatch(nested);
+  HostDispatchScope dispatch(nested, host);
   if (hitType == ListenerType::cancel && nested != nullptr)
   {
     nested->capturePointer(position, hitType, pointerId);
@@ -2407,7 +2415,9 @@ public:
         m_pointersOff.keepOff(
             nestedStateMachine->stateMachineInstance(),
             pointerId);
-        HostDispatchScope dispatch(nestedStateMachine->stateMachineInstance());
+        HostDispatchScope dispatch(
+            nestedStateMachine->stateMachineInstance(),
+            m_stateMachineInstance);
         if (missesMesh)
         {
           nestedStateMachine->pointerMiss(
@@ -3082,7 +3092,7 @@ public:
       if (stateMachine != nullptr)
       {
         m_pointersOff.keepOff(stateMachine, pointerId);
-        HostDispatchScope dispatch(stateMachine);
+        HostDispatchScope dispatch(stateMachine, m_stateMachineInstance);
         HitResult itemHitResult = HitResult::none;
         if (runningCanHit)
         {
@@ -7829,6 +7839,439 @@ void StateMachineInstance::releaseHostedPointer(int pointerId)
   // enabling on to (a Text's style runs, which a host's drag still turns
   // off) was turned on above.
   enablePointerEvents(pointerId);
+}
+
+// The group as a scroll view whose drag follows pointerId, or nullptr. With
+// anyPress, as one pointerId is pressed on, whichever finger it follows.
+static DraggableConstraintListenerGroup* dragParticipant(
+    ListenerGroup* group,
+    int pointerId,
+    bool anyPress = false)
+{
+  // Only a draggable constraint's group has a scroll proxy.
+  if (group->scrollProxy() == nullptr)
+  {
+    return nullptr;
+  }
+  auto dragGroup = static_cast<DraggableConstraintListenerGroup*>(group);
+  bool takesPart = anyPress ? dragGroup->holdsDragPress(pointerId)
+                            : dragGroup->arbitratesDrag(pointerId);
+  return takesPart ? dragGroup : nullptr;
+}
+
+#ifdef WITH_RIVE_TOOLS
+using HostDragRival = StateMachineInstance::HostDragRival;
+
+static bool hostRivalScrolls(const HostDragRival& rival, bool horizontal)
+{
+  return rival.direction !=
+         (uint8_t)(horizontal ? DraggableConstraintDirection::vertical
+                              : DraggableConstraintDirection::horizontal);
+}
+
+// ViewportDraggableProxy::wantsDragBy, for the host's view.
+static bool hostRivalWants(const HostDragRival& rival, Vec2D travel)
+{
+  switch ((DraggableConstraintDirection)rival.direction)
+  {
+    case DraggableConstraintDirection::vertical:
+      return std::abs(travel.y) > rival.threshold;
+    case DraggableConstraintDirection::horizontal:
+      return std::abs(travel.x) > rival.threshold;
+    case DraggableConstraintDirection::all:
+      return travel.length() > rival.threshold;
+  }
+  return false;
+}
+
+// canDragBy, for the host's view and a move along one axis.
+static bool hostRivalCanDragBy(const HostDragRival& rival, Vec2D delta)
+{
+  uint8_t ways = 0;
+  if (hostRivalScrolls(rival, true) && delta.x != 0.0f)
+  {
+    ways |= delta.x > 0.0f ? 1 : 2;
+  }
+  if (hostRivalScrolls(rival, false) && delta.y != 0.0f)
+  {
+    ways |= delta.y > 0.0f ? 4 : 8;
+  }
+  return (rival.ways & ways) != 0;
+}
+
+static bool hostRivalSharesAxis(
+    const HostDragRival& rival,
+    DraggableConstraintListenerGroup* group)
+{
+  return (group->constraint()->constrainsHorizontal() &&
+          hostRivalScrolls(rival, true)) ||
+         (group->constraint()->constrainsVertical() &&
+          hostRivalScrolls(rival, false));
+}
+
+template <typename F>
+void StateMachineInstance::visitDragParticipants(
+    int pointerId,
+    F&& visit,
+    std::vector<StateMachineInstance*>& machines)
+{
+  for (const auto& listenerGroup : m_listenerGroups)
+  {
+    if (auto other = dragParticipant(listenerGroup.get(), pointerId))
+    {
+      visit(other);
+    }
+  }
+  for (const auto& hitComponent : m_hitComponents)
+  {
+    hitComponent->hostedMachines(machines);
+  }
+}
+
+StateMachineInstance* StateMachineInstance::hostDragRoot()
+{
+  auto root = this;
+  while (root->m_parentStateMachineInstance != nullptr)
+  {
+    root = root->m_parentStateMachineInstance;
+  }
+  return root;
+}
+
+// Every scroll view pointerId is pressed on, here and in the machines hosted
+// in here, however deep: to the host's views they are all inside.
+template <typename F>
+static void forEachHostedDragParticipant(
+    StateMachineInstance* root,
+    int pointerId,
+    F&& visit)
+{
+  std::vector<StateMachineInstance*> machines{root};
+  for (size_t i = 0; i < machines.size(); i++)
+  {
+    machines[i]->visitDragParticipants(pointerId, visit, machines);
+  }
+}
+
+bool StateMachineInstance::hostDragDefers(
+    int pointerId,
+    uint8_t direction,
+    Vec2D travel)
+{
+  auto hostDirection = (DraggableConstraintDirection)direction;
+  bool horizontal = hostDirection == DraggableConstraintDirection::horizontal;
+  float along = horizontal ? std::abs(travel.x) : std::abs(travel.y);
+  float across = horizontal ? std::abs(travel.y) : std::abs(travel.x);
+  bool defer = false;
+  // deferDrag's rules for a view inside the one asking.
+  forEachHostedDragParticipant(
+      this,
+      pointerId,
+      [&](DraggableConstraintListenerGroup* other) {
+        if (other->dragRole() !=
+            DraggableConstraintListenerGroup::DragRole::undecided)
+        {
+          return;
+        }
+        bool scrollsAcross = hostDirection ==
+                                     DraggableConstraintDirection::horizontal
+                                 ? other->constraint()->constrainsVertical()
+                             : hostDirection ==
+                                     DraggableConstraintDirection::vertical
+                                 ? other->constraint()->constrainsHorizontal()
+                                 : false;
+        if (scrollsAcross && across > along &&
+            other->draggable()->wantsDragBy(travel))
+        {
+          defer = true;
+        }
+        // The innermost view that can move is dragged. Between machines
+        // the one inside hears a move first and so claims first; the host
+        // may hear it first, and waits for a view in here that is about to.
+        // Not a view that pans both ways around a one-axis view: that view
+        // leaves it the drag when most of the travel is across its axis, so
+        // the two would wait for each other. The rule below is theirs.
+        auto otherDirection = other->constraint()->direction();
+        bool pansOver = hostDirection == DraggableConstraintDirection::all &&
+                        otherDirection != DraggableConstraintDirection::all;
+        bool sharesAxis = (other->constraint()->constrainsHorizontal() &&
+                           hostDirection !=
+                               DraggableConstraintDirection::vertical) ||
+                          (other->constraint()->constrainsVertical() &&
+                           hostDirection !=
+                               DraggableConstraintDirection::horizontal);
+        if (!pansOver && sharesAxis &&
+            other->draggable()->wantsDragBy(travel) &&
+            other->draggable()->canDragBy(other->dragMainTravel(travel)))
+        {
+          defer = true;
+        }
+        if (pansOver)
+        {
+          bool alongOther = otherDirection ==
+                                    DraggableConstraintDirection::horizontal
+                                ? std::abs(travel.x) > std::abs(travel.y)
+                                : std::abs(travel.y) > std::abs(travel.x);
+          if (alongOther && other->draggable()->canDragBy(travel))
+          {
+            defer = true;
+          }
+        }
+      });
+  return defer;
+}
+
+void StateMachineInstance::hostDragClaimed(int pointerId)
+{
+  forEachHostedDragParticipant(
+      this,
+      pointerId,
+      [](DraggableConstraintListenerGroup* other) { other->dragClaimed(); });
+}
+#endif
+
+void StateMachineInstance::forEachDragRival(
+    int pointerId,
+    DraggableConstraintListenerGroup* group,
+    DragRivalVisitor visitor,
+    void* context,
+    bool anyPress)
+{
+  auto visit = [visitor,
+                context](DraggableConstraintListenerGroup* other, bool inside) {
+    visitor(context, other, inside);
+  };
+  auto scope = group->dragScope();
+  // Views here that are inside this one, or that it is inside. Ones that
+  // only overlap it keep dragging alongside.
+  for (const auto& listenerGroup : m_listenerGroups)
+  {
+    auto other = dragParticipant(listenerGroup.get(), pointerId, anyPress);
+    if (other == nullptr || other == group)
+    {
+      continue;
+    }
+    auto otherScope = other->dragScope();
+    if (componentWithin(otherScope, scope))
+    {
+      visit(other, true);
+    }
+    else if (componentWithin(scope, otherScope))
+    {
+      visit(other, false);
+    }
+  }
+  // Views in the machines hosted inside this one, however deep. Only walked
+  // until a drag is decided, not as it moves.
+  std::vector<StateMachineInstance*> machines;
+  for (const auto& hitComponent : m_hitComponents)
+  {
+    if (componentWithin(hierarchyComponent(hitComponent.get()), scope))
+    {
+      hitComponent->hostedMachines(machines);
+    }
+  }
+  for (size_t i = 0; i < machines.size(); i++)
+  {
+    auto machine = machines[i];
+    for (const auto& listenerGroup : machine->m_listenerGroups)
+    {
+      if (auto other = dragParticipant(
+              listenerGroup.get(),
+              pointerId,
+              anyPress))
+      {
+        visit(other, true);
+      }
+    }
+    for (const auto& hitComponent : machine->m_hitComponents)
+    {
+      hitComponent->hostedMachines(machines);
+    }
+  }
+  // Views in the machines hosting this one. Travel and directions pass
+  // between machines as they are, so a nested artboard that is rotated or
+  // flipped in its host compares them in the wrong space.
+  for (auto host = m_parentStateMachineInstance; host != nullptr;
+       host = host->m_parentStateMachineInstance)
+  {
+    for (const auto& listenerGroup : host->m_listenerGroups)
+    {
+      if (auto other = dragParticipant(
+              listenerGroup.get(),
+              pointerId,
+              anyPress))
+      {
+        visit(other, false);
+      }
+    }
+  }
+}
+
+bool StateMachineInstance::deferDrag(
+    int pointerId,
+    DraggableConstraintListenerGroup* group,
+    Vec2D travel)
+{
+  auto direction = group->constraint()->direction();
+  float along = direction == DraggableConstraintDirection::horizontal
+                    ? std::abs(travel.x)
+                    : std::abs(travel.y);
+  float across = direction == DraggableConstraintDirection::horizontal
+                     ? std::abs(travel.y)
+                     : std::abs(travel.x);
+  Vec2D main = group->dragMainTravel(travel);
+  bool canMove = group->draggable()->canDragBy(main);
+  struct Deferral
+  {
+    DraggableConstraintListenerGroup* group;
+    DraggableConstraintDirection direction;
+    Vec2D travel;
+    Vec2D main;
+    float along;
+    float across;
+    bool canMove;
+    bool defer = false;
+    bool late = false;
+  };
+  Deferral deferral = {group, direction, travel, main, along, across, canMove};
+  forEachDragRival(
+      pointerId,
+      group,
+      [](void* context, DraggableConstraintListenerGroup* other, bool inside) {
+        auto& [group, direction, travel, main, along, across, canMove, defer, late] =
+            *static_cast<Deferral*>(context);
+        if (other->dragRole() !=
+            DraggableConstraintListenerGroup::DragRole::undecided)
+        {
+          // Settled under a finger before this view's landed: the drag
+          // stays where it is.
+          late = late || (other->dragCarried() && !group->dragCarried());
+          return;
+        }
+        // Thresholds are a few points, so both views of a crossed pair
+        // often pass theirs on one move. The axis with more travel wins,
+        // but only between views that are both past: one with a higher
+        // threshold hasn't asked for the drag yet.
+        bool scrollsAcross = direction ==
+                                     DraggableConstraintDirection::horizontal
+                                 ? other->constraint()->constrainsVertical()
+                             : direction ==
+                                     DraggableConstraintDirection::vertical
+                                 ? other->constraint()->constrainsHorizontal()
+                                 : false;
+        if (scrollsAcross && across > along &&
+            other->draggable()->wantsDragBy(travel))
+        {
+          defer = true;
+        }
+        // Already at its end: the view around it takes the drag from the
+        // start.
+        if (!canMove && !inside && group->sharesDragAxis(other) &&
+            other->draggable()->canDragBy(main))
+        {
+          defer = true;
+        }
+        // A view that pans both ways passes its threshold on any travel, so
+        // it would always beat a one-axis view inside it that has a higher
+        // one. It waits while most of the travel is along that view's axis.
+        auto otherDirection = other->constraint()->direction();
+        if (inside && direction == DraggableConstraintDirection::all &&
+            otherDirection != DraggableConstraintDirection::all)
+        {
+          bool alongOther = otherDirection ==
+                                    DraggableConstraintDirection::horizontal
+                                ? std::abs(travel.x) > std::abs(travel.y)
+                                : std::abs(travel.y) > std::abs(travel.x);
+          if (alongOther && other->draggable()->canDragBy(travel))
+          {
+            defer = true;
+          }
+        }
+      },
+      &deferral);
+  bool& defer = deferral.defer;
+  bool late = deferral.late;
+#ifdef WITH_RIVE_TOOLS
+  // The host's views, which are all around this one.
+  for (const auto& rival : hostDragRoot()->m_hostDragRivals)
+  {
+    bool scrollsAcross = direction == DraggableConstraintDirection::horizontal
+                             ? hostRivalScrolls(rival, false)
+                         : direction == DraggableConstraintDirection::vertical
+                             ? hostRivalScrolls(rival, true)
+                             : false;
+    if (scrollsAcross && across > along && hostRivalWants(rival, travel))
+    {
+      defer = true;
+    }
+    if (!canMove && hostRivalSharesAxis(rival, group) &&
+        hostRivalCanDragBy(rival, main))
+    {
+      defer = true;
+    }
+  }
+#endif
+  if (late)
+  {
+    group->lockDrag();
+    return true;
+  }
+  return defer;
+}
+
+bool StateMachineInstance::dragOwnedAround(
+    int pointerId,
+    DraggableConstraintListenerGroup* group)
+{
+  bool owned = false;
+  forEachDragRival(
+      pointerId,
+      group,
+      [](void* context, DraggableConstraintListenerGroup* other, bool) {
+        bool& owned = *static_cast<bool*>(context);
+        owned = owned || other->dragRole() ==
+                             DraggableConstraintListenerGroup::DragRole::owner;
+      },
+      &owned,
+      true);
+  return owned;
+}
+
+void StateMachineInstance::passDrag(
+    int fromPointerId,
+    int toPointerId,
+    DraggableConstraintListenerGroup* group)
+{
+  forEachDragRival(
+      fromPointerId,
+      group,
+      [](void* context, DraggableConstraintListenerGroup* other, bool) {
+        other->adoptDragPointer(*static_cast<int*>(context));
+      },
+      &toPointerId);
+}
+
+void StateMachineInstance::claimDrag(
+    int pointerId,
+    DraggableConstraintListenerGroup* group)
+{
+  forEachDragRival(
+      pointerId,
+      group,
+      [](void*, DraggableConstraintListenerGroup* other, bool) {
+        other->dragClaimed();
+      },
+      nullptr);
+#ifdef WITH_RIVE_TOOLS
+  auto root = hostDragRoot();
+  if (!root->m_hostDragRivals.empty())
+  {
+    // They are locked now, and take no more part in this drag.
+    root->m_hostDragRivals.clear();
+    root->m_hostDragClaimed = true;
+  }
+#endif
 }
 
 HitResult StateMachineInstance::dropPointer(Vec2D position, int pointerId)

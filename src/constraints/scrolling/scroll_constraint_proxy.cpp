@@ -6,58 +6,63 @@
 
 using namespace rive;
 
+bool ViewportDraggableProxy::arbitratesDrag()
+{
+  return m_constraint->interactive();
+}
+
+bool ViewportDraggableProxy::wantsDrag(Vec2D mousePosition)
+{
+  return wantsDragBy(mousePosition - m_lastPosition);
+}
+
+bool ViewportDraggableProxy::wantsDragBy(Vec2D deltaPosition)
+{
+  switch (m_constraint->direction())
+  {
+    case DraggableConstraintDirection::vertical:
+      return std::abs(deltaPosition.y) > m_constraint->threshold();
+    case DraggableConstraintDirection::horizontal:
+      return std::abs(deltaPosition.x) > m_constraint->threshold();
+    case DraggableConstraintDirection::all:
+      return deltaPosition.length() > m_constraint->threshold();
+  }
+  return false;
+}
+
 bool ViewportDraggableProxy::drag(Vec2D mousePosition, float timeStamp)
 {
   if (!m_constraint->interactive())
   {
     return false;
   }
-  auto deltaPosition = mousePosition - m_lastPosition;
   if (!m_isDragging)
   {
-    switch (m_constraint->direction())
+    if (!wantsDrag(mousePosition))
     {
-      case DraggableConstraintDirection::vertical:
-      {
-        if (std::abs(deltaPosition.y) > m_constraint->threshold())
-        {
-          m_isDragging = true;
-        }
-        else
-        {
-          return false;
-        }
-      }
-      break;
-      case DraggableConstraintDirection::horizontal:
-      {
-        if (std::abs(deltaPosition.x) > m_constraint->threshold())
-        {
-          m_isDragging = true;
-        }
-        else
-        {
-          return false;
-        }
-      }
-      break;
-      case DraggableConstraintDirection::all:
-      {
-        if (deltaPosition.length() > m_constraint->threshold())
-        {
-          m_isDragging = true;
-        }
-        else
-        {
-          return false;
-        }
-      }
-      break;
+      return false;
     }
+    m_isDragging = true;
   }
-  m_constraint->dragView(deltaPosition, timeStamp);
+  m_constraint->dragView(mousePosition - m_lastPosition, timeStamp);
   m_lastPosition = mousePosition;
   return true;
+}
+
+bool ViewportDraggableProxy::canDragBy(Vec2D delta)
+{
+  // A view caught past its end, stretched or still springing back, keeps the
+  // drag: it has somewhere to go until it is back in range.
+  return m_constraint->canDrag(delta) || m_constraint->isOverscrolled();
+}
+
+void ViewportDraggableProxy::haltDrag()
+{
+  // Priming again drops the velocity, so the settle that follows only
+  // brings an overscrolled or snapping view to rest.
+  m_isDragging = false;
+  m_constraint->initPhysics();
+  m_constraint->runPhysics();
 }
 
 bool ViewportDraggableProxy::startDrag(Vec2D mousePosition, float timeStamp)
