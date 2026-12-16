@@ -65,6 +65,8 @@ public:
   // A cause names a state machine instance, so none outlives one.
   static void expireCauses() { s_age.fetch_add(1, std::memory_order_relaxed); }
   static void note(WriteCause& cause);
+  // Whether a bind's write now is one its cause led to.
+  static bool follows(const WriteCause& cause);
   // Whether what layers wrote earlier is being set, under whatever writes by
   // then.
   static bool settling() { return s_settling; }
@@ -94,14 +96,10 @@ public:
       WriteAttribution::s_sources.push_back({kind, object, machine});
     }
   }
-  // A bind writing with nothing else under way stands on its cause.
+  // A bind writing under what its cause began with stands on its cause.
   explicit WriteAttributionScope(WriteCause& cause)
-      : m_pushed(
-            WriteAttribution::enabled() &&
-            WriteAttribution::s_sources.empty() &&
-            cause.age ==
-                WriteAttribution::s_age.load(std::memory_order_relaxed))
-      , m_depth(0)
+      : m_pushed(WriteAttribution::follows(cause))
+      , m_depth(WriteAttribution::s_sources.size())
   {
     if (m_pushed)
     {
