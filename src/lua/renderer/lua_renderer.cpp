@@ -123,7 +123,8 @@ static int renderer_drawImage(lua_State* L)
       scriptedImage->image.get(),
       scriptedSampler->sampler,
       blendMode,
-      opacity);
+      opacity,
+      additivenessFor(blendMode, 255));
 
   return 0;
 }
@@ -185,7 +186,8 @@ static int renderer_drawImageMesh(lua_State* L)
       (uint32_t)scriptedVertexBuffer->values.size(),
       (uint32_t)scriptedTriangleBuffer->values.size(),
       blendMode,
-      opacity);
+      opacity,
+      additivenessFor(blendMode, 255));
 
   return 0;
 }

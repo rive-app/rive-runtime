@@ -62,6 +62,44 @@ public:
   }
 };
 
+// Keeps the blend mode and additiveness each image draw was handed.
+class BlendRecorder : public NoOpRenderer
+{
+public:
+  struct Draw
+  {
+    bool mesh;
+    BlendMode blendMode;
+    float additiveness;
+  };
+  std::vector<Draw> draws;
+
+  void drawImage(
+      const RenderImage*,
+      ImageSampler,
+      BlendMode blendMode,
+      float,
+      float additiveness) override
+  {
+    draws.push_back({false, blendMode, additiveness});
+  }
+
+  void drawImageMesh(
+      const RenderImage*,
+      ImageSampler,
+      rcp<RenderBuffer>,
+      rcp<RenderBuffer>,
+      rcp<RenderBuffer>,
+      uint32_t,
+      uint32_t,
+      BlendMode blendMode,
+      float,
+      float additiveness) override
+  {
+    draws.push_back({true, blendMode, additiveness});
+  }
+};
+
 // One MeshInstances with fill(count, opacity) to write it and render(renderer,
 // image) to draw it.
 const char* meshInstancesSource =
@@ -99,6 +137,11 @@ end
 function render(renderer: Renderer, image: Image)
   renderer:drawImageMeshInstanced(image, sampler, vertices, uvs, triangles, instances)
 end
+
+function renderBlended(renderer: Renderer, image: Image, blendMode: BlendMode)
+  renderer:drawImage(image, sampler, blendMode, 1)
+  renderer:drawImageMesh(image, sampler, vertices, uvs, triangles, blendMode, 1)
+end
 )";
 
 void fill(lua_State* L, int count, float opacity)
@@ -117,6 +160,17 @@ void render(lua_State* L, Renderer* renderer)
   REQUIRE(lua_pcall(L, 2, 0, 0) == LUA_OK);
   CHECK(scriptedRenderer->end());
 }
+
+void renderBlended(lua_State* L, Renderer* renderer, const char* blendMode)
+{
+  lua_getglobal(L, "renderBlended");
+  auto scriptedRenderer = lua_newrive<ScriptedRenderer>(L, renderer);
+  ScriptedImage::luaNew(L)->image = make_rcp<TestImage>();
+  lua_pushstring(L, blendMode);
+  REQUIRE(lua_pcall(L, 3, 0, 0) == LUA_OK);
+  CHECK(scriptedRenderer->end());
+}
+
 // Keeps its bytes, so a draw can be read back.
 class KeptBuffer : public RenderBuffer
 {
@@ -397,6 +451,51 @@ TEST_CASE(
   for (size_t i = 0; i < 100; i++)
   {
     CHECK(recorder.draws[0][i].transform.tx() == 10.0f + i);
+  }
+}
+
+TEST_CASE(
+    "an image draws additive only in the additive blend mode",
+    "[scripting]")
+{
+  CountingFactory factory;
+  ScriptingTest vm(meshInstancesSource, 0, false, {}, true, &factory);
+  lua_State* L = vm.state();
+
+  const std::pair<const char*, BlendMode> modes[] = {
+      {"srcOver", BlendMode::srcOver},
+      {"additive", BlendMode::additive},
+      {"screen", BlendMode::screen},
+      {"overlay", BlendMode::overlay},
+      {"darken", BlendMode::darken},
+      {"lighten", BlendMode::lighten},
+      {"colorDodge", BlendMode::colorDodge},
+      {"colorBurn", BlendMode::colorBurn},
+      {"hardLight", BlendMode::hardLight},
+      {"softLight", BlendMode::softLight},
+      {"difference", BlendMode::difference},
+      {"exclusion", BlendMode::exclusion},
+      {"multiply", BlendMode::multiply},
+      {"hue", BlendMode::hue},
+      {"saturation", BlendMode::saturation},
+      {"color", BlendMode::color},
+      {"luminosity", BlendMode::luminosity},
+  };
+  for (const auto& mode : modes)
+  {
+    INFO(mode.first);
+    BlendRecorder recorder;
+    renderBlended(L, &recorder, mode.first);
+    REQUIRE(recorder.draws.size() == 2);
+    CHECK(!recorder.draws[0].mesh);
+    CHECK(recorder.draws[1].mesh);
+    for (const BlendRecorder::Draw& draw : recorder.draws)
+    {
+      CHECK(draw.blendMode == mode.second);
+      CHECK(
+          draw.additiveness ==
+          (mode.second == BlendMode::additive ? 1.0f : 0.0f));
+    }
   }
 }
 

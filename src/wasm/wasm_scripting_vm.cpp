@@ -7247,7 +7247,8 @@ void rendererDrawImageImpl(
       host->image.get(),
       ImageSampler::SamplerFromKey((uint8_t)samplerKey),
       (BlendMode)blend,
-      opacity);
+      opacity,
+      additivenessFor((BlendMode)blend, 255));
 }
 
 // False, raising why, when the mesh's buffers are of the wrong kind or a
@@ -7329,7 +7330,8 @@ void rendererDrawImageMeshImpl(
       (uint32_t)(vertex->buffer->sizeInBytes() / sizeof(Vec2D)),
       (uint32_t)(index->buffer->sizeInBytes() / sizeof(uint16_t)),
       (BlendMode)blend,
-      opacity);
+      opacity,
+      additivenessFor((BlendMode)blend, 255));
 }
 
 void rendererDrawImageMeshInstancedImpl(
