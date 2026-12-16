@@ -6,6 +6,7 @@ namespace rive
 std::atomic<int> WriteAttribution::s_users{0};
 thread_local std::vector<WriteSource> WriteAttribution::s_sources;
 std::atomic<uint32_t> WriteAttribution::s_age{0};
+thread_local bool WriteAttribution::s_settling = false;
 
 void WriteAttribution::note(WriteCause& cause)
 {

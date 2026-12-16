@@ -6999,6 +6999,9 @@ void StateMachineInstance::flushLayerWrites()
 {
   if (BlendAccumulator* accumulator = m_layerWrites.get())
   {
+#ifdef WITH_RIVE_TOOLS
+    WriteAttributionSettling settling;
+#endif
     accumulator->flush();
   }
 }

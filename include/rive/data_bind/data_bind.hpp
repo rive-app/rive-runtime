@@ -195,13 +195,21 @@ protected:
   // Bindings for toTarget, BindingsTarget for toSource, both for TwoWay.
   ComponentDirt reconcileDirt();
   File* m_file;
+  void observeTarget();
 #ifdef WITH_RIVE_TOOLS
 public:
   void onChanged(DataBindChanged callback) { m_changedCallback = callback; }
   DataBindChanged m_changedCallback = nullptr;
+  // A polled color channel moves with its color, which is what notifies.
+  void targetPropertyChanged(uint16_t changedKey);
 
 private:
+  bool watchesTargetColor() const;
   WriteCause m_targetCause;
+  // As last seen: its color changes when another channel does.
+  uint32_t m_targetChannel = 0;
+#else
+  bool watchesTargetColor() const { return false; }
 #endif
 };
 } // namespace rive

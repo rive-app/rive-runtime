@@ -5,6 +5,7 @@
 
 #include "rive/component_dirt.hpp"
 #include "rive/data_bind/data_bind.hpp"
+#include "rive/viewmodel/write_attribution.hpp"
 
 #include <cassert>
 
@@ -45,6 +46,12 @@ void Core::notifyPropertyChanged(uint16_t propertyKey)
     {
       o->addDirt(ComponentDirt::BindingsTarget, false);
     }
+#ifdef WITH_RIVE_TOOLS
+    else if (WriteAttribution::enabled())
+    {
+      o->targetPropertyChanged(propertyKey);
+    }
+#endif
   }
 }
 

@@ -357,11 +357,7 @@ void DataBind::bind()
     m_target->removePropertyObserver(this);
     setFlag(Flag::Observing, false);
   }
-  if (toSource() && m_target != nullptr && targetSupportsPush())
-  {
-    m_target->addPropertyObserver(this);
-    setFlag(Flag::Observing, true);
-  }
+  observeTarget();
   // (Re)bind is a reconcile, not a one-sided change: mark every direction the
   // bind supports so both sides sync in favor order (as before origin gating
   // existed). A one-sided change instead marks only its own direction bit.
@@ -395,11 +391,7 @@ void DataBind::target(Core* value)
   {
     m_target->as<LayoutComponent>()->markClipMayBeDynamic();
   }
-  if (toSource() && m_target != nullptr && targetSupportsPush())
-  {
-    m_target->addPropertyObserver(this);
-    setFlag(Flag::Observing, true);
-  }
+  observeTarget();
 }
 #endif
 
@@ -421,6 +413,54 @@ void DataBind::unbind()
     m_ContextValue = nullptr;
   }
 }
+
+void DataBind::observeTarget()
+{
+  if (toSource() && m_target != nullptr &&
+      (targetSupportsPush() || watchesTargetColor()))
+  {
+    m_target->addPropertyObserver(this);
+    setFlag(Flag::Observing, true);
+#ifdef WITH_RIVE_TOOLS
+    if (watchesTargetColor())
+    {
+      m_targetChannel = CoreRegistry::getUint(m_target, propertyKey());
+    }
+#endif
+  }
+}
+
+#ifdef WITH_RIVE_TOOLS
+bool DataBind::watchesTargetColor() const
+{
+  auto key = propertyKey();
+  return WriteAttribution::enabled() &&
+         (key == ColorChannelsBase::colorAlphaPropertyKey ||
+          key == ColorChannelsBase::colorRedPropertyKey ||
+          key == ColorChannelsBase::colorGreenPropertyKey ||
+          key == ColorChannelsBase::colorBluePropertyKey);
+}
+
+void DataBind::targetPropertyChanged(uint16_t changedKey)
+{
+  if ((changedKey != SolidColorBase::colorValuePropertyKey &&
+       changedKey != GradientStopBase::colorValuePropertyKey) ||
+      !watchesTargetColor())
+  {
+    return;
+  }
+  uint32_t channel = CoreRegistry::getUint(m_target, propertyKey());
+  if (channel == m_targetChannel)
+  {
+    return;
+  }
+  m_targetChannel = channel;
+  if (!hasFlag(Flag::SuppressDirt) && !WriteAttribution::settling())
+  {
+    WriteAttribution::note(m_targetCause);
+  }
+}
+#endif
 
 bool DataBind::targetSupportsPush() const
 {

@@ -65,9 +65,14 @@ public:
   // A cause names a state machine instance, so none outlives one.
   static void expireCauses() { s_age.fetch_add(1, std::memory_order_relaxed); }
   static void note(WriteCause& cause);
+  // Whether what layers wrote earlier is being set, under whatever writes by
+  // then.
+  static bool settling() { return s_settling; }
 
 private:
   friend class WriteAttributionScope;
+  friend class WriteAttributionSettling;
+  static thread_local bool s_settling;
   // A debugger counts itself from its thread while others run their scenes.
   static std::atomic<int> s_users;
   static thread_local std::vector<WriteSource> s_sources;
@@ -119,6 +124,21 @@ public:
 private:
   bool m_pushed;
   size_t m_depth;
+};
+
+class WriteAttributionSettling
+{
+public:
+  WriteAttributionSettling() : m_was(WriteAttribution::s_settling)
+  {
+    WriteAttribution::s_settling = true;
+  }
+  ~WriteAttributionSettling() { WriteAttribution::s_settling = m_was; }
+  WriteAttributionSettling(const WriteAttributionSettling&) = delete;
+  WriteAttributionSettling& operator=(const WriteAttributionSettling&) = delete;
+
+private:
+  bool m_was;
 };
 
 } // namespace rive
