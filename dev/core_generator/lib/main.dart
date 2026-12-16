@@ -4,15 +4,17 @@ import 'package:core_generator/src/configuration.dart';
 import 'package:core_generator/src/definition.dart';
 import 'package:core_generator/src/field_types/initialize.dart';
 
-void main(List<String> arguments) {
+void main(List<String> arguments) async {
   initializeFields();
-  Directory(defsPath).list(recursive: true).listen(
-    (entity) {
-      if (entity is File && entity.path.toLowerCase().endsWith('.json')) {
-        Definition.make(
-            entity.path.substring(defsPath.length).replaceAll('\\', '/'));
-      }
-    },
-    onDone: Definition.generate,
-  );
+  // Listing order differs between filesystems, so sort for stable output.
+  final paths = await Directory(defsPath)
+      .list(recursive: true)
+      .where((e) => e is File && e.path.toLowerCase().endsWith('.json'))
+      .map((e) => e.path)
+      .toList();
+  paths.sort();
+  for (final path in paths) {
+    Definition.make(path.substring(defsPath.length).replaceAll('\\', '/'));
+  }
+  await Definition.generate();
 }
