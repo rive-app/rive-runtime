@@ -253,6 +253,71 @@ TEST_CASE("synthesizedFailureType", "[rendering]")
   }
 }
 
+static int imageRedOverBlack(
+    TestingWindow* window,
+    const RenderImage* image,
+    bool disableRasterOrdering,
+    float modulation,
+    float opacity)
+{
+  auto renderer = window->beginFrame({
+      .clearColor = 0xff000000,
+      .disableRasterOrdering = disableRasterOrdering,
+  });
+  renderer->save();
+  renderer->modulateOpacity(modulation);
+  renderer->drawImage(
+      image,
+      ImageSampler::LinearClamp(),
+      BlendMode::srcOver,
+      opacity);
+  renderer->restore();
+
+  std::vector<uint8_t> pixels;
+  window->endFrame(&pixels);
+  REQUIRE(!pixels.empty());
+  return pixels[0];
+}
+
+TEST_CASE("drawImage applies the modulated opacity once", "[rendering]")
+{
+  constexpr uint32_t Size = 32;
+  const std::vector<uint8_t> white(Size * Size * 4, 0xff);
+  for (auto& testingWindowFactory : testingWindowFactories)
+  {
+    std::unique_ptr<TestingWindow> window = testingWindowFactory.function();
+    if (window == nullptr)
+    {
+      continue;
+    }
+    window->resize(Size, Size);
+    rcp<RenderImage> image = window->factory()->makeImageFromPixels(
+        Size,
+        Size,
+        Span<const uint8_t>(white.data(), white.size()));
+    REQUIRE(image != nullptr);
+
+    for (bool disableRasterOrdering : {false, true})
+    {
+      CAPTURE(testingWindowFactory.displayName, disableRasterOrdering);
+      const int halfOpacity = imageRedOverBlack(
+          window.get(),
+          image.get(),
+          disableRasterOrdering,
+          1.0f,
+          0.5f);
+      CHECK(halfOpacity == Approx(128).margin(1));
+      CHECK(
+          imageRedOverBlack(
+              window.get(),
+              image.get(),
+              disableRasterOrdering,
+              0.5f,
+              1.0f) == halfOpacity);
+    }
+  }
+}
+
 #if !defined(RIVE_TOOLS_NO_GL) && (defined(_WIN32) || defined(RIVE_ANDROID))
 #include "rive/renderer/render_context.hpp"
 #include "rive/renderer/rive_renderer.hpp"

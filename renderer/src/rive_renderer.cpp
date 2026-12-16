@@ -910,7 +910,8 @@ void RiveRenderer::drawImage(
     }
 
     RiveRenderPaint paint;
-    paint.image(std::move(imageTexture), finalOpacity);
+    // drawPath applies the modulated opacity itself.
+    paint.image(std::move(imageTexture), opacity);
     paint.blendMode(blendMode);
     paint.additiveness(additiveness);
     paint.imageSampler(imageSampler);
