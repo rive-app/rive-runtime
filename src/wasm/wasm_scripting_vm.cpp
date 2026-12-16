@@ -4915,14 +4915,20 @@ void gpuTextureCopyToBufferImpl(
   }
 }
 
-// The blob's id or why not, -1 when the device did not read.
-static double settleBufferRead(WasmScriptingVM* vm, ore::BufferRead& read)
+// The blob's id or why not: -1 when the device did not read, -2 when it was
+// lost.
+static double settleBufferRead(
+    WasmScriptingVM* vm,
+    ore::BufferRead& read,
+    bool askedOfLostDevice)
 {
-  const bool done = read.state() == ore::BufferRead::State::done;
+  // A backend may finish one asked of a lost device from memory of its own.
+  const bool done = !askedOfLostDevice &&
+                    read.state() == ore::BufferRead::State::done;
   const std::vector<uint8_t> bytes = read.take();
   if (!done)
   {
-    return -1;
+    return vm->gpuLostSeen() ? -2 : -1;
   }
   return sharedBlobCreateImpl(vm, bytes.data(), (uint32_t)bytes.size());
 }
@@ -4947,14 +4953,50 @@ uint32_t gpuBufferReadImpl(
     vm->raiseModuleError(error.c_str());
     return 0;
   }
-  return vm->watchSettling([vm, read](double& value) {
+  vm->holdGpuLoss(oreContext->deviceLoss());
+  const bool askedOfLostDevice = oreContext->deviceLost();
+  return vm->watchSettling([vm, read, askedOfLostDevice](double& value) {
     if (read->state() == ore::BufferRead::State::pending)
     {
-      return false;
+      // No device is left to finish it.
+      if (!vm->gpuLostSeen())
+      {
+        return false;
+      }
+      read->fail();
+      // Another thread may be finishing it this moment.
+      if (read->state() == ore::BufferRead::State::pending)
+      {
+        return false;
+      }
     }
-    value = settleBufferRead(vm, *read);
+    value = settleBufferRead(vm, *read, askedOfLostDevice);
     return true;
   });
+}
+
+// 0 where there is no device to lose, and before the module has started.
+uint32_t gpuLostImpl(WasmScriptingVM* vm)
+{
+  ore::Context* oreContext = gpuOreContext(vm);
+  if (oreContext == nullptr)
+  {
+    return 0;
+  }
+  vm->holdGpuLoss(oreContext->deviceLoss());
+  return vm->watchGpuLost();
+}
+
+uint32_t gpuLostMessageImpl(
+    WasmScriptingVM* vm,
+    char* buffer,
+    uint32_t capacity)
+{
+  if (vm == nullptr || !vm->gpuLostSeen())
+  {
+    return 0;
+  }
+  return fillModuleString(vm, vm->gpuLoss()->message(), buffer, capacity);
 }
 
 uint32_t gpuSamplerNewImpl(
@@ -6443,6 +6485,8 @@ uint32_t gpuBufferReadImpl(WasmScriptingVM*, uint32_t, uint32_t, uint32_t)
 {
   return 0;
 }
+uint32_t gpuLostImpl(WasmScriptingVM*) { return 0; }
+uint32_t gpuLostMessageImpl(WasmScriptingVM*, char*, uint32_t) { return 0; }
 void gpuTextureReleaseImpl(WasmScriptingVM*, uint32_t) {}
 uint32_t gpuSamplerNewImpl(
     WasmScriptingVM*,
@@ -16457,6 +16501,32 @@ uint32_t WasmScriptingVM::watchStream(uint32_t stream)
   return m_nextMainWait++;
 }
 
+uint32_t WasmScriptingVM::watchGpuLost()
+{
+  // A poll is what sees the loss, and only a watched VM is polled.
+  watchLanes();
+  if (m_gpuLostToken == 0)
+  {
+    m_gpuLostToken = m_nextMainWait++;
+  }
+  return m_gpuLostToken;
+}
+
+bool WasmScriptingVM::gpuDeviceLost(uint32_t* outReason) const
+{
+#if defined(RIVE_CANVAS) && defined(RIVE_ORE)
+  if (m_gpuLoss != nullptr && m_gpuLoss->lost())
+  {
+    if (outReason != nullptr)
+    {
+      *outReason = (uint32_t)m_gpuLoss->reason();
+    }
+    return true;
+  }
+#endif
+  return false;
+}
+
 uint32_t WasmScriptingVM::watchSettling(std::function<bool(double&)> settled)
 {
   watchLanes();
@@ -16575,6 +16645,13 @@ void WasmScriptingVM::settleMainWaits()
   auto sliceEnd = now +
                   std::chrono::milliseconds(lane_timing::kCooperativeSliceMs);
   size_t resultBytes = 0;
+  uint32_t lostReason = 0;
+  m_gpuLostSeen = gpuDeviceLost(&lostReason);
+  // Ahead of the reads the loss fails, so their handlers know why.
+  if (m_gpuLostSeen && m_gpuLostToken != 0)
+  {
+    wakeMain(std::exchange(m_gpuLostToken, 0), lostReason);
+  }
   for (auto it = m_mainWaits.begin(); it != m_mainWaits.end();)
   {
     double value = 0;
@@ -16727,6 +16804,7 @@ bool WasmScriptingVM::hasPendingAsyncWork() const
   // and a worker only while it needs a step, never for being alive.
   return !m_pendingDecodes.empty() || !m_pendingFetches.empty() ||
          !m_heldOutcomes.empty() || !m_mainWaits.empty() ||
+         (m_gpuLostToken != 0 && gpuDeviceLost()) ||
          (m_jobs != nullptr && m_jobs->hasUnfinished()) ||
          (m_workers != nullptr && m_workers->due()) ||
          (m_processors != nullptr && m_processors->starting()) || streaming() ||

@@ -1461,6 +1461,16 @@ uint32_t rive_web_gpu_buffer_read(uint32_t vmHandle, uint32_t buffer, uint32_t o
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     return gpuBufferReadImpl(vm, buffer, offset, size);
 }
+uint32_t rive_web_gpu_lost(uint32_t vmHandle)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return gpuLostImpl(vm);
+}
+uint32_t rive_web_gpu_lost_message(uint32_t vmHandle, char* buffer, uint32_t capacity)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return gpuLostMessageImpl(vm, buffer, capacity);
+}
 void rive_web_mat4_multiply(uint32_t vmHandle, uint8_t* out, uint32_t outBytes, const uint8_t* a, uint32_t aBytes, const uint8_t* b, uint32_t bBytes)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -2643,6 +2653,8 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_gpu_texture_copy_to_buffer,
     (void*)rive_web_gpu_buffer_copy,
     (void*)rive_web_gpu_buffer_read,
+    (void*)rive_web_gpu_lost,
+    (void*)rive_web_gpu_lost_message,
     (void*)rive_web_mat4_multiply,
     (void*)rive_web_mat4_invert,
     (void*)rive_web_buffer_new,

@@ -521,6 +521,8 @@ void gpuTextureCopyImpl(WasmScriptingVM* vm, uint32_t source, uint32_t destinati
 void gpuTextureCopyToBufferImpl(WasmScriptingVM* vm, uint32_t source, uint32_t destination, const rive_gpu_texture_buffer_copy_v1* region, uint32_t regionByteCount);
 void gpuBufferCopyImpl(WasmScriptingVM* vm, uint32_t source, uint32_t sourceOffset, uint32_t destination, uint32_t destinationOffset, uint32_t size);
 uint32_t gpuBufferReadImpl(WasmScriptingVM* vm, uint32_t buffer, uint32_t offset, uint32_t size);
+uint32_t gpuLostImpl(WasmScriptingVM* vm);
+uint32_t gpuLostMessageImpl(WasmScriptingVM* vm, char* buffer, uint32_t capacity);
 void mat4MultiplyImpl(WasmScriptingVM* vm, uint8_t* out, uint32_t outBytes, const uint8_t* a, uint32_t aBytes, const uint8_t* b, uint32_t bBytes);
 uint32_t mat4InvertImpl(WasmScriptingVM* vm, uint8_t* out, uint32_t outBytes, const uint8_t* src, uint32_t srcBytes);
 uint32_t bufferNewImpl(WasmScriptingVM* vm, uint32_t bufferType, uint32_t flags, uint32_t sizeInBytes);
@@ -2337,6 +2339,16 @@ uint32_t gpuBufferRead(wasm_exec_env_t env, uint32_t buffer, uint32_t offset, ui
     WasmScriptingVM* vm = vmFromEnv(env);
     return gpuBufferReadImpl(vm, buffer, offset, size);
 }
+uint32_t gpuLost(wasm_exec_env_t env)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return gpuLostImpl(vm);
+}
+uint32_t gpuLostMessage(wasm_exec_env_t env, char* buffer, uint32_t capacity)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return gpuLostMessageImpl(vm, buffer, capacity);
+}
 void mat4Multiply(wasm_exec_env_t env, uint8_t* out, uint32_t outBytes, const uint8_t* a, uint32_t aBytes, const uint8_t* b, uint32_t bBytes)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -3629,6 +3641,8 @@ NativeSymbol kGpuNatives[] = {
     {"texture_copy_to_buffer", (void*)gpuTextureCopyToBuffer, "(ii*~)", nullptr},
     {"buffer_copy", (void*)gpuBufferCopy, "(iiiii)", nullptr},
     {"buffer_read", (void*)gpuBufferRead, "(iii)i", nullptr},
+    {"lost", (void*)gpuLost, "()i", nullptr},
+    {"lost_message", (void*)gpuLostMessage, "(*~)i", nullptr},
 };
 
 NativeSymbol kMat4Natives[] = {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -52,6 +53,64 @@ enum class ShaderTarget : uint8_t
   msl = 2,
   hlsl = 3,
   spirv = 5,
+};
+
+// That the device behind a context is gone, for whoever made things on it.
+// Noted once from any thread. What records for a device follows the device's.
+class DeviceLoss
+{
+public:
+  void note(DeviceLostReason reason, std::string message)
+  {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    noteLocked(reason, std::move(message));
+  }
+
+  // Lost once `source` is, as well as when noted itself. Null follows none.
+  void follow(std::shared_ptr<DeviceLoss> source)
+  {
+    assert(source.get() != this);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    // A loss of the one let go of still counts.
+    latchLocked();
+    m_source = std::move(source);
+  }
+
+  bool lost()
+  {
+    if (m_lost.load(std::memory_order_acquire))
+      return true;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    latchLocked();
+    return m_lost.load(std::memory_order_relaxed);
+  }
+  // Once lost. The message is for a person, and empty outside tools.
+  DeviceLostReason reason() const { return m_reason; }
+  const std::string& message() const { return m_message; }
+
+private:
+  void latchLocked()
+  {
+    if (m_source != nullptr && m_source->lost())
+      noteLocked(m_source->m_reason, m_source->m_message);
+  }
+
+  void noteLocked(DeviceLostReason reason, std::string message)
+  {
+    if (m_lost.load(std::memory_order_relaxed))
+      return;
+    m_reason = reason;
+#ifdef WITH_RIVE_TOOLS
+    m_message = std::move(message);
+#endif
+    m_lost.store(true, std::memory_order_release);
+  }
+
+  std::mutex m_mutex;
+  std::shared_ptr<DeviceLoss> m_source;
+  std::atomic<bool> m_lost{false};
+  DeviceLostReason m_reason = DeviceLostReason::unknown;
+  std::string m_message;
 };
 
 // Backend-agnostic Ore graphics context.
@@ -971,6 +1030,19 @@ public:
   const std::string& lastError() const { return m_lastError; }
   void clearLastError() { m_lastError.clear(); }
 
+  // Shared so a host can note a loss from the thread that finds it.
+  const std::shared_ptr<DeviceLoss>& deviceLoss() const { return m_deviceLoss; }
+  // Before anything holds the one it was made with.
+  void adoptDeviceLoss(std::shared_ptr<DeviceLoss> loss)
+  {
+    m_deviceLoss = std::move(loss);
+  }
+  void noteDeviceLost(DeviceLostReason reason, std::string message = {})
+  {
+    m_deviceLoss->note(reason, std::move(message));
+  }
+  bool deviceLost() const { return m_deviceLoss->lost(); }
+
   // Counts updates that moved a buffer to a fresh backing, so a render pass
   // can tell when a group it has bound holds one.
   uint32_t bufferMoves() const { return m_bufferMoves; }
@@ -1177,6 +1249,7 @@ protected:
 
   // Last validation error from setPipeline() / setBindGroup().
   std::string m_lastError;
+  std::shared_ptr<DeviceLoss> m_deviceLoss = std::make_shared<DeviceLoss>();
 
   bool m_deferredRecording = false;
 

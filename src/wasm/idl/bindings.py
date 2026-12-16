@@ -1199,9 +1199,16 @@ NAMESPACES = [
             u32('size'),
         ]),
         # A readback buffer's bytes as a blob: a token host_lane_wake settles
-        # with the blob id, a Create code, or -1 when the device did not read.
+        # with the blob id, a Create code, -1 when the device did not read,
+        # or -2 when it was lost.
         op('buffer_read', [handle('buffer'), u32('offset'), u32('size')],
            ret='u32'),
+        # context.gpuLost(): a token host_lane_wake settles with the
+        # DeviceLostReason once the device is lost, and never before.
+        op('lost', ret='u32'),
+        # Why, for a person, with the retrying length contract. Empty
+        # outside a build with tools.
+        op('lost_message', [mutbuf('char', 'buffer', 'capacity')], ret='u32'),
     ]),
     # Column major 4x4 products the interpreter lanes would otherwise run
     # op by op; out may alias an input.

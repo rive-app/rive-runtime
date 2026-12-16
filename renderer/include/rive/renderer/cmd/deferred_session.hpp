@@ -211,9 +211,14 @@ public:
   // while the file imports, so the host binds the attaching texture's one
   // here alongside bindRealOre and a script that deferred its canvas backing
   // reads it again when the real size arrives.
-  void bindRenderContext(Factory* renderContext)
+  void bindRenderContext(gpu::RenderContext* renderContext)
   {
     m_renderContext = renderContext;
+#if defined(RIVE_DEFERRED_ORE) && defined(RIVE_CANVAS)
+    // Its scripts hear of a loss noted on the device they record for.
+    m_ore.deviceLoss()->follow(
+        renderContext != nullptr ? renderContext->deviceLoss() : nullptr);
+#endif
   }
   Factory* renderContext() override { return m_renderContext; }
 

@@ -27,6 +27,10 @@
 
 namespace rive
 {
+namespace ore
+{
+class DeviceLoss;
+}
 class WasmJobs;
 class WasmParallel;
 class WasmWorkers;
@@ -532,6 +536,17 @@ public:
   uint32_t watchApartFile(uint32_t file);
   /// Settled once `settled` answers true, with the value it leaves.
   uint32_t watchSettling(std::function<bool(double&)> settled);
+  /// Held by the VM so a poll asks it and not a session that may be gone.
+  void holdGpuLoss(std::shared_ptr<ore::DeviceLoss> loss)
+  {
+    m_gpuLoss = std::move(loss);
+  }
+  const std::shared_ptr<ore::DeviceLoss>& gpuLoss() const { return m_gpuLoss; }
+  /// Settled with the reason once the GPU device is lost. No host keeps
+  /// ticking for it while the device lives.
+  uint32_t watchGpuLost();
+  /// Whether a poll has seen the loss, which is when the script hears of it.
+  bool gpuLostSeen() const { return m_gpuLostSeen; }
   /// The artboard lanes the module holds, each flushed when the module's
   /// outermost call returns: by then every artboard it advanced has its
   /// time, so one frame of the lane covers them all.
@@ -1426,6 +1441,11 @@ private:
   std::vector<HostAudioStream*> m_audioStreams;
   bool streaming() const;
   uint32_t m_nextMainWait = 1;
+  std::shared_ptr<ore::DeviceLoss> m_gpuLoss;
+  uint32_t m_gpuLostToken = 0;
+  bool m_gpuLostSeen = false;
+  /// False without Ore. `outReason` is its DeviceLostReason once lost.
+  bool gpuDeviceLost(uint32_t* outReason = nullptr) const;
   void settleMainWaits();
   void wakeMain(uint32_t token, double value);
   std::unique_ptr<WasmJobs> m_jobs;

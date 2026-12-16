@@ -402,6 +402,12 @@ public:
   rive::ore::Context* getOreContext() { return ore(); }
   // Null until ore() makes it.
   rive::ore::Context* existingOre() const { return m_oreContext.get(); }
+  // Shared with the Ore context ore() makes, so a host notes a loss with or
+  // without one, from any thread.
+  const std::shared_ptr<rive::ore::DeviceLoss>& deviceLoss() const
+  {
+    return m_deviceLoss;
+  }
 #endif
 
   std::shared_ptr<detail::RiveRendererStatePoolAllocator>
@@ -513,6 +519,8 @@ private:
 
 #ifdef RIVE_CANVAS
   std::unique_ptr<rive::ore::Context> m_oreContext = nullptr;
+  const std::shared_ptr<rive::ore::DeviceLoss>
+      m_deviceLoss = std::make_shared<rive::ore::DeviceLoss>();
 #endif
 
   ResourceAllocationCounts m_currentResourceAllocations;

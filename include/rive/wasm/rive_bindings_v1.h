@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "7a0f941114d51221"
+#define RIVE_BINDINGS_V1_CONTRACT "e38ac7cf99a0e0cb"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -844,6 +844,10 @@ RIVE_BINDING_IMPORT("rive_gpu_v1", "buffer_copy")
 void rive_gpu_buffer_copy(uint32_t source, uint32_t sourceOffset, uint32_t destination, uint32_t destinationOffset, uint32_t size);
 RIVE_BINDING_IMPORT("rive_gpu_v1", "buffer_read")
 uint32_t rive_gpu_buffer_read(uint32_t buffer, uint32_t offset, uint32_t size);
+RIVE_BINDING_IMPORT("rive_gpu_v1", "lost")
+uint32_t rive_gpu_lost(void);
+RIVE_BINDING_IMPORT("rive_gpu_v1", "lost_message")
+uint32_t rive_gpu_lost_message(char* buffer, uint32_t capacity);
 
 // rive_mat4_v1
 RIVE_BINDING_IMPORT("rive_mat4_v1", "multiply")

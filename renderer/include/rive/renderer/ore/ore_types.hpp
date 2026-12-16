@@ -965,6 +965,13 @@ enum class BuildStatus : uint8_t
   failed,
 };
 
+// WebGPU's GPUDeviceLostReason.
+enum class DeviceLostReason : uint8_t
+{
+  unknown,
+  destroyed,
+};
+
 struct ClearColor
 {
   float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;

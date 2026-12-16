@@ -246,7 +246,11 @@ rcp<RenderCanvas> RenderContext::makeDeferredRenderCanvas(
 rive::ore::Context* RenderContext::ore()
 {
   if (m_oreContext == nullptr)
+  {
     m_oreContext = m_impl->makeOreContext();
+    if (m_oreContext != nullptr)
+      m_oreContext->adoptDeviceLoss(m_deviceLoss);
+  }
   return m_oreContext.get();
 }
 #endif
