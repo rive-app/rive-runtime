@@ -16,5 +16,7 @@ void ListenerInputTypeViewModel::copyViewModelPathIds(
 
 std::vector<uint32_t> ListenerInputTypeViewModel::viewModelPathIdsBuffer() const
 {
-  return dataBindPath()->path();
+  // No path is exported when the listener has none.
+  auto path = dataBindPath();
+  return path == nullptr ? std::vector<uint32_t>() : path->path();
 }

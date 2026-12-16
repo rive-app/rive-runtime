@@ -514,6 +514,11 @@ ViewModelInstanceValue* DataContext::getEditorViewModelProperty(
 ViewModelInstanceValue* DataContext::getViewModelProperty(
     DataBindPath* dataBindPath)
 {
+  // A listener with an empty view model path exports no path at all.
+  if (!dataBindPath)
+  {
+    return nullptr;
+  }
 #ifdef WITH_RIVE_EDITOR
   if (dataBindPath->hasEditorPath())
     return getEditorViewModelProperty(dataBindPath->editorPath());
