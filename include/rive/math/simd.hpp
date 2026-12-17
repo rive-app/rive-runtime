@@ -259,6 +259,13 @@ SIMD_ALWAYS_INLINE gvec<T, N> if_then_else(
 #endif
 }
 
+// Newer clang deprecates the elementwise min and max builtins.
+#if defined(__clang__) && __has_warning("-Wdeprecated-builtins")
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-builtins"
+#define SIMD_POP_DEPRECATED_BUILTINS
+#endif
+
 // Similar to std::min(), with a noteworthy difference:
 // If a[i] or b[i] is NaN and the other is not, returns whichever is _not_ NaN.
 template <typename T, int N>
@@ -328,6 +335,11 @@ SIMD_ALWAYS_INLINE gvec<T, N> max(gvec<T, N> a, gvec<T, N> b)
   return if_then_else(a < b || isnan(a), b, a);
 #endif
 }
+
+#ifdef SIMD_POP_DEPRECATED_BUILTINS
+#pragma clang diagnostic pop
+#undef SIMD_POP_DEPRECATED_BUILTINS
+#endif
 
 // Faster than simd::min/max but does not have its NaN-handling behavior
 template <typename T, int N>

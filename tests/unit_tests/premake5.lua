@@ -1,6 +1,8 @@
 filter({ 'system:not windows' })
 do
     buildoptions({ '-ffp-model=strict' })
+    -- The SIMD tests pass vectors wider than the baseline's without AVX on.
+    buildoptions({ '-Wno-psabi' })
 end
 filter({ 'system:windows' })
 do
