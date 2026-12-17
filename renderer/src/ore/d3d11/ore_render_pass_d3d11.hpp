@@ -87,7 +87,7 @@ private:
   uint32_t m_d3d11IndexOffset = 0;
   uint32_t m_d3d11StencilRef = 0;
   float m_d3d11BlendFactor[4] = {};
-  // The slots this pass bound storage buffers at, cleared when it finishes.
+  // Slots used by sampled textures and storage buffers, cleared at finish.
   std::vector<uint32_t> m_d3d11StorageVS;
   std::vector<uint32_t> m_d3d11StoragePS;
   std::vector<uint32_t> m_d3d11StorageVertices;
