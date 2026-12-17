@@ -102,6 +102,12 @@ public:
   }
   id<MTLDevice> device() const { return m_mtlDevice; }
 
+  void setRenderPassSampleBuffer(id sampleBuffer, NSUInteger firstSampleIndex)
+  {
+    m_renderPassSampleBuffer = sampleBuffer;
+    m_renderPassSampleIndex = firstSampleIndex;
+  }
+
   ContextMetal(const ContextMetal&) = delete;
   ContextMetal& operator=(const ContextMetal&) = delete;
 
@@ -180,6 +186,9 @@ private:
       NSUInteger size,
       bool inFrame,
       NSUInteger* outOffset);
+
+  id m_renderPassSampleBuffer = nil;
+  NSUInteger m_renderPassSampleIndex = 0;
 
   // Serial of the command buffer being recorded, bumped each frame.
   uint64_t m_currentSerial = 0;
