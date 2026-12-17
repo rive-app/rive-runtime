@@ -182,6 +182,13 @@ public:
   /// Runs the open command. Its edits wait in `takeEdit`.
   void runCommand();
 
+  /// The popout the open command's run asked for since the last call
+  /// (EditorContext.openWindow): its mode ("floating" or "tab"), title and
+  /// "width height" on a line each, then its name. False when it asked for
+  /// none. Open it on this view with a PopoutViewHost, which keeps the
+  /// command open with it.
+  bool takeWindowRequest(std::string& request);
+
   /// Activates the tool registered under `toolScriptId` (or `id#Class`) on
   /// `objects`, handing it `artboards` first, `artboard` when one is being
   /// edited, and where the stage is. Its view draws on the stage and takes

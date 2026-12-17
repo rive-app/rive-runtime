@@ -152,6 +152,23 @@ void ObjectViewHost::runCommand()
   }
 }
 
+bool ObjectViewHost::takeWindowRequest(std::string& request)
+{
+  if (m_vm == nullptr || !hasView() ||
+      !m_vm->hasExport("host_command_take_window"))
+  {
+    return false;
+  }
+  uint32_t args[1] = {(uint32_t)viewRef()};
+  const uint32_t ptr = m_vm->callModule("host_command_take_window", 1, args);
+  if (ptr == 0)
+  {
+    return false;
+  }
+  request = guestString(*m_vm, ptr);
+  return true;
+}
+
 void ObjectViewHost::sendArtboard(const ActiveArtboard& artboard)
 {
   GuestBytes id(*m_vm, moduleText(*m_vm, artboard.id));

@@ -10,7 +10,7 @@
 namespace rive
 {
 /// The popout subject of an EditorViewHost: a view another view on the same
-/// module makes (EditorView.popout, rive/editor), which an editor shows in a
+/// module makes (EditorView.window, rive/editor), which an editor shows in a
 /// floating window by the row that opened it, the host side of the
 /// `host_popout_*` exports. The popout's edits commit to the view that
 /// opened it, so that view's subject applies them; drawing, input and the
@@ -31,7 +31,7 @@ public:
   Vec2D canvasSize();
 
   /// Whether the popout asked to close since the last call
-  /// (EditorContext.closePopout).
+  /// (EditorContext.closeWindow).
   bool takeCloseRequest();
 
   /// Tells the popout why it is closing ("outside", "selection", "closed",
