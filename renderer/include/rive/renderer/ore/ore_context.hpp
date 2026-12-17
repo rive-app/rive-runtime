@@ -469,6 +469,28 @@ public:
 
   virtual rcp<TextureView> wrapCanvasTexture(gpu::RenderCanvas* canvas) = 0;
 
+  // Whether a copy of that layer stays inside both images.
+  static bool layerFitsCanvas(
+      const Texture* source,
+      uint32_t layer,
+      gpu::RenderCanvas* canvas)
+  {
+    return source != nullptr && canvas->renderTarget() != nullptr &&
+           layer < source->arrayLayers() && source->sampleCount() == 1 &&
+           source->width() <= canvas->width() &&
+           source->height() <= canvas->height();
+  }
+
+  // Copies one layer of an array texture made here over a canvas of its
+  // size, for a host that shows a multiview image an eye at a time.
+  virtual bool copyLayerToCanvas(
+      Texture* /*source*/,
+      uint32_t /*layer*/,
+      gpu::RenderCanvas* /*canvas*/)
+  {
+    return false;
+  }
+
   // What a script sees of the host's render target; it builds its
   // pipelines against these. Zero width means no target is exposed.
   struct TargetDesc
@@ -477,11 +499,13 @@ public:
     uint32_t height = 0;
     TextureFormat format = TextureFormat::rgba8unorm;
     uint32_t sampleCount = 1;
+    // More than one makes it a 2D array, for a multiview pass.
+    uint32_t layers = 1;
 
     bool operator==(const TargetDesc& o) const
     {
       return width == o.width && height == o.height && format == o.format &&
-             sampleCount == o.sampleCount;
+             sampleCount == o.sampleCount && layers == o.layers;
     }
     bool operator!=(const TargetDesc& o) const { return !(*this == o); }
 
@@ -506,6 +530,31 @@ public:
   // The host render target scripts draw into under Rive's content. Only the
   // recording context hands one out, wrapped again each frame at replay.
   virtual rcp<TextureView> targetView() { return nullptr; }
+
+  // A numbered image the host hands scripts to draw into beside its target,
+  // such as one eye, with a depth image of the same size where it has one.
+  struct OutputDesc
+  {
+    TargetDesc color;
+    bool hasDepth = false;
+    TextureFormat depthFormat = TextureFormat::depth24plusStencil8;
+
+    bool operator==(const OutputDesc& o) const
+    {
+      return color == o.color && hasDepth == o.hasDepth &&
+             (!hasDepth || depthFormat == o.depthFormat);
+    }
+    bool operator!=(const OutputDesc& o) const { return !(*this == o); }
+  };
+
+  // Null past outputCount and for the depth of an output with none. Only the
+  // recording context hands these out.
+  virtual rcp<TextureView> outputView(uint32_t /*slot*/) { return nullptr; }
+  virtual rcp<TextureView> outputDepthView(uint32_t /*slot*/)
+  {
+    return nullptr;
+  }
+  virtual uint32_t outputCount() const { return 0; }
 
   // False where the host can never expose its target, so scripts get nil
   // and keep a gpuCanvas instead.
@@ -1397,6 +1446,7 @@ private:
 
 inline void RenderPass::populateAttachmentMetadata(const RenderPassDesc& desc)
 {
+  m_multiview = desc.multiview;
   m_colorCount = desc.colorCount;
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {
@@ -1503,6 +1553,15 @@ inline bool RenderPass::checkPipelineCompat(const Pipeline* pipeline) const
           "setPipeline: sample count mismatch (pipeline=%u, pass=%u)",
           pd.sampleCount,
           m_sampleCount);
+    return false;
+  }
+  if (pd.multiview != m_multiview)
+  {
+    if (m_context)
+      m_context->setLastError(
+          "setPipeline: multiview mismatch (pipeline=%u, pass=%u)",
+          pd.multiview,
+          m_multiview);
     return false;
   }
   // DepthStencilState::format == rgba8unorm is the "no depth" sentinel

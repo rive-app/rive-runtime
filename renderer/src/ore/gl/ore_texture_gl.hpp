@@ -39,14 +39,19 @@ private:
 };
 
 // Attaches one mip of one layer, face or slice to the bound framebuffer, by
-// the call its kind of texture takes.
+// the call its kind of texture takes. `views` above zero attaches that many
+// layers from `layer` for a multiview pass.
 void glAttachTextureLayer(
     unsigned int framebuffer, // GLenum
     unsigned int attachment,  // GLenum
     TextureType type,
     unsigned int texture,
     uint32_t mipLevel,
-    uint32_t layer);
+    uint32_t layer,
+    uint32_t views = 0);
+
+// Whether the context has OVR_multiview2, which this also turns on.
+bool glEnableMultiview();
 
 class TextureViewGL : public LITE_RTTI_OVERRIDE(TextureView, TextureViewGL)
 {

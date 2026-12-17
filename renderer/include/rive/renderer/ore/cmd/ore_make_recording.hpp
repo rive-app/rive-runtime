@@ -194,6 +194,7 @@ inline void recordMakePipeline(
   pod.cullMode = desc.cullMode;
   pod.winding = desc.winding;
   pod.unclippedDepth = desc.unclippedDepth;
+  pod.multiview = static_cast<uint8_t>(desc.multiview);
   // Struct assignment is only safe for gapless types, since a copy drags
   // the caller's indeterminate padding into the recorded stream.
   static_assert(sizeof(ColorTargetState) == 9, "ColorTargetState grew gaps");
@@ -440,11 +441,26 @@ inline void recordWrapCanvasView(
     ResourceHandle id,
     uint32_t generation,
     uint32_t canvasId,
-    WrapCanvasViewMode mode = WrapCanvasViewMode::colorView)
+    uint32_t mode)
 {
   cb.append(
       CommandType::wrapCanvasView,
-      WrapCanvasViewPOD{id, generation, canvasId, static_cast<uint32_t>(mode)});
+      WrapCanvasViewPOD{id, generation, canvasId, mode});
+}
+
+inline void recordWrapCanvasView(
+    OreCommandBuffer& cb,
+    ResourceHandle id,
+    uint32_t generation,
+    uint32_t canvasId,
+    WrapCanvasViewMode mode = WrapCanvasViewMode::colorView)
+{
+  recordWrapCanvasView(
+      cb,
+      id,
+      generation,
+      canvasId,
+      static_cast<uint32_t>(mode));
 }
 
 inline void recordDestroyResource(

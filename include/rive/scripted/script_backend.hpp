@@ -180,6 +180,13 @@ public:
       ScriptedObject* object,
       int selfRef,
       Renderer* renderer) = 0;
+  /// Head mounted hosts: self:xrDraw(views) and self:xrSessionChanged(views),
+  /// where views is what the script's context hands out. A backend with no
+  /// XR surface leaves both alone.
+  virtual void callXRDraw(ScriptedObject* /*object*/, int /*selfRef*/) {}
+  virtual void callXRSessionChanged(ScriptedObject* /*object*/, int /*selfRef*/)
+  {}
+  virtual bool xrSessionRunning() const { return false; }
   /// Drawable protocol: gamepad connected/event/disconnected dispatch by
   /// invocation kind; false when the method isn't implemented or the kind
   /// carries no gamepad payload.

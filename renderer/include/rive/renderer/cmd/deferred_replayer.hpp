@@ -73,6 +73,24 @@ public:
   // The render target Ore's target view wraps this frame, null where the
   // host exposes none to scripts.
   virtual gpu::RenderTarget* targetRenderTarget() { return nullptr; }
+  // The render target a numbered output wraps this frame, null where the
+  // host has none in that slot.
+  virtual gpu::RenderTarget* outputRenderTarget(uint32_t /*slot*/)
+  {
+    return nullptr;
+  }
+  // A numbered output the host hands over as a view of the replaying Ore
+  // context instead, as it must for one of several layers.
+  virtual rcp<ore::TextureView> outputColorView(uint32_t /*slot*/)
+  {
+    return nullptr;
+  }
+  // The host's depth image for a numbered output, already a view of the
+  // replaying Ore context, null where the output has none.
+  virtual rcp<ore::TextureView> outputDepthView(uint32_t /*slot*/)
+  {
+    return nullptr;
+  }
   // Script GPU work drew into the target under Rive's content, so the
   // screen frame loads it rather than clearing. Told before it opens.
   virtual void setTargetPreserved(bool) {}
@@ -111,6 +129,10 @@ struct DeferredFrame
   ore::ReplayCaps oreCaps;
   // The packed size of the target scripts drew into, or 0.
   uint32_t oreTargetSize = 0;
+  // A bit per output slot scripts drew into.
+  uint32_t outputsDrawn = 0;
+  // A lane that draws the outputs was late: show them as they last were.
+  bool outputsHeld = false;
   bool replaysOre = false;
   std::shared_ptr<std::atomic<bool>> layerMaskFailed;
   std::shared_ptr<ore::PendingBuilds> pendingBuilds;
@@ -129,6 +151,8 @@ inline void snapshotFrameState(DeferredSession& session, DeferredFrame& f)
   f.oreSegments = session.oreSegments();
   f.oreCaps = session.oreContext().caps();
   f.oreTargetSize = session.oreContext().drawnTargetSize();
+  f.outputsDrawn = session.oreContext().drawnOutputs();
+  f.outputsHeld = session.outputsHeld();
   f.replaysOre = session.replaysOre();
   f.layerMaskFailed = session.layerMaskFailed();
   f.pendingBuilds = session.oreContext().pendingBuilds();
@@ -177,6 +201,7 @@ public:
   // screen frame open for the caller to present.
   void replayFrame(DeferredSession& session, DeferredFrameSink& sink)
   {
+    m_outputsHeld = session.outputsHeld();
     session.closeOpenRange();
     replay(
         session.commandBuffer().commandBytes(),
@@ -200,6 +225,7 @@ public:
   // Snapshot form: replay an owned frame, independent of the session.
   void replayFrame(const DeferredFrame& frame, DeferredFrameSink& sink)
   {
+    m_outputsHeld = frame.outputsHeld;
     replay(
         toSpan(frame.commands),
         toSpan(frame.blobs),
@@ -271,15 +297,21 @@ private:
   {
     m_stats = ReplayStats{};
     m_ore.failures = replayFailures;
-    // A host submits a frame before it replays the next. Asking a sink for
-    // its Ore context makes one, so only where Ore has replayed.
+    // A host submits a frame before it replays the next, which settles what
+    // earlier ones read back. Only where Ore has replayed and so exists.
     if (m_oreReplayed)
     {
-      if (ore::Context* ore = sink.oreContext())
+      ore::Context* ore = sink.existingOreContext();
+      if (ore == nullptr)
+      {
+        ore = sink.oreContext();
+      }
+      if (ore != nullptr)
       {
         ore->earlierFramesSubmitted();
       }
     }
+    m_ore.outputsBegun = 0;
     // Every run holds together: one can sample or draw over what another wrote.
     bool holdPasses = false;
     ore::Context* builds = nullptr;
@@ -429,6 +461,18 @@ private:
       m_oreReplayed = true;
       sink.beginOreFrame();
       realOre->setRenderTarget(early ? nullptr : sink.targetRenderTarget());
+      if (!early)
+      {
+        m_ore.outputTarget = [&sink](uint32_t slot) {
+          return sink.outputRenderTarget(slot);
+        };
+        m_ore.outputDepth = [&sink](uint32_t slot) {
+          return sink.outputDepthView(slot);
+        };
+        m_ore.outputColor = [&sink](uint32_t slot) {
+          return sink.outputColorView(slot);
+        };
+      }
       ore::cmd::replayOreStream(
           *realOre,
           subSpan(oreCommands, begin, end),
@@ -460,6 +504,9 @@ private:
           },
           holdPasses);
       realOre->setRenderTarget(nullptr);
+      m_ore.outputTarget = nullptr;
+      m_ore.outputDepth = nullptr;
+      m_ore.outputColor = nullptr;
       sink.endOreFrame();
       if (!early)
       {
@@ -599,10 +646,13 @@ private:
     // Work no screen segment claimed still falls to the default target:
     // ore has nowhere else to run, and a canvas only frame still owes the
     // host the screen frame its clear and present live in.
-    if (openScreens.empty() &&
-        (oreCommands.size() > schedule.lateOreBegin || !canvasRanges.empty()))
+    if (openScreens.empty())
     {
-      openScreenAndOre(sink.defaultScreenTarget());
+      const bool lateOre = oreCommands.size() > schedule.lateOreBegin;
+      if (lateOre || !canvasRanges.empty())
+      {
+        openScreenAndOre(sink.defaultScreenTarget());
+      }
     }
     // Destroys replay last so a destroy recorded in a screen gap cannot
     // free a resource a reordered canvas segment still draws.
@@ -703,6 +753,7 @@ private:
 
   ResourceTable m_2d;          // resident 2D resources
   ore::cmd::OreResident m_ore; // resident Ore resources
+  bool m_outputsHeld = false;
   bool m_oreReplayed = false;
   ReplayStats m_stats;
   // The session's make count at the last replay.
@@ -712,6 +763,13 @@ public:
   // Draws dropped in the last replayFrame. Nonzero means mixed factory
   // recording or a replay bug the host should surface.
   uint32_t droppedDraws() const { return m_stats.droppedDraws; }
+  // A bit per output slot a pass of the last replayed frame began on. A
+  // frame's outputsDrawn says what was recorded, and a pass held for a
+  // pipeline or an image the host could not give leaves its bit unset here.
+  uint32_t replayedOutputs() const { return m_ore.outputsBegun; }
+  // Whether the frame last replayed asked for its outputs to be shown as
+  // they last were.
+  bool outputsHeld() const { return m_outputsHeld; }
 };
 
 } // namespace rive::cmd

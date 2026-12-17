@@ -1003,6 +1003,13 @@ public:
   Drawable* firstDrawable() { return m_FirstDrawable; };
   void addScriptedObject(ScriptedObject* object);
 
+  /// For a head mounted host. xrDraw has every script that draws the host's
+  /// views draw them, once per frame the host shows, whether or not this
+  /// artboard is itself drawn. xrSessionChanged tells scripts the session
+  /// started, ended or changed what it shows. Both reach nested artboards.
+  void xrDraw();
+  void xrSessionChanged();
+
   /// Poll async work (image decodes, etc.) so promises resolve before
   /// script callbacks run. Called at the top of advance().
   void pollAsyncWork();

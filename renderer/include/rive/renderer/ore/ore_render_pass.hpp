@@ -108,6 +108,7 @@ protected:
   TextureFormat m_depthFormat = {};
   bool m_hasDepth = false;
   uint32_t m_sampleCount = 1;
+  uint32_t m_multiview = 0;
 
   // Lifecycle: strong refs to bound BindGroups prevent GC from freeing
   // them between setBindGroup() and finish(). Released in finish().

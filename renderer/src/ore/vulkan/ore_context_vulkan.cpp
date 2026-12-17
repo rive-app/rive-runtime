@@ -415,6 +415,8 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   f.anisotropicFiltering = enabled.samplerAnisotropy;
   f.texture3D = true;
   f.textureArrays = true;
+  f.multiview = enabled.multiview;
+  f.multisampledArrays = true;
   f.multisampledTextureRead = true;
   f.textureCopy = true;
   f.textureCopyPastLevelEdge = true;
@@ -512,11 +514,18 @@ VkDescriptorSetLayout ContextVulkan::vkGetOrCreateEmptyDSL()
   return m_vkEmptyDSL;
 }
 
-bool ContextVulkan::vkFirstUse(TextureView* view)
+bool ContextVulkan::vkFirstUse(TextureView* view, uint32_t multiview)
 {
   auto tex = lite_rtti_cast<TextureVulkan*>(view->texture());
-  // The framebuffer renders one layer, so only the base layer gets contents.
-  return !tex->vkMarkWritten(view->baseMipLevel(), view->baseLayer());
+  // A pass that is not multiview renders one layer, so only the base layer
+  // gets contents.
+  bool written = true;
+  for (uint32_t i = 0; i < std::max(multiview, 1u); ++i)
+  {
+    written = tex->vkMarkWritten(view->baseMipLevel(), view->baseLayer() + i) &&
+              written;
+  }
+  return !written;
 }
 
 static bool sameRange(
@@ -1574,7 +1583,8 @@ VkRenderPass ContextVulkan::getOrCreateRenderPass(const VKRenderPassKey& key)
   // Build attachment descriptions. Layout: [color × N][resolve × N_resolve]
   // [depth?]. Resolve attachments are interleaved after the colors so the
   // subpass's `pResolveAttachments` array indexes into a contiguous range.
-  constexpr uint32_t kMaxAttachments = 9; // 4 color + 4 resolve + 1 depth.
+  // 4 color, 4 resolve, 1 depth and 1 density map.
+  constexpr uint32_t kMaxAttachments = 10;
   VkAttachmentDescription attachments[kMaxAttachments]{};
   VkAttachmentReference colorRefs[4]{};
   VkAttachmentReference resolveRefs[4]{};
@@ -1707,6 +1717,40 @@ VkRenderPass ContextVulkan::getOrCreateRenderPass(const VKRenderPassKey& key)
 
   VkRenderPassCreateInfo rpCI{};
   rpCI.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+  VkRenderPassFragmentDensityMapCreateInfoEXT densityMapCI{};
+  densityMapCI.sType =
+      VK_STRUCTURE_TYPE_RENDER_PASS_FRAGMENT_DENSITY_MAP_CREATE_INFO_EXT;
+  if (key.densityMap)
+  {
+    // The host's, which it leaves ready to be read.
+    VkAttachmentDescription& a = attachments[attachIdx];
+    a.format = VK_FORMAT_R8G8_UNORM;
+    a.samples = VK_SAMPLE_COUNT_1_BIT;
+    a.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    a.storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    a.initialLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+    a.finalLayout = VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT;
+    densityMapCI.fragmentDensityMapAttachment = {
+        attachIdx,
+        VK_IMAGE_LAYOUT_FRAGMENT_DENSITY_MAP_OPTIMAL_EXT};
+    ++attachIdx;
+    rpCI.pNext = &densityMapCI;
+  }
+  const uint32_t viewMask = (1u << std::min(key.multiview, kMultiviewViews)) -
+                            1;
+  VkRenderPassMultiviewCreateInfo multiviewCI{};
+  multiviewCI.sType = VK_STRUCTURE_TYPE_RENDER_PASS_MULTIVIEW_CREATE_INFO;
+  multiviewCI.subpassCount = 1;
+  multiviewCI.pViewMasks = &viewMask;
+  multiviewCI.correlationMaskCount = 1;
+  multiviewCI.pCorrelationMasks = &viewMask;
+  if (key.multiview != 0)
+  {
+    multiviewCI.pNext = rpCI.pNext;
+    rpCI.pNext = &multiviewCI;
+  }
   rpCI.attachmentCount = attachIdx;
   rpCI.pAttachments = attachments;
   rpCI.subpassCount = 1;
@@ -2668,9 +2712,12 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
   VKRenderPassKey key{};
   key.colorCount = desc.colorCount;
   key.sampleCount = 1;
+  key.multiview = desc.multiview;
   uint32_t passWidth = 0, passHeight = 0;
 
-  VkImageView attachViews[9]{}; // 4 color + 4 resolve + 1 depth
+  // 4 color, 4 resolve, 1 depth and 1 density map.
+  VkImageView attachViews[10]{};
+  VkImageView densityMap = VK_NULL_HANDLE;
   uint32_t attachCount = 0;
   VkImageView resolveViews[4]{};
   bool anyResolve = false;
@@ -2682,7 +2729,8 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
     assert(ca.view != nullptr);
     auto tex = lite_rtti_cast<TextureVulkan*>(ca.view->texture());
     key.colorFormats[i] = tex->format();
-    key.colorLoadOps[i] = vkFirstUse(ca.view) ? LoadOp::clear : ca.loadOp;
+    key.colorLoadOps[i] = vkFirstUse(ca.view, desc.multiview) ? LoadOp::clear
+                                                              : ca.loadOp;
     key.colorStoreOps[i] = ca.storeOp;
     if (ca.resolveTarget != nullptr)
     {
@@ -2712,9 +2760,7 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
       {
         resolve.image = resolveTex->m_vkImage;
         resolve.texture = ref_rcp(resolveTex);
-        resolveTex->vkMarkWritten(
-            resolveView->baseMipLevel(),
-            resolveView->baseLayer());
+        vkFirstUse(resolveView, desc.multiview);
         acquireRiveTarget(
             resolveView->m_vkRenderTarget,
             resolveTex,
@@ -2722,6 +2768,20 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
       }
       resolve.range = resolveView->vkAttachmentRange(VK_IMAGE_ASPECT_COLOR_BIT);
       resolve.renderTarget = resolveView->m_vkRenderTarget;
+    }
+    // A host's image is foveated whether drawn or resolved into.
+    for (TextureView* target : {ca.view, ca.resolveTarget})
+    {
+      auto* hosted = target != nullptr
+                         ? lite_rtti_cast<TextureVulkan*>(target->texture())
+                         : nullptr;
+      // The map has a layer for each view, which an ordinary pass cannot
+      // take.
+      if (hosted != nullptr && hosted->m_vkDensityMap != VK_NULL_HANDLE &&
+          desc.multiview != 0)
+      {
+        densityMap = hosted->m_vkDensityMap;
+      }
     }
     if (key.sampleCount == 1)
       key.sampleCount = tex->sampleCount();
@@ -2773,7 +2833,7 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
         desc.depthStencil.view->texture());
     key.hasDepth = true;
     key.depthFormat = dsTex->format();
-    const bool first = vkFirstUse(desc.depthStencil.view);
+    const bool first = vkFirstUse(desc.depthStencil.view, desc.multiview);
     key.depthLoadOp = first ? LoadOp::clear : desc.depthStencil.depthLoadOp;
     key.depthStoreOp = desc.depthStencil.depthStoreOp;
     if (hasStencilLocal(dsTex->format()))
@@ -2807,6 +2867,12 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
     }
   }
 
+  if (densityMap != VK_NULL_HANDLE)
+  {
+    key.densityMap = true;
+    pass->m_vkFoveated = true;
+    attachViews[attachCount++] = densityMap;
+  }
   VkRenderPass renderPass = getOrCreateRenderPass(key);
 
   // Framebuffer.
@@ -2824,7 +2890,7 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
   // Resolve attachments use loadOp=DONT_CARE so their slots can hold
   // any value, but Vulkan still requires `clearValueCount ==
   // attachmentCount`.
-  VkClearValue clearValues[9]{};
+  VkClearValue clearValues[10]{};
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {
     // A first use that does not clear does so anyway, to the zeros a new
@@ -2953,6 +3019,83 @@ rcp<TextureView> ContextVulkan::wrapCanvasTexture(gpu::RenderCanvas* canvas)
       VK_IMAGE_LAYOUT_UNDEFINED);
 }
 
+bool ContextVulkan::copyLayerToCanvas(
+    Texture* source,
+    uint32_t layer,
+    gpu::RenderCanvas* canvas)
+{
+  if (!layerFitsCanvas(source, layer, canvas))
+  {
+    return false;
+  }
+  auto* from = lite_rtti_cast<TextureVulkan*>(source);
+  auto* to = static_cast<gpu::RenderTargetVulkan*>(canvas->renderTarget());
+  if (from == nullptr || !m_vkCmdBufRecording || m_vkPassOpen ||
+      from->m_vkLayout == VK_IMAGE_LAYOUT_UNDEFINED ||
+      (to->targetUsageFlags() & VK_IMAGE_USAGE_TRANSFER_DST_BIT) == 0)
+  {
+    return false;
+  }
+  constexpr VkAccessFlags kAnyAccess = VK_ACCESS_MEMORY_READ_BIT |
+                                       VK_ACCESS_MEMORY_WRITE_BIT;
+  VkImageMemoryBarrier barrier{};
+  barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+  barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+  barrier.image = from->m_vkImage;
+  barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, layer, 1};
+  barrier.oldLayout = from->m_vkLayout;
+  barrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+  barrier.srcAccessMask = kAnyAccess;
+  barrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  m_vk->CmdPipelineBarrier(
+      m_vkCommandBuffer,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      0,
+      0,
+      nullptr,
+      0,
+      nullptr,
+      1,
+      &barrier);
+  const VkImage image = to->accessTargetImage(
+      m_vkCommandBuffer,
+      {
+          .pipelineStages = VK_PIPELINE_STAGE_TRANSFER_BIT,
+          .accessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+          .layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      },
+      gpu::vkutil::ImageAccessAction::invalidateContents);
+  VkImageCopy region{};
+  region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, layer, 1};
+  region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+  region.extent = {from->width(), from->height(), 1};
+  m_vk->CmdCopyImage(
+      m_vkCommandBuffer,
+      from->m_vkImage,
+      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+      image,
+      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      1,
+      &region);
+  std::swap(barrier.oldLayout, barrier.newLayout);
+  barrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+  barrier.dstAccessMask = kAnyAccess;
+  m_vk->CmdPipelineBarrier(
+      m_vkCommandBuffer,
+      VK_PIPELINE_STAGE_TRANSFER_BIT,
+      VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+      0,
+      0,
+      nullptr,
+      0,
+      nullptr,
+      1,
+      &barrier);
+  return true;
+}
+
 // A host target may change image every frame, so its view starts in the
 // layout Rive's tracker left it in and a load keeps what is there.
 rcp<TextureView> ContextVulkan::wrapRenderTarget(gpu::RenderTarget* target)
@@ -2972,6 +3115,24 @@ rcp<TextureView> ContextVulkan::wrapRenderTarget(gpu::RenderTarget* target)
     static_cast<TextureVulkan*>(view->texture())->m_vkSampleable = false;
   }
   return view;
+}
+
+rcp<Texture> ContextVulkan::wrapAttachmentImage(
+    VkImage image,
+    const TextureDesc& desc,
+    VkImageView densityMap)
+{
+  auto texture = rcp<TextureVulkan>(new TextureVulkan(m_manager, desc));
+  texture->m_vkImage = image;
+  texture->m_vk = m_vk;
+  texture->m_vkDevice = m_vk->device;
+  texture->m_vkOreContext = this;
+  texture->m_vmaAllocation = VK_NULL_HANDLE;
+  texture->m_vkLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+  texture->m_vkSampleable = false;
+  texture->m_vkDensityMap = m_vk->features.fragmentDensityMap ? densityMap
+                                                              : VK_NULL_HANDLE;
+  return texture;
 }
 
 rcp<TextureView> ContextVulkan::wrapTargetImage(

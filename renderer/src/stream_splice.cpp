@@ -165,6 +165,25 @@ void SplicedStream::recordGpu(const SplicedFrame::View& frame)
             OreKind::textureView);
         continue;
       }
+      if (wrap.mode >= static_cast<uint32_t>(WrapCanvasViewMode::outputView))
+      {
+        // A numbered output of the stream's is the host's of that number,
+        // as its target is the host's target.
+        reader = ahead;
+        const uint32_t numbered = wrap.mode -
+                                  static_cast<uint32_t>(
+                                      WrapCanvasViewMode::outputView);
+        rcp<ore::TextureView> view = (numbered & 1) != 0
+                                         ? gpu->outputDepthView(numbered / 2)
+                                         : gpu->outputView(numbered / 2);
+        m_lostContent = m_lostContent || view == nullptr;
+        m_ore.set(
+            wrap.id,
+            std::move(view),
+            wrap.generation,
+            OreKind::textureView);
+        continue;
+      }
       if (wrap.mode == static_cast<uint32_t>(WrapCanvasViewMode::imageView))
       {
         // Replay wraps an image's texture, which a recorder has none of:

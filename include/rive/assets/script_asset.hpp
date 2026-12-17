@@ -107,14 +107,17 @@ protected:
   // Outside the legacy all bits default, so scripts exported before it
   // never take scroll from the views beneath them.
   static const int m_wantsPointerScrollBit = 1 << 21;
+  // Head mounted hosts, see Artboard::xrDraw.
+  static const int m_xrDrawsBit = 1 << 22;
+  static const int m_xrSessionChangesBit = 1 << 23;
 
 private:
   int m_implementedMethods = 0;
 
 public:
-  // Bits 0-21 hold the method flags (see ScriptAsset::serializedImplemented
+  // Bits 0-23 hold the method flags (see ScriptAsset::serializedImplemented
   // Methods, which the editor serializes and the runtime reads directly).
-  static const uint32_t methodMask = (1u << 22) - 1;
+  static const uint32_t methodMask = (1u << 24) - 1;
   // What serializedImplementedMethods reads as when a file doesn't have it.
   // Fixed at bits 0-20 so new method bits don't change it.
   static const uint32_t legacyImplementedMethods = (1u << 21) - 1;
@@ -175,6 +178,11 @@ public:
   bool wantsPointerScroll()
   {
     return (m_implementedMethods & m_wantsPointerScrollBit) != 0;
+  }
+  bool xrDraws() { return (m_implementedMethods & m_xrDrawsBit) != 0; }
+  bool xrSessionChanges()
+  {
+    return (m_implementedMethods & m_xrSessionChangesBit) != 0;
   }
   bool wantsGamePadConnect()
   {

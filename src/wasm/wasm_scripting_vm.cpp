@@ -1,6 +1,7 @@
 #ifdef WITH_RIVE_SCRIPTING_WASM
 
 #include "rive/wasm/wasm_scripting_vm.hpp"
+#include "rive/xr/xr_host.hpp"
 #include "rive/async/compare_exchange.hpp"
 #include "rive/async/timeouts.hpp"
 #include "rive/wasm/wasm_jobs.hpp"
@@ -3043,6 +3044,498 @@ rcp<gpu::RenderCanvas> makeScriptCanvas(
 }
 #endif
 
+// Null for a flat host, and for a file a script decoded and did not grant
+// the headset, though it shares its decoder's factory.
+XRHost* xrHost(WasmScriptingVM* vm)
+{
+  return vm != nullptr && vm->seesXR() && vm->factory() != nullptr
+             ? vm->factory()->xrHost()
+             : nullptr;
+}
+
+// The host for an ask that changes the session all its files share, which
+// only the file the host loaded may make.
+static XRHost* xrConfigHost(WasmScriptingVM* vm)
+{
+  XRHost* host = xrHost(vm);
+  if (host == nullptr || (!vm->decoded() && host->configurable()))
+  {
+    return host;
+  }
+  if (vm->firstXRConfigRefusal())
+  {
+    consoleWrite(
+        vm,
+        "xr: only the host's own file sets the session up; a file a script "
+        "loaded may look and draw, see XRViews.canConfigure");
+  }
+  return nullptr;
+}
+
+uint32_t xrViewsImpl(WasmScriptingVM* vm, uint32_t* props, uint32_t propCount)
+{
+  XRHost* host = xrHost(vm);
+  if (host == nullptr || propCount < 6)
+  {
+    return 0;
+  }
+  props[0] = (uint32_t)host->sessionState();
+  props[1] = (uint32_t)host->blendMode();
+  props[2] = host->viewCount();
+  props[3] = host->frameId();
+  props[4] = (uint32_t)host->space();
+  props[5] = host->inputCount();
+  if (propCount > 6)
+  {
+    props[6] = 0;
+#if defined(RIVE_CANVAS) && defined(RIVE_ORE)
+    // The output after the views is all of them as one image.
+    ore::Context* oreContext = gpuOreContext(vm);
+    props[6] = oreContext != nullptr && host->viewCount() != 0 &&
+               oreContext->outputCount() > host->viewCount();
+#endif
+  }
+  if (propCount > 7)
+  {
+    props[7] = !vm->decoded() && host->configurable() ? 1 : 0;
+  }
+  return 1;
+}
+
+uint32_t xrViewImpl(
+    WasmScriptingVM* vm,
+    uint32_t index,
+    float* out,
+    uint32_t outCount)
+{
+  XRHost* host = xrHost(vm);
+  if (host == nullptr || index >= host->viewCount() || outCount < 13)
+  {
+    return 0;
+  }
+  const XRViewState view = host->view(index);
+  memcpy(out, view.position, sizeof(view.position));
+  memcpy(out + 3, view.orientation, sizeof(view.orientation));
+  out[7] = view.fovLeft;
+  out[8] = view.fovRight;
+  out[9] = view.fovUp;
+  out[10] = view.fovDown;
+  out[11] = view.nearZ;
+  out[12] = view.farZ;
+  return (uint32_t)view.eye + 1;
+}
+
+uint32_t xrInputImpl(
+    WasmScriptingVM* vm,
+    uint32_t index,
+    float* out,
+    uint32_t outCount)
+{
+  XRHost* host = xrHost(vm);
+  if (host == nullptr || index >= host->inputCount() || outCount < 16)
+  {
+    return 0;
+  }
+  const XRInputState input = host->input(index);
+  memcpy(out, input.aimPosition, sizeof(input.aimPosition));
+  memcpy(out + 3, input.aimOrientation, sizeof(input.aimOrientation));
+  memcpy(out + 7, input.gripPosition, sizeof(input.gripPosition));
+  memcpy(out + 10, input.gripOrientation, sizeof(input.gripOrientation));
+  out[14] = input.select;
+  out[15] = input.squeeze;
+  if (outCount >= 18)
+  {
+    out[16] = input.stick[0];
+    out[17] = input.stick[1];
+  }
+  return 1u | ((uint32_t)input.handedness << 1) | ((uint32_t)input.kind << 3) |
+         (input.hasAim ? 1u << 6 : 0u) | (input.hasGrip ? 1u << 7 : 0u) |
+         (input.hasJoints ? 1u << 8 : 0u) | ((input.buttons & 15u) << 9);
+}
+
+void xrVibrateImpl(
+    WasmScriptingVM* vm,
+    uint32_t index,
+    float amplitude,
+    float seconds,
+    float frequency)
+{
+  XRHost* host = xrHost(vm);
+  // Not a number fails every comparison, so it is refused with the rest.
+  if (host != nullptr && index < host->inputCount() && amplitude >= 0 &&
+      seconds > 0 && frequency >= 0 && std::isfinite(frequency))
+  {
+    host->vibrate(
+        index,
+        std::min(amplitude, 1.0f),
+        std::min(seconds, 5.0f),
+        frequency);
+  }
+}
+
+uint32_t xrInputJointsImpl(
+    WasmScriptingVM* vm,
+    uint32_t index,
+    float* out,
+    uint32_t outCount)
+{
+  XRHost* host = xrHost(vm);
+  XRJointState joints[kXRJointCount];
+  if (host == nullptr || index >= host->inputCount() ||
+      outCount < kXRJointCount * 8 || !host->inputJoints(index, joints))
+  {
+    return 0;
+  }
+  for (const XRJointState& joint : joints)
+  {
+    memcpy(out, joint.position, sizeof(joint.position));
+    memcpy(out + 3, joint.orientation, sizeof(joint.orientation));
+    out[7] = joint.radius;
+    out += 8;
+  }
+  return 1;
+}
+
+double xrDisplayTimeImpl(WasmScriptingVM* vm)
+{
+  XRHost* host = xrHost(vm);
+  return host != nullptr ? host->displayTime() : 0;
+}
+
+void xrSetClipImpl(WasmScriptingVM* vm, float nearZ, float farZ)
+{
+  if (XRHost* host = xrConfigHost(vm))
+  {
+    host->setClipPlanes(nearZ, farZ);
+  }
+}
+
+float xrNearImpl(WasmScriptingVM* vm)
+{
+  XRHost* host = xrHost(vm);
+  return host != nullptr ? host->nearZ() : 0;
+}
+
+float xrFarImpl(WasmScriptingVM* vm)
+{
+  XRHost* host = xrHost(vm);
+  return host != nullptr ? host->farZ() : 0;
+}
+
+// Past the last mode or space, an ask takes the earlier one back.
+constexpr uint32_t kXRNoPreference = 0xFFFFFFFFu;
+
+void xrPreferBlendModeImpl(WasmScriptingVM* vm, uint32_t mode)
+{
+  XRHost* host = xrConfigHost(vm);
+  if (host == nullptr)
+  {
+    return;
+  }
+  if (mode == kXRNoPreference)
+  {
+    host->preferBlendMode(std::nullopt);
+  }
+  else if (mode <= (uint32_t)XRHost::BlendMode::alphaBlend)
+  {
+    host->preferBlendMode(XRHost::BlendMode(mode));
+  }
+}
+
+void xrPreferSpaceImpl(WasmScriptingVM* vm, uint32_t space)
+{
+  XRHost* host = xrConfigHost(vm);
+  if (host == nullptr)
+  {
+    return;
+  }
+  if (space == kXRNoPreference)
+  {
+    host->preferSpace(std::nullopt);
+  }
+  else if (space <= (uint32_t)XRHost::Space::headStart)
+  {
+    host->preferSpace(XRHost::Space(space));
+  }
+}
+
+float xrRefreshRateImpl(WasmScriptingVM* vm)
+{
+  XRHost* host = xrHost(vm);
+  return host != nullptr ? host->refreshRate() : 0;
+}
+
+uint32_t xrRefreshRatesImpl(WasmScriptingVM* vm, float* out, uint32_t outCount)
+{
+  XRHost* host = xrHost(vm);
+  return host != nullptr ? std::min(host->refreshRates(out, outCount), outCount)
+                         : 0;
+}
+
+void xrPreferRefreshRateImpl(WasmScriptingVM* vm, float hertz)
+{
+  if (XRHost* host = xrConfigHost(vm))
+  {
+    host->preferRefreshRate(hertz);
+  }
+}
+
+// The host for what a script may know of the real room.
+static XRHost* xrRoomHost(WasmScriptingVM* vm)
+{
+  XRHost* host = xrHost(vm);
+  return host != nullptr && vm->seesRoom() ? host : nullptr;
+}
+
+void xrRequestRoomImpl(WasmScriptingVM* vm)
+{
+  if (XRHost* host = xrRoomHost(vm))
+  {
+    host->requestRoom();
+  }
+}
+
+void xrRequestRoomSetupImpl(WasmScriptingVM* vm)
+{
+  if (XRHost* host = xrRoomHost(vm))
+  {
+    host->requestRoomSetup();
+  }
+}
+
+uint32_t xrRoomImpl(WasmScriptingVM* vm, uint32_t* props, uint32_t propCount)
+{
+  XRHost* host = xrRoomHost(vm);
+  if (host == nullptr || propCount < 2)
+  {
+    return 0;
+  }
+  props[0] = host->roomRevision();
+  props[1] = host->planeCount();
+  return (uint32_t)host->roomState();
+}
+
+uint32_t xrPlaneImpl(
+    WasmScriptingVM* vm,
+    uint32_t index,
+    float* out,
+    uint32_t outCount)
+{
+  XRHost* host = xrRoomHost(vm);
+  if (host == nullptr || index >= host->planeCount() || outCount < 9)
+  {
+    return 0;
+  }
+  const XRPlaneState plane = host->plane(index);
+  assert(plane.id != 0 && plane.id < (1u << 24));
+  memcpy(out, plane.position, sizeof(plane.position));
+  memcpy(out + 3, plane.orientation, sizeof(plane.orientation));
+  out[7] = plane.width;
+  out[8] = plane.height;
+  return 1u | ((uint32_t)plane.alignment << 1) | ((uint32_t)plane.kind << 3) |
+         (plane.id << 8);
+}
+
+uint32_t xrPlaneOutlineImpl(
+    WasmScriptingVM* vm,
+    uint32_t index,
+    float* out,
+    uint32_t outCount)
+{
+  XRHost* host = xrRoomHost(vm);
+  if (host == nullptr || index >= host->planeCount())
+  {
+    return 0;
+  }
+  const uint32_t points = host->planeOutline(index, nullptr, 0);
+  if (points <= outCount / 2)
+  {
+    host->planeOutline(index, out, points);
+  }
+  return points;
+}
+
+uint32_t xrRaycastPlanesImpl(
+    WasmScriptingVM* vm,
+    const float* ray,
+    uint32_t rayCount,
+    float* out,
+    uint32_t outCount)
+{
+  XRHost* host = xrRoomHost(vm);
+  XRPlaneHit hit;
+  if (host == nullptr || rayCount < 6 || outCount < 7 ||
+      !host->raycastPlanes(ray, ray + 3, &hit))
+  {
+    return 0;
+  }
+  memcpy(out, hit.position, sizeof(hit.position));
+  memcpy(out + 3, hit.normal, sizeof(hit.normal));
+  out[6] = hit.distance;
+  return hit.plane;
+}
+
+uint32_t xrAnchorNewImpl(
+    WasmScriptingVM* vm,
+    const float* pose,
+    uint32_t poseCount)
+{
+  XRHost* host = xrHost(vm);
+  if (host == nullptr || poseCount < 7)
+  {
+    return 0;
+  }
+  // A pose that is not one is refused, as the panel's is.
+  float orientation[4];
+  float length = 0;
+  for (int i = 0; i < 4; i++)
+  {
+    orientation[i] = pose[3 + i];
+    length += orientation[i] * orientation[i];
+  }
+  length = std::sqrt(length);
+  if (!std::isfinite(pose[0] + pose[1] + pose[2]) || !(length > 1e-6f) ||
+      !std::isfinite(length))
+  {
+    return 0;
+  }
+  for (float& part : orientation)
+  {
+    part /= length;
+  }
+  const uint32_t made = host->createAnchor(pose, orientation);
+  if (made == 0)
+  {
+    return 0;
+  }
+  // Its scripts know it by its place here, so no file can name another's.
+  vm->xrAnchors().push_back(made);
+  return (uint32_t)vm->xrAnchors().size();
+}
+
+// The host's id for one of this file's own anchors, zero for any other.
+static uint32_t xrOwnAnchor(WasmScriptingVM* vm, uint32_t id)
+{
+  return id != 0 && id <= vm->xrAnchors().size() ? vm->xrAnchors()[id - 1] : 0;
+}
+
+uint32_t xrAnchorImpl(
+    WasmScriptingVM* vm,
+    uint32_t id,
+    float* out,
+    uint32_t outCount)
+{
+  XRHost* host = xrHost(vm);
+  const uint32_t own = host != nullptr ? xrOwnAnchor(vm, id) : 0;
+  return own != 0 && outCount >= 7 ? (uint32_t)host->anchor(own, out, out + 3)
+                                   : (uint32_t)XRHost::AnchorState::gone;
+}
+
+void xrAnchorReleaseImpl(WasmScriptingVM* vm, uint32_t id)
+{
+  XRHost* host = xrHost(vm);
+  if (const uint32_t own = host != nullptr ? xrOwnAnchor(vm, id) : 0)
+  {
+    host->releaseAnchor(own);
+    vm->xrAnchors()[id - 1] = 0;
+  }
+}
+
+uint32_t xrFoveationImpl(WasmScriptingVM* vm)
+{
+  XRHost* host = xrHost(vm);
+  return host != nullptr ? host->foveation() : 0;
+}
+
+void xrPreferFoveationImpl(WasmScriptingVM* vm, uint32_t level)
+{
+  if (XRHost* host = xrConfigHost(vm))
+  {
+    host->preferFoveation(level);
+  }
+}
+
+uint32_t xrPanelImpl(WasmScriptingVM* vm, float* out, uint32_t outCount)
+{
+  XRHost* host = xrHost(vm);
+  if (host == nullptr || outCount < 9)
+  {
+    return 0;
+  }
+  const XRPanelState& panel = host->panel();
+  memcpy(out, panel.position, sizeof(panel.position));
+  memcpy(out + 3, panel.orientation, sizeof(panel.orientation));
+  out[7] = panel.width;
+  out[8] = panel.height;
+  return (panel.visible ? 1u : 0u) | (panel.followsHead ? 2u : 0u) |
+         (panel.placed ? 4u : 0u) | (panel.cursor ? 8u : 0u);
+}
+
+void xrPanelShowImpl(WasmScriptingVM* vm, uint32_t visible)
+{
+  if (XRHost* host = xrConfigHost(vm))
+  {
+    host->panel().visible = visible != 0;
+  }
+}
+
+void xrPanelCursorImpl(WasmScriptingVM* vm, uint32_t shown)
+{
+  if (XRHost* host = xrConfigHost(vm))
+  {
+    host->panel().cursor = shown != 0;
+  }
+}
+
+void xrPanelFollowHeadImpl(WasmScriptingVM* vm, uint32_t follows)
+{
+  if (XRHost* host = xrConfigHost(vm))
+  {
+    host->panel().followsHead = follows != 0;
+  }
+}
+
+void xrPanelPlaceImpl(
+    WasmScriptingVM* vm,
+    float x,
+    float y,
+    float z,
+    float qx,
+    float qy,
+    float qz,
+    float qw)
+{
+  XRHost* host = xrConfigHost(vm);
+  const float length = sqrtf(qx * qx + qy * qy + qz * qz + qw * qw);
+  if (host == nullptr || !(length > 0) || !std::isfinite(length) ||
+      !std::isfinite(x + y + z))
+  {
+    return;
+  }
+  XRPanelState& panel = host->panel();
+  panel.placed = true;
+  panel.position[0] = x;
+  panel.position[1] = y;
+  panel.position[2] = z;
+  panel.orientation[0] = qx / length;
+  panel.orientation[1] = qy / length;
+  panel.orientation[2] = qz / length;
+  panel.orientation[3] = qw / length;
+}
+
+void xrPanelResizeImpl(WasmScriptingVM* vm, float width, float height)
+{
+  XRHost* host = xrConfigHost(vm);
+  if (host != nullptr && width > 0 && height > 0 &&
+      std::isfinite(width + height))
+  {
+    XRPanelState& panel = host->panel();
+    panel.sized = true;
+    panel.width = width;
+    panel.height = height;
+  }
+}
+
 #if defined(RIVE_CANVAS) && defined(RIVE_ORE)
 struct HostGpuCanvas
 {
@@ -3288,20 +3781,14 @@ uint32_t gpuCanvasResizeImpl(
       new HostGpuTextureView{host->colorView});
 }
 
-uint32_t gpuTargetViewImpl(
+// Hands a script the host's view as a handle and its size, format and sample
+// count as four props, keeping current while it still names that view.
+static uint32_t gpuHostViewHandle(
     WasmScriptingVM* vm,
+    rcp<ore::TextureView> view,
     uint32_t current,
-    uint32_t* props,
-    uint32_t propCount)
+    uint32_t* props)
 {
-  ore::Context* oreContext = gpuOreContext(vm);
-  // Props stay unwritten where no host could ever expose a target.
-  if (vm == nullptr || oreContext == nullptr || !oreContext->isRecording() ||
-      !oreContext->exposesTarget() || propCount < 4)
-  {
-    return 0;
-  }
-  rcp<ore::TextureView> view = oreContext->targetView();
   if (view == nullptr)
   {
     props[0] = 0;
@@ -3324,6 +3811,65 @@ uint32_t gpuTargetViewImpl(
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::gpuTextureView,
       new HostGpuTextureView{std::move(view)});
+}
+
+uint32_t gpuTargetViewImpl(
+    WasmScriptingVM* vm,
+    uint32_t current,
+    uint32_t* props,
+    uint32_t propCount)
+{
+  ore::Context* oreContext = gpuOreContext(vm);
+  // Props stay unwritten where no host could ever expose a target.
+  if (vm == nullptr || oreContext == nullptr || !oreContext->isRecording() ||
+      !oreContext->exposesTarget() || propCount < 4)
+  {
+    return 0;
+  }
+  return gpuHostViewHandle(vm, oreContext->targetView(), current, props);
+}
+
+// The color or depth image of one of the host's output slots.
+static uint32_t xrOutputView(
+    WasmScriptingVM* vm,
+    uint32_t index,
+    bool depth,
+    uint32_t current,
+    uint32_t* props,
+    uint32_t propCount)
+{
+  ore::Context* oreContext = gpuOreContext(vm);
+  if (xrHost(vm) == nullptr || oreContext == nullptr ||
+      !oreContext->isRecording() || propCount < 4)
+  {
+    return 0;
+  }
+  return gpuHostViewHandle(
+      vm,
+      depth ? oreContext->outputDepthView(index)
+            : oreContext->outputView(index),
+      current,
+      props);
+}
+
+uint32_t xrViewTargetImpl(
+    WasmScriptingVM* vm,
+    uint32_t index,
+    uint32_t current,
+    uint32_t* props,
+    uint32_t propCount)
+{
+  return xrOutputView(vm, index, false, current, props, propCount);
+}
+
+uint32_t xrViewDepthImpl(
+    WasmScriptingVM* vm,
+    uint32_t index,
+    uint32_t current,
+    uint32_t* props,
+    uint32_t propCount)
+{
+  return xrOutputView(vm, index, true, current, props, propCount);
 }
 
 uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
@@ -3439,7 +3985,14 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
     return 39;
   }
   out[39] = f.storageTextureRead ? 1 : 0;
-  return 40;
+  // Guests built before multiview ask for 40.
+  if (outCount < 42)
+  {
+    return 40;
+  }
+  out[40] = f.multiview ? 1 : 0;
+  out[41] = f.multisampledArrays ? 1 : 0;
+  return 42;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -3457,7 +4010,8 @@ uint32_t gpuPassBeginImpl(
   {
     return 0;
   }
-  const uint32_t labelSize = descByteCount >= sizeof(*podDesc)
+  const uint32_t labelSize = descByteCount >=
+                                     offsetof(rive_gpu_pass_desc_v1, multiview)
                                  ? podDesc->labelSize
                                  : 0;
   const uint64_t colorBytes = uint64_t(podDesc->colorCount) *
@@ -3527,6 +4081,13 @@ uint32_t gpuPassBeginImpl(
   desc.depthStencil.stencilStoreOp = (ore::StoreOp)podDesc->stencilStoreOp;
   desc.depthStencil.stencilClearValue = podDesc->stencilClearValue;
   desc.label = label.empty() ? nullptr : label.c_str();
+  // A script built before multiview sends a desc without it.
+  desc.multiview = descByteCount >= sizeof(*podDesc) ? podDesc->multiview : 0;
+  std::string error;
+  if (!guardPassed(vm, ore::validateMultiview(oreContext, desc, &error), error))
+  {
+    return 0;
+  }
   oreContext->clearLastError();
   auto pass = ore::cmd::beginRecordedRenderPass(*oreContext, desc);
   if (pass == nullptr)
@@ -4696,7 +5257,10 @@ uint32_t gpuTextureNewImpl(
   desc.storageBinding = storageBinding;
   desc.numMipmaps = podDesc->numMipmaps;
   desc.sampleCount = podDesc->sampleCount;
-  if (!guardPassed(vm, ore::validateTextureDesc(desc, &error), error) ||
+  if (!guardPassed(
+          vm,
+          ore::validateTextureDesc(desc, &error, oreContext),
+          error) ||
       !guardPassed(
           vm,
           ore::validateTextureSize(oreContext, desc, &error),
@@ -6057,13 +6621,17 @@ uint32_t gpuPipelineNewImpl(
   desc.stencilReadMask = (uint8_t)podDesc->stencilReadMask;
   desc.stencilWriteMask = (uint8_t)podDesc->stencilWriteMask;
   desc.sampleCount = podDesc->sampleCount;
-  // A script built before unclipped depth sends a desc without the flag.
-  desc.unclippedDepth = descByteCount >= sizeof(*podDesc) &&
+  // A script built before unclipped depth sends a desc without the flag,
+  // and one built before multiview sends it without the view count.
+  desc.unclippedDepth = descByteCount >=
+                            offsetof(rive_gpu_pipeline_desc_v1, multiview) &&
                         podDesc->unclippedDepth != 0;
+  desc.multiview = descByteCount >= sizeof(*podDesc) ? podDesc->multiview : 0;
   if (!guardPassed(
           vm,
           ore::validateUnclippedDepth(oreContext, desc, &error),
-          error))
+          error) ||
+      !guardPassed(vm, ore::validateMultiview(oreContext, desc, &error), error))
   {
     return 0;
   }
@@ -6314,6 +6882,24 @@ uint32_t gpuCanvasResizeImpl(
   return 0;
 }
 uint32_t gpuTargetViewImpl(WasmScriptingVM*, uint32_t, uint32_t*, uint32_t)
+{
+  return 0;
+}
+uint32_t xrViewTargetImpl(
+    WasmScriptingVM*,
+    uint32_t,
+    uint32_t,
+    uint32_t*,
+    uint32_t)
+{
+  return 0;
+}
+uint32_t xrViewDepthImpl(
+    WasmScriptingVM*,
+    uint32_t,
+    uint32_t,
+    uint32_t*,
+    uint32_t)
 {
   return 0;
 }
@@ -8907,6 +9493,24 @@ static bool drawApartArtboard(
     apart->lane().settle();
   }
   return true;
+}
+
+void artboardXrDrawImpl(WasmScriptingVM* vm, uint32_t handle)
+{
+  auto host = resolveArtboard(vm, handle);
+  if (host != nullptr && xrHost(vm) != nullptr)
+  {
+    host->artboard->xrDraw();
+  }
+}
+
+void artboardXrSessionChangedImpl(WasmScriptingVM* vm, uint32_t handle)
+{
+  auto host = resolveArtboard(vm, handle);
+  if (host != nullptr && xrHost(vm) != nullptr)
+  {
+    host->artboard->xrSessionChanged();
+  }
 }
 
 void artboardUpdateImpl(WasmScriptingVM* vm, uint32_t handle)
@@ -11930,6 +12534,25 @@ static uint32_t isolationOf(const std::shared_ptr<HostArtboardLane>& lane)
   return lane == nullptr           ? IsolationWire::local
          : lane->lane->inProcess() ? IsolationWire::process
                                    : IsolationWire::threaded;
+}
+
+void fileGrantXrImpl(WasmScriptingVM* vm, uint32_t file)
+{
+  auto host = resolveRiveFile(vm, file);
+  // Only what the caller itself sees can be handed on.
+  if (host == nullptr || xrHost(vm) == nullptr)
+  {
+    return;
+  }
+  if (host->apart != nullptr)
+  {
+    host->apart->lane->grantXR(/*configures=*/false);
+    return;
+  }
+  for (const auto& decoded : host->file->wasmVMs())
+  {
+    decoded->grantXR();
+  }
 }
 
 uint32_t fileIsolationImpl(WasmScriptingVM* vm, uint32_t file)
@@ -14961,7 +15584,9 @@ void WasmScriptingVM::HandleTable::release(uint32_t handle, Tag tag)
   freeSlots.push_back(index);
 }
 
-WasmScriptingVM::WasmScriptingVM() : m_decodedBy(s_decodingParent)
+WasmScriptingVM::WasmScriptingVM()
+    : m_decodedBy(s_decodingParent)
+    , m_decoded(importingDecodedFile())
 {
   if (m_decodedBy != nullptr)
   {
@@ -15043,6 +15668,26 @@ void WasmScriptingVM::callDraw(
   m_handles.release(handle, HandleTable::Tag::renderer);
 }
 
+void WasmScriptingVM::callXRDraw(ScriptedObject* object, int selfRef)
+{
+  CallerScope caller(this, object);
+  uint32_t args[2] = {m_L, (uint32_t)selfRef};
+  callModule("host_obj_xr_draw", 2, args);
+}
+
+void WasmScriptingVM::callXRSessionChanged(ScriptedObject* object, int selfRef)
+{
+  CallerScope caller(this, object);
+  uint32_t args[2] = {m_L, (uint32_t)selfRef};
+  callModule("host_obj_xr_session_changed", 2, args);
+}
+
+bool WasmScriptingVM::xrSessionRunning() const
+{
+  XRHost* host = xrHost(const_cast<WasmScriptingVM*>(this));
+  return host != nullptr && host->sessionState() != XRHost::SessionState::none;
+}
+
 #ifdef RIVE_WASM_PARALLEL
 uint32_t WasmScriptingVM::runParallel(uint32_t control)
 {
@@ -15083,6 +15728,17 @@ uint32_t WasmScriptingVM::runParallel(uint32_t control)
 
 WasmScriptingVM::~WasmScriptingVM()
 {
+  // A headset has few anchors, so a file's go back with it.
+  if (XRHost* headset = m_xrAnchors.empty() ? nullptr : xrHost(this))
+  {
+    for (uint32_t anchor : m_xrAnchors)
+    {
+      if (anchor != 0)
+      {
+        headset->releaseAnchor(anchor);
+      }
+    }
+  }
   // First, so no poll reaches it while it goes.
   VMPollList::leave(m_laneList, this);
   VMPollList::leave(m_holdingList, this);

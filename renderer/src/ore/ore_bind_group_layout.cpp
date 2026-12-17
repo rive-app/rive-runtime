@@ -2377,6 +2377,64 @@ bool validateColorTargetFormats(
   return true;
 }
 
+// Unknown features refuse too, where a recording would only fail at replay.
+static const char* multiviewProblem(const Context* context, uint32_t views)
+{
+  if (views == 0 || context == nullptr)
+  {
+    return nullptr;
+  }
+  if (!context->featuresKnown() || !context->features().multiview)
+  {
+    return "multiview requires the multiview feature, which the active "
+           "backend does not support";
+  }
+  return views == kMultiviewViews ? nullptr : "multiview draws two views";
+}
+
+bool validateMultiview(
+    const Context* context,
+    const PipelineDesc& desc,
+    std::string* outError)
+{
+  const char* problem = multiviewProblem(context, desc.multiview);
+  return problem == nullptr ||
+         scriptGuardFailed(
+             (std::string("GPUPipeline.new: ") + problem).c_str(),
+             outError);
+}
+
+bool validateMultiview(
+    const Context* context,
+    const RenderPassDesc& desc,
+    std::string* outError)
+{
+  const char* problem = multiviewProblem(context, desc.multiview);
+  auto spansViews = [&desc](const TextureView* view) {
+    return view == nullptr ||
+           (view->dimension() == TextureViewDimension::array2D &&
+            view->layerCount() == desc.multiview);
+  };
+  if (problem == nullptr && desc.multiview != 0)
+  {
+    bool spans = spansViews(desc.depthStencil.view);
+    for (uint32_t i = 0; i < desc.colorCount; ++i)
+    {
+      spans = spans && spansViews(desc.colorAttachments[i].view) &&
+              spansViews(desc.colorAttachments[i].resolveTarget);
+    }
+    if (!spans)
+    {
+      problem = "every attachment of a multiview pass is a 2d-array view "
+                "with a layer for each view";
+    }
+  }
+  return problem == nullptr ||
+         scriptGuardFailed(
+             (std::string("beginRenderPass: ") + problem).c_str(),
+             outError);
+}
+
 bool validateUnclippedDepth(
     const Context* context,
     const PipelineDesc& desc,
@@ -2460,7 +2518,10 @@ static bool formatIsRenderable(TextureFormat format)
 
 static bool formatHasAspect(TextureFormat format, TextureAspect aspect);
 
-bool validateTextureDesc(const TextureDesc& desc, std::string* outError)
+bool validateTextureDesc(
+    const TextureDesc& desc,
+    std::string* outError,
+    const Context* context)
 {
   if (desc.width == 0 || desc.height == 0)
   {
@@ -2548,9 +2609,15 @@ bool validateTextureDesc(const TextureDesc& desc, std::string* outError)
   {
     return true;
   }
+  const bool arrays = context != nullptr && context->featuresKnown() &&
+                      context->features().multisampledArrays;
   const char* problem =
-      desc.type != TextureType::texture2D
-          ? "GPUTexture.new: a multisampled texture is a 2D one"
+      desc.type == TextureType::array2D && !arrays
+          ? "GPUTexture.new: a multisampled 2D array requires the "
+            "multisampledArrays feature, which the active backend does not "
+            "support"
+      : desc.type != TextureType::texture2D && desc.type != TextureType::array2D
+          ? "GPUTexture.new: a multisampled texture is a 2D one or a 2D array"
       : !desc.renderTarget
           ? "GPUTexture.new: a multisampled texture is made with renderTarget"
       : desc.numMipmaps > 1
@@ -2672,11 +2739,16 @@ bool validateTextureViewDesc(TextureViewDesc* desc, std::string* outError)
   {
     return viewRefused(outError, "a cube view needs a cube texture");
   }
-  if (tex->sampleCount() > 1 && dimension != TextureViewDimension::texture2D)
+  // A multisampled array is only ever drawn whole, by a multiview pass.
+  if (tex->sampleCount() > 1 &&
+      dimension != (tex->type() == TextureType::array2D
+                        ? TextureViewDimension::array2D
+                        : TextureViewDimension::texture2D))
   {
     return viewRefused(
         outError,
-        "a multisampled texture takes only a 2d view (asked for %s)",
+        "a multisampled texture takes only a 2d view, or a 2d-array view "
+        "where it is an array (asked for %s)",
         name);
   }
   if (!formatHasAspect(tex->format(), desc->aspect))

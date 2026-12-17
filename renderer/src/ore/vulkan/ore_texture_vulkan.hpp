@@ -40,6 +40,8 @@ private:
   // A host's render target may lack sampled usage, so passes leave it an
   // attachment.
   bool m_vkSampleable = true;
+  // A host image's fragment density map, which is the host's to destroy.
+  VkImageView m_vkDensityMap = VK_NULL_HANDLE;
   // The frame a pass last resolved it in.
   uint64_t m_vkResolvedFrame = UINT64_MAX;
   // One flag per mip and layer, set once anything gives that subresource

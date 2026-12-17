@@ -444,6 +444,14 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.anisotropicFiltering = true;
   f.texture3D = true;
   f.textureArrays = true;
+  if (@available(macOS 10.15.4, iOS 13.0, tvOS 13.0, *))
+  {
+    f.multiview = [device supportsVertexAmplificationCount:kMultiviewViews];
+  }
+  if (@available(macOS 10.14, iOS 14.0, tvOS 14.0, *))
+  {
+    f.multisampledArrays = true;
+  }
   f.multisampledTextureRead = true;
   f.computeShaders = true;
   f.storageBuffers = true;
@@ -560,6 +568,13 @@ inline rcp<Texture> ContextMetal::mtlMakeTexture(const TextureDesc& desc)
   bool isMSAA = desc.sampleCount > 1 && desc.type == TextureType::texture2D;
   td.textureType = isMSAA ? MTLTextureType2DMultisample
                           : oreTextureTypeToMTL(desc.type);
+  if (@available(macOS 10.14, iOS 14.0, tvOS 14.0, *))
+  {
+    if (desc.sampleCount > 1 && desc.type == TextureType::array2D)
+    {
+      td.textureType = MTLTextureType2DMultisampleArray;
+    }
+  }
   td.pixelFormat = oreFormatToMTL(desc.format);
   td.width = desc.width;
   td.height = desc.height;
@@ -653,7 +668,8 @@ inline rcp<TextureView> ContextMetal::mtlMakeTextureView(
 
   auto view = rcp<TextureViewMetal>(new TextureViewMetal(ref_rcp(tex), desc));
 
-  if (tex->m_mtlTexture.textureType == MTLTextureType2DMultisample)
+  // Multisampled textures are only ever viewed whole.
+  if (tex->m_mtlTexture.sampleCount > 1)
     return view;
 
   MTLTextureType viewType;
@@ -912,6 +928,27 @@ inline rcp<Pipeline> ContextMetal::mtlMakePipeline(
   }
 
   rpd.rasterSampleCount = desc.sampleCount;
+  if (desc.multiview != 0)
+  {
+    if (@available(macOS 10.15.4, iOS 13.0, tvOS 13.0, *))
+    {
+      rpd.maxVertexAmplificationCount = desc.multiview;
+    }
+    // Metal asks what is rasterized of a pipeline that draws into layers.
+    switch (desc.topology)
+    {
+      case PrimitiveTopology::pointList:
+        rpd.inputPrimitiveTopology = MTLPrimitiveTopologyClassPoint;
+        break;
+      case PrimitiveTopology::lineList:
+      case PrimitiveTopology::lineStrip:
+        rpd.inputPrimitiveTopology = MTLPrimitiveTopologyClassLine;
+        break;
+      default:
+        rpd.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
+        break;
+    }
+  }
 
   if (desc.label)
   {
@@ -1190,8 +1227,23 @@ inline std::unique_ptr<RenderPass> ContextMetal::mtlBeginRenderPass(
     }
   }
 
+  rpd.renderTargetArrayLength = desc.multiview;
+
   id<MTLRenderCommandEncoder> encoder = [m_mtlCommandBuffer
       renderCommandEncoderWithDescriptor:rpd];
+  if (desc.multiview != 0)
+  {
+    if (@available(macOS 10.15.4, iOS 13.0, tvOS 13.0, *))
+    {
+      // Each view of a draw goes to the layer of its number.
+      MTLVertexAmplificationViewMapping views[kMultiviewViews] = {};
+      for (uint32_t i = 0; i < kMultiviewViews; ++i)
+      {
+        views[i].renderTargetArrayIndexOffset = i;
+      }
+      [encoder setVertexAmplificationCount:desc.multiview viewMappings:views];
+    }
+  }
 
   if (encoder == nil)
   {
@@ -1887,6 +1939,46 @@ rcp<TextureView> ContextMetal::wrapCanvasTexture(gpu::RenderCanvas* canvas)
 {
   assert(canvas != nullptr);
   return mtlWrapTarget(canvas->renderTarget());
+}
+
+bool ContextMetal::copyLayerToCanvas(
+    Texture* source, uint32_t layer, gpu::RenderCanvas* canvas)
+{
+  if (!layerFitsCanvas(source, layer, canvas))
+  {
+    return false;
+  }
+  auto* from = lite_rtti_cast<TextureMetal*>(source);
+  id<MTLTexture> to = static_cast<gpu::RenderTargetMetal*>(
+                          canvas->renderTarget())
+                          ->targetTexture();
+  std::string error;
+  // A blit between formats aborts under Metal's validation.
+  id<MTLCommandBuffer> commands = from != nullptr && to != nil &&
+                                          to.pixelFormat ==
+                                              from->mtlTexture().pixelFormat
+                                      ? copyCommands("a pass is open", &error)
+                                      : nil;
+  if (commands == nil)
+  {
+    return false;
+  }
+  id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+  [blit copyFromTexture:from->mtlTexture()
+            sourceSlice:layer
+            sourceLevel:0
+           sourceOrigin:MTLOriginMake(0, 0, 0)
+             sourceSize:MTLSizeMake(from->width(), from->height(), 1)
+              toTexture:to
+       destinationSlice:0
+       destinationLevel:0
+      destinationOrigin:MTLOriginMake(0, 0, 0)];
+  [blit endEncoding];
+  if (commands != m_mtlCommandBuffer)
+  {
+    [commands commit];
+  }
+  return true;
 }
 
 rcp<TextureView> ContextMetal::wrapRenderTarget(gpu::RenderTarget* target)

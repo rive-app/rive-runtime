@@ -28,6 +28,15 @@ public:
     // If this is set to a valid surface (and not a headless device), device
     // discovery will test for present compatibility to this surface
     VkSurfaceKHR presentationSurfaceForDeviceSelection = VK_NULL_HANDLE;
+
+    // Extensions a host needs besides ours, such as the ones an OpenXR
+    // runtime asks for. The device is not made without them.
+    rive::Span<const char*> extraExtensions;
+    // Enables multiview where the device has it, for a host with a headset.
+    bool multiview = false;
+    // Enables fragment density maps where the device takes them on ordinary
+    // images, for a host whose headset foveates.
+    bool fragmentDensityMap = false;
   };
 
   struct DriverVersion
@@ -123,6 +132,15 @@ private:
 
   std::optional<VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT>
   tryEnableListRestartFeatures(
+      VulkanInstance&,
+      const std::vector<VkExtensionProperties>& supportedExtensions,
+      std::vector<const char*>& extensions);
+
+  std::optional<VkPhysicalDeviceMultiviewFeatures> tryEnableMultiviewFeatures(
+      VulkanInstance&);
+
+  std::optional<VkPhysicalDeviceFragmentDensityMapFeaturesEXT>
+  tryEnableFragmentDensityMapFeatures(
       VulkanInstance&,
       const std::vector<VkExtensionProperties>& supportedExtensions,
       std::vector<const char*>& extensions);

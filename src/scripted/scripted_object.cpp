@@ -418,6 +418,7 @@ bool ScriptedObject::hydrateScriptInputs()
       return false;
     }
   }
+  const bool firstHydration = !m_inputsHydrated;
   m_inputsHydrated = true;
   // Finally initialize the script if it hasn't been initialized before.
   if (inits() && !m_userLuaInitDone)
@@ -427,6 +428,11 @@ bool ScriptedObject::hydrateScriptInputs()
       return false;
     }
     m_userLuaInitDone = true;
+  }
+  // One made while a session runs missed the call that started it.
+  if (firstHydration && m_vm->xrSessionRunning())
+  {
+    xrSessionChanged();
   }
   didHydrateScriptInputs();
   return true;
@@ -464,6 +470,25 @@ void ScriptedObject::disposeScriptedContext()
       m_vm->releaseRef(m_context);
     }
     m_context = 0;
+  }
+}
+
+void ScriptedObject::xrDraw()
+{
+  if (xrDraws() && m_inputsHydrated && m_vm != nullptr && m_vm->valid() &&
+      m_self != 0)
+  {
+    m_vm->callXRDraw(this, m_self);
+  }
+}
+
+void ScriptedObject::xrSessionChanged()
+{
+  // Not before init: the first hydration tells it of a running session.
+  if (xrSessionChanges() && m_inputsHydrated && m_vm != nullptr &&
+      m_vm->valid() && m_self != 0)
+  {
+    m_vm->callXRSessionChanged(this, m_self);
   }
 }
 
@@ -527,6 +552,8 @@ void ScriptedObject::scriptUpdate() {}
 // Inputs hold a back-pointer to their scripted object; without disposal
 // they dangle at teardown even when scripting is compiled out.
 void ScriptedObject::scriptDispose() { disposeScriptInputs(); }
+void ScriptedObject::xrDraw() {}
+void ScriptedObject::xrSessionChanged() {}
 #endif
 
 // Shared by both scripting flavors.

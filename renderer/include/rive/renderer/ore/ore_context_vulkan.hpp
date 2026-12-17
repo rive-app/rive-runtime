@@ -81,11 +81,15 @@ struct VKRenderPassKey
   StoreOp stencilStoreOp = StoreOp::discard;
   bool hasDepth = false;
   uint32_t sampleCount = 1;
+  uint32_t multiview = 0;
+  // A fragment density map is the last attachment.
+  bool densityMap = false;
 
   bool operator==(const VKRenderPassKey& o) const
   {
     if (colorCount != o.colorCount || hasDepth != o.hasDepth ||
-        sampleCount != o.sampleCount)
+        sampleCount != o.sampleCount || multiview != o.multiview ||
+        densityMap != o.densityMap)
       return false;
     for (uint32_t i = 0; i < colorCount; ++i)
     {
@@ -169,6 +173,16 @@ public:
 
   rcp<TextureView> wrapCanvasTexture(gpu::RenderCanvas* canvas) override;
   rcp<TextureView> wrapRenderTarget(gpu::RenderTarget*) override;
+  bool copyLayerToCanvas(
+      Texture* source,
+      uint32_t layer,
+      gpu::RenderCanvas* canvas) override;
+  // Borrows a host's image, which arrives as an attachment and is left as
+  // one. `densityMap` foveates every pass that draws or resolves into it.
+  rcp<Texture> wrapAttachmentImage(
+      VkImage image,
+      const TextureDesc& desc,
+      VkImageView densityMap = VK_NULL_HANDLE);
   rcp<TextureView> wrapRiveTexture(
       gpu::Texture* gpuTex,
       uint32_t width,
@@ -343,8 +357,8 @@ private:
   void vkSyncRiveTextures();
   // Loading a never written subresource reads undefined contents, and
   // some ICDs then reject every fragment of the pass, so a first use clears.
-  // Marks the view's mip and layer written either way.
-  static bool vkFirstUse(TextureView* view);
+  // Marks each layer a pass of this many views draws written either way.
+  static bool vkFirstUse(TextureView* view, uint32_t multiview);
   // A store gives its mip and layer contents, which a later pass that loads
   // them has to keep.
   static void vkMarkStored(const BindGroup& group);

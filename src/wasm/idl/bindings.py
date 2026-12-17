@@ -222,6 +222,7 @@ PODS = [
         u32('stencilStoreOp'),
         u32('stencilClearValue'),
         u32('labelSize'),
+        u32('multiview'),
     ]),
     # Counts slice the op's blob in field order: uniform buffers, textures,
     # samplers, then storage buffers, which take the uniform buffer's struct.
@@ -267,6 +268,7 @@ PODS = [
         u32('stencilWriteMask'),
         u32('sampleCount'),
         u32('unclippedDepth'),
+        u32('multiview'),
     ]),
 ]
 
@@ -315,6 +317,8 @@ FEATURES = [
     # Bytes and Vector inputs: records that ship packed, a buffer input,
     # a Vector input or field.
     'packedInputs',
+    # Head mounted hosts: rive/xr and Context.xrViews.
+    'xr',
 ]
 HOST_FEATURES = (1 << len(FEATURES)) - 1
 
@@ -541,6 +545,11 @@ NAMESPACES = [
         op('advance', [handle('artboard'), f32('seconds')], ret='u32'),
         op('update', [handle('artboard')]),
         op('draw', [handle('artboard'), handle('renderer')]),
+        # Has the artboard's scripts draw a headset's views, and tells them
+        # of a session change, for one a script owns and so the host never
+        # reaches.
+        op('xr_draw', [handle('artboard')]),
+        op('xr_session_changed', [handle('artboard')]),
         # vmi 0 auto-creates the clone's instance like the Luau lane.
         op('instance', [handle('artboard'), handle('vmi')], ret='u32'),
         # The bound view model instance as a new vmi handle.
@@ -1618,6 +1627,9 @@ NAMESPACES = [
         op('loaded', [handle('file')], ret='u32'),
         # IsolationWire: where the file lives.
         op('isolation', [handle('file')], ret='u32'),
+        # Lets the file's scripts see the headset the caller sees. Without
+        # it a decoded file is told there is none.
+        op('grant_xr', [handle('file')]),
         # A handle on the lane the file's artboards run on, the main lane
         # for a file decoded by decode. rive_lanes_v1 reads its state, stops
         # it and releases the handle; the lane itself lasts as long as the
@@ -1799,6 +1811,110 @@ NAMESPACES = [
             u32('offset'),
             mutbuf('uint8_t', 'out', 'outByteCount', written='size'),
         ], ret='u32', guard='WITH_RIVE_TOOLS'),
+    ], as_class=False),
+    # Head mounted hosts. Every op answers 0 on a flat one.
+    ns('rive_xr_v1', 'xr', [
+        # props receives the session state, blend mode, view count, latched
+        # frame id, world origin, input count, multiview and whether this
+        # file may configure. Returns 0 on a flat host, props unwritten.
+        op('views', [mutbuf('uint32_t', 'props', 'propCount')], ret='u32'),
+        # out receives a view's position x y z, orientation x y z w, the
+        # fov's left right up down, then near and far. Returns the view's
+        # eye plus one, 0 past the last view.
+        op('view', [u32('index'), mutbuf('float', 'out', 'outCount')],
+           ret='u32'),
+        # out receives an input's aim position x y z and orientation x y z w,
+        # the same for its grip, then select, squeeze and the thumbstick's x
+        # and y. Returns 0 past the last input, else bit 0 set, handedness in
+        # bits 1 and 2, kind in bits 3 to 5, bit 6 for an aim, bit 7 for a
+        # grip, bit 8 for joints, then the thumbstick's click, the primary,
+        # secondary and menu buttons in bits 9 to 12.
+        op('input', [u32('index'), mutbuf('float', 'out', 'outCount')],
+           ret='u32'),
+        # Shakes an input: amplitude 0 to 1, for seconds, at a frequency in
+        # hertz or the host's own at 0. Ignored where the host cannot.
+        op('vibrate', [u32('index'), f32('amplitude'), f32('seconds'),
+                       f32('frequency')]),
+        # out receives a hand's 26 joints, each as position x y z,
+        # orientation x y z w, then radius. Returns 0, writing nothing, when
+        # the input has no joints or out is too small.
+        op('input_joints', [u32('index'), mutbuf('float', 'out', 'outCount')],
+           ret='u32'),
+        # When the latched frame is expected on screen, in seconds.
+        op('display_time', ret='f64'),
+        # A view over the image the host hands a view, and over its depth
+        # image; both mirror rive_gpu_v1.target_view.
+        op('view_target', [
+            u32('index'),
+            u32('current'),
+            mutbuf('uint32_t', 'props', 'propCount'),
+        ], ret='u32'),
+        op('view_depth', [
+            u32('index'),
+            u32('current'),
+            mutbuf('uint32_t', 'props', 'propCount'),
+        ], ret='u32'),
+        # The clip planes the host builds its next cameras with. A pair that
+        # is not two distances in order is ignored.
+        op('set_clip', [f32('nearZ'), f32('farZ')]),
+        op('near', ret='f32'),
+        op('far', ret='f32'),
+        # What the script would like the next session's blend mode and world
+        # origin to be.
+        op('prefer_blend_mode', [u32('mode')]),
+        op('prefer_space', [u32('space')]),
+        # The display's refresh rate in hertz, 0 where the host does not
+        # say, the rates it can run at, and the one the script would like.
+        op('refresh_rate', ret='f32'),
+        op('refresh_rates', [mutbuf('float', 'out', 'outCount')], ret='u32'),
+        op('prefer_refresh_rate', [f32('hertz')]),
+        # How far the views' edges drop in resolution, 0 to 3: what the
+        # host gives, and what the script would like.
+        op('foveation', ret='u32'),
+        op('prefer_foveation', [u32('level')]),
+        # The real room. request_room says a script would like it; room
+        # answers its state, 0 where the host has none, and writes the
+        # revision of its planes and their count into props.
+        op('request_room', []),
+        op('request_room_setup', []),
+        op('room', [mutbuf('uint32_t', 'props', 'propCount')], ret='u32'),
+        # out receives a plane's position x y z, orientation x y z w, width
+        # and height. Returns 0 past the last plane, else bit 0 set, its
+        # alignment in bits 1 and 2, its kind in bits 3 to 5 and its id from
+        # bit 8 up.
+        op('plane', [u32('index'), mutbuf('float', 'out', 'outCount')],
+           ret='u32'),
+        # out receives a plane's outer edge as x y pairs. Returns how many
+        # points it has, writing none of them when out is too small.
+        op('plane_outline', [u32('index'),
+                             mutbuf('float', 'out', 'outCount')], ret='u32'),
+        # ray is an origin x y z then a direction x y z. out receives the
+        # hit's position, normal and distance. Returns the plane's id, 0 for
+        # no hit.
+        op('raycast_planes', [buf('float', 'ray', 'rayCount'),
+                              mutbuf('float', 'out', 'outCount')], ret='u32'),
+        # pose is a position x y z then an orientation x y z w. Returns an
+        # anchor's id, 0 where the host has none to give.
+        op('anchor_new', [buf('float', 'pose', 'poseCount')], ret='u32'),
+        # out receives where the anchor is. Returns its state: 0 pending, 1
+        # tracked, 2 lost, 3 gone.
+        op('anchor', [u32('id'), mutbuf('float', 'out', 'outCount')],
+           ret='u32'),
+        op('anchor_release', [u32('id')]),
+        # out receives the flat panel's position x y z, orientation x y z w,
+        # then width and height in meters. Returns bits: 1 visible, 2 follows
+        # the head, 4 placed by a script, 8 the host draws a cursor.
+        op('panel', [mutbuf('float', 'out', 'outCount')], ret='u32'),
+        op('panel_show', [u32('visible')]),
+        op('panel_follow_head', [u32('follows')]),
+        op('panel_cursor', [u32('shown')]),
+        # A pose whose orientation has no length, or a size that is not
+        # above zero, is ignored.
+        op('panel_place', [
+            f32('x'), f32('y'), f32('z'),
+            f32('qx'), f32('qy'), f32('qz'), f32('qw'),
+        ]),
+        op('panel_resize', [f32('width'), f32('height')]),
     ], as_class=False),
 ]
 

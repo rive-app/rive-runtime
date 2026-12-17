@@ -313,6 +313,10 @@ extern "C" void gms_build_registry()
       ore_deferred_target_parity,
       ore_deferred_target_immediate,
       ore_deferred_target)
+  MAKE_PARITY_GM2(
+      ore_deferred_outputs_parity,
+      ore_deferred_outputs_immediate,
+      ore_deferred_outputs)
 #endif
 #endif
   // 2D only so these are not gated on Ore.

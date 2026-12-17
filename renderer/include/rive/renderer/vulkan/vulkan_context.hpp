@@ -50,6 +50,12 @@ struct VulkanFeatures
 
   // VkPhysicalDeviceFeatures. An indirect draw may name a first instance.
   bool drawIndirectFirstInstance = false;
+
+  // VkPhysicalDeviceMultiviewFeatures.
+  bool multiview = false;
+
+  // VK_EXT_fragment_density_map, on images made without the subsampled flag.
+  bool fragmentDensityMap = false;
 };
 
 // Wraps a VkDevice, function dispatch table, and VMA library instance.

@@ -117,7 +117,13 @@ public:
   Context* oreContext() override
   {
     ++asked;
-    return hasOre ? &m_ore : nullptr;
+    return hasOre && !onlyExisting ? &m_ore : nullptr;
+  }
+  // What an inline host does on a frame with no Ore of its own.
+  bool onlyExisting = false;
+  Context* existingOreContext() override
+  {
+    return onlyExisting ? &m_ore : nullptr;
   }
   gpu::RenderTarget* targetRenderTarget() override
   {
@@ -331,9 +337,16 @@ TEST_CASE(
   replayer.replayFrame(rive::cmd::snapshotFrame(session), sink);
   CHECK(sink.submitted() == 1);
 
+  // As does one whose host hands its context only to frames with Ore, or a
+  // read back would never settle once a script stops drawing.
+  sink.onlyExisting = true;
+  replayer.replayFrame(rive::cmd::snapshotFrame(session), sink);
+  CHECK(sink.submitted() == 2);
+  sink.onlyExisting = false;
+
   replayer.reset();
   replayer.replayFrame(rive::cmd::snapshotFrame(session), sink);
-  CHECK(sink.submitted() == 1);
+  CHECK(sink.submitted() == 2);
 }
 
 TEST_CASE("the target view cannot be sampled", "[ore][cmd][target]")

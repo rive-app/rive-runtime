@@ -796,6 +796,7 @@ void ProcessScene::receive(const uint8_t* at)
       answer.turn = reader.pod<uint64_t>();
       answer.stopped = reader.pod<uint8_t>() != 0;
       answer.micros = reader.pod<uint32_t>();
+      answer.xr = reader.pod<SceneFrame::XR>();
       // Small, and copied so they are aligned; the streams are read where
       // they lie.
       std::vector<SceneFrame::Instance> instances;
@@ -1415,6 +1416,7 @@ bool SceneChildRun::write(SceneFrame& frame)
   message.pod(frame.turn);
   message.pod(static_cast<uint8_t>(frame.stopped));
   message.pod(frame.micros);
+  message.pod(frame.xr);
   message.list(frame.instances);
   message.pod(static_cast<uint32_t>(frame.changes.size()));
   for (const SceneFrame::Change& change : frame.changes)

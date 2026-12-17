@@ -221,6 +221,26 @@ struct OreResident
   // A wrapped host target must not outlive its frame: the host may resize
   // or present the image once the frame ends.
   std::vector<ResourceHandle> frameTargets;
+  // The host's numbered outputs for the Ore run being replayed, unset when
+  // the run has none.
+  std::function<rive::gpu::RenderTarget*(uint32_t slot)> outputTarget;
+  std::function<rcp<TextureView>(uint32_t slot)> outputDepth;
+  // Preferred over outputTarget where it answers, as for a layered output.
+  std::function<rcp<TextureView>(uint32_t slot)> outputColor;
+  // The wrapped color outputs of the run with the slot each names, and a
+  // bit per slot a replayed pass began on.
+  std::vector<std::pair<ResourceHandle, uint32_t>> frameOutputs;
+  uint32_t outputsBegun = 0;
+  void noteOutputBegun(ResourceHandle view)
+  {
+    for (const auto& [id, slot] : frameOutputs)
+    {
+      if (id == view && slot < 32)
+      {
+        outputsBegun |= 1u << slot;
+      }
+    }
+  }
   void releaseFrameTargets()
   {
     for (ResourceHandle id : frameTargets)
@@ -228,6 +248,7 @@ struct OreResident
       objects[id] = nullptr;
     }
     frameTargets.clear();
+    frameOutputs.clear();
   }
 
   // Links still running, oldest first, with the name a failure reports.
@@ -719,6 +740,7 @@ inline bool replayOreLifecycle(
       d.cullMode = pod.cullMode;
       d.winding = pod.winding;
       d.unclippedDepth = pod.unclippedDepth != 0;
+      d.multiview = pod.multiview;
       for (uint32_t i = 0; i < 4; ++i)
       {
         d.colorTargets[i] = pod.colorTargets[i];
@@ -991,33 +1013,84 @@ inline bool replayOreLifecycle(
     {
       // The consumer performs the real wrap reserved at record time.
       auto pod = reader.read<WrapCanvasViewPOD>();
-      if (pod.mode == static_cast<uint32_t>(WrapCanvasViewMode::targetView))
+      const bool isOutput = isOutputWrap(pod.mode);
+      if (isOutput && outputWrapIsDepth(pod.mode))
       {
-        rive::gpu::RenderTarget* target = ctx.renderTarget();
-        // Recorded again every frame, so a target that is absent or of
-        // another size is only awaited.
-        if (target == nullptr ||
-            packTargetSize(target->width(), target->height()) != pod.canvasId)
+        rcp<TextureView> depth = table.outputDepth != nullptr
+                                     ? table.outputDepth(
+                                           outputWrapSlot(pod.mode))
+                                     : nullptr;
+        if (depth == nullptr ||
+            packTargetSize(depth->width(), depth->height()) != pod.canvasId)
         {
           return skipUnresolvedMake(
               pod.id,
               pod.generation,
-              "targetView",
+              "outputDepthView",
+              nullptr,
+              true);
+        }
+        table.set(
+            pod.id,
+            std::move(depth),
+            pod.generation,
+            OreKind::textureView);
+        table.frameTargets.push_back(pod.id);
+        return true;
+      }
+      if (isOutput ||
+          pod.mode == static_cast<uint32_t>(WrapCanvasViewMode::targetView))
+      {
+        const char* what = isOutput ? "outputView" : "targetView";
+        rcp<TextureView> wrapped = isOutput && table.outputColor != nullptr
+                                       ? table.outputColor(
+                                             outputWrapSlot(pod.mode))
+                                       : nullptr;
+        rive::gpu::RenderTarget* target = nullptr;
+        if (wrapped == nullptr)
+        {
+          target = !isOutput ? ctx.renderTarget()
+                   : table.outputTarget != nullptr
+                       ? table.outputTarget(outputWrapSlot(pod.mode))
+                       : nullptr;
+        }
+        const uint32_t size = wrapped != nullptr ? packTargetSize(
+                                                       wrapped->width(),
+                                                       wrapped->height())
+                              : target != nullptr ? packTargetSize(
+                                                        target->width(),
+                                                        target->height())
+                                                  : ~pod.canvasId;
+        // Recorded again every frame, so a target that is absent or of
+        // another size is only awaited.
+        if (size != pod.canvasId)
+        {
+          return skipUnresolvedMake(
+              pod.id,
+              pod.generation,
+              what,
               nullptr,
               true);
         }
         OwnRefusal refusal(ctx);
-        rcp<TextureView> wrapped = ctx.wrapRenderTarget(target);
+        if (wrapped == nullptr)
+        {
+          wrapped = ctx.wrapRenderTarget(target);
+        }
         if (wrapped != nullptr)
         {
           table.frameTargets.push_back(pod.id);
+          if (isOutput)
+          {
+            table.frameOutputs.emplace_back(pod.id, outputWrapSlot(pod.mode));
+          }
         }
         setMade(
             pod.id,
             pod.generation,
             OreKind::textureView,
             std::move(wrapped),
-            "targetView",
+            what,
             nullptr,
             ctx.lastError());
         return true;

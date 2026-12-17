@@ -75,7 +75,9 @@ static rcp<File> importScene(
   {
     return options.import(bytes, &recorder, &result, {options.note, log});
   }
-  return importDecodedFile(bytes, &recorder, &result);
+  // A lane's own file sees what its lane was told of the headset, which is
+  // nothing unless the host granted the lane.
+  return importDecodedFile(bytes, &recorder, &result, /*laneRoot=*/true);
 }
 
 SceneBody::SceneBody(
@@ -221,6 +223,9 @@ void SceneBody::take(Reader& reader)
   auto kind = reader.pod<Kind>();
   switch (kind)
   {
+    case Kind::xr:
+      readXR(reader);
+      return;
     case Kind::tick:
     {
       m_turn = reader.pod<uint64_t>();
@@ -470,6 +475,83 @@ void SceneBody::advance(Root& root)
   }
 }
 
+// The host's headset as it latched it for this turn: what the scripts here
+// read, since the host itself is on another thread or in another process.
+void SceneBody::readXR(Reader& reader)
+{
+  m_xr.state = reader.pod<XRHost::SessionState>();
+  m_xr.blend = reader.pod<XRHost::BlendMode>();
+  m_xr.origin = reader.pod<XRHost::Space>();
+  m_xr.frame = reader.pod<uint32_t>();
+  m_xr.time = reader.pod<double>();
+  m_xr.configures = reader.pod<uint8_t>() != 0;
+  // What a script here asked for and the host has not yet been told stands:
+  // the host's word would otherwise take it back before it is sent.
+  const float nearZ = reader.pod<float>();
+  const float farZ = reader.pod<float>();
+  if (!m_xrGranted ||
+      (m_xr.nearZ() == m_xrNearGiven && m_xr.farZ() == m_xrFarGiven))
+  {
+    m_xrNearGiven = nearZ;
+    m_xrFarGiven = farZ;
+    m_xr.setClipPlanes(nearZ, farZ);
+  }
+  const XRPanelState panel = reader.pod<XRPanelState>();
+  if (!m_xrGranted ||
+      memcmp(&m_xr.panel(), &m_xrPanelGiven, sizeof(panel)) == 0)
+  {
+    m_xrPanelGiven = panel;
+    m_xr.panel() = panel;
+  }
+  const uint32_t width = reader.pod<uint32_t>();
+  const uint32_t height = reader.pod<uint32_t>();
+  // Counts from a host are never more than a headset's eyes and hands.
+  const uint32_t views = std::min(reader.pod<uint32_t>(), 16u);
+  m_xr.views.resize(views);
+  for (XRViewState& view : m_xr.views)
+  {
+    view = reader.pod<XRViewState>();
+  }
+  const uint32_t inputs = std::min(reader.pod<uint32_t>(), 16u);
+  m_xr.inputs.resize(inputs);
+  m_xr.joints.resize(inputs * kXRJointCount);
+  for (uint32_t i = 0; i < inputs; i++)
+  {
+    m_xr.inputs[i] = reader.pod<XRInputState>();
+    for (uint32_t joint = 0; joint < kXRJointCount && m_xr.inputs[i].hasJoints;
+         joint++)
+    {
+      m_xr.joints[i * kXRJointCount + joint] = reader.pod<XRJointState>();
+    }
+  }
+  // A message cut short tells of no headset, not of half of one.
+  if (reader.failed())
+  {
+    m_xr.state = XRHost::SessionState::none;
+    m_xr.views.clear();
+    m_xr.inputs.clear();
+    return;
+  }
+  if (!m_xrGranted)
+  {
+    m_xrGranted = true;
+    m_recorder.setXRHost(&m_xr);
+  }
+  // Every view has an image of the same size, with depth, as the host's.
+  if (views != m_xrOutputs || width != m_xrWidth || height != m_xrHeight)
+  {
+    m_xrOutputs = views;
+    m_xrWidth = width;
+    m_xrHeight = height;
+    ore::Context::OutputDesc desc;
+    desc.color = {width, height, ore::TextureFormat::rgba8unorm, 1};
+    desc.hasDepth = true;
+    desc.depthFormat = ore::TextureFormat::depth32float;
+    const std::vector<ore::Context::OutputDesc> descs(views, desc);
+    m_recorder.oreContext().setOutputs(descs);
+  }
+}
+
 void SceneBody::frame(SceneFrame& finished)
 {
   if (m_options.beforeFrame)
@@ -494,6 +576,53 @@ void SceneBody::frame(SceneFrame& finished)
     artboard->drawInternal(m_renderer.get());
     m_renderer->restore();
     groups.push_back(id);
+  }
+  if (m_xrGranted)
+  {
+    // As a host does for its own file: told of a session's changes once the
+    // cameras are in, then asked to draw the views.
+    const bool running = m_xr.viewCount() != 0;
+    const bool changed = running != m_xrTold ||
+                         (running && m_xr.state != m_xrToldState);
+    m_xrTold = running;
+    m_xrToldState = m_xr.state;
+    for (auto& [id, root] : m_roots)
+    {
+      ArtboardInstance* artboard = root->root.artboard.get();
+      if (changed)
+      {
+        artboard->xrSessionChanged();
+      }
+      if (running)
+      {
+        artboard->xrDraw();
+      }
+    }
+    // What its scripts asked of the headset goes back for the host to weigh.
+    SceneFrame::XR& xr = finished.xr;
+    xr.granted = 1;
+    if (m_xr.preferredBlendMode() != m_xrBlendSent)
+    {
+      m_xrBlendSent = m_xr.preferredBlendMode();
+      xr.prefersBlend = m_xrBlendSent ? 1 : 2;
+      xr.blend = (uint32_t)m_xrBlendSent.value_or(XRHost::BlendMode::opaque);
+    }
+    if (m_xr.preferredSpace() != m_xrSpaceSent)
+    {
+      m_xrSpaceSent = m_xr.preferredSpace();
+      xr.prefersSpace = m_xrSpaceSent ? 1 : 2;
+      xr.space = (uint32_t)m_xrSpaceSent.value_or(XRHost::Space::floor);
+    }
+    xr.nearZ = m_xr.nearZ();
+    xr.farZ = m_xr.farZ();
+    xr.clipped = xr.nearZ != m_xrNearGiven || xr.farZ != m_xrFarGiven;
+    xr.panel = m_xr.panel();
+    xr.panelChanged = memcmp(&xr.panel, &m_xrPanelGiven, sizeof(xr.panel)) != 0;
+    // Told now. The host's next word says what came of it.
+    m_xrNearGiven = xr.nearZ;
+    m_xrFarGiven = xr.farZ;
+    m_xrPanelGiven = xr.panel;
+    xr.viewsDrawn = m_recorder.oreContext().drawnOutputs();
   }
   finished.frame = takeSplicedFrame(m_recorder);
   finished.frame.groups = std::move(groups);
@@ -983,8 +1112,47 @@ void SplicedScene::take(
     m_state = State::stopped;
     return;
   }
+  // Our own grant decides, not the lane's word that it has one.
+  if (m_xrGranted && answer.xr.granted != 0)
+  {
+    XRHost* headset = m_xrConfigures ? m_host.xrHost() : nullptr;
+    if (headset != nullptr)
+    {
+      const SceneFrame::XR& xr = answer.xr;
+      if (xr.prefersBlend == 2)
+      {
+        headset->preferBlendMode(std::nullopt);
+      }
+      else if (
+          xr.prefersBlend == 1 &&
+          xr.blend <= (uint32_t)XRHost::BlendMode::alphaBlend)
+      {
+        headset->preferBlendMode((XRHost::BlendMode)xr.blend);
+      }
+      if (xr.prefersSpace == 2)
+      {
+        headset->preferSpace(std::nullopt);
+      }
+      else if (
+          xr.prefersSpace == 1 &&
+          xr.space <= (uint32_t)XRHost::Space::headStart)
+      {
+        headset->preferSpace((XRHost::Space)xr.space);
+      }
+      if (xr.clipped != 0)
+      {
+        headset->setClipPlanes(xr.nearZ, xr.farZ);
+      }
+      if (xr.panelChanged != 0 && xrPanelIsSound(xr.panel))
+      {
+        headset->panel() = xr.panel;
+      }
+    }
+    m_xrDrewViews = m_xrDrewViews || answer.xr.viewsDrawn != 0;
+  }
   if (answer.drew)
   {
+    m_tookSinceDraw = true;
     m_stream.submit(frame);
     m_takenHolds = m_stream.drawn();
     m_takenFrame = answer.turn;
@@ -1089,6 +1257,68 @@ void SplicedScene::flush()
   }
 }
 
+void SplicedScene::grantXR(bool configures)
+{
+  // Sent now as well as with every turn: an artboard may be opened, and its
+  // scripts look, before the next.
+  m_xrGranted = true;
+  m_xrConfigures = configures;
+  writeXR();
+}
+
+void SplicedScene::writeXR()
+{
+  XRHostSnapshot said;
+  uint32_t width = 0;
+  uint32_t height = 0;
+  if (XRHost* headset = m_host.xrHost())
+  {
+    said.copy(*headset);
+    said.setClipPlanes(headset->nearZ(), headset->farZ());
+    said.panel() = headset->panel();
+    // The size of the images the host gives its views.
+#ifdef RIVE_DEFERRED_ORE
+    ore::Context* gpu = m_host.ore();
+    if (rcp<ore::TextureView> view = gpu != nullptr && said.viewCount() != 0
+                                         ? gpu->outputView(0)
+                                         : nullptr)
+    {
+      width = view->width();
+      height = view->height();
+    }
+#endif
+  }
+  Writer message(m_outbox, Kind::xr);
+  message.pod(said.state);
+  message.pod(said.blend);
+  message.pod(said.origin);
+  message.pod(said.frame);
+  message.pod(said.time);
+  message.pod<uint8_t>(m_xrConfigures ? 1 : 0);
+  message.pod(said.nearZ());
+  message.pod(said.farZ());
+  message.pod(said.panel());
+  message.pod(width);
+  message.pod(height);
+  // A host with no images for its views has none to draw.
+  message.pod(width != 0 ? said.viewCount() : 0u);
+  for (uint32_t i = 0; width != 0 && i < said.viewCount(); i++)
+  {
+    message.pod(said.views[i]);
+  }
+  message.pod(said.inputCount());
+  for (uint32_t i = 0; i < said.inputCount(); i++)
+  {
+    message.pod(said.inputs[i]);
+    for (uint32_t joint = 0; joint < kXRJointCount && said.inputs[i].hasJoints;
+         joint++)
+    {
+      message.pod(said.joints[i * kXRJointCount + joint]);
+    }
+  }
+  message.finish();
+}
+
 void SplicedScene::post()
 {
   sendWrites();
@@ -1112,6 +1342,10 @@ void SplicedScene::post()
       found.advanced = false;
       found.seconds = 0;
     }
+  }
+  if (m_xrGranted)
+  {
+    writeXR();
   }
   Writer tick(m_outbox, Kind::tick);
   tick.pod(++m_turn);
@@ -1211,6 +1445,13 @@ void SplicedScene::draw(
     // A host that drew again before it advanced has what trailed already.
     m_skip = Skip::none;
   }
+  // A lane that draws the headset's views and has nothing new leaves them
+  // as they were, where the host would otherwise show them empty.
+  if (m_xrGranted && m_xrDrewViews && !m_tookSinceDraw)
+  {
+    m_host.holdOutputs();
+  }
+  m_tookSinceDraw = false;
   m_stream.draw(renderer, instance);
 }
 

@@ -248,8 +248,11 @@ static VkStencilOpState oreStencilFaceToVk(
 
 PipelineVulkan::~PipelineVulkan()
 {
-  if (m_vkPipeline != VK_NULL_HANDLE && m_vkDestroyPipeline != nullptr)
-    m_vkDestroyPipeline(m_vkDevice, m_vkPipeline, nullptr);
+  for (VkPipeline made : {m_vkPipeline, m_vkFoveatedPipeline})
+  {
+    if (made != VK_NULL_HANDLE && m_vkDestroyPipeline != nullptr)
+      m_vkDestroyPipeline(m_vkDevice, made, nullptr);
+  }
   if (m_vkPipelineLayout != VK_NULL_HANDLE &&
       m_vkDestroyPipelineLayout != nullptr)
     m_vkDestroyPipelineLayout(m_vkDevice, m_vkPipelineLayout, nullptr);
@@ -515,6 +518,7 @@ rcp<Pipeline> ContextVulkan::makePipeline(
   // --- Build a VKRenderPassKey from the pipeline's color/depth formats.
   struct VKRenderPassKey key{};
   key.colorCount = desc.colorCount;
+  key.multiview = desc.multiview;
   key.sampleCount = desc.sampleCount;
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {
@@ -552,6 +556,7 @@ rcp<Pipeline> ContextVulkan::makePipeline(
   pipelineCI.renderPass = compatRenderPass;
   pipelineCI.subpass = 0;
 
+  pipeline->m_vkDestroyPipeline = m_vk->DestroyPipeline;
   VkResult vkr = m_vk->CreateGraphicsPipelines(
       m_vk->device,
       m_vk->pipelineCache(),
@@ -559,6 +564,20 @@ rcp<Pipeline> ContextVulkan::makePipeline(
       &pipelineCI,
       nullptr,
       &pipeline->m_vkPipeline);
+  // Only a multiview pass into a host's image is foveated.
+  if (vkr == VK_SUCCESS && desc.multiview != 0 &&
+      m_vk->features.fragmentDensityMap)
+  {
+    key.densityMap = true;
+    pipelineCI.renderPass = getOrCreateRenderPass(key);
+    vkr = m_vk->CreateGraphicsPipelines(
+        m_vk->device,
+        m_vk->pipelineCache(),
+        1,
+        &pipelineCI,
+        nullptr,
+        &pipeline->m_vkFoveatedPipeline);
+  }
   for (VkShaderModule entryModule : entryModules)
   {
     if (entryModule != VK_NULL_HANDLE)
@@ -573,7 +592,6 @@ rcp<Pipeline> ContextVulkan::makePipeline(
       *outError = m_lastError;
     return nullptr;
   }
-  pipeline->m_vkDestroyPipeline = m_vk->DestroyPipeline;
 
   return pipeline;
 }

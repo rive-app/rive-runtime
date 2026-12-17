@@ -100,6 +100,8 @@ private:
     rcp<Texture> texture;
   };
   ResolveTarget m_vkResolveTargets[4];
+  // Whether the render pass has a density map, which picks the pipeline.
+  bool m_vkFoveated = false;
   VkImage m_vkDepthImage = VK_NULL_HANDLE;
   VkImageSubresourceRange m_vkDepthRange = {};
   rcp<Texture> m_vkDepthTexture;

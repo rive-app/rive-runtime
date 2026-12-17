@@ -6,6 +6,7 @@
 
 #include "rive/renderer/cmd/deferred_canvas.hpp"
 #include "rive/renderer/cmd/foreign_image_registry.hpp"
+#include "rive/xr/xr_host.hpp"
 #include "rive/renderer/cmd/deferred_canvas_host.hpp"
 #include "rive/renderer/cmd/deferred_render_factory.hpp"
 #include "rive/renderer/cmd/render_replay.hpp"
@@ -19,6 +20,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // DeferredSession owns a deferred frame: the 2D stream (it is a
@@ -61,7 +63,9 @@ public:
     return m_realResources;
   }
   uint32_t drawnTargetSize() const { return 0; }
+  uint32_t drawnOutputs() const { return 0; }
   void setTarget(const ore::Context::TargetDesc&) {}
+  void setOutputs(Span<const ore::Context::OutputDesc>) {}
   void drainPendingDestroys() {}
   void finishOpenPassesFrom(uint64_t) {}
   void resetFrame() {}
@@ -283,6 +287,11 @@ public:
   }
 #endif
   cmd::DeferredCanvasHost* deferredCanvasHost() override { return this; }
+
+  // Set before a file imports, since its scripts ask in init. The host
+  // outlives the session.
+  void setXRHost(XRHost* host) { m_xrHost = host; }
+  XRHost* xrHost() override { return m_xrHost; }
 
   // Recording: the stream only names the canvas, and whoever replays
   // resolves it against its own device.
@@ -576,8 +585,12 @@ public:
 
   // Replay bindings are per frame so the retained set stays bounded; each
   // frame's draws re-register what they reference.
+  void holdOutputs() override { m_outputsHeld = true; }
+  bool outputsHeld() const { return m_outputsHeld; }
+
   void resetFrame()
   {
+    m_outputsHeld = false;
     DeferredFactory::resetFrame();
     m_ore.resetFrame();
     m_oreSegments.clear();
@@ -895,6 +908,8 @@ private:
   std::unordered_map<uint64_t, std::unique_ptr<Renderer>> m_screenRenderers;
   bool m_hasOreMarker = false;
   bool m_composedLayerMask = false;
+  XRHost* m_xrHost = nullptr;
+  bool m_outputsHeld = false;
   bool m_goneCanvasesTaken = false;
   std::shared_ptr<std::atomic<bool>>
       m_layerMaskFailed = std::make_shared<std::atomic<bool>>(false);

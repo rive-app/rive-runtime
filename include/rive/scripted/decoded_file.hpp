@@ -17,10 +17,17 @@ class ViewModelInstance;
 /// context:decodeFile's import, shared by the script backends: embedded
 /// assets only (no loader), a VM of its own for any scripts, and only
 /// Rive-signed scripts run, whatever this build allows otherwise.
+// Whether this thread is inside importDecodedFile, so what a file makes as
+// it is read knows a script decoded it, whichever language the script is.
+bool importingDecodedFile();
+
+// `laneRoot` is the file a lane runs: read like one a script decoded, but
+// the host's to grant things to through its lane.
 rcp<File> importDecodedFile(
     Span<const uint8_t> bytes,
     Factory* factory,
-    ImportResult* result);
+    ImportResult* result,
+    bool laneRoot = false);
 
 /// A decoded file's artboard with an instance of its own view model, which
 /// the artboard's binds name; the host's would resolve nothing, or the

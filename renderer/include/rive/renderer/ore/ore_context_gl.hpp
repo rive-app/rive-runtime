@@ -103,6 +103,11 @@ public:
 
   rcp<TextureView> wrapCanvasTexture(gpu::RenderCanvas* canvas) override;
   rcp<TextureView> wrapRenderTarget(gpu::RenderTarget* target) override;
+  // Leaves the framebuffer bindings changed.
+  bool copyLayerToCanvas(
+      Texture* source,
+      uint32_t layer,
+      gpu::RenderCanvas* canvas) override;
   rcp<TextureView> wrapRiveTexture(
       gpu::Texture* gpuTex,
       uint32_t width,

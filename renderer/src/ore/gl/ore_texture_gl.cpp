@@ -8,6 +8,11 @@
 #include <cstring>
 #include <vector>
 
+#ifdef RIVE_WEBGL
+#include <emscripten/emscripten.h>
+#include <emscripten/html5.h>
+#endif
+
 namespace rive::ore
 {
 
@@ -192,14 +197,68 @@ static GLenum oreFormatToGLType(TextureFormat fmt)
 //     RIVE_UNREACHABLE();
 // }
 
+#ifdef RIVE_WEBGL
+// Emscripten binds neither the extension nor its one call.
+EM_JS(bool, enable_OVR_multiview2, (EMSCRIPTEN_WEBGL_CONTEXT_HANDLE gl), {
+  gl = GL.getContext(gl).GLctx;
+  gl.multiview = gl["getExtension"]("OVR_multiview2");
+  return Boolean(gl.multiview);
+});
+
+EM_JS(
+    void,
+    framebufferTextureMultiviewOVR,
+    (EMSCRIPTEN_WEBGL_CONTEXT_HANDLE gl,
+     GLenum target,
+     GLenum attachment,
+     GLuint texture,
+     GLint level,
+     GLint baseViewIndex,
+     GLsizei numViews),
+    {
+      gl = GL.getContext(gl).GLctx;
+      gl.multiview["framebufferTextureMultiviewOVR"](
+          target,
+          attachment,
+          GL.textures[texture],
+          level,
+          baseViewIndex,
+          numViews);
+    });
+#endif
+
+bool glEnableMultiview()
+{
+#ifdef RIVE_WEBGL
+  return enable_OVR_multiview2(emscripten_webgl_get_current_context());
+#else
+  return false;
+#endif
+}
+
 void glAttachTextureLayer(
     unsigned int framebuffer,
     unsigned int attachment,
     TextureType type,
     unsigned int texture,
     uint32_t mipLevel,
-    uint32_t layer)
+    uint32_t layer,
+    uint32_t views)
 {
+#ifdef RIVE_WEBGL
+  if (views != 0)
+  {
+    framebufferTextureMultiviewOVR(
+        emscripten_webgl_get_current_context(),
+        framebuffer,
+        attachment,
+        texture,
+        mipLevel,
+        layer,
+        views);
+    return;
+  }
+#endif
   if (type == TextureType::array2D || type == TextureType::texture3D)
   {
     glFramebufferTextureLayer(

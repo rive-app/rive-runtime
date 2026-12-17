@@ -499,6 +499,16 @@ void rive_web_artboard_draw(uint32_t vmHandle, uint32_t artboard, uint32_t rende
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     artboardDrawImpl(vm, artboard, renderer);
 }
+void rive_web_artboard_xr_draw(uint32_t vmHandle, uint32_t artboard)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    artboardXrDrawImpl(vm, artboard);
+}
+void rive_web_artboard_xr_session_changed(uint32_t vmHandle, uint32_t artboard)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    artboardXrSessionChangedImpl(vm, artboard);
+}
 uint32_t rive_web_artboard_instance(uint32_t vmHandle, uint32_t artboard, uint32_t vmi)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -2082,6 +2092,11 @@ uint32_t rive_web_file_isolation(uint32_t vmHandle, uint32_t file)
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     return fileIsolationImpl(vm, file);
 }
+void rive_web_file_grant_xr(uint32_t vmHandle, uint32_t file)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    fileGrantXrImpl(vm, file);
+}
 uint32_t rive_web_file_lane(uint32_t vmHandle, uint32_t file)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -2363,6 +2378,171 @@ uint32_t rive_web_editor_input_bytes(uint32_t vmHandle, const char* objectId, ui
     return editorInputBytesImpl(vm, objectIdUtf8.data(), objectIdUtf8.size(), pathUtf8.data(), pathUtf8.size(), offset, out, outByteCount);
 }
 #endif
+uint32_t rive_web_xr_views(uint32_t vmHandle, uint32_t* props, uint32_t propCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrViewsImpl(vm, props, propCount);
+}
+uint32_t rive_web_xr_view(uint32_t vmHandle, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrViewImpl(vm, index, out, outCount);
+}
+uint32_t rive_web_xr_input(uint32_t vmHandle, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrInputImpl(vm, index, out, outCount);
+}
+void rive_web_xr_vibrate(uint32_t vmHandle, uint32_t index, float amplitude, float seconds, float frequency)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrVibrateImpl(vm, index, amplitude, seconds, frequency);
+}
+uint32_t rive_web_xr_input_joints(uint32_t vmHandle, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrInputJointsImpl(vm, index, out, outCount);
+}
+double rive_web_xr_display_time(uint32_t vmHandle)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrDisplayTimeImpl(vm);
+}
+uint32_t rive_web_xr_view_target(uint32_t vmHandle, uint32_t index, uint32_t current, uint32_t* props, uint32_t propCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrViewTargetImpl(vm, index, current, props, propCount);
+}
+uint32_t rive_web_xr_view_depth(uint32_t vmHandle, uint32_t index, uint32_t current, uint32_t* props, uint32_t propCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrViewDepthImpl(vm, index, current, props, propCount);
+}
+void rive_web_xr_set_clip(uint32_t vmHandle, float nearZ, float farZ)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrSetClipImpl(vm, nearZ, farZ);
+}
+float rive_web_xr_near(uint32_t vmHandle)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrNearImpl(vm);
+}
+float rive_web_xr_far(uint32_t vmHandle)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrFarImpl(vm);
+}
+void rive_web_xr_prefer_blend_mode(uint32_t vmHandle, uint32_t mode)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrPreferBlendModeImpl(vm, mode);
+}
+void rive_web_xr_prefer_space(uint32_t vmHandle, uint32_t space)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrPreferSpaceImpl(vm, space);
+}
+float rive_web_xr_refresh_rate(uint32_t vmHandle)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrRefreshRateImpl(vm);
+}
+uint32_t rive_web_xr_refresh_rates(uint32_t vmHandle, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrRefreshRatesImpl(vm, out, outCount);
+}
+void rive_web_xr_prefer_refresh_rate(uint32_t vmHandle, float hertz)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrPreferRefreshRateImpl(vm, hertz);
+}
+uint32_t rive_web_xr_foveation(uint32_t vmHandle)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrFoveationImpl(vm);
+}
+void rive_web_xr_prefer_foveation(uint32_t vmHandle, uint32_t level)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrPreferFoveationImpl(vm, level);
+}
+void rive_web_xr_request_room(uint32_t vmHandle)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrRequestRoomImpl(vm);
+}
+void rive_web_xr_request_room_setup(uint32_t vmHandle)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrRequestRoomSetupImpl(vm);
+}
+uint32_t rive_web_xr_room(uint32_t vmHandle, uint32_t* props, uint32_t propCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrRoomImpl(vm, props, propCount);
+}
+uint32_t rive_web_xr_plane(uint32_t vmHandle, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrPlaneImpl(vm, index, out, outCount);
+}
+uint32_t rive_web_xr_plane_outline(uint32_t vmHandle, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrPlaneOutlineImpl(vm, index, out, outCount);
+}
+uint32_t rive_web_xr_raycast_planes(uint32_t vmHandle, const float* ray, uint32_t rayCount, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrRaycastPlanesImpl(vm, ray, rayCount, out, outCount);
+}
+uint32_t rive_web_xr_anchor_new(uint32_t vmHandle, const float* pose, uint32_t poseCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrAnchorNewImpl(vm, pose, poseCount);
+}
+uint32_t rive_web_xr_anchor(uint32_t vmHandle, uint32_t id, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrAnchorImpl(vm, id, out, outCount);
+}
+void rive_web_xr_anchor_release(uint32_t vmHandle, uint32_t id)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrAnchorReleaseImpl(vm, id);
+}
+uint32_t rive_web_xr_panel(uint32_t vmHandle, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return xrPanelImpl(vm, out, outCount);
+}
+void rive_web_xr_panel_show(uint32_t vmHandle, uint32_t visible)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrPanelShowImpl(vm, visible);
+}
+void rive_web_xr_panel_follow_head(uint32_t vmHandle, uint32_t follows)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrPanelFollowHeadImpl(vm, follows);
+}
+void rive_web_xr_panel_cursor(uint32_t vmHandle, uint32_t shown)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrPanelCursorImpl(vm, shown);
+}
+void rive_web_xr_panel_place(uint32_t vmHandle, float x, float y, float z, float qx, float qy, float qz, float qw)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrPanelPlaceImpl(vm, x, y, z, qx, qy, qz, qw);
+}
+void rive_web_xr_panel_resize(uint32_t vmHandle, float width, float height)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    xrPanelResizeImpl(vm, width, height);
+}
 
 static void* const kRiveWebCalls[] = {
     (void*)rive_web_rt_log,
@@ -2457,6 +2637,8 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_artboard_advance,
     (void*)rive_web_artboard_update,
     (void*)rive_web_artboard_draw,
+    (void*)rive_web_artboard_xr_draw,
+    (void*)rive_web_artboard_xr_session_changed,
     (void*)rive_web_artboard_instance,
     (void*)rive_web_artboard_data,
     (void*)rive_web_artboard_width,
@@ -2843,6 +3025,7 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_file_decode_blob_apart,
     (void*)rive_web_file_loaded,
     (void*)rive_web_file_isolation,
+    (void*)rive_web_file_grant_xr,
     (void*)rive_web_file_lane,
     (void*)rive_web_file_lane_isolation,
     (void*)rive_web_file_lane_stoppable,
@@ -2906,6 +3089,39 @@ static void* const kRiveWebCalls[] = {
 #else
     nullptr,
 #endif
+    (void*)rive_web_xr_views,
+    (void*)rive_web_xr_view,
+    (void*)rive_web_xr_input,
+    (void*)rive_web_xr_vibrate,
+    (void*)rive_web_xr_input_joints,
+    (void*)rive_web_xr_display_time,
+    (void*)rive_web_xr_view_target,
+    (void*)rive_web_xr_view_depth,
+    (void*)rive_web_xr_set_clip,
+    (void*)rive_web_xr_near,
+    (void*)rive_web_xr_far,
+    (void*)rive_web_xr_prefer_blend_mode,
+    (void*)rive_web_xr_prefer_space,
+    (void*)rive_web_xr_refresh_rate,
+    (void*)rive_web_xr_refresh_rates,
+    (void*)rive_web_xr_prefer_refresh_rate,
+    (void*)rive_web_xr_foveation,
+    (void*)rive_web_xr_prefer_foveation,
+    (void*)rive_web_xr_request_room,
+    (void*)rive_web_xr_request_room_setup,
+    (void*)rive_web_xr_room,
+    (void*)rive_web_xr_plane,
+    (void*)rive_web_xr_plane_outline,
+    (void*)rive_web_xr_raycast_planes,
+    (void*)rive_web_xr_anchor_new,
+    (void*)rive_web_xr_anchor,
+    (void*)rive_web_xr_anchor_release,
+    (void*)rive_web_xr_panel,
+    (void*)rive_web_xr_panel_show,
+    (void*)rive_web_xr_panel_follow_head,
+    (void*)rive_web_xr_panel_cursor,
+    (void*)rive_web_xr_panel_place,
+    (void*)rive_web_xr_panel_resize,
     (void*)rive_web_console,
     (void*)rive_web_trace,
 };

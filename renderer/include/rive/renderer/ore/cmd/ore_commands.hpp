@@ -107,7 +107,29 @@ enum class WrapCanvasViewMode : uint32_t
   sampleView = 1, // sampling wrap, on GL needs the top up mirror
   imageView = 2,  // decoded image, canvasId carries the 2D image id
   targetView = 3, // the replaying context's renderTarget, wrapped per frame
+  // A numbered host output, wrapped per frame. The mode carries the slot and
+  // depth as outputView + slot * 2 + depth so the POD stays as is.
+  outputView = 4,
 };
+
+inline uint32_t outputWrapMode(uint32_t slot, bool depth = false)
+{
+  return static_cast<uint32_t>(WrapCanvasViewMode::outputView) + slot * 2 +
+         static_cast<uint32_t>(depth);
+}
+inline bool isOutputWrap(uint32_t mode)
+{
+  return mode >= static_cast<uint32_t>(WrapCanvasViewMode::outputView);
+}
+inline uint32_t outputWrapSlot(uint32_t mode)
+{
+  return (mode - static_cast<uint32_t>(WrapCanvasViewMode::outputView)) / 2;
+}
+inline bool outputWrapIsDepth(uint32_t mode)
+{
+  return ((mode - static_cast<uint32_t>(WrapCanvasViewMode::outputView)) & 1) !=
+         0;
+}
 
 // A script recorded against this size, so replay skips a target that differs.
 inline uint32_t packTargetSize(uint32_t width, uint32_t height)
@@ -121,7 +143,7 @@ struct WrapCanvasViewPOD
   ResourceHandle id;
   uint32_t generation;
   // Canvas id, the 2D image id for imageView, or the recorded size packed
-  // by packTargetSize for targetView.
+  // by packTargetSize for targetView and outputView.
   uint32_t canvasId;
   uint32_t mode; // WrapCanvasViewMode
 };
@@ -173,7 +195,7 @@ struct BeginRenderPassCmd
   uint32_t colorCount;
   ColorAttachmentPOD colors[4];
   DepthStencilAttachmentPOD depthStencil;
-  uint32_t pad; // keeps the 8-aligned BlobRef free of implicit padding
+  uint32_t multiview;
 };
 static_assert(
     sizeof(BeginRenderPassCmd) == 38 * sizeof(uint32_t),

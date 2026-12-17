@@ -85,6 +85,7 @@ public:
     BeginRenderPassCmd begin{};
     begin.label = m_cmd->appendStringRef(desc.label);
     begin.colorCount = desc.colorCount;
+    begin.multiview = desc.multiview;
     for (uint32_t i = 0; i < desc.colorCount && i < 4; ++i)
     {
       const ColorAttachment& src = desc.colorAttachments[i];

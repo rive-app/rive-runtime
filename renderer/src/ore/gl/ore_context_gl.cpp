@@ -675,6 +675,7 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   if (emscripten_webgl_enable_extension(webglCtx, "OES_texture_float_linear"))
     f.float32Filterable = true;
 #endif
+  f.multiview = glEnableMultiview();
 
   return ctx;
 }
@@ -1164,6 +1165,41 @@ static void attachNoOpGLFragmentShader(GLuint program)
   glDeleteShader(fs);
 }
 
+// OVR_multiview2 has the vertex shader declare its views, though any pipeline
+// may draw in a multiview pass. Returns the compiler's error, empty when none.
+static std::string attachMultiviewGLVertexShader(
+    GLuint program,
+    GLuint vertexShader,
+    uint32_t views)
+{
+  GLint length = 0;
+  glGetShaderiv(vertexShader, GL_SHADER_SOURCE_LENGTH, &length);
+  std::string source(static_cast<size_t>(std::max(length, 1)), '\0');
+  glGetShaderSource(vertexShader, length, nullptr, source.data());
+  source.resize(strlen(source.c_str()));
+  if (source.find("GL_OVR_multiview2") == std::string::npos)
+  {
+    source.insert(
+        source.find('\n', source.find("#version")) + 1,
+        "#extension GL_OVR_multiview2 : require\n");
+  }
+  // Directives come before anything else, so it goes after the last one.
+  source.insert(
+      source.find('\n', source.rfind("#extension ")) + 1,
+      "layout(num_views = " + std::to_string(views) + ") in;\n");
+
+  GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+  const char* text = source.c_str();
+  glShaderSource(vs, 1, &text, nullptr);
+  glCompileShader(vs);
+  GLint compiled = 0;
+  glGetShaderiv(vs, GL_COMPILE_STATUS, &compiled);
+  std::string error = compiled ? std::string() : shaderCompileError(vs);
+  glAttachShader(program, vs);
+  glDeleteShader(vs);
+  return error;
+}
+
 static void oreGLFixupProgramBindings(
     GLuint program,
     const ShaderModule* vsModule,
@@ -1232,7 +1268,25 @@ rcp<Pipeline> ContextGL::makePipeline(
   pipeline->m_glProgram = glCreateProgram();
   auto* vertMod = lite_rtti_cast<ShaderModuleGL*>(desc.vertexModule);
   assert(vertMod);
-  glAttachShader(pipeline->m_glProgram, vertMod->m_glShader);
+  if (desc.multiview != 0)
+  {
+    const std::string error = attachMultiviewGLVertexShader(
+        pipeline->m_glProgram,
+        vertMod->m_glShader,
+        desc.multiview);
+    if (!error.empty())
+    {
+      if (outError)
+        *outError = error;
+      else
+        setLastError("makePipeline: %s", error.c_str());
+      return nullptr;
+    }
+  }
+  else
+  {
+    glAttachShader(pipeline->m_glProgram, vertMod->m_glShader);
+  }
   if (desc.fragmentModule != nullptr)
   {
     auto* fragMod = lite_rtti_cast<ShaderModuleGL*>(desc.fragmentModule);
@@ -1979,6 +2033,7 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
         mixKey((uint64_t(view.baseMipLevel()) << 32) | view.baseLayer());
       };
   mixKey(desc.colorCount);
+  mixKey(desc.multiview);
 
   // Attach color targets.
   GLenum drawBuffers[4] = {};
@@ -2009,7 +2064,8 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
             texGL->type(),
             texGL->m_glTexture,
             ca.view->baseMipLevel(),
-            ca.view->baseLayer());
+            ca.view->baseLayer(),
+            desc.multiview);
       }
 
       // Record resolve target for MSAA blit in finish().
@@ -2079,7 +2135,8 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
           depthTexGL->type(),
           depthTexGL->m_glTexture,
           desc.depthStencil.view->baseMipLevel(),
-          desc.depthStencil.view->baseLayer());
+          desc.depthStencil.view->baseLayer(),
+          desc.multiview);
     }
   }
   // What finish() has to hand back with the scratch FBO, so the next
@@ -2250,6 +2307,57 @@ rcp<TextureView> ContextGL::wrapCanvasTexture(gpu::RenderCanvas* canvas)
   assert(canvas != nullptr);
   return glWrapTarget(
       static_cast<gpu::TextureRenderTargetGL*>(canvas->renderTarget()));
+}
+
+bool ContextGL::copyLayerToCanvas(
+    Texture* source,
+    uint32_t layer,
+    gpu::RenderCanvas* canvas)
+{
+  auto* from = lite_rtti_cast<TextureGL*>(source);
+  auto* to = lite_rtti_cast<gpu::TextureRenderTargetGL*>(
+      static_cast<gpu::RenderTargetGL*>(canvas->renderTarget()));
+  if (from == nullptr || to == nullptr ||
+      !layerFitsCanvas(source, layer, canvas))
+  {
+    return false;
+  }
+  const GLuint texture2D = to->externalTextureID();
+  if (texture2D == 0)
+  {
+    return false;
+  }
+  GLuint framebuffers[2] = {};
+  glGenFramebuffers(2, framebuffers);
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, framebuffers[0]);
+  glFramebufferTextureLayer(
+      GL_READ_FRAMEBUFFER,
+      GL_COLOR_ATTACHMENT0,
+      from->m_glTexture,
+      0,
+      layer);
+  glBindFramebuffer(GL_DRAW_FRAMEBUFFER, framebuffers[1]);
+  glFramebufferTexture2D(
+      GL_DRAW_FRAMEBUFFER,
+      GL_COLOR_ATTACHMENT0,
+      GL_TEXTURE_2D,
+      texture2D,
+      0);
+  glDisable(GL_SCISSOR_TEST);
+  glBlitFramebuffer(
+      0,
+      0,
+      from->width(),
+      from->height(),
+      0,
+      0,
+      from->width(),
+      from->height(),
+      GL_COLOR_BUFFER_BIT,
+      GL_NEAREST);
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glDeleteFramebuffers(2, framebuffers);
+  return true;
 }
 
 rcp<TextureView> ContextGL::wrapRenderTarget(gpu::RenderTarget* target)

@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "e38ac7cf99a0e0cb"
+#define RIVE_BINDINGS_V1_CONTRACT "b4881aefca3ef4c0"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -24,6 +24,7 @@
 #define RIVE_HOST_FEATURE_HOST_ARTBOARD (1u << 2)
 #define RIVE_HOST_FEATURE_TRANSITION_ARTBOARD (1u << 3)
 #define RIVE_HOST_FEATURE_PACKED_INPUTS (1u << 4)
+#define RIVE_HOST_FEATURE_XR (1u << 5)
 
 #define RIVE_BINDING_IMPORT(module, name)                            \
     __attribute__((import_module(module), import_name(name)))
@@ -212,6 +213,7 @@ typedef struct rive_gpu_pass_desc_v1
     uint32_t stencilStoreOp;
     uint32_t stencilClearValue;
     uint32_t labelSize;
+    uint32_t multiview;
 } rive_gpu_pass_desc_v1;
 
 typedef struct rive_gpu_bind_group_desc_v1
@@ -255,6 +257,7 @@ typedef struct rive_gpu_pipeline_desc_v1
     uint32_t stencilWriteMask;
     uint32_t sampleCount;
     uint32_t unclippedDepth;
+    uint32_t multiview;
 } rive_gpu_pipeline_desc_v1;
 
 // rive_rt_v1
@@ -456,6 +459,10 @@ RIVE_BINDING_IMPORT("rive_artboard_v1", "update")
 void rive_artboard_update(uint32_t artboard);
 RIVE_BINDING_IMPORT("rive_artboard_v1", "draw")
 void rive_artboard_draw(uint32_t artboard, uint32_t renderer);
+RIVE_BINDING_IMPORT("rive_artboard_v1", "xr_draw")
+void rive_artboard_xr_draw(uint32_t artboard);
+RIVE_BINDING_IMPORT("rive_artboard_v1", "xr_session_changed")
+void rive_artboard_xr_session_changed(uint32_t artboard);
 RIVE_BINDING_IMPORT("rive_artboard_v1", "instance")
 uint32_t rive_artboard_instance(uint32_t artboard, uint32_t vmi);
 RIVE_BINDING_IMPORT("rive_artboard_v1", "data")
@@ -1102,6 +1109,8 @@ RIVE_BINDING_IMPORT("rive_file_v1", "loaded")
 uint32_t rive_file_loaded(uint32_t file);
 RIVE_BINDING_IMPORT("rive_file_v1", "isolation")
 uint32_t rive_file_isolation(uint32_t file);
+RIVE_BINDING_IMPORT("rive_file_v1", "grant_xr")
+void rive_file_grant_xr(uint32_t file);
 RIVE_BINDING_IMPORT("rive_file_v1", "lane")
 uint32_t rive_file_lane(uint32_t file);
 RIVE_BINDING_IMPORT("rive_file_v1", "lane_isolation")
@@ -1224,6 +1233,74 @@ void rive_shared_release(uint32_t object);
 // rive_editor_v1
 RIVE_BINDING_IMPORT("rive_editor_v1", "input_bytes")
 uint32_t rive_editor_input_bytes(const char* objectId, uint32_t objectIdLength, const char* path, uint32_t pathLength, uint32_t offset, uint8_t* out, uint32_t outByteCount);
+
+// rive_xr_v1
+RIVE_BINDING_IMPORT("rive_xr_v1", "views")
+uint32_t rive_xr_views(uint32_t* props, uint32_t propCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "view")
+uint32_t rive_xr_view(uint32_t index, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "input")
+uint32_t rive_xr_input(uint32_t index, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "vibrate")
+void rive_xr_vibrate(uint32_t index, float amplitude, float seconds, float frequency);
+RIVE_BINDING_IMPORT("rive_xr_v1", "input_joints")
+uint32_t rive_xr_input_joints(uint32_t index, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "display_time")
+double rive_xr_display_time(void);
+RIVE_BINDING_IMPORT("rive_xr_v1", "view_target")
+uint32_t rive_xr_view_target(uint32_t index, uint32_t current, uint32_t* props, uint32_t propCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "view_depth")
+uint32_t rive_xr_view_depth(uint32_t index, uint32_t current, uint32_t* props, uint32_t propCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "set_clip")
+void rive_xr_set_clip(float nearZ, float farZ);
+RIVE_BINDING_IMPORT("rive_xr_v1", "near")
+float rive_xr_near(void);
+RIVE_BINDING_IMPORT("rive_xr_v1", "far")
+float rive_xr_far(void);
+RIVE_BINDING_IMPORT("rive_xr_v1", "prefer_blend_mode")
+void rive_xr_prefer_blend_mode(uint32_t mode);
+RIVE_BINDING_IMPORT("rive_xr_v1", "prefer_space")
+void rive_xr_prefer_space(uint32_t space);
+RIVE_BINDING_IMPORT("rive_xr_v1", "refresh_rate")
+float rive_xr_refresh_rate(void);
+RIVE_BINDING_IMPORT("rive_xr_v1", "refresh_rates")
+uint32_t rive_xr_refresh_rates(float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "prefer_refresh_rate")
+void rive_xr_prefer_refresh_rate(float hertz);
+RIVE_BINDING_IMPORT("rive_xr_v1", "foveation")
+uint32_t rive_xr_foveation(void);
+RIVE_BINDING_IMPORT("rive_xr_v1", "prefer_foveation")
+void rive_xr_prefer_foveation(uint32_t level);
+RIVE_BINDING_IMPORT("rive_xr_v1", "request_room")
+void rive_xr_request_room(void);
+RIVE_BINDING_IMPORT("rive_xr_v1", "request_room_setup")
+void rive_xr_request_room_setup(void);
+RIVE_BINDING_IMPORT("rive_xr_v1", "room")
+uint32_t rive_xr_room(uint32_t* props, uint32_t propCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "plane")
+uint32_t rive_xr_plane(uint32_t index, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "plane_outline")
+uint32_t rive_xr_plane_outline(uint32_t index, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "raycast_planes")
+uint32_t rive_xr_raycast_planes(const float* ray, uint32_t rayCount, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "anchor_new")
+uint32_t rive_xr_anchor_new(const float* pose, uint32_t poseCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "anchor")
+uint32_t rive_xr_anchor(uint32_t id, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "anchor_release")
+void rive_xr_anchor_release(uint32_t id);
+RIVE_BINDING_IMPORT("rive_xr_v1", "panel")
+uint32_t rive_xr_panel(float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_xr_v1", "panel_show")
+void rive_xr_panel_show(uint32_t visible);
+RIVE_BINDING_IMPORT("rive_xr_v1", "panel_follow_head")
+void rive_xr_panel_follow_head(uint32_t follows);
+RIVE_BINDING_IMPORT("rive_xr_v1", "panel_cursor")
+void rive_xr_panel_cursor(uint32_t shown);
+RIVE_BINDING_IMPORT("rive_xr_v1", "panel_place")
+void rive_xr_panel_place(float x, float y, float z, float qx, float qy, float qz, float qw);
+RIVE_BINDING_IMPORT("rive_xr_v1", "panel_resize")
+void rive_xr_panel_resize(float width, float height);
 
 #ifdef __cplusplus
 }

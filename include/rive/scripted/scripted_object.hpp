@@ -182,6 +182,9 @@ public:
   bool hydrateScriptInputs() { return true; }
 #endif
   void scriptDispose();
+  /// See Artboard::xrDraw and Artboard::xrSessionChanged.
+  void xrDraw();
+  void xrSessionChanged();
   virtual bool addScriptedDirt(ComponentDirt value, bool recurse = false) = 0;
   void setAsset(rcp<FileAsset> asset) override;
   static ScriptedObject* from(Core* object);

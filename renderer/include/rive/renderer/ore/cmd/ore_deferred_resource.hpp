@@ -206,6 +206,10 @@ public:
 
   // Stands in for the host render target, wrapped anew each frame.
   bool hostTarget = false;
+  // The numbered host output this stands in for, or negative, and whether
+  // it is that output's depth.
+  int32_t outputSlot = -1;
+  bool outputDepth = false;
   // The canvas or foreign image this view wraps, so the scheduler sees what a
   // pass reads and writes.
   rcp<RenderImage> canvasImage;

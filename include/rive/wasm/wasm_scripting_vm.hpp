@@ -246,6 +246,20 @@ public:
   /// minted them returns.
   std::vector<uint32_t>& scopedNodes() { return m_scopedNodes; }
   Factory* factory() const { return m_factory; }
+  /// Whether this VM's scripts may see a headset: those of a file the host
+  /// loaded, or of one a script decoded and granted it.
+  bool seesXR() const { return !m_decoded || m_xrGranted; }
+  bool decoded() const { return m_decoded; }
+  // True once, so the refusal to set a session up is said once.
+  bool firstXRConfigRefusal() { return !std::exchange(m_xrConfigWarned, true); }
+  // The host's ids for the anchors this file made, by the id its scripts
+  // know each by less one. Zero once released.
+  std::vector<uint32_t>& xrAnchors() { return m_xrAnchors; }
+  void grantXR() { m_xrGranted = true; }
+  // The real room's layout is the wearer's own, so a file a script decoded
+  // sees it only by a grant apart from the headset's.
+  bool seesRoom() const { return !m_decoded || m_roomGranted; }
+  void grantRoom() { m_roomGranted = true; }
 #ifdef WITH_RIVE_TOOLS
   /// Where a host whose scripted objects are no artboard components (the
   /// editor's stage) reads the nodes NodeRef inputs name; the ids it pushes
@@ -691,6 +705,9 @@ public:
       const ScrollEvent& event,
       float timeStamp,
       HitResult* outResult) override;
+  void callXRDraw(ScriptedObject* object, int selfRef) override;
+  void callXRSessionChanged(ScriptedObject* object, int selfRef) override;
+  bool xrSessionRunning() const override;
   bool callKeyboardEvent(
       ScriptedObject* object,
       int selfRef,
@@ -1495,6 +1512,13 @@ private:
   /// The VM whose script decoded this VM's file, and the VMs of files
   /// this one's scripts decoded, which collect at its boundaries.
   WasmScriptingVM* m_decodedBy = nullptr;
+  // A script decoded its file. Kept apart from m_decodedBy, which is null
+  // for a Luau decoder and once the decoder is gone.
+  bool m_decoded = false;
+  bool m_xrGranted = false;
+  bool m_roomGranted = false;
+  bool m_xrConfigWarned = false;
+  std::vector<uint32_t> m_xrAnchors;
   std::vector<WasmScriptingVM*> m_decodedVMs;
   /// What frameBoundary returns once those VMs report too, one per line.
   std::string m_frameReport;

@@ -14,11 +14,17 @@
 
 using namespace rive;
 
+static thread_local int s_importingDecoded = 0;
+
+bool rive::importingDecodedFile() { return s_importingDecoded != 0; }
+
 rcp<File> rive::importDecodedFile(
     Span<const uint8_t> bytes,
     Factory* factory,
-    ImportResult* result)
+    ImportResult* result,
+    bool laneRoot)
 {
+  s_importingDecoded += laneRoot ? 0 : 1;
   auto file = File::import(
       bytes,
       factory,
@@ -34,6 +40,7 @@ rcp<File> rive::importDecodedFile(
     file->startScripts();
   }
 #endif
+  s_importingDecoded -= laneRoot ? 0 : 1;
   return file;
 }
 

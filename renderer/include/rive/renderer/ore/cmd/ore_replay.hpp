@@ -88,6 +88,7 @@ inline bool replayPassCommand(
       RenderPassDesc desc{};
       desc.label = blobCString(reader, c.label);
       desc.colorCount = c.colorCount;
+      desc.multiview = c.multiview;
       for (uint32_t i = 0; i < c.colorCount && i < 4; ++i)
       {
         const ColorAttachmentPOD& src = c.colors[i];
@@ -119,12 +120,27 @@ inline bool replayPassCommand(
           break;
         }
       }
+      // Its pipelines were built for a depth format, so it cannot run
+      // without one.
+      if (!dropDraws && desc.depthStencil.view == nullptr &&
+          ds.view != kInvalidHandle)
+      {
+        churned("render pass depth view", ds.view);
+      }
       if (dropDraws)
       {
         break; // pass stays null, its commands no-op
       }
       OwnRefusal refusal(ctx);
       pass = ctx.beginRenderPass(desc);
+      if (pass != nullptr && table != nullptr)
+      {
+        for (uint32_t i = 0; i < c.colorCount && i < 4; ++i)
+        {
+          table->noteOutputBegun(c.colors[i].view);
+          table->noteOutputBegun(c.colors[i].resolveTarget);
+        }
+      }
       // GL begins a pass over an incomplete framebuffer and only says so.
       if (table != nullptr && (pass == nullptr || !ctx.lastError().empty()))
       {

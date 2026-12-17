@@ -300,6 +300,7 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
     message.pod(turn);
     message.pod<uint8_t>(stopped ? 1 : 0);
     message.pod<uint32_t>(0);
+    message.pod(cmd::SceneFrame::XR{});
     message.list(instances);
     message.pod(static_cast<uint32_t>(changes.size()));
     for (const auto& [slot, number] : changes)
@@ -321,6 +322,11 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
     {
       message.pod<uint32_t>(i == list ? bytes : 0);
       out.insert(out.end(), i == list ? bytes : 0, 0);
+      // What it asks of a headset follows the first, its time.
+      if (i == 0)
+      {
+        message.pod(cmd::SceneFrame::XR{});
+      }
     }
     message.finish();
   };

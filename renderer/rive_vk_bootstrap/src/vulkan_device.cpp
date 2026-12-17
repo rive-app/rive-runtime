@@ -217,7 +217,9 @@ VulkanDevice::VulkanDevice(
     }
   }
 
-  std::vector<const char*> addedExtensions;
+  std::vector<const char*> addedExtensions(
+      opts.extraExtensions.begin(),
+      opts.extraExtensions.end());
 
   // This extension *must* be enabled if it's supported (it's usually on a
   // device that is not a fully-conforming device)
@@ -265,6 +267,21 @@ VulkanDevice::VulkanDevice(
         supportedExtensions,
         addedExtensions);
     listRestartFeatures = tryEnableListRestartFeatures(
+        instance,
+        supportedExtensions,
+        addedExtensions);
+  }
+
+  std::optional<VkPhysicalDeviceMultiviewFeatures> multiviewFeatures;
+  if (opts.multiview)
+  {
+    multiviewFeatures = tryEnableMultiviewFeatures(instance);
+  }
+  std::optional<VkPhysicalDeviceFragmentDensityMapFeaturesEXT>
+      densityMapFeatures;
+  if (opts.fragmentDensityMap)
+  {
+    densityMapFeatures = tryEnableFragmentDensityMapFeatures(
         instance,
         supportedExtensions,
         addedExtensions);
@@ -335,6 +352,17 @@ VulkanDevice::VulkanDevice(
       .ppEnabledExtensionNames = addedExtensions.data(),
       .pEnabledFeatures = &requestedFeatures,
   };
+  if (multiviewFeatures.has_value())
+  {
+    multiviewFeatures.value().pNext = const_cast<void*>(deviceCreateInfo.pNext);
+    deviceCreateInfo.pNext = &multiviewFeatures.value();
+  }
+  if (densityMapFeatures.has_value())
+  {
+    densityMapFeatures.value().pNext = const_cast<void*>(
+        deviceCreateInfo.pNext);
+    deviceCreateInfo.pNext = &densityMapFeatures.value();
+  }
   if (rasterOrderFeatures.has_value())
   {
     rasterOrderFeatures.value().pNext = const_cast<void*>(
@@ -881,6 +909,74 @@ VulkanDevice::tryEnableListRestartFeatures(
     {
       m_riveVulkanFeatures.primitiveTopologyListRestart = true;
       return requestedListRestartFeatures;
+    }
+  }
+
+  return std::nullopt;
+}
+
+std::optional<VkPhysicalDeviceMultiviewFeatures> VulkanDevice::
+    tryEnableMultiviewFeatures(VulkanInstance& instance)
+{
+  // Core from 1.1, which is as far back as we take it.
+  if (m_riveVulkanFeatures.apiVersion >= VK_API_VERSION_1_1)
+  {
+    constexpr static VkPhysicalDeviceMultiviewFeatures
+        requestedMultiviewFeatures = {
+            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES,
+            .multiview = VK_TRUE,
+        };
+
+    auto testedMultiviewFeatures = requestedMultiviewFeatures;
+    VkPhysicalDeviceFeatures2 features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &testedMultiviewFeatures,
+    };
+
+    if (instance.tryGetPhysicalDeviceFeatures2(m_physicalDevice, &features) &&
+        testedMultiviewFeatures.multiview)
+    {
+      m_riveVulkanFeatures.multiview = true;
+      return requestedMultiviewFeatures;
+    }
+  }
+
+  return std::nullopt;
+}
+
+std::optional<VkPhysicalDeviceFragmentDensityMapFeaturesEXT> VulkanDevice::
+    tryEnableFragmentDensityMapFeatures(
+        VulkanInstance& instance,
+        const std::vector<VkExtensionProperties>& supportedExtensions,
+        std::vector<const char*>& extensions)
+{
+  if (addExtensionIfSupported(
+          VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME,
+          supportedExtensions,
+          extensions))
+  {
+    // Without nonSubsampledImages every attachment would need the subsampled
+    // flag, which the textures scripts make do not have.
+    constexpr static VkPhysicalDeviceFragmentDensityMapFeaturesEXT
+        requestedDensityMapFeatures = {
+            .sType =
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_DENSITY_MAP_FEATURES_EXT,
+            .fragmentDensityMap = VK_TRUE,
+            .fragmentDensityMapNonSubsampledImages = VK_TRUE,
+        };
+
+    auto testedDensityMapFeatures = requestedDensityMapFeatures;
+    VkPhysicalDeviceFeatures2 features = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+        .pNext = &testedDensityMapFeatures,
+    };
+
+    if (instance.tryGetPhysicalDeviceFeatures2(m_physicalDevice, &features) &&
+        testedDensityMapFeatures.fragmentDensityMap &&
+        testedDensityMapFeatures.fragmentDensityMapNonSubsampledImages)
+    {
+      m_riveVulkanFeatures.fragmentDensityMap = true;
+      return requestedDensityMapFeatures;
     }
   }
 

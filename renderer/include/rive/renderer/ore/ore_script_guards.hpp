@@ -64,10 +64,14 @@ bool validateStorageTextureLayouts(
 // WebGPU's rules for a texture whatever the device. A cube has square faces,
 // a 3D texture neither a compressed nor a depth format, a texture from one
 // mip level to as many as its size has, and a render target a format WebGPU
-// renders to. A multisampled texture is 2D, a render target, of one mip level
-// and of a format WebGPU multisamples. No side is zero, and an array has at
-// most WebGPU's default count of layers.
-bool validateTextureDesc(const TextureDesc& desc, std::string* outError);
+// renders to. A multisampled texture is 2D, or a 2D array on a device known
+// to have multisampledArrays, a render target, of one mip level and of a
+// format WebGPU multisamples. No side is zero, and an array has at most
+// WebGPU's default count of layers.
+bool validateTextureDesc(
+    const TextureDesc& desc,
+    std::string* outError,
+    const Context* context = nullptr);
 inline constexpr uint32_t kMaxTextureArrayLayers = 256;
 
 // No side is past what the device reports for the texture's kind. Passes
@@ -92,6 +96,17 @@ bool validateStorageTexture(
 bool validateColorTargetFormats(
     const Context* context,
     const PipelineDesc& desc,
+    std::string* outError);
+
+// Multiview needs a device known to have it, and draws kMultiviewViews. A
+// pass's attachments are then array views of that many layers.
+bool validateMultiview(
+    const Context* context,
+    const PipelineDesc& desc,
+    std::string* outError);
+bool validateMultiview(
+    const Context* context,
+    const RenderPassDesc& desc,
     std::string* outError);
 
 // unclippedDepth needs a device known to have depthClipControl.

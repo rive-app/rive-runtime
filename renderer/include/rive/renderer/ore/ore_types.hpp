@@ -923,6 +923,10 @@ struct PipelineDesc
 
   uint32_t sampleCount = 1;
 
+  // The views of the multiview passes it draws in, zero for an ordinary
+  // pass. Needs features().multiview.
+  uint32_t multiview = 0;
+
   // Explicit bind-group layouts — one entry per `@group(N)` the shader
   // declares bindings for. `bindGroupLayouts[g]` is the layout used when
   // a BindGroup is bound at group index `g` via
@@ -1021,8 +1025,14 @@ struct RenderPassDesc
   ColorAttachment colorAttachments[kMaxColorAttachments] = {};
   uint32_t colorCount = 1;
   DepthStencilAttachment depthStencil;
+  // Draws each draw once per view into that view's layer of the attachments,
+  // array views of this many layers. Zero is an ordinary pass.
+  uint32_t multiview = 0;
   const char* label = nullptr;
 };
+
+// The views one multiview pass draws: a left and a right eye.
+constexpr uint32_t kMultiviewViews = 2;
 
 // ============================================================================
 // BindGroup Descriptor
@@ -1110,6 +1120,11 @@ struct Features
   bool anisotropicFiltering = false;
   bool texture3D = false;
   bool textureArrays = false;
+  // RenderPassDesc::multiview and @builtin(view_index).
+  bool multiview = false;
+  // A multisampled render target may be a 2D array, as a multiview pass
+  // that resolves needs.
+  bool multisampledArrays = false;
   bool computeShaders = false;
   bool storageBuffers = false;
   // drawIndirect and drawIndexedIndirect.

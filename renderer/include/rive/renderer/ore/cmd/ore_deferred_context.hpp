@@ -16,10 +16,12 @@
 #include "rive/renderer/cmd/foreign_image_registry.hpp"
 #include "rive/renderer/cmd/live_recorder_registry.hpp"
 #include "rive/renderer/ore/ore_context.hpp"
+#include "rive/span.hpp"
 #include "utils/lite_rtti.hpp"
 #include <cassert>
 #include <functional>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // Ore Context used while recording in deferred mode. make* and beginRenderPass
@@ -212,7 +214,7 @@ public:
       // The target is rewrapped every frame and may not be sampleable.
       auto* d = rive::lite_rtti_cast<DeferredTextureView*>(
           desc.textures[i].view);
-      if (d != nullptr && d->hostTarget)
+      if (d != nullptr && (d->hostTarget || d->outputSlot >= 0))
       {
         setLastError("makeBindGroup: the target view cannot be "
                      "sampled");
@@ -286,6 +288,9 @@ public:
       std::string* /*outError*/ = nullptr) override
   {
     bool drawsTarget = false;
+    std::vector<uint32_t> drawnOutputs;
+    // Color attachments that are an output, with the slot each one names.
+    std::vector<std::pair<uint32_t, uint32_t>> outputColors;
     std::vector<rcp<RenderImage>> writes;
     for (uint32_t i = 0; i < desc.colorCount; ++i)
     {
@@ -296,6 +301,37 @@ public:
         if (d != nullptr && d->canvasImage != nullptr)
         {
           writes.push_back(d->canvasImage);
+        }
+        if (d != nullptr && d->outputSlot >= 0)
+        {
+          const Output* found = outputOf(d);
+          if (found == nullptr || d != found->color.view.get())
+          {
+            setLastError("beginRenderPass: stale output view");
+            return nullptr;
+          }
+          const Output& output = *found;
+          // An ordinary pass would draw the first layer and leave the rest.
+          if (output.desc.color.layers > 1 &&
+              desc.multiview != output.desc.color.layers)
+          {
+            setLastError(
+                "beginRenderPass: an output with a layer for each view takes "
+                "a multiview pass");
+            return nullptr;
+          }
+          // A withdrawn output drops the pass like a hidden target.
+          if (output.hidden)
+          {
+            return nullptr;
+          }
+          const uint32_t slot = static_cast<uint32_t>(d->outputSlot);
+          drawnOutputs.push_back(slot);
+          if (view == c.view)
+          {
+            outputColors.emplace_back(i, slot);
+          }
+          continue;
         }
         if (d == nullptr || !d->hostTarget)
         {
@@ -315,10 +351,68 @@ public:
         drawsTarget = true;
       }
     }
+    Output* depthOutput = nullptr;
+    if (auto* d = rive::lite_rtti_cast<DeferredTextureView*>(
+            desc.depthStencil.view);
+        d != nullptr && d->outputSlot >= 0)
+    {
+      depthOutput = outputOf(d);
+      if (depthOutput == nullptr || d != depthOutput->depth.view.get())
+      {
+        setLastError("beginRenderPass: stale output depth view");
+        return nullptr;
+      }
+      if (depthOutput->desc.color.layers > 1 &&
+          desc.multiview != depthOutput->desc.color.layers)
+      {
+        setLastError(
+            "beginRenderPass: an output with a layer for each view takes "
+            "a multiview pass");
+        return nullptr;
+      }
+      if (depthOutput->hidden)
+      {
+        return nullptr;
+      }
+    }
     if (drawsTarget && !m_targetWrapped)
     {
       // The host may hand over a different image every frame.
       recordWrapTargetView();
+    }
+    // Scripts sharing an output know nothing of each other, so the host
+    // owns its clear: the frame's first pass clears it and the rest keep it.
+    RenderPassDesc hostCleared;
+    const RenderPassDesc* recorded = &desc;
+    if (!outputColors.empty() || depthOutput != nullptr)
+    {
+      hostCleared = desc;
+      recorded = &hostCleared;
+      for (const auto& [index, slot] : outputColors)
+      {
+        ColorAttachment& c = hostCleared.colorAttachments[index];
+        c.loadOp = m_outputs[slot].color.drawn ? LoadOp::load : LoadOp::clear;
+        c.clearColor = {0, 0, 0, 0};
+        // A later pass or the host's compositor reads it.
+        c.storeOp = StoreOp::store;
+      }
+    }
+    for (uint32_t slot : drawnOutputs)
+    {
+      wrapAndMarkDrawn(slot, false);
+    }
+    if (depthOutput != nullptr)
+    {
+      // The clear value stays the script's: only it knows which way its
+      // depth runs.
+      const LoadOp op = depthOutput->depth.drawn ? LoadOp::load : LoadOp::clear;
+      hostCleared.depthStencil.depthLoadOp = op;
+      hostCleared.depthStencil.stencilLoadOp = op;
+      hostCleared.depthStencil.depthStoreOp = StoreOp::store;
+      hostCleared.depthStencil.stencilStoreOp = StoreOp::store;
+      wrapAndMarkDrawn(
+          static_cast<uint32_t>(depthOutput - m_outputs.data()),
+          true);
     }
     m_targetDrawn = m_targetDrawn || drawsTarget;
     m_segmentDeps.pinned = m_segmentDeps.pinned || drawsTarget;
@@ -326,7 +420,7 @@ public:
         m_segmentDeps.writes.end(),
         writes.begin(),
         writes.end());
-    return std::make_unique<TrackedRenderPass>(this, desc);
+    return std::make_unique<TrackedRenderPass>(this, *recorded);
   }
 
   rcp<ComputePipeline> makeComputePipelineImpl(
@@ -550,19 +644,77 @@ public:
     }
     if (m_targetView == nullptr)
     {
-      auto a = m_ids.alloc();
-      m_targetView = makeProxyView(
-          a.id,
-          a.generation,
-          m_target.width,
-          m_target.height,
-          m_target.format,
-          m_target.sampleCount);
+      m_targetView = makeTargetProxy(m_target);
       m_targetView->hostTarget = true;
       // Replay fills ids in mint order, so the slot is claimed now.
       recordWrapTargetView();
     }
     return m_targetView;
+  }
+
+  // The host declares its outputs before scripts record. A slot it leaves
+  // out or gives no width keeps its view for when it returns.
+  void setOutputs(Span<const OutputDesc> descs)
+  {
+    // drawnOutputs reports a bit per slot.
+    assert(descs.size() <= 32);
+    descs = Span<const OutputDesc>(
+        descs.data(),
+        std::min<size_t>(descs.size(), 32));
+    if (m_outputs.size() < descs.size())
+    {
+      m_outputs.resize(descs.size());
+    }
+    m_outputCount = static_cast<uint32_t>(descs.size());
+    for (size_t i = 0; i < m_outputs.size(); ++i)
+    {
+      Output& output = m_outputs[i];
+      output.hidden = i >= descs.size() || descs[i].color.width == 0;
+      if (!output.hidden && descs[i] != output.desc)
+      {
+        output.desc = descs[i];
+        // A new image, so its first pass clears again.
+        output.color = {};
+        output.depth = {};
+      }
+    }
+  }
+
+  uint32_t outputCount() const override { return m_outputCount; }
+
+  rcp<TextureView> outputView(uint32_t slot) override
+  {
+    if (slot >= m_outputs.size() || m_outputs[slot].hidden)
+    {
+      return nullptr;
+    }
+    return outputProxy(slot, false);
+  }
+
+  rcp<TextureView> outputDepthView(uint32_t slot) override
+  {
+    if (slot >= m_outputs.size() || m_outputs[slot].hidden ||
+        !m_outputs[slot].desc.hasDepth)
+    {
+      return nullptr;
+    }
+    return outputProxy(slot, true);
+  }
+
+  bool outputDrawn(uint32_t slot) const
+  {
+    return slot < m_outputs.size() && m_outputs[slot].color.drawn;
+  }
+  // A bit per slot a pass drew into this frame, so a host knows which
+  // outputs it is left to clear.
+  uint32_t drawnOutputs() const
+  {
+    uint32_t drawn = 0;
+    for (size_t i = 0; i < m_outputs.size(); ++i)
+    {
+      drawn |= static_cast<uint32_t>(m_outputs[i].color.drawn) << i;
+    }
+    return drawn;
   }
 
   // Script GPU work drew into the target this frame, so Rive's frame must
@@ -671,13 +823,15 @@ public:
       uint32_t width,
       uint32_t height,
       TextureFormat format,
-      uint32_t sampleCount)
+      uint32_t sampleCount,
+      uint32_t layers = 1)
   {
     TextureDesc texDesc{};
     texDesc.width = width;
     texDesc.height = height;
+    texDesc.depthOrArrayLayers = layers;
     texDesc.format = format;
-    texDesc.type = TextureType::texture2D;
+    texDesc.type = layers > 1 ? TextureType::array2D : TextureType::texture2D;
     texDesc.renderTarget = true;
     texDesc.numMipmaps = 1;
     texDesc.sampleCount = sampleCount;
@@ -690,11 +844,12 @@ public:
         texDesc);
     TextureViewDesc viewDesc{};
     viewDesc.texture = proxyTex.get();
-    viewDesc.dimension = TextureViewDimension::texture2D;
+    viewDesc.dimension = layers > 1 ? TextureViewDimension::array2D
+                                    : TextureViewDimension::texture2D;
     viewDesc.baseMipLevel = 0;
     viewDesc.mipCount = 1;
     viewDesc.baseLayer = 0;
-    viewDesc.layerCount = 1;
+    viewDesc.layerCount = layers;
     return make_rcp<DeferredTextureView>(
         id,
         generation,
@@ -937,6 +1092,14 @@ public:
     m_render.reset();
     m_targetWrapped = false;
     m_targetDrawn = false;
+    for (Output& output : m_outputs)
+    {
+      for (Output::Image* image : {&output.color, &output.depth})
+      {
+        image->wrapped = false;
+        image->drawn = false;
+      }
+    }
     // Cross thread destroys drain on the recording thread, landing at the
     // new frame's stream head.
     m_render.drainDestroys();
@@ -1137,6 +1300,64 @@ private:
     m_segmentDeps.pinned = true;
   }
 
+  rcp<TextureView> outputProxy(uint32_t slot, bool depth)
+  {
+    Output& output = m_outputs[slot];
+    Output::Image& image = depth ? output.depth : output.color;
+    if (image.view == nullptr)
+    {
+      TargetDesc desc = output.desc.color;
+      if (depth)
+      {
+        desc.format = output.desc.depthFormat;
+      }
+      image.view = makeTargetProxy(desc);
+      image.view->outputSlot = static_cast<int32_t>(slot);
+      image.view->outputDepth = depth;
+      // Replay fills ids in mint order, so the slot is claimed now.
+      recordWrapOutputView(slot, depth);
+    }
+    return image.view;
+  }
+
+  void recordWrapOutputView(uint32_t slot, bool depth)
+  {
+    Output& output = m_outputs[slot];
+    Output::Image& image = depth ? output.depth : output.color;
+    recordWrapCanvasView(
+        m_render,
+        image.view->clientHandle(),
+        image.view->generation(),
+        packTargetSize(output.desc.color.width, output.desc.color.height),
+        outputWrapMode(slot, depth));
+    image.wrapped = true;
+    m_segmentDeps.pinned = true;
+  }
+
+  void wrapAndMarkDrawn(uint32_t slot, bool depth)
+  {
+    Output::Image& image = depth ? m_outputs[slot].depth
+                                 : m_outputs[slot].color;
+    if (!image.wrapped)
+    {
+      recordWrapOutputView(slot, depth);
+    }
+    image.drawn = true;
+  }
+
+  rcp<DeferredTextureView> makeTargetProxy(const TargetDesc& desc)
+  {
+    auto a = m_ids.alloc();
+    return makeProxyView(
+        a.id,
+        a.generation,
+        desc.width,
+        desc.height,
+        desc.format,
+        desc.sampleCount,
+        desc.layers);
+  }
+
   bool recordsHere(Buffer* buffer)
   {
     auto* recorded = rive::lite_rtti_cast<DeferredBuffer*>(buffer);
@@ -1218,6 +1439,28 @@ private:
   bool m_targetDrawn = false;
   bool m_targetHidden = true;
   bool m_exposesTarget = true;
+  struct Output
+  {
+    struct Image
+    {
+      rcp<DeferredTextureView> view;
+      // This frame's stream already wraps it.
+      bool wrapped = false;
+      bool drawn = false;
+    };
+    OutputDesc desc;
+    Image color;
+    Image depth;
+    bool hidden = true;
+  };
+  // Null for a view of a context that had more slots.
+  Output* outputOf(const DeferredTextureView* view)
+  {
+    const size_t slot = static_cast<size_t>(view->outputSlot);
+    return slot < m_outputs.size() ? &m_outputs[slot] : nullptr;
+  }
+  std::vector<Output> m_outputs;
+  uint32_t m_outputCount = 0;
   SegmentDeps m_segmentDeps;
 };
 

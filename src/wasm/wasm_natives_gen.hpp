@@ -187,6 +187,7 @@ typedef struct rive_gpu_pass_desc_v1
     uint32_t stencilStoreOp;
     uint32_t stencilClearValue;
     uint32_t labelSize;
+    uint32_t multiview;
 } rive_gpu_pass_desc_v1;
 
 typedef struct rive_gpu_bind_group_desc_v1
@@ -230,6 +231,7 @@ typedef struct rive_gpu_pipeline_desc_v1
     uint32_t stencilWriteMask;
     uint32_t sampleCount;
     uint32_t unclippedDepth;
+    uint32_t multiview;
 } rive_gpu_pipeline_desc_v1;
 
 void rtLogImpl(WasmScriptingVM* vm, int32_t level, const char* message, uint32_t length);
@@ -329,6 +331,8 @@ void artboardReleaseImpl(WasmScriptingVM* vm, uint32_t artboard);
 uint32_t artboardAdvanceImpl(WasmScriptingVM* vm, uint32_t artboard, float seconds);
 void artboardUpdateImpl(WasmScriptingVM* vm, uint32_t artboard);
 void artboardDrawImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t renderer);
+void artboardXrDrawImpl(WasmScriptingVM* vm, uint32_t artboard);
+void artboardXrSessionChangedImpl(WasmScriptingVM* vm, uint32_t artboard);
 uint32_t artboardInstanceImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t vmi);
 uint32_t artboardDataImpl(WasmScriptingVM* vm, uint32_t artboard);
 float artboardWidthImpl(WasmScriptingVM* vm, uint32_t artboard);
@@ -673,6 +677,7 @@ uint32_t fileDecodeApartImpl(WasmScriptingVM* vm, const uint8_t* bytes, uint32_t
 uint32_t fileDecodeBlobApartImpl(WasmScriptingVM* vm, uint32_t blob, uint32_t mode, double stopAfterMs, uint32_t* statusOut, uint32_t statusCount);
 uint32_t fileLoadedImpl(WasmScriptingVM* vm, uint32_t file);
 uint32_t fileIsolationImpl(WasmScriptingVM* vm, uint32_t file);
+void fileGrantXrImpl(WasmScriptingVM* vm, uint32_t file);
 uint32_t fileLaneImpl(WasmScriptingVM* vm, uint32_t file);
 uint32_t fileLaneIsolationImpl(WasmScriptingVM* vm, uint32_t lane);
 uint32_t fileLaneStoppableImpl(WasmScriptingVM* vm, uint32_t lane);
@@ -733,9 +738,42 @@ void sharedReleaseImpl(WasmScriptingVM* vm, uint32_t object);
 #ifdef WITH_RIVE_TOOLS
 uint32_t editorInputBytesImpl(WasmScriptingVM* vm, const char* objectId, uint32_t objectIdLength, const char* path, uint32_t pathLength, uint32_t offset, uint8_t* out, uint32_t outByteCount);
 #endif
+uint32_t xrViewsImpl(WasmScriptingVM* vm, uint32_t* props, uint32_t propCount);
+uint32_t xrViewImpl(WasmScriptingVM* vm, uint32_t index, float* out, uint32_t outCount);
+uint32_t xrInputImpl(WasmScriptingVM* vm, uint32_t index, float* out, uint32_t outCount);
+void xrVibrateImpl(WasmScriptingVM* vm, uint32_t index, float amplitude, float seconds, float frequency);
+uint32_t xrInputJointsImpl(WasmScriptingVM* vm, uint32_t index, float* out, uint32_t outCount);
+double xrDisplayTimeImpl(WasmScriptingVM* vm);
+uint32_t xrViewTargetImpl(WasmScriptingVM* vm, uint32_t index, uint32_t current, uint32_t* props, uint32_t propCount);
+uint32_t xrViewDepthImpl(WasmScriptingVM* vm, uint32_t index, uint32_t current, uint32_t* props, uint32_t propCount);
+void xrSetClipImpl(WasmScriptingVM* vm, float nearZ, float farZ);
+float xrNearImpl(WasmScriptingVM* vm);
+float xrFarImpl(WasmScriptingVM* vm);
+void xrPreferBlendModeImpl(WasmScriptingVM* vm, uint32_t mode);
+void xrPreferSpaceImpl(WasmScriptingVM* vm, uint32_t space);
+float xrRefreshRateImpl(WasmScriptingVM* vm);
+uint32_t xrRefreshRatesImpl(WasmScriptingVM* vm, float* out, uint32_t outCount);
+void xrPreferRefreshRateImpl(WasmScriptingVM* vm, float hertz);
+uint32_t xrFoveationImpl(WasmScriptingVM* vm);
+void xrPreferFoveationImpl(WasmScriptingVM* vm, uint32_t level);
+void xrRequestRoomImpl(WasmScriptingVM* vm);
+void xrRequestRoomSetupImpl(WasmScriptingVM* vm);
+uint32_t xrRoomImpl(WasmScriptingVM* vm, uint32_t* props, uint32_t propCount);
+uint32_t xrPlaneImpl(WasmScriptingVM* vm, uint32_t index, float* out, uint32_t outCount);
+uint32_t xrPlaneOutlineImpl(WasmScriptingVM* vm, uint32_t index, float* out, uint32_t outCount);
+uint32_t xrRaycastPlanesImpl(WasmScriptingVM* vm, const float* ray, uint32_t rayCount, float* out, uint32_t outCount);
+uint32_t xrAnchorNewImpl(WasmScriptingVM* vm, const float* pose, uint32_t poseCount);
+uint32_t xrAnchorImpl(WasmScriptingVM* vm, uint32_t id, float* out, uint32_t outCount);
+void xrAnchorReleaseImpl(WasmScriptingVM* vm, uint32_t id);
+uint32_t xrPanelImpl(WasmScriptingVM* vm, float* out, uint32_t outCount);
+void xrPanelShowImpl(WasmScriptingVM* vm, uint32_t visible);
+void xrPanelFollowHeadImpl(WasmScriptingVM* vm, uint32_t follows);
+void xrPanelCursorImpl(WasmScriptingVM* vm, uint32_t shown);
+void xrPanelPlaceImpl(WasmScriptingVM* vm, float x, float y, float z, float qx, float qy, float qz, float qw);
+void xrPanelResizeImpl(WasmScriptingVM* vm, float width, float height);
 
 // What rt.features answers, and what a booting module is told.
-constexpr uint32_t kHostFeatures = 0x1fu;
+constexpr uint32_t kHostFeatures = 0x3fu;
 
 #ifndef __EMSCRIPTEN__
 void rtLog(wasm_exec_env_t env, int32_t level, const char* message, uint32_t length)
@@ -1260,6 +1298,16 @@ void artboardDraw(wasm_exec_env_t env, uint32_t artboard, uint32_t renderer)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
     artboardDrawImpl(vm, artboard, renderer);
+}
+void artboardXrDraw(wasm_exec_env_t env, uint32_t artboard)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    artboardXrDrawImpl(vm, artboard);
+}
+void artboardXrSessionChanged(wasm_exec_env_t env, uint32_t artboard)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    artboardXrSessionChangedImpl(vm, artboard);
 }
 uint32_t artboardInstance(wasm_exec_env_t env, uint32_t artboard, uint32_t vmi)
 {
@@ -3024,6 +3072,11 @@ uint32_t fileIsolation(wasm_exec_env_t env, uint32_t file)
     WasmScriptingVM* vm = vmFromEnv(env);
     return fileIsolationImpl(vm, file);
 }
+void fileGrantXr(wasm_exec_env_t env, uint32_t file)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    fileGrantXrImpl(vm, file);
+}
 uint32_t fileLane(wasm_exec_env_t env, uint32_t file)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
@@ -3326,6 +3379,231 @@ uint32_t editorInputBytes(wasm_exec_env_t env, const char* objectId, uint32_t ob
     return editorInputBytesImpl(vm, objectIdUtf8.data(), objectIdUtf8.size(), pathUtf8.data(), pathUtf8.size(), offset, out, outByteCount);
 }
 #endif
+uint32_t xrViews(wasm_exec_env_t env, uint32_t* props, uint32_t propCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (propCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)props, (uint64_t)propCount * 4))
+    {
+        return {};
+    }
+    return xrViewsImpl(vm, props, propCount);
+}
+uint32_t xrView(wasm_exec_env_t env, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return xrViewImpl(vm, index, out, outCount);
+}
+uint32_t xrInput(wasm_exec_env_t env, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return xrInputImpl(vm, index, out, outCount);
+}
+void xrVibrate(wasm_exec_env_t env, uint32_t index, float amplitude, float seconds, float frequency)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrVibrateImpl(vm, index, amplitude, seconds, frequency);
+}
+uint32_t xrInputJoints(wasm_exec_env_t env, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return xrInputJointsImpl(vm, index, out, outCount);
+}
+double xrDisplayTime(wasm_exec_env_t env)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return xrDisplayTimeImpl(vm);
+}
+uint32_t xrViewTarget(wasm_exec_env_t env, uint32_t index, uint32_t current, uint32_t* props, uint32_t propCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (propCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)props, (uint64_t)propCount * 4))
+    {
+        return {};
+    }
+    return xrViewTargetImpl(vm, index, current, props, propCount);
+}
+uint32_t xrViewDepth(wasm_exec_env_t env, uint32_t index, uint32_t current, uint32_t* props, uint32_t propCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (propCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)props, (uint64_t)propCount * 4))
+    {
+        return {};
+    }
+    return xrViewDepthImpl(vm, index, current, props, propCount);
+}
+void xrSetClip(wasm_exec_env_t env, float nearZ, float farZ)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrSetClipImpl(vm, nearZ, farZ);
+}
+float xrNear(wasm_exec_env_t env)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return xrNearImpl(vm);
+}
+float xrFar(wasm_exec_env_t env)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return xrFarImpl(vm);
+}
+void xrPreferBlendMode(wasm_exec_env_t env, uint32_t mode)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrPreferBlendModeImpl(vm, mode);
+}
+void xrPreferSpace(wasm_exec_env_t env, uint32_t space)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrPreferSpaceImpl(vm, space);
+}
+float xrRefreshRate(wasm_exec_env_t env)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return xrRefreshRateImpl(vm);
+}
+uint32_t xrRefreshRates(wasm_exec_env_t env, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return xrRefreshRatesImpl(vm, out, outCount);
+}
+void xrPreferRefreshRate(wasm_exec_env_t env, float hertz)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrPreferRefreshRateImpl(vm, hertz);
+}
+uint32_t xrFoveation(wasm_exec_env_t env)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return xrFoveationImpl(vm);
+}
+void xrPreferFoveation(wasm_exec_env_t env, uint32_t level)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrPreferFoveationImpl(vm, level);
+}
+void xrRequestRoom(wasm_exec_env_t env)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrRequestRoomImpl(vm);
+}
+void xrRequestRoomSetup(wasm_exec_env_t env)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrRequestRoomSetupImpl(vm);
+}
+uint32_t xrRoom(wasm_exec_env_t env, uint32_t* props, uint32_t propCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (propCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)props, (uint64_t)propCount * 4))
+    {
+        return {};
+    }
+    return xrRoomImpl(vm, props, propCount);
+}
+uint32_t xrPlane(wasm_exec_env_t env, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return xrPlaneImpl(vm, index, out, outCount);
+}
+uint32_t xrPlaneOutline(wasm_exec_env_t env, uint32_t index, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return xrPlaneOutlineImpl(vm, index, out, outCount);
+}
+uint32_t xrRaycastPlanes(wasm_exec_env_t env, const float* ray, uint32_t rayCount, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (rayCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)ray, (uint64_t)rayCount * 4))
+    {
+        return {};
+    }
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return xrRaycastPlanesImpl(vm, ray, rayCount, out, outCount);
+}
+uint32_t xrAnchorNew(wasm_exec_env_t env, const float* pose, uint32_t poseCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (poseCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)pose, (uint64_t)poseCount * 4))
+    {
+        return {};
+    }
+    return xrAnchorNewImpl(vm, pose, poseCount);
+}
+uint32_t xrAnchor(wasm_exec_env_t env, uint32_t id, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return xrAnchorImpl(vm, id, out, outCount);
+}
+void xrAnchorRelease(wasm_exec_env_t env, uint32_t id)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrAnchorReleaseImpl(vm, id);
+}
+uint32_t xrPanel(wasm_exec_env_t env, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return xrPanelImpl(vm, out, outCount);
+}
+void xrPanelShow(wasm_exec_env_t env, uint32_t visible)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrPanelShowImpl(vm, visible);
+}
+void xrPanelFollowHead(wasm_exec_env_t env, uint32_t follows)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrPanelFollowHeadImpl(vm, follows);
+}
+void xrPanelCursor(wasm_exec_env_t env, uint32_t shown)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrPanelCursorImpl(vm, shown);
+}
+void xrPanelPlace(wasm_exec_env_t env, float x, float y, float z, float qx, float qy, float qz, float qw)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrPanelPlaceImpl(vm, x, y, z, qx, qy, qz, qw);
+}
+void xrPanelResize(wasm_exec_env_t env, float width, float height)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    xrPanelResizeImpl(vm, width, height);
+}
 
 NativeSymbol kRtNatives[] = {
     {"log", (void*)rtLog, "(i*~)", nullptr},
@@ -3431,6 +3709,8 @@ NativeSymbol kArtboardNatives[] = {
     {"advance", (void*)artboardAdvance, "(if)i", nullptr},
     {"update", (void*)artboardUpdate, "(i)", nullptr},
     {"draw", (void*)artboardDraw, "(ii)", nullptr},
+    {"xr_draw", (void*)artboardXrDraw, "(i)", nullptr},
+    {"xr_session_changed", (void*)artboardXrSessionChanged, "(i)", nullptr},
     {"instance", (void*)artboardInstance, "(ii)i", nullptr},
     {"data", (void*)artboardData, "(i)i", nullptr},
     {"width", (void*)artboardWidth, "(i)f", (void*)&wasm_runtime_rive_leaf_native},
@@ -3838,6 +4118,7 @@ NativeSymbol kFileNatives[] = {
     {"decode_blob_apart", (void*)fileDecodeBlobApart, "(iiF*~)i", nullptr},
     {"loaded", (void*)fileLoaded, "(i)i", nullptr},
     {"isolation", (void*)fileIsolation, "(i)i", nullptr},
+    {"grant_xr", (void*)fileGrantXr, "(i)", nullptr},
     {"lane", (void*)fileLane, "(i)i", nullptr},
     {"lane_isolation", (void*)fileLaneIsolation, "(i)i", nullptr},
     {"lane_stoppable", (void*)fileLaneStoppable, "(i)i", nullptr},
@@ -3913,6 +4194,42 @@ NativeSymbol kEditorNatives[] = {
 #ifdef WITH_RIVE_TOOLS
     {"input_bytes", (void*)editorInputBytes, "(*~*~i*~)i", nullptr},
 #endif
+};
+
+NativeSymbol kXrNatives[] = {
+    {"views", (void*)xrViews, "(*~)i", nullptr},
+    {"view", (void*)xrView, "(i*~)i", nullptr},
+    {"input", (void*)xrInput, "(i*~)i", nullptr},
+    {"vibrate", (void*)xrVibrate, "(ifff)", nullptr},
+    {"input_joints", (void*)xrInputJoints, "(i*~)i", nullptr},
+    {"display_time", (void*)xrDisplayTime, "()F", nullptr},
+    {"view_target", (void*)xrViewTarget, "(ii*~)i", nullptr},
+    {"view_depth", (void*)xrViewDepth, "(ii*~)i", nullptr},
+    {"set_clip", (void*)xrSetClip, "(ff)", nullptr},
+    {"near", (void*)xrNear, "()f", nullptr},
+    {"far", (void*)xrFar, "()f", nullptr},
+    {"prefer_blend_mode", (void*)xrPreferBlendMode, "(i)", nullptr},
+    {"prefer_space", (void*)xrPreferSpace, "(i)", nullptr},
+    {"refresh_rate", (void*)xrRefreshRate, "()f", nullptr},
+    {"refresh_rates", (void*)xrRefreshRates, "(*~)i", nullptr},
+    {"prefer_refresh_rate", (void*)xrPreferRefreshRate, "(f)", nullptr},
+    {"foveation", (void*)xrFoveation, "()i", nullptr},
+    {"prefer_foveation", (void*)xrPreferFoveation, "(i)", nullptr},
+    {"request_room", (void*)xrRequestRoom, "()", nullptr},
+    {"request_room_setup", (void*)xrRequestRoomSetup, "()", nullptr},
+    {"room", (void*)xrRoom, "(*~)i", nullptr},
+    {"plane", (void*)xrPlane, "(i*~)i", nullptr},
+    {"plane_outline", (void*)xrPlaneOutline, "(i*~)i", nullptr},
+    {"raycast_planes", (void*)xrRaycastPlanes, "(*~*~)i", nullptr},
+    {"anchor_new", (void*)xrAnchorNew, "(*~)i", nullptr},
+    {"anchor", (void*)xrAnchor, "(i*~)i", nullptr},
+    {"anchor_release", (void*)xrAnchorRelease, "(i)", nullptr},
+    {"panel", (void*)xrPanel, "(*~)i", nullptr},
+    {"panel_show", (void*)xrPanelShow, "(i)", nullptr},
+    {"panel_follow_head", (void*)xrPanelFollowHead, "(i)", nullptr},
+    {"panel_cursor", (void*)xrPanelCursor, "(i)", nullptr},
+    {"panel_place", (void*)xrPanelPlace, "(fffffff)", nullptr},
+    {"panel_resize", (void*)xrPanelResize, "(ff)", nullptr},
 };
 
 inline bool registerRiveBindingNatives()
@@ -4032,6 +4349,10 @@ inline bool registerRiveBindingNatives()
            wasm_runtime_register_natives(
                "rive_editor_v1",
                kEditorNatives,
-               sizeof(kEditorNatives) / sizeof(NativeSymbol));
+               sizeof(kEditorNatives) / sizeof(NativeSymbol)) &&
+           wasm_runtime_register_natives(
+               "rive_xr_v1",
+               kXrNatives,
+               sizeof(kXrNatives) / sizeof(NativeSymbol));
 }
 #endif

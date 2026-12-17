@@ -39,7 +39,7 @@ void RenderPassVulkan::setPipeline(Pipeline* inPipeline)
   m_vkContext->m_vk->CmdBindPipeline(
       m_vkCmdBuf,
       VK_PIPELINE_BIND_POINT_GRAPHICS,
-      pipeline->m_vkPipeline);
+      m_vkFoveated ? pipeline->m_vkFoveatedPipeline : pipeline->m_vkPipeline);
   // Re-emit pass-state stencil ref (default 0) so the dynamic state is
   // set before any draw. WebGPU semantics: persists across pipeline binds.
   if (pipeline->m_vkStencilTestEnabled)
@@ -307,14 +307,16 @@ void RenderPassVulkan::resolveAfterPass(uint32_t colorIndex)
       2,
       barriers);
 
+  // An ordinary pass draws one layer, whatever its views span.
+  const uint32_t layers = std::max(m_multiview, 1u);
   VkImageResolve region = {};
   region.srcSubresource =
-      {from.aspectMask, from.baseMipLevel, from.baseArrayLayer, 1};
+      {from.aspectMask, from.baseMipLevel, from.baseArrayLayer, layers};
   region.dstSubresource = {
       resolve.range.aspectMask,
       resolve.range.baseMipLevel,
       resolve.range.baseArrayLayer,
-      1};
+      layers};
   region.extent = resolve.extent;
   vk.CmdResolveImage(
       m_vkCmdBuf,

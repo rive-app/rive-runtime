@@ -30,6 +30,7 @@ class DeferredCanvasHost;
 }
 class ArtboardLane;
 struct ArtboardLaneOptions;
+class XRHost;
 
 class Factory
 {
@@ -144,6 +145,9 @@ public:
   {
     return nullptr;
   }
+
+  // Set on a head mounted host. Null means scripts see a flat one.
+  virtual XRHost* xrHost() { return nullptr; }
 
   // An image from width * height premultiplied RGBA8 pixels, mipmapped like
   // a decoded image. Null when the pixels do not match the size, or where

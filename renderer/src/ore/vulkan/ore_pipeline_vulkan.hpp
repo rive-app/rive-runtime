@@ -21,6 +21,8 @@ private:
   friend class RenderPassVulkan;
   VkDevice m_vkDevice = VK_NULL_HANDLE; // Weak ref.
   VkPipeline m_vkPipeline = VK_NULL_HANDLE;
+  // The same for a pass with a density map, which is another render pass.
+  VkPipeline m_vkFoveatedPipeline = VK_NULL_HANDLE;
   VkPipelineLayout m_vkPipelineLayout = VK_NULL_HANDLE;
   VkPrimitiveTopology m_vkTopology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
   // Read by RenderPassVulkan::setPipeline to gate vkCmdSetStencilReference.

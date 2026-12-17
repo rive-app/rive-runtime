@@ -63,6 +63,9 @@ public:
   // Null without a session.
   ForeignImageRegistry* canvasRegistry() const { return m_canvasRegistry; }
   virtual DeferredRouteHost* routeHost() { return nullptr; }
+  // Asks that this frame's numbered outputs be shown as they last were: a
+  // lane that draws them had nothing new in time.
+  virtual void holdOutputs() {}
 #ifdef RIVE_SPLICED_SCENES
   // Defined in src/threaded_scene.cpp. Only where a lane can be made, so a
   // build that carries the recorder's headers alone still links.

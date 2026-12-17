@@ -282,6 +282,12 @@ public:
   /// Counts from now for what the lane is inside.
   virtual void stopAfter(std::chrono::milliseconds limit) = 0;
   virtual void stop() = 0;
+  /// Lets the lane's file see the headset its host sees, from the next
+  /// flush on. Call it before opening an artboard, whose scripts look as
+  /// they start.
+  /// `configures` is false for a lane a script granted: its file may look
+  /// and draw, and the session stays its host file's to set up.
+  virtual void grantXR(bool /*configures*/ = true) {}
 
   /// Empty until ready.
   virtual const std::vector<Artboard>& artboards() const = 0;

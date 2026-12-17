@@ -42,6 +42,8 @@ enum class Kind : uint8_t
   placed,
   set,
   advance,
+  // What the host's headset says this turn, for a lane granted it.
+  xr,
   // From it: one answer a turn, a frame where one was asked for, else an
   // ack of what the turn's input came to.
   loaded,

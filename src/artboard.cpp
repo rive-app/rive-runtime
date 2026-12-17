@@ -1590,6 +1590,46 @@ void Artboard::addScriptedObject(ScriptedObject* object)
   m_ScriptedObjects.push_back(object);
 }
 
+static void xrCall(
+    const LazyVector<ScriptedObject*>& scripted,
+    const std::vector<ArtboardHost*>& hosts,
+    void (ScriptedObject::*scriptCall)(),
+    void (Artboard::*artboardCall)())
+{
+  for (auto* scriptedObject : scripted)
+  {
+    (scriptedObject->*scriptCall)();
+  }
+  for (ArtboardHost* host : hosts)
+  {
+    for (size_t i = 0; i < host->artboardCount(); i++)
+    {
+      if (auto* hosted = host->artboardInstance(static_cast<int>(i)))
+      {
+        (hosted->*artboardCall)();
+      }
+    }
+  }
+}
+
+void Artboard::xrDraw()
+{
+  xrCall(
+      m_ScriptedObjects,
+      m_ArtboardHosts,
+      &ScriptedObject::xrDraw,
+      &Artboard::xrDraw);
+}
+
+void Artboard::xrSessionChanged()
+{
+  xrCall(
+      m_ScriptedObjects,
+      m_ArtboardHosts,
+      &ScriptedObject::xrSessionChanged,
+      &Artboard::xrSessionChanged);
+}
+
 #ifdef WITH_RIVE_SCRIPTING
 ScriptedReadTracker* Artboard::makeReadTracker()
 {

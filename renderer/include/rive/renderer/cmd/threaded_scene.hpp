@@ -12,6 +12,7 @@
 #include "rive/scripted/decoded_file.hpp"
 #include "rive/viewmodel/viewmodel.hpp"
 #include "rive/viewmodel/viewmodel_instance.hpp"
+#include "rive/xr/xr_host.hpp"
 #include <array>
 #include <condition_variable>
 #include <map>
@@ -52,9 +53,29 @@ struct SceneFrame
     LaneData::Change change;
   };
 
+  // What a lane granted the headset asked of it, and which views it drew.
+  struct XR
+  {
+    uint8_t granted = 0;
+    // 1 for a new preference, 2 for one taken back, 0 for no change.
+    uint8_t prefersBlend = 0;
+    uint8_t prefersSpace = 0;
+    uint8_t clipped = 0;
+    uint8_t panelChanged = 0;
+    uint8_t unused[3] = {0, 0, 0};
+    uint32_t blend = 0;
+    uint32_t space = 0;
+    float nearZ = 0;
+    float farZ = 0;
+    uint32_t viewsDrawn = 0;
+    XRPanelState panel;
+  };
+  static_assert(sizeof(XR) == 28 + sizeof(XRPanelState), "no padding");
+
   uint64_t turn = 0;
   bool stopped = false;
   bool drew = false;
+  XR xr;
   // How long the turn took the scene.
   uint32_t micros = 0;
   // Every open instance, in the order drawn.
@@ -134,6 +155,22 @@ private:
   // Before the file, whose scripts log through it.
   LaneLog m_log;
   DeferredSession m_recorder;
+  // The host's headset as its last turn said, once the lane is granted it,
+  // and what of it was the host's own word, to tell what a script changed.
+  XRHostSnapshot m_xr;
+  bool m_xrGranted = false;
+  XRPanelState m_xrPanelGiven;
+  float m_xrNearGiven = 0;
+  float m_xrFarGiven = 0;
+  // The preferences last sent, so each change is sent once.
+  std::optional<XRHost::BlendMode> m_xrBlendSent;
+  std::optional<XRHost::Space> m_xrSpaceSent;
+  uint32_t m_xrOutputs = 0;
+  uint32_t m_xrWidth = 0;
+  uint32_t m_xrHeight = 0;
+  bool m_xrTold = false;
+  XRHost::SessionState m_xrToldState = XRHost::SessionState::none;
+  void readXR(scene_wire::Reader& reader);
   ImportResult m_importResult = ImportResult::malformed;
   rcp<File> m_file;
   LaneSchema m_schema;
@@ -210,6 +247,7 @@ public:
       std::chrono::microseconds patience) override;
   using ArtboardLane::draw;
   bool current() const override { return m_takenFrame >= m_frameTurn; }
+  void grantXR(bool configures = true) override;
 
 protected:
   SplicedScene(DeferredFactory& host, const Options& options)
@@ -293,6 +331,13 @@ protected:
       const SplicedFrame::View& frame);
 
   DeferredFactory& m_host;
+  // Whether the lane is sent the host's headset each turn, whether it has
+  // ever drawn a view, and whether a frame of its came since the last draw.
+  bool m_xrGranted = false;
+  bool m_xrConfigures = false;
+  bool m_xrDrewViews = false;
+  bool m_tookSinceDraw = false;
+  void writeXR();
   SplicedStream m_stream;
   State m_state = State::loading;
   ImportResult m_importResult = ImportResult::success;
