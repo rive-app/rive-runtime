@@ -260,10 +260,12 @@ SIMD_ALWAYS_INLINE gvec<T, N> if_then_else(
 }
 
 // Newer clang deprecates the elementwise min and max builtins.
-#if defined(__clang__) && __has_warning("-Wdeprecated-builtins")
+#if defined(__clang__)
+#if __has_warning("-Wdeprecated-builtins")
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-builtins"
 #define SIMD_POP_DEPRECATED_BUILTINS
+#endif
 #endif
 
 // Similar to std::min(), with a noteworthy difference:
