@@ -155,6 +155,13 @@ public:
   {
     return std::max(1u, m_texture->height() >> m_baseMipLevel);
   }
+  // Slices a pass can render into one at a time, zero unless the view is 3D.
+  uint32_t depthSlices() const
+  {
+    return m_dimension == TextureViewDimension::texture3D
+               ? std::max(1u, m_texture->depthOrArrayLayers() >> m_baseMipLevel)
+               : 0;
+  }
 
   virtual ~TextureView() = default;
 
@@ -441,6 +448,14 @@ inline bool integerClearColor(
     return false;
   outColor = clearColorAsUint(attachment.clearColor, texture->format());
   return true;
+}
+
+// The array layer or 3D slice the attachment renders into.
+inline uint32_t attachmentLayer(const ColorAttachment& attachment)
+{
+  return attachment.depthSlice != kDepthSliceUndefined
+             ? attachment.depthSlice
+             : attachment.view->baseLayer();
 }
 
 } // namespace rive::ore

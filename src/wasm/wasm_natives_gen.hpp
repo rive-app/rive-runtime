@@ -188,6 +188,10 @@ typedef struct rive_gpu_pass_desc_v1
     uint32_t stencilClearValue;
     uint32_t labelSize;
     uint32_t multiview;
+    uint32_t depthSlice0;
+    uint32_t depthSlice1;
+    uint32_t depthSlice2;
+    uint32_t depthSlice3;
 } rive_gpu_pass_desc_v1;
 
 typedef struct rive_gpu_bind_group_desc_v1

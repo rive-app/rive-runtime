@@ -223,6 +223,12 @@ PODS = [
         u32('stencilClearValue'),
         u32('labelSize'),
         u32('multiview'),
+        # One per color attachment, all ones for none. Here and not in the
+        # attachment, whose size hosts before depth slices check.
+        u32('depthSlice0'),
+        u32('depthSlice1'),
+        u32('depthSlice2'),
+        u32('depthSlice3'),
     ]),
     # Counts slice the op's blob in field order: uniform buffers, textures,
     # samplers, then storage buffers, which take the uniform buffer's struct.

@@ -98,6 +98,7 @@ public:
       dst.clearG = src.clearColor.g;
       dst.clearB = src.clearColor.b;
       dst.clearA = src.clearColor.a;
+      dst.depthSlice = src.depthSlice;
     }
     const DepthStencilAttachment& ds = desc.depthStencil;
     begin.depthStencil.view = idOf(ds.view);

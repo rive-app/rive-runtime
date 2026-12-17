@@ -414,6 +414,10 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   }
   f.anisotropicFiltering = enabled.samplerAnisotropy;
   f.texture3D = true;
+  // A slice is a 2D view of a 3D image, which the portability subset may lack.
+  // PowerVR loads a slice's pixels from other slices.
+  f.depthSlice = !enabled.VK_KHR_portability_subset &&
+                 props.vendorID != gpu::vkutil::vendors::Imagination;
   f.textureArrays = true;
   f.multiview = enabled.multiview;
   f.multisampledArrays = true;
@@ -1082,7 +1086,9 @@ void ContextVulkan::vkEncodeTextureCopy(const VkPendingTextureCopy& copy)
         sides[i]->mipLevel,
         1,
         sides[i]->baseArrayLayer,
-        sides[i]->layerCount};
+        textures[i]->type() == TextureType::texture3D
+            ? VK_REMAINING_ARRAY_LAYERS
+            : sides[i]->layerCount};
   }
   m_vk->CmdPipelineBarrier(
       m_vkCommandBuffer,
@@ -1606,7 +1612,8 @@ VkRenderPass ContextVulkan::getOrCreateRenderPass(const VKRenderPassKey& key)
     // m_vkColorTextures assignment), so the renderpass must declare the
     // matching initialLayout. finalLayout is the same, so subsequent
     // loadOp=load passes don't need re-transition (lazy / Dawn-style).
-    a.initialLayout = (key.colorLoadOps[i] == LoadOp::load)
+    a.initialLayout = (key.colorLoadOps[i] == LoadOp::load ||
+                       key.colorKeepsLayout[i])
                           ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
                           : VK_IMAGE_LAYOUT_UNDEFINED;
     a.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -2010,6 +2017,9 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
       imageType = VK_IMAGE_TYPE_3D;
       arrayLayers = 1;
       depth = desc.depthOrArrayLayers;
+      // A pass renders into a slice through a 2D view.
+      if (desc.renderTarget && m_features.depthSlice)
+        createFlags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
       break;
     case TextureType::array2D:
       imageType = VK_IMAGE_TYPE_2D;
@@ -2133,6 +2143,39 @@ rcp<TextureView> ContextVulkan::makeTextureViewImpl(const TextureViewDesc& desc)
   view->m_vkDestroyImageView = m_vk->DestroyImageView;
 
   return view;
+}
+
+VkImageView ContextVulkan::vkSliceView(TextureViewVulkan* view, uint32_t slice)
+{
+  auto& sliceViews = view->m_vkSliceViews;
+  if (sliceViews.size() <= slice)
+    sliceViews.resize(slice + 1, VK_NULL_HANDLE);
+  if (sliceViews[slice] == VK_NULL_HANDLE)
+  {
+    auto* tex = static_cast<TextureVulkan*>(view->texture());
+    VkImageViewCreateInfo viewCI{};
+    viewCI.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    viewCI.image = tex->m_vkImage;
+    viewCI.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    viewCI.format = vkFormatFor(tex->format());
+    viewCI.subresourceRange =
+        {VK_IMAGE_ASPECT_COLOR_BIT, view->baseMipLevel(), 1, slice, 1};
+    // A 2D view of a 3D image can only be attached, whatever else the image
+    // is used for.
+    VkImageViewUsageCreateInfo usage{};
+    usage.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO;
+    usage.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    viewCI.pNext = &usage;
+    if (m_vk->CreateImageView(
+            m_vk->device,
+            &viewCI,
+            nullptr,
+            &sliceViews[slice]) != VK_SUCCESS)
+    {
+      sliceViews[slice] = VK_NULL_HANDLE;
+    }
+  }
+  return sliceViews[slice];
 }
 
 // ============================================================================
@@ -2662,8 +2705,28 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
           "beginRenderPass",
           m_vkCmdBufRecording,
           m_vkPassOpen,
-          outError))
+          outError) ||
+      refusesDepthSlice(desc, outError))
     return nullptr;
+  VkImageView sliceViews[kMaxColorAttachments]{};
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+  {
+    const ColorAttachment& ca = desc.colorAttachments[i];
+    if (ca.depthSlice == kDepthSliceUndefined)
+      continue;
+    // A new volume takes its zeros and first layout now, in a batch of their
+    // own: its level's move into the pass covers the same range.
+    vkFlushPendingTextureUploads();
+    vkFlushPendingInitialTransitions();
+    sliceViews[i] = vkSliceView(
+        lite_rtti_cast<TextureViewVulkan*>(ca.view),
+        ca.depthSlice);
+    if (sliceViews[i] == VK_NULL_HANDLE)
+    {
+      refuse("beginRenderPass", "vkCreateImageView failed", outError);
+      return nullptr;
+    }
+  }
   // Rive may have drawn into a wrapped target since Ore last saw it, so
   // Rive's tracker, not Ore's, knows what the barrier into the pass waits on.
   auto acquireRiveTarget = [this](
@@ -2729,9 +2792,25 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
     assert(ca.view != nullptr);
     auto tex = lite_rtti_cast<TextureVulkan*>(ca.view->texture());
     key.colorFormats[i] = tex->format();
-    key.colorLoadOps[i] = vkFirstUse(ca.view, desc.multiview) ? LoadOp::clear
-                                                              : ca.loadOp;
+    // The slices of a mip level share its layout, which the first attachment
+    // to name it moves here and back at finish.
+    uint32_t first = i;
+    for (uint32_t j = 0; j < i && first == i; ++j)
+    {
+      const TextureView* earlier = desc.colorAttachments[j].view;
+      if (earlier->texture() == tex &&
+          earlier->baseMipLevel() == ca.view->baseMipLevel() &&
+          earlier->baseLayer() == ca.view->baseLayer())
+      {
+        first = j;
+      }
+    }
+    const bool sliced = sliceViews[i] != VK_NULL_HANDLE;
+    const bool firstUse = first == i && vkFirstUse(ca.view, desc.multiview);
+    // A slice no pass rendered loads the zeros its level was made with.
+    key.colorLoadOps[i] = firstUse && !sliced ? LoadOp::clear : ca.loadOp;
     key.colorStoreOps[i] = ca.storeOp;
+    key.colorKeepsLayout[i] = sliced && ca.loadOp != LoadOp::load;
     if (ca.resolveTarget != nullptr)
     {
       auto resolveView = lite_rtti_cast<TextureViewVulkan*>(ca.resolveTarget);
@@ -2791,10 +2870,13 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
       passWidth = view->width();
       passHeight = view->height();
     }
-    attachViews[attachCount++] = view->m_vkImageView;
+    attachViews[attachCount++] = sliceViews[i] != VK_NULL_HANDLE
+                                     ? sliceViews[i]
+                                     : view->m_vkImageView;
     // Store image handle, layer range, and render target back-ref for
     // finish().
-    pass->m_vkColorImages[i] = tex->m_vkImage;
+    if (first == i)
+      pass->m_vkColorImages[i] = tex->m_vkImage;
     pass->m_vkColorRanges[i] = view->vkAttachmentRange(
         VK_IMAGE_ASPECT_COLOR_BIT);
     pass->m_vkColorRenderTargets[i] = view->m_vkRenderTarget;
@@ -2805,7 +2887,7 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
         key.colorLoadOps[i] == LoadOp::load);
     // loadOp=load requires COLOR_ATTACHMENT_OPTIMAL before the pass;
     // other loadOps accept UNDEFINED so no pre-transition needed.
-    if (key.colorLoadOps[i] == LoadOp::load)
+    if (key.colorLoadOps[i] == LoadOp::load || key.colorKeepsLayout[i])
     {
       vkQueueTransitionToLayout(
           tex,

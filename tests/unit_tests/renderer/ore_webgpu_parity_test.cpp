@@ -673,3 +673,158 @@ TEST_CASE(
   CHECK(validate(SampleType::floatUnfilterable, true).empty());
   CHECK(validate(SampleType::floatFilterable, false).empty());
 }
+
+static std::string attachmentError(
+    const RenderPassDesc& pass,
+    const Context* context = nullptr)
+{
+  std::string error;
+  validateColorAttachments(context, pass, &error);
+  return error;
+}
+
+TEST_CASE(
+    "a color attachment names the slice of a 3D view it renders into",
+    "[ore][webgpu]")
+{
+  DeferredOreContext ctx(nullptr);
+  TextureDesc td;
+  td.width = 4;
+  td.height = 4;
+  td.depthOrArrayLayers = 4;
+  td.format = TextureFormat::rgba8unorm;
+  td.renderTarget = true;
+  td.numMipmaps = 2;
+  td.type = TextureType::texture3D;
+  rcp<Texture> volume = ctx.makeTexture(td);
+  td.type = TextureType::array2D;
+  rcp<Texture> layered = ctx.makeTexture(td);
+
+  TextureViewDesc vd;
+  vd.texture = volume.get();
+  vd.dimension = TextureViewDimension::texture3D;
+  vd.mipCount = 1;
+  rcp<TextureView> slices = ctx.makeTextureView(vd);
+  vd.baseMipLevel = 1;
+  rcp<TextureView> smaller = ctx.makeTextureView(vd);
+  TextureViewDesc layerDesc;
+  layerDesc.texture = layered.get();
+  layerDesc.baseLayer = 1;
+  layerDesc.mipCount = 1;
+  rcp<TextureView> layer = ctx.makeTextureView(layerDesc);
+  REQUIRE(slices);
+  REQUIRE(smaller);
+  REQUIRE(layer);
+
+  RenderPassDesc pass;
+  ColorAttachment& first = pass.colorAttachments[0];
+  ColorAttachment& second = pass.colorAttachments[1];
+  first.view = slices.get();
+  CHECK(contains(attachmentError(pass), "needs a depthSlice"));
+  first.depthSlice = 3;
+  CHECK(attachmentError(pass).empty());
+  ReplayCaps caps;
+  caps.featuresKnown = true;
+  for (bool sliced : {false, true})
+  {
+    caps.features.depthSlice = sliced;
+    DeferredOreContext device(caps);
+    CHECK(
+        contains(attachmentError(pass, &device), "this device cannot render") ==
+        !sliced);
+  }
+  // A recording that has yet to meet its device refuses too.
+  CHECK(contains(attachmentError(pass, &ctx), "this device cannot render"));
+  first.depthSlice = 4;
+  CHECK(contains(attachmentError(pass), "depthSlice 4 exceeds the 4 slices"));
+  first.view = smaller.get();
+  first.depthSlice = 2;
+  CHECK(contains(attachmentError(pass), "depthSlice 2 exceeds the 2 slices"));
+  first.depthSlice = 1;
+  CHECK(attachmentError(pass).empty());
+
+  pass.colorCount = 2;
+  second.view = smaller.get();
+  second.depthSlice = 0;
+  CHECK(attachmentError(pass).empty());
+  second.depthSlice = 1;
+  CHECK(contains(attachmentError(pass), "the same slice of a texture"));
+  // The same slice of another level is another place.
+  second.view = slices.get();
+  CHECK(attachmentError(pass).empty());
+
+  // A multiview attachment writes a layer for each view from its own.
+  TextureViewDesc pairDesc;
+  pairDesc.texture = layered.get();
+  pairDesc.dimension = TextureViewDimension::array2D;
+  pairDesc.mipCount = 1;
+  pairDesc.layerCount = 2;
+  rcp<TextureView> pairs[3];
+  for (uint32_t base = 0; base < 3; ++base)
+  {
+    pairDesc.baseLayer = base;
+    pairs[base] = ctx.makeTextureView(pairDesc);
+    REQUIRE(pairs[base]);
+  }
+  RenderPassDesc views;
+  views.multiview = 2;
+  views.colorCount = 2;
+  views.colorAttachments[0].view = pairs[0].get();
+  views.colorAttachments[1].view = pairs[2].get();
+  CHECK(attachmentError(views).empty());
+  views.colorAttachments[1].view = pairs[1].get();
+  CHECK(contains(attachmentError(views), "the same layer of a texture"));
+
+  first = {};
+  first.view = layer.get();
+  second.resolveTarget = slices.get();
+  CHECK(contains(attachmentError(pass), "resolveTarget cannot be a view of a"));
+  // A volume has one sample, so a slice has nothing to resolve.
+  second.resolveTarget = layer.get();
+  CHECK(contains(attachmentError(pass), "needs a multisampled view"));
+  second = {};
+  second.view = layer.get();
+  CHECK(contains(attachmentError(pass), "the same layer of a texture"));
+  pass.colorCount = 1;
+  CHECK(attachmentError(pass).empty());
+  first.depthSlice = 0;
+  CHECK(contains(attachmentError(pass), "only for a view of a 3D texture"));
+
+  // Two multisampled views that resolve into one layer write it twice.
+  TextureDesc msaaDesc;
+  msaaDesc.width = 4;
+  msaaDesc.height = 4;
+  msaaDesc.format = TextureFormat::rgba8unorm;
+  msaaDesc.renderTarget = true;
+  msaaDesc.sampleCount = 4;
+  rcp<Texture> msaaTextures[] = {
+      ctx.makeTexture(msaaDesc),
+      ctx.makeTexture(msaaDesc)};
+  TextureViewDesc msaaViewDesc;
+  msaaViewDesc.mipCount = 1;
+  msaaViewDesc.texture = msaaTextures[0].get();
+  rcp<TextureView> msaa0 = ctx.makeTextureView(msaaViewDesc);
+  msaaViewDesc.texture = msaaTextures[1].get();
+  rcp<TextureView> msaa1 = ctx.makeTextureView(msaaViewDesc);
+  REQUIRE(msaa0);
+  REQUIRE(msaa1);
+  pass.colorCount = 2;
+  first = {};
+  first.view = msaa0.get();
+  first.resolveTarget = layer.get();
+  second = {};
+  second.view = msaa1.get();
+  CHECK(attachmentError(pass).empty());
+  second.resolveTarget = layer.get();
+  CHECK(contains(attachmentError(pass), "the same layer of a texture"));
+  pass.colorCount = 1;
+
+  td.renderTarget = false;
+  rcp<Texture> sampled = ctx.makeTexture(td);
+  layerDesc.texture = sampled.get();
+  rcp<TextureView> sampledLayer = ctx.makeTextureView(layerDesc);
+  REQUIRE(sampledLayer);
+  first = {};
+  first.view = sampledLayer.get();
+  CHECK(contains(attachmentError(pass), "is made with renderTarget"));
+}

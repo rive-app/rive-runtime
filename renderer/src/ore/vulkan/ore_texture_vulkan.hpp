@@ -73,13 +73,23 @@ public:
   // The level and layers a pass over this view renders into.
   VkImageSubresourceRange vkAttachmentRange(VkImageAspectFlags aspect) const
   {
-    return {aspect, baseMipLevel(), 1, baseLayer(), layerCount()};
+    // A barrier takes a 3D level whole, which naming every layer says.
+    return {
+        aspect,
+        baseMipLevel(),
+        1,
+        baseLayer(),
+        dimension() == TextureViewDimension::texture3D
+            ? VK_REMAINING_ARRAY_LAYERS
+            : layerCount()};
   }
 
 private:
   friend class ContextVulkan;
   VkDevice m_vkDevice = VK_NULL_HANDLE; // Weak ref.
   VkImageView m_vkImageView = VK_NULL_HANDLE;
+  // A 3D view's 2D view per slice, made as passes name them.
+  std::vector<VkImageView> m_vkSliceViews;
   PFN_vkDestroyImageView m_vkDestroyImageView = nullptr;
   rive::gpu::RenderTargetVulkan* m_vkRenderTarget = nullptr;
 };

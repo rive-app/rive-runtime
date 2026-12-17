@@ -439,6 +439,9 @@ private:
   // Host targets are wrapped anew every frame, so they share one RTV slot,
   // and the null descriptors keep theirs. Held for the context's life.
   D3D12DescriptorSlot m_d3dTargetRtvSlot;
+  // One per color attachment for the slice of a 3D view, rewritten by each
+  // pass that names one since passes copy RTVs as they record.
+  D3D12DescriptorSlot m_d3dSliceRtvSlots[kMaxColorAttachments];
   D3D12DescriptorSlot m_d3dNullSrvSlot;
   D3D12DescriptorSlot m_d3dNullUavSlot;
   D3D12DescriptorSlot m_d3dNullSamplerSlot;

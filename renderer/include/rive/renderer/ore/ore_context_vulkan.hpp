@@ -74,6 +74,9 @@ struct VKRenderPassKey
   LoadOp colorLoadOps[4] = {};
   StoreOp colorStoreOps[4] = {};
   bool colorHasResolve[4] = {};
+  // A slice that clears still enters in the attachment layout. A 3D mip level
+  // has one layout, so entering undefined would drop its other slices.
+  bool colorKeepsLayout[4] = {};
   TextureFormat depthFormat = TextureFormat::depth24plusStencil8;
   LoadOp depthLoadOp = LoadOp::dontCare;
   StoreOp depthStoreOp = StoreOp::discard;
@@ -96,7 +99,8 @@ struct VKRenderPassKey
       if (colorFormats[i] != o.colorFormats[i] ||
           colorLoadOps[i] != o.colorLoadOps[i] ||
           colorStoreOps[i] != o.colorStoreOps[i] ||
-          colorHasResolve[i] != o.colorHasResolve[i])
+          colorHasResolve[i] != o.colorHasResolve[i] ||
+          colorKeepsLayout[i] != o.colorKeepsLayout[i])
         return false;
     }
     if (hasDepth &&
@@ -359,6 +363,9 @@ private:
   // some ICDs then reject every fragment of the pass, so a first use clears.
   // Marks each layer a pass of this many views draws written either way.
   static bool vkFirstUse(TextureView* view, uint32_t multiview);
+  // The 2D view a pass attaches for one slice of a 3D view, null when the
+  // device cannot make it.
+  VkImageView vkSliceView(TextureViewVulkan* view, uint32_t slice);
   // A store gives its mip and layer contents, which a later pass that loads
   // them has to keep.
   static void vkMarkStored(const BindGroup& group);

@@ -100,6 +100,7 @@ inline bool replayPassCommand(
         dst.loadOp = src.loadOp;
         dst.storeOp = src.storeOp;
         dst.clearColor = {src.clearR, src.clearG, src.clearB, src.clearA};
+        dst.depthSlice = src.depthSlice;
       }
       const DepthStencilAttachmentPOD& ds = c.depthStencil;
       desc.depthStencil.view = static_cast<TextureView*>(

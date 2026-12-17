@@ -588,6 +588,7 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
   f.float32Filterable = true;
   f.anisotropicFiltering = true;
   f.texture3D = true;
+  f.depthSlice = true;
   f.textureArrays = true;
   f.multisampledTextureRead = true;
   // Direct3D reads zeros past the end of a buffer.
@@ -3112,6 +3113,21 @@ std::unique_ptr<RenderPass> ContextD3D12::d3d12BeginRenderPass(
   {
     return nullptr;
   }
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+  {
+    if (desc.colorAttachments[i].depthSlice != kDepthSliceUndefined &&
+        !m_d3dSliceRtvSlots[i] &&
+        !d3d12TakeSlot(
+            *m_d3dCpuRtvSlots,
+            m_d3dSliceRtvSlots[i],
+            "beginRenderPass",
+            "render target view"))
+    {
+      if (outError)
+        *outError = lastError();
+      return nullptr;
+    }
+  }
   // Drain uploads staged mid-frame before the pass reads the textures.
   d3d12FlushPendingTextureUploads();
   d3d12FlushPendingStorageCopies();
@@ -3141,17 +3157,44 @@ std::unique_ptr<RenderPass> ContextD3D12::d3d12BeginRenderPass(
     TextureD3D12* tex = lite_rtti_cast<TextureD3D12*>(view->texture());
     assert(tex != nullptr);
     const D3D12AttachedRange range = tex->d3dAttachedRange(view);
-    tex->d3dTransition(
-        m_d3dCmdList,
-        range,
-        tex->m_d3dCurrentState,
-        D3D12_RESOURCE_STATE_RENDER_TARGET);
+    // The slices of a mip level are one subresource, which the first
+    // attachment to name it moves here and back at finish.
+    bool moved = false;
+    for (uint32_t j = 0; j < i; ++j)
+    {
+      moved = moved || (pass->m_d3dColorTextures[j] == tex &&
+                        pass->m_d3dColorRanges[j].mip == range.mip &&
+                        pass->m_d3dColorRanges[j].baseLayer == range.baseLayer);
+    }
+    if (!moved)
+    {
+      tex->d3dTransition(
+          m_d3dCmdList,
+          range,
+          tex->m_d3dCurrentState,
+          D3D12_RESOURCE_STATE_RENDER_TARGET);
+      pass->m_d3dColorResources[i] = tex->m_d3dTexture.Get();
+    }
 
     rtvHandles[i] = view->m_d3dRtvHandle;
+    const uint32_t slice = desc.colorAttachments[i].depthSlice;
+    if (slice != kDepthSliceUndefined)
+    {
+      D3D12_RENDER_TARGET_VIEW_DESC rtvDesc = {};
+      rtvDesc.Format = oreFormatInfoD3D12(tex->format()).rtv;
+      rtvDesc.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE3D;
+      rtvDesc.Texture3D.MipSlice = range.mip;
+      rtvDesc.Texture3D.FirstWSlice = slice;
+      rtvDesc.Texture3D.WSize = 1;
+      rtvHandles[i] = m_d3dSliceRtvSlots[i].handle();
+      m_d3dDevice->CreateRenderTargetView(
+          tex->m_d3dTexture.Get(),
+          &rtvDesc,
+          rtvHandles[i]);
+    }
 
     // Record what finish() moves back. External textures go back to their
     // owner's state.
-    pass->m_d3dColorResources[i] = tex->m_d3dTexture.Get();
     pass->m_d3dColorTextures[i] = tex;
     pass->m_d3dColorRanges[i] = range;
     pass->m_d3dColorFinalStates[i] = tex->m_d3dIsExternal

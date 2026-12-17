@@ -168,9 +168,10 @@ struct ColorAttachmentPOD
   LoadOp loadOp;
   StoreOp storeOp;
   uint8_t pad[2];
+  uint32_t depthSlice = kDepthSliceUndefined;
 };
 static_assert(
-    sizeof(ColorAttachmentPOD) == 7 * sizeof(uint32_t),
+    sizeof(ColorAttachmentPOD) == 8 * sizeof(uint32_t),
     "wire POD must be pointer-free and padding-free");
 
 // view == kInvalidHandle means no depth stencil attachment.
@@ -198,7 +199,7 @@ struct BeginRenderPassCmd
   uint32_t multiview;
 };
 static_assert(
-    sizeof(BeginRenderPassCmd) == 38 * sizeof(uint32_t),
+    sizeof(BeginRenderPassCmd) == 42 * sizeof(uint32_t),
     "wire POD must be pointer-free and padding-free");
 
 struct SetPipelineCmd

@@ -1000,10 +1000,15 @@ inline std::array<uint32_t, 4> clearColorAsUint(
   return out;
 }
 
+constexpr uint32_t kDepthSliceUndefined = UINT32_MAX;
+
 struct ColorAttachment
 {
   TextureView* view = nullptr;
   TextureView* resolveTarget = nullptr;
+  // The slice of a 3D view the pass renders into, and undefined for any
+  // other view.
+  uint32_t depthSlice = kDepthSliceUndefined;
   LoadOp loadOp = LoadOp::clear;
   StoreOp storeOp = StoreOp::store;
   ClearColor clearColor;
@@ -1119,6 +1124,8 @@ struct Features
   bool float32Filterable = false;
   bool anisotropicFiltering = false;
   bool texture3D = false;
+  // A pass renders into one slice of a 3D texture.
+  bool depthSlice = false;
   bool textureArrays = false;
   // RenderPassDesc::multiview and @builtin(view_index).
   bool multiview = false;

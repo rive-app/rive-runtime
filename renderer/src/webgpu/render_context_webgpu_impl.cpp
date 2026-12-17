@@ -18,6 +18,7 @@
 
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "generated/shaders/wgsl/blit_texture_as_draw_filtered.webgpu_vert.hpp"
@@ -1937,6 +1938,11 @@ RenderContextWebGPUImpl::RenderContextWebGPUImpl(
 
   parse_vendor_extensions(adapter.Get(), device.Get(), &m_capabilities);
 
+  wgpu::AdapterInfo adapterInfo;
+  adapter.GetInfo(&adapterInfo);
+  m_capabilities.isPowerVR = std::string_view(adapterInfo.vendor)
+                                 .rfind("imagination", 0) == 0;
+
   // Determine plsType.
   if (m_capabilities.VK_EXT_rasterization_order_attachment_access)
   {
@@ -2521,7 +2527,8 @@ std::unique_ptr<rive::ore::Context> RenderContextWebGPUImpl::makeOreContext()
       m_queue,
       m_capabilities.backendType,
       m_contextOptions.compatibilityMode,
-      m_contextOptions.viewportMustFitTarget);
+      m_contextOptions.viewportMustFitTarget,
+      m_capabilities.isPowerVR);
 }
 #endif
 

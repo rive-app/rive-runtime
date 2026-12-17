@@ -1267,6 +1267,9 @@ protected:
     return true;
   }
 
+  // Refuses a pass that names a slice this device cannot render.
+  bool refusesDepthSlice(const RenderPassDesc& desc, std::string* outError);
+
   struct GpuPassTiming
   {
     std::string label;

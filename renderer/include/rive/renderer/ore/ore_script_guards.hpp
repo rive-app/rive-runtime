@@ -12,6 +12,7 @@ namespace rive::ore
 class Buffer;
 class Context;
 struct PipelineDesc;
+struct RenderPassDesc;
 struct SamplerDesc;
 enum class TextureFormat : uint8_t;
 
@@ -80,6 +81,20 @@ bool validateTextureSize(
     const Context* context,
     const TextureDesc& desc,
     std::string* outError);
+
+// WebGPU's rules for a pass's color attachments. Each renders into a texture
+// made with renderTarget, a view of a 3D texture names the depthSlice it
+// renders into and no other view does, a resolve target is not 3D and takes a
+// multisampled view, and no two attachments render into the same layer or
+// slice of a texture's mip level.
+bool validateColorAttachments(
+    const Context* context,
+    const RenderPassDesc& desc,
+    std::string* outError);
+
+// What a pass says of a color attachment whose view is of a 3D texture or not
+// and that names a depthSlice or not, null when the two agree.
+const char* depthSliceMismatch(bool volume, bool sliced);
 
 // A texture made with storageBinding has a format every WebGPU device stores
 // to and one sample, and needs storageTextures once the device's features are

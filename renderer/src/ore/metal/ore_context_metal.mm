@@ -443,6 +443,7 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   }
   f.anisotropicFiltering = true;
   f.texture3D = true;
+  f.depthSlice = true;
   f.textureArrays = true;
   if (@available(macOS 10.15.4, iOS 13.0, tvOS 13.0, *))
   {
@@ -1153,6 +1154,8 @@ inline std::unique_ptr<RenderPass> ContextMetal::mtlBeginRenderPass(
     bool hasView = (mtlTex != baseTex->mtlTexture());
     rpd.colorAttachments[i].level = hasView ? 0 : view->baseMipLevel();
     rpd.colorAttachments[i].slice = hasView ? 0 : view->baseLayer();
+    if (ca.depthSlice != kDepthSliceUndefined)
+      rpd.colorAttachments[i].depthPlane = ca.depthSlice;
     rpd.colorAttachments[i].loadAction = oreLoadOpToMTL(ca.loadOp);
     rpd.colorAttachments[i].storeAction = oreStoreOpToMTL(ca.storeOp);
     std::array<uint32_t, 4> whole;

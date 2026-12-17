@@ -2863,6 +2863,25 @@ static int gputarget_beginrenderpass(
       }
       lua_pop(L, 1); // resolveTarget
 
+      lua_getfield(L, -1, "depthSlice");
+      if (lua_isnumber(L, -1))
+      {
+        // A cast would wrap a negative number into another slice.
+        const double slice = lua_tonumber(L, -1);
+        if (!(slice >= 0 && slice < ore::kDepthSliceUndefined) ||
+            slice != static_cast<double>(static_cast<uint32_t>(slice)))
+        {
+          luaL_error(
+              L,
+              "beginRenderPass: color[%d].depthSlice must be a whole "
+              "number, zero or more",
+              slot + 1);
+        }
+        passDesc.colorAttachments[slot].depthSlice = static_cast<uint32_t>(
+            slice);
+      }
+      lua_pop(L, 1); // depthSlice
+
       lua_getfield(L, -1, "loadOp");
       if (!lua_isnil(L, -1))
       {
@@ -2983,6 +3002,10 @@ static int gputarget_beginrenderpass(
         "beginRenderPass: descriptor must include at least one "
         "color attachment or a depthStencil attachment");
   }
+
+  lua_checkguard(L, [&](std::string* err) {
+    return ore::validateColorAttachments(oreCtx, passDesc, err);
+  });
 
   if (dropped)
   {

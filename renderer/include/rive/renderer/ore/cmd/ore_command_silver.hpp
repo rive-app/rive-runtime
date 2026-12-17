@@ -54,6 +54,7 @@ inline void serializeSilver(
           writer.writeFloat(c.clearG);
           writer.writeFloat(c.clearB);
           writer.writeFloat(c.clearA);
+          writer.writeVarUint(c.depthSlice);
         }
         const DepthStencilAttachmentPOD& d = cmd.depthStencil;
         writer.writeVarUint(d.view);
@@ -391,7 +392,8 @@ inline bool silverMatch(
               !floatMatch("color.clearR", a, b) ||
               !floatMatch("color.clearG", a, b) ||
               !floatMatch("color.clearB", a, b) ||
-              !floatMatch("color.clearA", a, b))
+              !floatMatch("color.clearA", a, b) ||
+              !varMatch("color.depthSlice", a, b))
           {
             return false;
           }

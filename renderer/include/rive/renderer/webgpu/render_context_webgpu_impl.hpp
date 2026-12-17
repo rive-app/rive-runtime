@@ -64,6 +64,9 @@ public:
     // mode).
     bool polyfillVertexStorageBuffers = false;
 
+    // Only Wagyu's adapter is asked.
+    bool isPowerVR = false;
+
 #ifdef RIVE_WAGYU
     // Driver extensions.
     bool VK_EXT_rasterization_order_attachment_access = false;

@@ -30,6 +30,7 @@ static void recordRepresentative(OreCommandBuffer& buf)
       StoreOp::store};
   begin.colors[1] =
       {1, 2, 0.0f, 0.0f, 0.0f, 0.0f, LoadOp::load, StoreOp::discard};
+  begin.colors[1].depthSlice = 5;
   begin.depthStencil = {
       3,
       1.0f,

@@ -1623,6 +1623,34 @@ void readBackUnderHostPacking(TestingWindow* window)
 }
 #endif
 
+// A square texture a pass can render to and a later one read, with its view.
+rcp<TextureView> makeTargetView(
+    Context& ctx,
+    TextureFormat format,
+    uint32_t size,
+    rcp<ore::Texture>& texture)
+{
+  TextureDesc desc{};
+  desc.width = size;
+  desc.height = size;
+  desc.format = format;
+  desc.type = TextureType::texture2D;
+  desc.renderTarget = true;
+  desc.numMipmaps = 1;
+  desc.sampleCount = 1;
+  texture = ctx.makeTexture(desc);
+  INFO("makeTexture: " << ctx.lastError());
+  REQUIRE(texture != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = texture.get();
+  viewDesc.dimension = TextureViewDimension::texture2D;
+  viewDesc.mipCount = 1;
+  viewDesc.layerCount = 1;
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  return view;
+}
+
 #if defined(ORE_TEST_COMPUTE)
 // A storage buffer made without data is drawn before anything writes it.
 void freshStorageReadsZero(TestingWindow* window)
@@ -2660,34 +2688,6 @@ void sampleLayersThrough2DViews(TestingWindow* window)
   }
 }
 
-// A square texture a pass can render to and a later one read, with its view.
-rcp<TextureView> makeTargetView(
-    Context& ctx,
-    TextureFormat format,
-    uint32_t size,
-    rcp<ore::Texture>& texture)
-{
-  TextureDesc desc{};
-  desc.width = size;
-  desc.height = size;
-  desc.format = format;
-  desc.type = TextureType::texture2D;
-  desc.renderTarget = true;
-  desc.numMipmaps = 1;
-  desc.sampleCount = 1;
-  texture = ctx.makeTexture(desc);
-  INFO("makeTexture: " << ctx.lastError());
-  REQUIRE(texture != nullptr);
-  TextureViewDesc viewDesc{};
-  viewDesc.texture = texture.get();
-  viewDesc.dimension = TextureViewDimension::texture2D;
-  viewDesc.mipCount = 1;
-  viewDesc.layerCount = 1;
-  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
-  REQUIRE(view != nullptr);
-  return view;
-}
-
 // A pass paints a color and a depth texture, a compute pass of the same frame
 // reads both every way a stage may, and a draw paints a strip per check.
 void computeReadsTextures(TestingWindow* window)
@@ -3688,9 +3688,96 @@ void uploadCompressedRecorded(TestingWindow* window)
   uploadCompressed(window, true);
 }
 
+// Each slice of the volume the tests below show is one color.
+void sliceColor(uint32_t slice, uint8_t rgb[3])
+{
+  rgb[0] = static_cast<uint8_t>(slice * 80);
+  rgb[1] = static_cast<uint8_t>(255 - slice * 80);
+  rgb[2] = 40;
+}
+
+// A pass over `slices` of a 3D view, each cleared to the color of the slice
+// `colorsFrom` further on, or loaded.
+RenderPassDesc slicePass(
+    TextureView* view,
+    std::initializer_list<uint32_t> slices,
+    LoadOp loadOp,
+    uint32_t colorsFrom = 0)
+{
+  RenderPassDesc desc{};
+  desc.colorCount = 0;
+  for (uint32_t slice : slices)
+  {
+    uint8_t rgb[3];
+    sliceColor(slice + colorsFrom, rgb);
+    ColorAttachment& color = desc.colorAttachments[desc.colorCount++];
+    color.view = view;
+    color.depthSlice = slice;
+    color.loadOp = loadOp;
+    color.storeOp = StoreOp::store;
+    color.clearColor = {rgb[0] / 255.f, rgb[1] / 255.f, rgb[2] / 255.f, 1.f};
+  }
+  return desc;
+}
+
+void runEmptyPass(Context& ctx, const RenderPassDesc& desc)
+{
+  ctx.clearLastError();
+  auto pass = ctx.beginRenderPass(desc);
+  INFO("beginRenderPass: " << ctx.lastError());
+  REQUIRE(pass != nullptr);
+  pass->finish();
+}
+
+// The draw of vs_layered into a slice, a flat color target and a depth one.
+rcp<Pipeline> layeredPipeline(Context& ctx, const Shader& shader)
+{
+  const std::string vertex = shader.physical("vs_layered");
+  const std::string fragment = shader.physical("fs_layered");
+  PipelineDesc desc{};
+  desc.vertexModule = shader.moduleFor("vs_layered");
+  desc.fragmentModule = shader.moduleFor("fs_layered");
+  desc.vertexEntryPoint = vertex.c_str();
+  desc.fragmentEntryPoint = fragment.c_str();
+  desc.colorTargets[0].format = TextureFormat::rgba8unorm;
+  desc.colorTargets[1].format = TextureFormat::rgba8unorm;
+  desc.colorCount = 2;
+  desc.depthStencil.format = TextureFormat::depth32float;
+  desc.depthStencil.depthCompare = CompareFunction::less;
+  desc.depthStencil.depthWriteEnabled = true;
+  std::string error;
+  rcp<Pipeline> pipeline = ctx.makePipeline(desc, &error);
+  INFO("makePipeline: " << error);
+  REQUIRE(pipeline != nullptr);
+  return pipeline;
+}
+
+// Runs that draw over `desc`'s slice beside `flat` and `depth`, which is
+// cleared to `depthClear`.
+void drawLayered(
+    Context& ctx,
+    Pipeline* layered,
+    RenderPassDesc desc,
+    TextureView* flat,
+    TextureView* depth,
+    float depthClear)
+{
+  desc.colorAttachments[desc.colorCount++].view = flat;
+  desc.depthStencil.view = depth;
+  desc.depthStencil.depthClearValue = depthClear;
+  ctx.clearLastError();
+  auto pass = ctx.beginRenderPass(desc);
+  INFO("beginRenderPass: " << ctx.lastError());
+  REQUIRE(pass != nullptr);
+  pass->setPipeline(layered);
+  pass->draw(6);
+  pass->finish();
+}
+
 // A draw samples and loads each slice of a 3D texture, and asks its size.
-// It needs no compute, so it runs on GL too.
-void sampleVolume(TestingWindow* window)
+// It needs no compute, so it runs on GL too. The slices are uploaded, or
+// rendered one at a time into the second level of a volume twice the size.
+void showVolume(TestingWindow* window, bool rendered)
 {
   window->resize(kSize, kSize);
   RenderContext* renderContext = window->renderContext();
@@ -3705,28 +3792,33 @@ void sampleVolume(TestingWindow* window)
 
   constexpr uint32_t kWide = 2;
   constexpr uint32_t kDeep = 4;
+  const uint32_t level = rendered ? 1 : 0;
   TextureDesc textureDesc{};
-  textureDesc.width = kWide;
-  textureDesc.height = kWide;
-  textureDesc.depthOrArrayLayers = kDeep;
+  textureDesc.width = kWide << level;
+  textureDesc.height = kWide << level;
+  textureDesc.depthOrArrayLayers = kDeep << level;
   textureDesc.format = TextureFormat::rgba8unorm;
   textureDesc.type = TextureType::texture3D;
-  textureDesc.numMipmaps = 1;
+  textureDesc.renderTarget = rendered;
+  textureDesc.numMipmaps = level + 1;
   textureDesc.sampleCount = 1;
-  rcp<ore::Texture> texture = ctx.makeTexture(textureDesc);
-  INFO("makeTexture: " << ctx.lastError());
-  REQUIRE(texture != nullptr);
-  TextureViewDesc viewDesc{};
-  viewDesc.texture = texture.get();
-  viewDesc.dimension = TextureViewDimension::texture3D;
-  viewDesc.mipCount = 1;
-  viewDesc.layerCount = 1;
-  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
-  REQUIRE(view != nullptr);
   rcp<Sampler> pointed = ctx.makeSampler(SamplerDesc{});
   REQUIRE(pointed != nullptr);
-
   const Shader shader = bakedShaderAt(ctx, 12);
+  rcp<ore::Texture> flatTexture, depthTexture;
+  rcp<TextureView> flat, depth;
+  rcp<Pipeline> layered;
+  if (rendered)
+  {
+    flat = makeTargetView(ctx, TextureFormat::rgba8unorm, kWide, flatTexture);
+    depth = makeTargetView(
+        ctx,
+        TextureFormat::depth32float,
+        kWide,
+        depthTexture);
+    layered = layeredPipeline(ctx, shader);
+  }
+
   rcp<BindGroupLayout> layout;
   rcp<Pipeline> draw = drawPipelineFor(
       ctx,
@@ -3735,25 +3827,71 @@ void sampleVolume(TestingWindow* window)
       shader.moduleFor("fs_volume"),
       shader.physical("fs_volume"),
       layout);
-  const BindGroupDesc::TexEntry volume = {0, view.get()};
-  const BindGroupDesc::SampEntry sampler = {1, pointed.get()};
-  BindGroupDesc groupDesc;
-  groupDesc.layout = layout.get();
-  groupDesc.textures = &volume;
-  groupDesc.textureCount = 1;
-  groupDesc.samplers = &sampler;
-  groupDesc.samplerCount = 1;
-  ctx.clearLastError();
-  rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
-  INFO("makeBindGroup: " << ctx.lastError());
-  REQUIRE(group != nullptr);
 
-  // Each slice is one color.
-  auto sliceColor = [](uint32_t slice, uint8_t rgb[3]) {
-    rgb[0] = static_cast<uint8_t>(slice * 80);
-    rgb[1] = static_cast<uint8_t>(255 - slice * 80);
-    rgb[2] = 40;
+  struct Volume
+  {
+    rcp<ore::Texture> texture;
+    rcp<TextureView> top, view;
+    rcp<BindGroup> group;
   };
+  auto makeVolume = [&] {
+    Volume volume;
+    volume.texture = ctx.makeTexture(textureDesc);
+    INFO("makeTexture: " << ctx.lastError());
+    REQUIRE(volume.texture != nullptr);
+    TextureViewDesc viewDesc{};
+    viewDesc.texture = volume.texture.get();
+    viewDesc.dimension = TextureViewDimension::texture3D;
+    viewDesc.mipCount = 1;
+    viewDesc.layerCount = 1;
+    volume.top = ctx.makeTextureView(viewDesc);
+    viewDesc.baseMipLevel = level;
+    volume.view = ctx.makeTextureView(viewDesc);
+    REQUIRE(volume.top != nullptr);
+    REQUIRE(volume.view != nullptr);
+    const BindGroupDesc::TexEntry sampled = {0, volume.view.get()};
+    const BindGroupDesc::SampEntry sampler = {1, pointed.get()};
+    BindGroupDesc groupDesc;
+    groupDesc.layout = layout.get();
+    groupDesc.textures = &sampled;
+    groupDesc.textureCount = 1;
+    groupDesc.samplers = &sampler;
+    groupDesc.samplerCount = 1;
+    ctx.clearLastError();
+    volume.group = ctx.makeBindGroup(groupDesc);
+    INFO("makeBindGroup: " << ctx.lastError());
+    REQUIRE(volume.group != nullptr);
+    return volume;
+  };
+  // Draws the volume's strips, ends the frame and reads them back.
+  auto showStrips = [&](const Volume& volume) {
+    auto pass = ctx.beginRenderPass(clearInto(target.get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(draw.get());
+    pass->setBindGroup(0, volume.group.get());
+    pass->draw(3);
+    pass->finish();
+    INFO("frame: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
+    oreGM.endFrame(renderContext);
+    // GL shares its state with the renderer that draws the canvas next.
+    ore_gm::invalidateGLStateAfterOre(renderContext);
+    window->endFrame();
+    return readCanvas(window, canvas.get());
+  };
+  auto expectSlice = [](const std::vector<uint8_t>& px,
+                        uint32_t slice,
+                        const uint8_t(&rgb)[3]) {
+    INFO("slice " << slice << ", sampled then loaded");
+    for (int y : {kSize / 4, kSize * 3 / 4})
+      expectPixel(px, slice * 4 + 1, y, rgb);
+  };
+  const Volume volume = makeVolume();
+  ore::Texture* texture = volume.texture.get();
+  TextureView* top = volume.top.get();
+  TextureView* view = volume.view.get();
+
   std::vector<uint8_t> texels(kWide * kWide * kDeep * 4);
   for (uint32_t texel = 0; texel < kWide * kWide * kDeep; ++texel)
   {
@@ -3762,11 +3900,25 @@ void sampleVolume(TestingWindow* window)
   }
 
   beginOreFrame(window, oreGM, renderContext);
+  if (rendered && !ctx.features().depthSlice)
+  {
+    // The backend refuses for itself, past the script guard.
+    ctx.clearLastError();
+    CHECK(ctx.beginRenderPass(slicePass(view, {0}, LoadOp::clear)) == nullptr);
+    CHECK(
+        ctx.lastError().find("cannot render into a slice") !=
+        std::string::npos);
+    oreGM.endFrame(renderContext);
+    window->endFrame();
+    return;
+  }
   // Two slices at once, then one at a time, each from where it goes in z.
   constexpr uint32_t kSliceBytes = kWide * kWide * 4;
   static constexpr uint32_t kParts[][2] = {{0, 2}, {2, 1}, {3, 1}};
   for (const auto& part : kParts)
   {
+    if (rendered)
+      break;
     TextureDataDesc data{};
     data.data = texels.data() + part[0] * kSliceBytes;
     data.dataSize = part[1] * kSliceBytes;
@@ -3778,33 +3930,64 @@ void sampleVolume(TestingWindow* window)
     data.rowsPerImage = kWide;
     texture->upload(data);
   }
-  auto pass = ctx.beginRenderPass(clearInto(target.get()));
-  REQUIRE(pass != nullptr);
-  pass->setViewport(0, 0, kSize, kSize);
-  pass->setPipeline(draw.get());
-  pass->setBindGroup(0, group.get());
-  pass->draw(3);
-  pass->finish();
-  INFO("frame: " << ctx.lastError());
-  CHECK(ctx.lastError().empty());
-  oreGM.endFrame(renderContext);
-  // GL shares its state with the renderer that draws the canvas next.
-  ore_gm::invalidateGLStateAfterOre(renderContext);
-  window->endFrame();
-
-  const std::vector<uint8_t> px = readCanvas(window, canvas.get());
+  if (rendered)
+  {
+    // Two slices in one pass, then one at a time, none disturbing the rest:
+    // not a later clear, a load, or the level above in other colors.
+    runEmptyPass(ctx, slicePass(view, {0, 2}, LoadOp::clear));
+    // A slice beside a flat color target and a depth one. Slice 3 is cleared
+    // to another color and takes the near triangle alone.
+    drawLayered(
+        ctx,
+        layered.get(),
+        slicePass(view, {3}, LoadOp::clear, kDeep),
+        flat.get(),
+        depth.get(),
+        0.5f);
+    // Slice 2 is loaded and stays, since no triangle is nearer than zero.
+    drawLayered(
+        ctx,
+        layered.get(),
+        slicePass(view, {2}, LoadOp::load),
+        flat.get(),
+        depth.get(),
+        0.f);
+    runEmptyPass(ctx, slicePass(view, {1}, LoadOp::clear));
+    runEmptyPass(ctx, slicePass(view, {0}, LoadOp::load));
+    runEmptyPass(ctx, slicePass(top, {2, 6}, LoadOp::clear, kDeep));
+  }
+  std::vector<uint8_t> px = showStrips(volume);
   for (uint32_t slice = 0; slice < kDeep; ++slice)
   {
     uint8_t rgb[3];
     sliceColor(slice, rgb);
-    INFO("slice " << slice << ", sampled then loaded");
-    for (int y : {kSize / 4, kSize * 3 / 4})
-      expectPixel(px, slice * 4 + 1, y, rgb);
+    expectSlice(px, slice, rgb);
   }
   INFO("the size the shader was told");
   const uint8_t kRight[3] = {0, 255, 0};
   expectPixel(px, kSize - 2, kSize / 2, kRight);
+  if (!rendered)
+    return;
+
+  // A volume made in the frame of its first pass: a slice no pass clears holds
+  // zeros, loaded first or after the clear, and the cleared one is kept.
+  beginOreFrame(window, oreGM, renderContext);
+  const Volume fresh = makeVolume();
+  runEmptyPass(ctx, slicePass(fresh.view.get(), {2}, LoadOp::load));
+  runEmptyPass(ctx, slicePass(fresh.view.get(), {1}, LoadOp::clear));
+  runEmptyPass(ctx, slicePass(fresh.view.get(), {0}, LoadOp::load));
+  px = showStrips(fresh);
+  for (uint32_t slice = 0; slice < kDeep; ++slice)
+  {
+    uint8_t rgb[3] = {};
+    if (slice == 1)
+      sliceColor(slice, rgb);
+    expectSlice(px, slice, rgb);
+  }
 }
+
+void sampleVolume(TestingWindow* window) { showVolume(window, false); }
+void renderVolumeSlices(TestingWindow* window) { showVolume(window, true); }
 
 // A triangle past the far plane lands only where a pipeline leaves depth
 // unclipped, and a 32 bit float texture read between two texels gives their
@@ -6473,6 +6656,7 @@ TEST_CASE("ore metal draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, sampleVolume) == 0)
     WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, renderVolumeSlices);
 }
 
 TEST_CASE("ore metal renders and reads integer textures exactly", "[ore]")
@@ -6704,6 +6888,7 @@ TEST_CASE("ore vulkan draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, sampleVolume) == 0)
     WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, renderVolumeSlices);
 }
 
 TEST_CASE("ore vulkan renders and reads integer textures exactly", "[ore]")
@@ -6931,6 +7116,7 @@ TEST_CASE("ore d3d11 draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, sampleVolume) == 0)
     WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, renderVolumeSlices);
 }
 
 TEST_CASE("ore d3d11 renders and reads integer textures exactly", "[ore]")
@@ -7158,6 +7344,7 @@ TEST_CASE("ore d3d12 draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, sampleVolume) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, renderVolumeSlices);
 }
 
 TEST_CASE("ore d3d12 renders and reads integer textures exactly", "[ore]")
@@ -7252,6 +7439,7 @@ TEST_CASE("ore gl draws every slice of a 3d texture", "[ore][gl]")
 {
   if (ore_test::runOnBackends(ore_test::kGLBackends, sampleVolume) == 0)
     WARN("no Ore GL backend available headless; skipping");
+  ore_test::runOnBackends(ore_test::kGLBackends, renderVolumeSlices);
 }
 
 TEST_CASE("ore gl copies texels between textures", "[ore][gl]")

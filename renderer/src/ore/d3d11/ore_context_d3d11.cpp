@@ -11,6 +11,7 @@
 #include "ore_shader_module_d3d11.hpp"
 #include "ore_pipeline_d3d11.hpp"
 #include "ore_render_pass_d3d11.hpp"
+#include "../ore_d3d_compile.hpp"
 #include "../ore_hlsl_draw_base.hpp"
 #include "rive/renderer/render_canvas.hpp"
 #include "rive/renderer/d3d11/render_context_d3d_impl.hpp"
@@ -2062,6 +2063,194 @@ rcp<BindGroupLayout> ContextD3D11::d3d11MakeBindGroupLayout(
 }
 
 // ============================================================================
+// Slices of a 3D texture as render targets
+// ============================================================================
+
+ID3D11RenderTargetView* ContextD3D11::d3d11SliceRTV(
+    TextureViewD3D11* view,
+    uint32_t slice)
+{
+  auto& sliceRTVs = view->m_d3dSliceRTVs;
+  if (sliceRTVs.size() <= slice)
+    sliceRTVs.resize(slice + 1);
+  if (sliceRTVs[slice] == nullptr)
+  {
+    D3D11_RENDER_TARGET_VIEW_DESC rtvDesc{};
+    view->m_d3dRTV->GetDesc(&rtvDesc);
+    rtvDesc.Texture3D.FirstWSlice = slice;
+    rtvDesc.Texture3D.WSize = 1;
+    m_d3d11Device->CreateRenderTargetView(
+        static_cast<TextureD3D11*>(view->texture())->m_d3d11Texture.Get(),
+        &rtvDesc,
+        sliceRTVs[slice].ReleaseAndGetAddressOf());
+  }
+  return sliceRTVs[slice].Get();
+}
+
+static const char kSliceMoveVS[] =
+    "float4 main(uint id : SV_VertexID) : SV_Position\n"
+    "{\n"
+    "  return float4(float(id >> 1) * 4.0 - 1.0, float(id & 1) * 4.0 - 1.0,\n"
+    "                0.0, 1.0);\n"
+    "}\n";
+
+static std::string sliceMovePS(bool fromVolume, bool isUint)
+{
+  const std::string texel = isUint ? "uint4" : "float4";
+  return (fromVolume ? "Texture3D<" : "Texture2D<") + texel +
+         "> source : register(t0);\n"
+         "cbuffer Moved : register(b0) { int slice; };\n" +
+         texel +
+         " main(float4 at : SV_Position) : SV_Target\n"
+         "{\n"
+         "  return source.Load(" +
+         (fromVolume ? "int4(int2(at.xy), slice, 0)" : "int3(int2(at.xy), 0)") +
+         ");\n"
+         "}\n";
+}
+
+static bool compileSliceMove(
+    const std::string& source,
+    const char* target,
+    std::vector<uint8_t>* bytecode,
+    std::string* why)
+{
+  return oreD3DCompile(
+      oreD3DShaderCacheKey(target, "main", source),
+      source,
+      "main",
+      target,
+      bytecode,
+      why);
+}
+
+ContextD3D11::D3D11SliceStandIn* ContextD3D11::d3d11SliceStandIn(
+    uint32_t slot,
+    const TextureView* slices,
+    std::string* why)
+{
+  const TextureFormat format = slices->texture()->format();
+  const bool isUint = textureFormatIsUint(format);
+  std::vector<uint8_t> bytecode;
+  bool made = m_d3d11SliceMoveVS != nullptr ||
+              (compileSliceMove(kSliceMoveVS, "vs_5_0", &bytecode, why) &&
+               SUCCEEDED(m_d3d11Device->CreateVertexShader(
+                   bytecode.data(),
+                   bytecode.size(),
+                   nullptr,
+                   m_d3d11SliceMoveVS.GetAddressOf())));
+  for (bool fromVolume : {false, true})
+  {
+    auto& pixelShader = m_d3d11SliceMovePS[fromVolume][isUint];
+    made = made && (pixelShader != nullptr ||
+                    (compileSliceMove(
+                         sliceMovePS(fromVolume, isUint),
+                         "ps_5_0",
+                         &bytecode,
+                         why) &&
+                     SUCCEEDED(m_d3d11Device->CreatePixelShader(
+                         bytecode.data(),
+                         bytecode.size(),
+                         nullptr,
+                         pixelShader.GetAddressOf()))));
+  }
+  if (!made)
+  {
+    if (why->empty())
+      *why = "Direct3D made no shader to move a slice with";
+    return nullptr;
+  }
+  if (m_d3d11SliceMoveConstants == nullptr)
+  {
+    D3D11_BUFFER_DESC desc{};
+    desc.ByteWidth = 16;
+    desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    if (FAILED(m_d3d11Device->CreateBuffer(
+            &desc,
+            nullptr,
+            m_d3d11SliceMoveConstants.GetAddressOf())))
+    {
+      *why = "Direct3D made no buffer to move a slice with";
+      return nullptr;
+    }
+  }
+
+  D3D11SliceStandIn& standIn = m_d3d11SliceStandIns[slot];
+  if (standIn.rtv != nullptr && standIn.format == format &&
+      standIn.width == slices->width() && standIn.height == slices->height())
+  {
+    return &standIn;
+  }
+  standIn = {};
+  D3D11_TEXTURE2D_DESC desc{};
+  desc.Width = slices->width();
+  desc.Height = slices->height();
+  desc.MipLevels = 1;
+  desc.ArraySize = 1;
+  desc.Format = oreFormatInfo(format).resource;
+  desc.SampleDesc.Count = 1;
+  desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  ComPtr<ID3D11Texture2D> texture;
+  if (FAILED(m_d3d11Device
+                 ->CreateTexture2D(&desc, nullptr, texture.GetAddressOf())) ||
+      FAILED(m_d3d11Device->CreateRenderTargetView(
+          texture.Get(),
+          nullptr,
+          standIn.rtv.GetAddressOf())) ||
+      FAILED(m_d3d11Device->CreateShaderResourceView(
+          texture.Get(),
+          nullptr,
+          standIn.srv.GetAddressOf())))
+  {
+    standIn = {};
+    *why = "Direct3D made no texture to stand in for a slice";
+    return nullptr;
+  }
+  standIn.format = format;
+  standIn.width = desc.Width;
+  standIn.height = desc.Height;
+  return &standIn;
+}
+
+void ContextD3D11::d3d11MoveSlice(
+    ID3D11ShaderResourceView* from,
+    bool fromVolume,
+    uint32_t slice,
+    ID3D11RenderTargetView* to,
+    const D3D11SliceStandIn& sized)
+{
+  ID3D11DeviceContext* context = m_d3d11Context.Get();
+  const int32_t constants[4] = {static_cast<int32_t>(slice)};
+  ID3D11Buffer* constantBuffer = m_d3d11SliceMoveConstants.Get();
+  context->UpdateSubresource(constantBuffer, 0, nullptr, constants, 0, 0);
+  context->OMSetRenderTargets(1, &to, nullptr);
+  D3D11_VIEWPORT viewport{};
+  viewport.Width = static_cast<float>(sized.width);
+  viewport.Height = static_cast<float>(sized.height);
+  viewport.MaxDepth = 1.0f;
+  context->RSSetViewports(1, &viewport);
+  // The states Direct3D starts with: no blend, no scissor, and the triangle
+  // faces forward.
+  context->RSSetState(nullptr);
+  context->OMSetDepthStencilState(nullptr, 0);
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  context->IASetInputLayout(nullptr);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(m_d3d11SliceMoveVS.Get(), nullptr, 0);
+  context->PSSetShader(
+      m_d3d11SliceMovePS[fromVolume][textureFormatIsUint(sized.format)].Get(),
+      nullptr,
+      0);
+  context->PSSetConstantBuffers(0, 1, &constantBuffer);
+  context->PSSetShaderResources(0, 1, &from);
+  context->Draw(3, 0);
+  // Left bound, either end could not be attached by the pass.
+  ID3D11ShaderResourceView* none = nullptr;
+  context->PSSetShaderResources(0, 1, &none);
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
+// ============================================================================
 // d3d11BeginRenderPass
 // ============================================================================
 
@@ -2074,14 +2263,38 @@ std::unique_ptr<RenderPass> ContextD3D11::d3d11BeginRenderPass(
     refuse("beginRenderPass", "another pass is still open", outError);
     return nullptr;
   }
+  // A target that is no slice, which a slice cannot be bound beside.
+  bool flat = desc.depthStencil.view != nullptr;
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+    flat = flat || desc.colorAttachments[i].depthSlice == kDepthSliceUndefined;
+  std::unique_ptr<RenderPassD3D11> pass = std::make_unique<RenderPassD3D11>();
+
   // Collect RTVs and DSV.
   ID3D11RenderTargetView* rtvs[4] = {};
+  const D3D11SliceStandIn* standIns[4] = {};
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {
-    auto view = lite_rtti_cast<TextureViewD3D11*>(
-        desc.colorAttachments[i].view);
+    const ColorAttachment& ca = desc.colorAttachments[i];
+    auto view = lite_rtti_cast<TextureViewD3D11*>(ca.view);
     assert(view);
-    rtvs[i] = view->m_d3dRTV.Get();
+    if (ca.depthSlice == kDepthSliceUndefined)
+    {
+      rtvs[i] = view->m_d3dRTV.Get();
+      continue;
+    }
+    rtvs[i] = d3d11SliceRTV(view, ca.depthSlice);
+    if (!flat)
+      continue;
+    std::string why;
+    standIns[i] = d3d11SliceStandIn(i, view, &why);
+    if (standIns[i] == nullptr)
+    {
+      refuse("beginRenderPass", why.c_str(), outError);
+      return nullptr;
+    }
+    if (ca.storeOp == StoreOp::store)
+      pass->m_d3d11SliceStores[pass->m_d3d11SliceStoreCount++] = {i, rtvs[i]};
+    rtvs[i] = standIns[i]->rtv.Get();
   }
 
   ID3D11DepthStencilView* dsv = nullptr;
@@ -2090,11 +2303,27 @@ std::unique_ptr<RenderPass> ContextD3D11::d3d11BeginRenderPass(
     dsv = view->m_d3dDSV.Get();
   }
 
-  // A clear reaches only an attachment with the view for one.
+  // A clear reaches only an attachment with the view for one, and a stand in
+  // takes its slice's.
   bool clears = desc.depthStencil.view == nullptr || dsv != nullptr;
   for (uint32_t i = 0; i < desc.colorCount; ++i)
-    clears = clears && rtvs[i] != nullptr;
+    clears = clears && rtvs[i] != nullptr && standIns[i] == nullptr;
   zeroNewTextures(desc, clears);
+
+  // After the zeros, which the load of a new volume's slice reads. A stand in
+  // that neither loads nor clears would store what an earlier pass left in it.
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+  {
+    const ColorAttachment& ca = desc.colorAttachments[i];
+    if (standIns[i] == nullptr || ca.loadOp == LoadOp::clear)
+      continue;
+    d3d11MoveSlice(
+        lite_rtti_cast<TextureViewD3D11*>(ca.view)->m_d3dSRV.Get(),
+        true,
+        ca.depthSlice,
+        rtvs[i],
+        *standIns[i]);
+  }
 
   m_d3d11Context->OMSetRenderTargets(desc.colorCount, rtvs, dsv);
 
@@ -2169,7 +2398,6 @@ std::unique_ptr<RenderPass> ContextD3D11::d3d11BeginRenderPass(
     }
   }
 
-  std::unique_ptr<RenderPassD3D11> pass = std::make_unique<RenderPassD3D11>();
   pass->m_context = this;
   pass->m_d3d11Context = m_d3d11Context.Get();
   pass->m_d3d11FrameSerial = m_d3d11FrameSerial;
@@ -2413,6 +2641,7 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
   f.float32Filterable = true;
   f.anisotropicFiltering = true;
   f.texture3D = true;
+  f.depthSlice = true;
   f.textureArrays = true;
   f.multisampledTextureRead = true;
   // Direct3D reads zeros past the end of a buffer.

@@ -22,12 +22,14 @@ public:
   // backendType is RenderContextWebGPUImpl::capabilities().backendType, and
   // compatibilityMode what the embedder asked for, which no device reports.
   // viewportMustFitTarget is ContextOptions::viewportMustFitTarget.
+  // isPowerVR is capabilities().isPowerVR.
   static std::unique_ptr<ContextWGPU> Make(
       wgpu::Device device,
       wgpu::Queue queue,
       wgpu::BackendType backendType,
       bool compatibilityMode,
-      bool viewportMustFitTarget);
+      bool viewportMustFitTarget,
+      bool isPowerVR);
 
   ~ContextWGPU() override;
 

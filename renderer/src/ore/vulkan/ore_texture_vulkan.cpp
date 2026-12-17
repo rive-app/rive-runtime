@@ -172,8 +172,15 @@ TextureVulkan::~TextureVulkan()
 
 TextureViewVulkan::~TextureViewVulkan()
 {
-  if (m_vkImageView != VK_NULL_HANDLE && m_vkDestroyImageView != nullptr)
+  if (m_vkDestroyImageView == nullptr)
+    return;
+  if (m_vkImageView != VK_NULL_HANDLE)
     m_vkDestroyImageView(m_vkDevice, m_vkImageView, nullptr);
+  for (VkImageView sliceView : m_vkSliceViews)
+  {
+    if (sliceView != VK_NULL_HANDLE)
+      m_vkDestroyImageView(m_vkDevice, sliceView, nullptr);
+  }
 }
 
 } // namespace rive::ore

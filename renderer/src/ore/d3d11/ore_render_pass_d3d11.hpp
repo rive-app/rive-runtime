@@ -3,6 +3,7 @@
 #include "ore_pipeline_d3d11.hpp"
 #include "rive/refcnt.hpp"
 #include <d3d11.h>
+#include <wrl/client.h>
 #include <vector>
 #include <cstdint>
 
@@ -64,6 +65,13 @@ public:
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
   };
 
+  // A stand in to draw over the slice it stood for when the pass finishes.
+  struct D3D11SliceStore
+  {
+    uint32_t slot = 0;
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> slice;
+  };
+
 protected:
   void drawIndirectImpl(Buffer* args, uint32_t offset, bool indexed) override;
 
@@ -98,6 +106,8 @@ private:
   uint32_t m_d3d11UAVCount = 0;
   uint32_t m_d3d11ResolveCount = 0;
   D3D11ResolveEntry m_d3d11Resolves[4];
+  uint32_t m_d3d11SliceStoreCount = 0;
+  D3D11SliceStore m_d3d11SliceStores[kMaxColorAttachments];
   // The context's frame as this pass began.
   uint64_t m_d3d11FrameSerial = 0;
 };

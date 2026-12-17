@@ -17,6 +17,7 @@ namespace rive::ore
 class D3D11ShaderCache;
 class BufferD3D11;
 class TextureD3D11;
+class TextureViewD3D11;
 struct D3D11Arriving;
 
 class ContextD3D11 : public Context
@@ -121,6 +122,35 @@ private:
   std::unique_ptr<RenderPass> d3d11BeginRenderPass(
       const RenderPassDesc& desc,
       std::string* outError);
+  ID3D11RenderTargetView* d3d11SliceRTV(TextureViewD3D11* view, uint32_t slice);
+  // Direct3D 11 binds render targets of one kind of resource at a time, so a
+  // slice beside a 2D target is drawn into a 2D texture, moved by draws.
+  struct D3D11SliceStandIn
+  {
+    Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rtv;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> srv;
+    TextureFormat format = TextureFormat::rgba8unorm;
+    uint32_t width = 0;
+    uint32_t height = 0;
+  };
+  // One per color attachment, kept until a slice of another format or size.
+  D3D11SliceStandIn m_d3d11SliceStandIns[kMaxColorAttachments];
+  Microsoft::WRL::ComPtr<ID3D11VertexShader> m_d3d11SliceMoveVS;
+  // By whether it reads the volume, then whether the texels are unsigned.
+  Microsoft::WRL::ComPtr<ID3D11PixelShader> m_d3d11SliceMovePS[2][2];
+  Microsoft::WRL::ComPtr<ID3D11Buffer> m_d3d11SliceMoveConstants;
+  // Null, with `why`, when Direct3D made none.
+  D3D11SliceStandIn* d3d11SliceStandIn(
+      uint32_t slot,
+      const TextureView* slices,
+      std::string* why);
+  // Draws `slice` of a volume, or a stand in, over `to`.
+  void d3d11MoveSlice(
+      ID3D11ShaderResourceView* from,
+      bool fromVolume,
+      uint32_t slice,
+      ID3D11RenderTargetView* to,
+      const D3D11SliceStandIn& sized);
   rcp<TextureView> d3d11WrapTarget(gpu::RenderTarget* target, bool canvas);
   rcp<TextureView> d3d11WrapRiveTexture(
       gpu::Texture* gpuTex,

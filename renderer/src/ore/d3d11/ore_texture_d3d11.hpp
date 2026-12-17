@@ -2,6 +2,7 @@
 #include "rive/renderer/ore/ore_texture.hpp"
 #include <d3d11.h>
 #include <wrl/client.h>
+#include <vector>
 
 namespace rive::ore
 {
@@ -37,6 +38,8 @@ private:
   friend class ContextD3D11;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> m_d3dSRV;
   Microsoft::WRL::ComPtr<ID3D11RenderTargetView> m_d3dRTV;
+  // A 3D view's render target view per slice, made as passes name them.
+  std::vector<Microsoft::WRL::ComPtr<ID3D11RenderTargetView>> m_d3dSliceRTVs;
   Microsoft::WRL::ComPtr<ID3D11DepthStencilView> m_d3dDSV;
 };
 } // namespace rive::ore

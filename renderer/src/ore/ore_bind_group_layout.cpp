@@ -2810,6 +2810,145 @@ bool validateTextureViewDesc(TextureViewDesc* desc, std::string* outError)
   return true;
 }
 
+static bool passRefused(std::string* outError, const char* format, ...)
+{
+  va_list args;
+  va_start(args, format);
+  const bool refused = refusedV("beginRenderPass", outError, format, args);
+  va_end(args);
+  return refused;
+}
+
+const char* depthSliceMismatch(bool volume, bool sliced)
+{
+  if (volume == sliced)
+    return nullptr;
+  return sliced ? "depthSlice is only for a view of a 3D texture"
+                : "a color attachment's view of a 3D texture needs a "
+                  "depthSlice";
+}
+
+// A multiview attachment writes `span` layers from its own.
+static bool sameLevelLayer(
+    const TextureView* view,
+    uint32_t layer,
+    const TextureView* other,
+    uint32_t otherLayer,
+    uint32_t span)
+{
+  return view->texture() == other->texture() &&
+         view->baseMipLevel() == other->baseMipLevel() &&
+         layer < otherLayer + span && otherLayer < layer + span;
+}
+
+// Whether an attachment renders or resolves into a layer or slice of a view's
+// mip level.
+static bool writesTo(
+    const ColorAttachment& color,
+    const TextureView* view,
+    uint32_t layer,
+    uint32_t span)
+{
+  const TextureView* resolve = color.resolveTarget;
+  return color.view != nullptr &&
+         (sameLevelLayer(
+              color.view,
+              attachmentLayer(color),
+              view,
+              layer,
+              span) ||
+          (resolve != nullptr &&
+           sameLevelLayer(resolve, resolve->baseLayer(), view, layer, span)));
+}
+
+static const char
+    kNoDepthSlice[] = "this device cannot render into a slice of a 3D texture";
+
+bool Context::refusesDepthSlice(
+    const RenderPassDesc& desc,
+    std::string* outError)
+{
+  if (m_features.depthSlice)
+    return false;
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+  {
+    if (desc.colorAttachments[i].depthSlice != kDepthSliceUndefined)
+    {
+      refuse("beginRenderPass", kNoDepthSlice, outError);
+      return true;
+    }
+  }
+  return false;
+}
+
+bool validateColorAttachments(
+    const Context* context,
+    const RenderPassDesc& desc,
+    std::string* outError)
+{
+  for (uint32_t i = 0; i < desc.colorCount; ++i)
+  {
+    const ColorAttachment& color = desc.colorAttachments[i];
+    if (color.view == nullptr)
+      continue;
+    if (!color.view->texture()->isRenderTarget() ||
+        (color.resolveTarget != nullptr &&
+         !color.resolveTarget->texture()->isRenderTarget()))
+    {
+      return passRefused(
+          outError,
+          "a color attachment's texture is made with renderTarget");
+    }
+    const uint32_t slices = color.view->depthSlices();
+    const bool sliced = color.depthSlice != kDepthSliceUndefined;
+    if (const char* mismatch = depthSliceMismatch(slices != 0, sliced))
+      return passRefused(outError, "%s", mismatch);
+    // Unknown features refuse too, where a recording would only fail at
+    // replay.
+    if (sliced && context != nullptr &&
+        !(context->featuresKnown() && context->features().depthSlice))
+    {
+      return passRefused(outError, "%s", kNoDepthSlice);
+    }
+    if (sliced && color.depthSlice >= slices)
+    {
+      return passRefused(
+          outError,
+          "depthSlice %u exceeds the %u slices of the view's mip level",
+          color.depthSlice,
+          slices);
+    }
+    if (color.resolveTarget != nullptr &&
+        color.resolveTarget->depthSlices() != 0)
+    {
+      return passRefused(
+          outError,
+          "a resolveTarget cannot be a view of a 3D texture");
+    }
+    if (color.resolveTarget != nullptr &&
+        color.view->texture()->sampleCount() <= 1)
+    {
+      return passRefused(outError, "a resolveTarget needs a multisampled view");
+    }
+    const TextureView* resolve = color.resolveTarget;
+    const uint32_t span = std::max(1u, desc.multiview);
+    for (uint32_t j = 0; j < i; ++j)
+    {
+      const ColorAttachment& earlier = desc.colorAttachments[j];
+      if (writesTo(earlier, color.view, attachmentLayer(color), span) ||
+          (resolve != nullptr &&
+           writesTo(earlier, resolve, resolve->baseLayer(), span)))
+      {
+        return passRefused(
+            outError,
+            "two color attachments render into the same %s of a texture",
+            sliced ? "slice" : "layer");
+      }
+    }
+  }
+  return true;
+}
+
 static const char kTextureCopy[] = "GPUTexture.copyTo";
 static const char kTextureToBufferCopy[] = "GPUTexture.copyToBuffer";
 

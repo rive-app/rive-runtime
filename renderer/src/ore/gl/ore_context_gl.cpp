@@ -554,6 +554,10 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   f.depthBiasClamp = false; // GLES3 glPolygonOffset has no clamp param.
   f.anisotropicFiltering = false;
   f.texture3D = true;
+  // PowerVR loads a slice's pixels from other slices.
+  const char* renderer = reinterpret_cast<const char*>(
+      glGetString(GL_RENDERER));
+  f.depthSlice = renderer == nullptr || strstr(renderer, "PowerVR") == nullptr;
   // GL has no buffer to copy from, so only texels come back.
   f.bufferReadback = true;
   f.textureReadback = true;
@@ -1994,6 +1998,8 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
     const RenderPassDesc& desc,
     std::string* outError)
 {
+  if (refusesDepthSlice(desc, outError))
+    return nullptr;
   auto pass = std::make_unique<RenderPassGL>(this);
   pass->populateAttachmentMetadata(desc);
 
@@ -2046,6 +2052,8 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
       assert(texGL);
       GLenum attachment = GL_COLOR_ATTACHMENT0 + i;
       mixAttachment(attachment, texGL, *ca.view);
+      const uint32_t layer = attachmentLayer(ca);
+      mixKey(layer);
 
       if (texGL->m_glRenderbuffer != 0)
       {
@@ -2064,7 +2072,7 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
             texGL->type(),
             texGL->m_glTexture,
             ca.view->baseMipLevel(),
-            ca.view->baseLayer(),
+            layer,
             desc.multiview);
       }
 

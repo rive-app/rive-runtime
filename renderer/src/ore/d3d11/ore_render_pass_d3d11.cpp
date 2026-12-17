@@ -84,6 +84,7 @@ RenderPassD3D11::RenderPassD3D11(RenderPassD3D11&& other) noexcept
     , m_d3d11IndexOffset(other.m_d3d11IndexOffset)
     , m_d3d11StencilRef(other.m_d3d11StencilRef)
     , m_d3d11ResolveCount(other.m_d3d11ResolveCount)
+    , m_d3d11SliceStoreCount(other.m_d3d11SliceStoreCount)
     , m_d3d11FrameSerial(other.m_d3d11FrameSerial)
 {
   m_d3d11BlendFactor[0] = other.m_d3d11BlendFactor[0];
@@ -92,6 +93,8 @@ RenderPassD3D11::RenderPassD3D11(RenderPassD3D11&& other) noexcept
   m_d3d11BlendFactor[3] = other.m_d3d11BlendFactor[3];
   for (uint32_t i = 0; i < m_d3d11ResolveCount; ++i)
     m_d3d11Resolves[i] = other.m_d3d11Resolves[i];
+  for (uint32_t i = 0; i < m_d3d11SliceStoreCount; ++i)
+    m_d3d11SliceStores[i] = std::move(other.m_d3d11SliceStores[i]);
   other.m_d3d11Context = nullptr;
 }
 
@@ -116,6 +119,9 @@ RenderPassD3D11& RenderPassD3D11::operator=(RenderPassD3D11&& other) noexcept
     m_d3d11ResolveCount = other.m_d3d11ResolveCount;
     for (uint32_t i = 0; i < m_d3d11ResolveCount; ++i)
       m_d3d11Resolves[i] = other.m_d3d11Resolves[i];
+    m_d3d11SliceStoreCount = other.m_d3d11SliceStoreCount;
+    for (uint32_t i = 0; i < m_d3d11SliceStoreCount; ++i)
+      m_d3d11SliceStores[i] = std::move(other.m_d3d11SliceStores[i]);
     m_d3d11FrameSerial = other.m_d3d11FrameSerial;
     other.m_d3d11Context = nullptr;
   }
@@ -630,7 +636,8 @@ void RenderPassD3D11::finish()
     return;
   m_finished = true;
   releaseBoundResources();
-  if (auto* context = static_cast<ContextD3D11*>(m_context))
+  auto* context = static_cast<ContextD3D11*>(m_context);
+  if (context != nullptr)
   {
     // Once a later frame began, what is bound belongs to its pass.
     if (context->m_d3d11FrameSerial != m_d3d11FrameSerial)
@@ -642,6 +649,18 @@ void RenderPassD3D11::finish()
     unbindStorage();
     // Unbind render targets so attached textures can be used as SRVs.
     m_d3d11Context->OMSetRenderTargets(0, nullptr, nullptr);
+
+    for (uint32_t i = 0; i < m_d3d11SliceStoreCount; ++i)
+    {
+      const auto&
+          standIn = context->m_d3d11SliceStandIns[m_d3d11SliceStores[i].slot];
+      context->d3d11MoveSlice(
+          standIn.srv.Get(),
+          false,
+          0,
+          m_d3d11SliceStores[i].slice.Get(),
+          standIn);
+    }
 
     // Resolve MSAA render targets to their 1x resolve targets.
     for (uint32_t i = 0; i < m_d3d11ResolveCount; ++i)

@@ -434,7 +434,8 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
     wgpu::Queue queue,
     wgpu::BackendType backendType,
     bool compatibilityMode,
-    bool viewportMustFitTarget)
+    bool viewportMustFitTarget,
+    bool isPowerVR)
 {
   auto ctx = std::unique_ptr<ContextWGPU>(new ContextWGPU());
   ctx->m_wgpuDevice = std::move(device);
@@ -469,6 +470,8 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
       wgpu::FeatureName::Float32Filterable);
   f.anisotropicFiltering = true;
   f.texture3D = true;
+  // PowerVR loads a slice's pixels from other slices.
+  f.depthSlice = !isPowerVR;
   f.textureArrays = true;
   // Compatibility mode copies neither multisampled nor compressed textures.
   f.textureCopy = !compatibilityMode &&
@@ -1720,7 +1723,8 @@ std::unique_ptr<RenderPass> ContextWGPU::beginRenderPass(
           "beginRenderPass",
           m_wgpuCommandEncoder != nullptr,
           m_wgpuPassOpen,
-          outError))
+          outError) ||
+      refusesDepthSlice(desc, outError))
     return nullptr;
 
   std::unique_ptr<RenderPassWGPU> pass = std::make_unique<RenderPassWGPU>();
@@ -1738,6 +1742,8 @@ std::unique_ptr<RenderPass> ContextWGPU::beginRenderPass(
     {
       wca.view = view->m_wgpuTextureView;
     }
+    static_assert(kDepthSliceUndefined == wgpu::kDepthSliceUndefined);
+    wca.depthSlice = ca.depthSlice;
     if (auto resolveTarget = lite_rtti_cast<TextureViewWGPU*>(ca.resolveTarget))
     {
       wca.resolveTarget = resolveTarget->m_wgpuTextureView;

@@ -3992,7 +3992,13 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
   }
   out[40] = f.multiview ? 1 : 0;
   out[41] = f.multisampledArrays ? 1 : 0;
-  return 42;
+  // Guests built before the depth slice flag ask for 42.
+  if (outCount < 43)
+  {
+    return 42;
+  }
+  out[42] = f.depthSlice ? 1 : 0;
+  return 43;
 }
 
 uint32_t gpuPassBeginImpl(
@@ -4014,6 +4020,10 @@ uint32_t gpuPassBeginImpl(
                                      offsetof(rive_gpu_pass_desc_v1, multiview)
                                  ? podDesc->labelSize
                                  : 0;
+  // Guests built before depth slices name none.
+  const uint32_t* depthSlices = descByteCount >= sizeof(*podDesc)
+                                    ? &podDesc->depthSlice0
+                                    : nullptr;
   const uint64_t colorBytes = uint64_t(podDesc->colorCount) *
                               sizeof(rive_gpu_pass_color_attachment_v1);
   if (colorBytes + labelSize != blobCount)
@@ -4053,6 +4063,10 @@ uint32_t gpuPassBeginImpl(
     }
     out.loadOp = (ore::LoadOp)colors[i].loadOp;
     out.storeOp = (ore::StoreOp)colors[i].storeOp;
+    if (depthSlices != nullptr)
+    {
+      out.depthSlice = depthSlices[i];
+    }
     out.clearColor = {
         colors[i].clearR,
         colors[i].clearG,
@@ -4082,9 +4096,18 @@ uint32_t gpuPassBeginImpl(
   desc.depthStencil.stencilClearValue = podDesc->stencilClearValue;
   desc.label = label.empty() ? nullptr : label.c_str();
   // A script built before multiview sends a desc without it.
-  desc.multiview = descByteCount >= sizeof(*podDesc) ? podDesc->multiview : 0;
+  desc.multiview = descByteCount >= offsetof(rive_gpu_pass_desc_v1, depthSlice0)
+                       ? podDesc->multiview
+                       : 0;
   std::string error;
-  if (!guardPassed(vm, ore::validateMultiview(oreContext, desc, &error), error))
+  if (!guardPassed(
+          vm,
+          ore::validateMultiview(oreContext, desc, &error),
+          error) ||
+      !guardPassed(
+          vm,
+          ore::validateColorAttachments(oreContext, desc, &error),
+          error))
   {
     return 0;
   }
