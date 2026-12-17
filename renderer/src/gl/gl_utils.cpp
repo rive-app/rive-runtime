@@ -267,8 +267,8 @@ GLuint CompileShader(
     shaderSource += "#define " GLSL_COMPUTE "\n";
   }
   // GL tessellates with the raster pipeline.
-  shaderSource += "#define " GLSL_TESS_VERTEX_SOURCE " " +
-                  std::to_string(TESS_VERTEX_SOURCE_TEXTURE) + "\n";
+  shaderSource += "#define " GLSL_TESS_SPOKE_SOURCE " " +
+                  std::to_string(TESS_SPOKE_SOURCE_TEXTURE) + "\n";
   for (size_t i = 0; i < numDefines; ++i)
   {
     shaderSource += "#define ";

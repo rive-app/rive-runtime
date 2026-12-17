@@ -7,8 +7,8 @@
 
 #define METAL
 
-// Where the draw shaders read tessellated vertices from.
-#define @TESS_VERTEX_SOURCE TESS_VERTEX_SOURCE_TEXTURE
+// Where the draw shaders read tessellated spokes from.
+#define @TESS_SPOKE_SOURCE TESS_SPOKE_SOURCE_TEXTURE
 
 // #define native metal types if their names are being rewritten.
 #define _ARE_TOKEN_NAMES_PRESERVED

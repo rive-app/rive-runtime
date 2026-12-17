@@ -273,7 +273,7 @@ struct GpuWork
 {
   uint64_t flushes = 0;
   uint64_t pathCount = 0;
-  uint64_t tessVertexSpans = 0;
+  uint64_t tessSpokeSpans = 0;
   uint64_t tessDataHeight = 0;
   uint64_t targetPixels = 0; // summed render-target area across flushes
   // Feather work, which is where an artboard leaning on feathered paints
@@ -287,7 +287,7 @@ struct GpuWork
     return {
         flushes - o.flushes,
         pathCount - o.pathCount,
-        tessVertexSpans - o.tessVertexSpans,
+        tessSpokeSpans - o.tessSpokeSpans,
         tessDataHeight - o.tessDataHeight,
         targetPixels - o.targetPixels,
         atlasBatches - o.atlasBatches,
@@ -308,7 +308,7 @@ public:
     featuresEver |= static_cast<uint32_t>(d.combinedShaderFeatures);
     work.flushes++;
     work.pathCount += d.pathCount;
-    work.tessVertexSpans += d.tessVertexSpanCount;
+    work.tessSpokeSpans += d.tessSpokeSpanCount;
     work.tessDataHeight += d.tessDataHeight;
     if (d.renderTarget != nullptr)
     {
@@ -1380,7 +1380,7 @@ TEST_CASE("a lower resolution costs less real GPU work", "[bitmap-cache]")
         "tessSpans=%llu targetPx=%llu\n",
         (unsigned long long)uncachedFrame.flushes,
         (unsigned long long)uncachedFrame.pathCount,
-        (unsigned long long)uncachedFrame.tessVertexSpans,
+        (unsigned long long)uncachedFrame.tessSpokeSpans,
         (unsigned long long)uncachedFrame.targetPixels);
   }
 
@@ -1413,12 +1413,12 @@ TEST_CASE("a lower resolution costs less real GPU work", "[bitmap-cache]")
         resolution,
         (unsigned long long)afterRaster.flushes,
         (unsigned long long)afterRaster.pathCount,
-        (unsigned long long)afterRaster.tessVertexSpans,
+        (unsigned long long)afterRaster.tessSpokeSpans,
         (unsigned long long)afterRaster.tessDataHeight,
         (unsigned long long)afterRaster.targetPixels,
         (unsigned long long)cachedFrame.flushes,
         (unsigned long long)cachedFrame.pathCount,
-        (unsigned long long)cachedFrame.tessVertexSpans,
+        (unsigned long long)cachedFrame.tessSpokeSpans,
         (unsigned long long)cachedFrame.targetPixels);
 
     // A cached frame opens no offscreen frame at all: one flush, one
@@ -1426,8 +1426,8 @@ TEST_CASE("a lower resolution costs less real GPU work", "[bitmap-cache]")
     // frame or the uncached baseline.
     CHECK(cachedFrame.flushes == 1);
     CHECK(cachedFrame.flushes < afterRaster.flushes);
-    CHECK(cachedFrame.tessVertexSpans < afterRaster.tessVertexSpans);
-    CHECK(cachedFrame.tessVertexSpans < uncachedFrame.tessVertexSpans);
+    CHECK(cachedFrame.tessSpokeSpans < afterRaster.tessSpokeSpans);
+    CHECK(cachedFrame.tessSpokeSpans < uncachedFrame.tessSpokeSpans);
     CHECK(cachedFrame.targetPixels == uncachedFrame.targetPixels);
 
     // The other side of the trade: a frame that has to rasterize costs
@@ -1855,7 +1855,7 @@ TEST_CASE(
         resolution,
         (unsigned long long)w.targetPixels,
         (unsigned long long)w.pathCount,
-        (unsigned long long)w.tessVertexSpans,
+        (unsigned long long)w.tessSpokeSpans,
         (unsigned long long)w.tessDataHeight,
         (unsigned long long)w.atlasArea,
         features.empty() ? "(none)" : features.c_str());
@@ -1894,7 +1894,7 @@ TEST_CASE(
   for (const auto& sample : samples)
   {
     CHECK(sample.work.pathCount == samples.front().work.pathCount);
-    CHECK(sample.work.tessVertexSpans == samples.front().work.tessVertexSpans);
+    CHECK(sample.work.tessSpokeSpans == samples.front().work.tessSpokeSpans);
   }
 }
 

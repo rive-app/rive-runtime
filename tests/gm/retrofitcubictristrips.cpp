@@ -92,7 +92,7 @@ public:
     m_resourceCounts.pathCount = 1;
     m_resourceCounts.outerCubicContourCount = 1;
     m_resourceCounts.maxTessellatedSegmentCount = std::size(TriangleStrips);
-    m_resourceCounts.outerCubicTessVertexCount =
+    m_resourceCounts.outerCubicTessSpokeCount =
         context->frameInterlockMode() != gpu::InterlockMode::depthStencil
             ? gpu::OuterCubicPatchSegmentSpanPlusBowtie *
                   std::size(TriangleStrips) * 2
@@ -134,9 +134,9 @@ public:
     assert(!m_pathRef->getRawPath().empty());
     assert(signedSubpassIdx == 0);
 
-    uint32_t tessVertexCount = math::lossless_numeric_cast<uint32_t>(
-        m_resourceCounts.outerCubicTessVertexCount);
-    if (tessVertexCount > 0)
+    uint32_t tessSpokeCount = math::lossless_numeric_cast<uint32_t>(
+        m_resourceCounts.outerCubicTessSpokeCount);
+    if (tessSpokeCount > 0)
     {
       gpu::DrawContents drawContents = subpassDrawContents(signedSubpassIdx);
       m_contourPathParams = gpu::ContourPathParams::Make(
@@ -146,23 +146,23 @@ public:
           flush->platformFeatures());
       m_pathID = flush->pushPath(this);
 
-      uint32_t tessLocation = flush->allocateOuterCubicTessVertices(
-          tessVertexCount);
+      uint32_t tessLocation = flush->allocateOuterCubicTessSpokes(
+          tessSpokeCount);
 
-      uint32_t forwardTessVertexCount, forwardTessLocation,
-          mirroredTessVertexCount, mirroredTessLocation;
+      uint32_t forwardTessSpokeCount, forwardTessLocation,
+          mirroredTessSpokeCount, mirroredTessLocation;
       if (m_contourDirections == gpu::ContourDirections::reverseThenForward)
       {
-        forwardTessVertexCount = mirroredTessVertexCount = tessVertexCount / 2;
+        forwardTessSpokeCount = mirroredTessSpokeCount = tessSpokeCount / 2;
         forwardTessLocation = mirroredTessLocation = tessLocation +
-                                                     tessVertexCount / 2;
+                                                     tessSpokeCount / 2;
       }
       else
       {
         assert(m_contourDirections == gpu::ContourDirections::forward);
-        forwardTessVertexCount = tessVertexCount;
+        forwardTessSpokeCount = tessSpokeCount;
         forwardTessLocation = tessLocation;
-        mirroredTessVertexCount = mirroredTessLocation = 0;
+        mirroredTessSpokeCount = mirroredTessLocation = 0;
       }
 
       RenderContext::TessellationWriter tessWriter(
@@ -171,9 +171,9 @@ public:
           m_contourPathParams,
           /*inkbleedComplement=*/0,
           m_contourDirections,
-          forwardTessVertexCount,
+          forwardTessSpokeCount,
           forwardTessLocation,
-          mirroredTessVertexCount,
+          mirroredTessSpokeCount,
           mirroredTessLocation,
           /*nonEmptyContourCount=*/1,
           /*isOuterCubic=*/true,
@@ -184,7 +184,7 @@ public:
           /*isStroke=*/false,
           /*closed=*/true,
           0 /* gpu::OuterCubicPatchSegmentSpan - 1 */,
-          /*contourTessVertexCount=*/gpu::OuterCubicPatchSegmentSpanPlusBowtie *
+          /*contourTessSpokeCount=*/gpu::OuterCubicPatchSegmentSpanPlusBowtie *
               static_cast<uint32_t>(std::size(TriangleStrips)));
       for (const auto& strips : TriangleStrips)
       {
@@ -205,7 +205,7 @@ public:
           usesDepthStencil() ? gpu::DrawType::stencilOuterCubics
                              : gpu::DrawType::outerCurvePatches,
           drawContents,
-          tessVertexCount,
+          tessSpokeCount,
           tessLocation,
           gpu::ShaderMiscFlags::none);
     }

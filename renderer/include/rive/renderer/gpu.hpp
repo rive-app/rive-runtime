@@ -116,12 +116,12 @@ constexpr static size_t kMaxContourID = 65535;
 constexpr static uint32_t kContourIDMask = 0xffff;
 static_assert((kMaxContourID & kContourIDMask) == kMaxContourID);
 
-// Where the backend writes tessellated vertices.
+// Where the backend writes tessellated spokes.
 enum class TessellationTarget : bool
 {
   // Spans are rasterized into rows of a kTessTextureWidth-wide texture.
   texture,
-  // A compute shader writes the vertices to a buffer, in order.
+  // A compute shader writes the spokes to a buffer, in order.
   buffer,
 };
 
@@ -175,8 +175,8 @@ struct PlatformFeatures
   // The backend supports compute shaders. This is fixed for some backends and
   // can vary on others (OpenGL).
   bool supportsCompute = false;
-  // Where tessellated vertices go. This determines how TessVertexSpans encode
-  // their TessVertexPlacement.
+  // Where tessellated spokes go. This determines how TessSpokeSpans encode
+  // their TessSpokePlacement.
   TessellationTarget tessellationTarget = TessellationTarget::texture;
   bool avoidFlatVaryings = false;
   // Vivo Y21 (PowerVR Rogue GE8320; OpenGL ES 3.2 build 1.13@5776728a) seems
@@ -309,13 +309,13 @@ constexpr static size_t kGradSpanBufferAlignmentInElements = 256 /
 // Gradient spans are drawn as 1px-tall triangle strips with 3 sub-rectangles.
 constexpr uint32_t GRAD_SPAN_TRI_STRIP_VERTEX_COUNT = 8;
 
-// Where a TessVertexSpan's vertices (and reflection vertices) are written.
-struct TessVertexPlacement
+// Where a TessSpokeSpan's spokes (and reflection spokes) are written.
+struct TessSpokePlacement
 {
   // TessellationTarget::texture: [y, reflectionY, x0x1, reflectionX0X1].
   // - y/reflectionY: the row index
   // - x0x1/reflectionX0X1: packed signed 16-bit ints. For reflections, x1 < x0.
-  RIVE_ALWAYS_INLINE static TessVertexPlacement Texture(
+  RIVE_ALWAYS_INLINE static TessSpokePlacement Texture(
       float y,
       int32_t x0,
       int32_t x1,
@@ -323,7 +323,7 @@ struct TessVertexPlacement
       int32_t reflectionX0,
       int32_t reflectionX1)
   {
-    TessVertexPlacement placement = {{
+    TessSpokePlacement placement = {{
         math::bit_cast<uint32_t>(y),
         math::bit_cast<uint32_t>(reflectionY),
         static_cast<uint32_t>(x1 << 16 | (x0 & 0xffff)),
@@ -337,7 +337,7 @@ struct TessVertexPlacement
     return placement;
   }
 
-  RIVE_ALWAYS_INLINE static TessVertexPlacement Texture(
+  RIVE_ALWAYS_INLINE static TessSpokePlacement Texture(
       float y,
       int32_t x0,
       int32_t x1)
@@ -345,40 +345,39 @@ struct TessVertexPlacement
     return Texture(y, x0, x1, std::numeric_limits<float>::quiet_NaN(), -1, -1);
   }
 
-  // TessellationTarget::buffer: [firstVertex, reflectionFirstVertex,
-  //   vertexCount, 0].
-  // - firstVertex/reflectionFirstVertex: vertex index within the buffer.
-  // - vertexCount: number of vertices (reflection vertices are written in
-  //   reverse).
-  constexpr static uint32_t NoVertices = ~0u;
+  // TessellationTarget::buffer: [firstSpoke, reflectionFirstSpoke, spokeCount,
+  //   0].
+  // - firstSpoke/reflectionFirstSpoke: spoke index within the buffer.
+  // - spokeCount: number of spokes (reflection spokes are written in reverse).
+  constexpr static uint32_t NoSpokes = ~0u;
 
-  RIVE_ALWAYS_INLINE static TessVertexPlacement Buffer(
-      uint32_t firstVertex,
-      uint32_t reflectionFirstVertex,
-      uint32_t vertexCount)
+  RIVE_ALWAYS_INLINE static TessSpokePlacement Buffer(
+      uint32_t firstSpoke,
+      uint32_t reflectionFirstSpoke,
+      uint32_t spokeCount)
   {
-    return {{firstVertex, reflectionFirstVertex, vertexCount, 0}};
+    return {{firstSpoke, reflectionFirstSpoke, spokeCount, 0}};
   }
 
   uint32_t data[4];
 };
 
-// Each curve gets tessellated into vertices. TessVertexSpan holds one curve and
-// join, and where to write its vertices (see TessellationTarget).
+// Each curve gets tessellated into spokes. TessSpokeSpan holds one curve and
+// join, and where to write its spokes (see TessellationTarget).
 //
-// Each span has an optional reflection with the same vertices in reverse order.
+// Each span has an optional reflection with the same spokes in reverse order.
 // These are used to draw mirrored patches with negative coverage when we have
 // back-face culling enabled. This emits every triangle twice, once clockwise
 // and once counterclockwise, and back-face culling naturally selects the
 // triangle with the appropriately signed coverage (discarding the other). This
 // is only used in legacy rendering modes (rasterOrdering, atomics, etc.) and
 // can be removed once those modes are no longer present.
-struct TessVertexSpan
+struct TessSpokeSpan
 {
   RIVE_ALWAYS_INLINE void set(
       const Vec2D pts_[4],
       Vec2D joinTangent_,
-      const TessVertexPlacement& vertexPlacement_,
+      const TessSpokePlacement& spokePlacement_,
       uint32_t parametricSegmentCount,
       uint32_t polarSegmentCount,
       uint32_t joinSegmentCount,
@@ -388,14 +387,14 @@ struct TessVertexSpan
     // Write to an intermediate local object in debug mode, so we can check
     // its values. (Otherwise we can't read it because mapped memory is
     // write-only.)
-    TessVertexSpan localCopy;
+    TessSpokeSpan localCopy;
 #define LOCAL(VAR) localCopy.VAR
 #else
 #define LOCAL(VAR) VAR
 #endif
     RIVE_INLINE_MEMCPY(LOCAL(pts), pts_, sizeof(LOCAL(pts)));
     LOCAL(joinTangent) = joinTangent_;
-    LOCAL(vertexPlacement) = vertexPlacement_;
+    LOCAL(spokePlacement) = spokePlacement_;
     LOCAL(segmentCounts) = (joinSegmentCount << 20) |
                            (polarSegmentCount << 10) | parametricSegmentCount;
     LOCAL(contourIDWithFlags) = contourIDWithFlags_;
@@ -417,28 +416,28 @@ struct TessVertexSpan
   // Shrinkbleed fills: Arriving & departing tans (manhattan-encoded in x & y).
   // Retrofit tri strips: 5th point of the strip.
   Vec2D joinTangent;
-  TessVertexPlacement vertexPlacement;
+  TessSpokePlacement spokePlacement;
   // [joinSegmentCount, polarSegmentCount, parametricSegmentCount]
   uint32_t segmentCounts;
   // TESS_FLAG_* | contourID
   uint32_t contourIDWithFlags;
 };
-static_assert(sizeof(TessVertexSpan) == sizeof(float) * 16);
+static_assert(sizeof(TessSpokeSpan) == sizeof(float) * 16);
 
-// Each tessellated vertex is one uint4, produced and consumed only by shaders.
+// Each tessellated spoke is one uint4, produced and consumed only by shaders.
 // It occupies one texel of the tessellation texture, or one element of the
 // tessellation buffer.
-constexpr static uint32_t TessVertexSizeInBytes = sizeof(uint32_t) * 4;
-// This buffer alignment requirement is due to:
+constexpr static uint32_t TessSpokeSizeInBytes = sizeof(uint32_t) * 4;
+// The tessellation span buffer's alignment requirement is due to:
 // - Metal, which requires vertex buffers to be 256-byte aligned.
 // - Compute on Vulkan, where some devices require storage buffer offsets to be
 //   256-byte aligned.
 // - TODO(ben) Add notes for other backends as they're implemented
-constexpr static size_t kTessVertexBufferAlignmentInBytes = 256;
-static_assert(kTessVertexBufferAlignmentInBytes % sizeof(TessVertexSpan) == 0);
+constexpr static size_t TessSpanBufferAlignmentInBytes = 256;
+static_assert(TessSpanBufferAlignmentInBytes % sizeof(TessSpokeSpan) == 0);
 constexpr static size_t
-    kTessVertexBufferAlignmentInElements = kTessVertexBufferAlignmentInBytes /
-                                           sizeof(TessVertexSpan);
+    TessSpanBufferAlignmentInElements = TessSpanBufferAlignmentInBytes /
+                                        sizeof(TessSpokeSpan);
 
 // D3D allows at most 65535 workgroups per dimension in a dispatch. Vulkan,
 // OpenGL, and WebGPU allow at least that many.
@@ -449,7 +448,7 @@ constexpr static uint32_t MaxComputeWorkgroupCountPerDimension = 65535;
 // limit. This function computes the 2D grid's x/y size (the grid can have up to
 // y - 1 extra workgroups which perform no work).
 std::tuple<uint32_t, uint32_t> tessComputeWorkgroupGrid(
-    uint32_t tessVertexSpanCount);
+    uint32_t tessSpokeSpanCount);
 
 // Tessellation spans are drawn as two distinct, 1px-tall rectangles: the span
 // and its reflection.
@@ -566,7 +565,7 @@ struct GradTextureLayout
 };
 
 // Once all curves in a contour have been tessellated, we render the tessellated
-// vertices in "patches" (aka specific instanced geometry).
+// spokes in "patches" (aka specific instanced geometry).
 //
 // See:
 // https://docs.google.com/document/d/19Uk9eyFxav6dNSYsI2ZyiX9zHU1YOaJsMB2sdDFVz6s/edit#heading=h.fa4kubk3vimk
@@ -575,7 +574,7 @@ struct GradTextureLayout
 // https://docs.google.com/document/d/1CRKihkFjbd1bwT08ErMCP4fwSR7D4gnHvgdw_esY9GM/edit#heading=h.dcd0c58pxfs5
 //
 // A single patch spans N tessellation segments, connecting N + 1 tessellation
-// vertices. It is composed of a an AA border and fan triangles. The specifics
+// spokes. It is composed of a an AA border and fan triangles. The specifics
 // of the fan triangles depend on the PatchType.
 enum class PatchType
 {
@@ -599,7 +598,7 @@ enum class PatchType
   outerCurves,
 };
 
-// When tessellating path vertices, we have the ability to generate the
+// When tessellating path spokes, we have the ability to generate the
 // triangles wound in forward or reverse order. Depending on the path and the
 // rendering algorithm, we will either want the triangles wound forward,
 // reverse, or BOTH.
@@ -621,33 +620,33 @@ constexpr static bool ContourDirectionsAreDoubleSided(
 struct PatchVertex
 {
   void set(
-      float localVertexID_,
+      float localSpokeID_,
       float outset_,
       float fillCoverage_,
       float params_)
   {
-    localVertexID = localVertexID_;
+    localSpokeID = localSpokeID_;
     outset = outset_;
     fillCoverage = fillCoverage_;
     params = params_;
-    setMirroredPosition(localVertexID_, outset_, fillCoverage_);
+    setMirroredPosition(localSpokeID_, outset_, fillCoverage_);
   }
 
   // Patch vertices can have an optional, alternate position when mirrored.
   // This is so we can ensure the diagonals inside the stroke line up on both
   // versions of the patch (mirrored and not).
   void setMirroredPosition(
-      float localVertexID_,
+      float localSpokeID_,
       float outset_,
       float fillCoverage_)
   {
-    mirroredVertexID = localVertexID_;
+    mirroredSpokeID = localSpokeID_;
     mirroredOutset = outset_;
     mirroredFillCoverage = fillCoverage_;
   }
 
-  float localVertexID; // 0 or 1 -- which tessellated vertex of the two that
-                       // we are connecting?
+  float localSpokeID; // Which tessellation spoke within the patch this
+                      // vertex attaches to.
   float outset; // Outset from the tessellated position, in the direction of
                 // the normal.
   float fillCoverage; // 0..1 for the stroke. 1 all around for the triangles.
@@ -656,7 +655,7 @@ struct PatchVertex
   int32_t params;     // "(patchSize << 2) | [flags::kStrokeVertex,
                       //                      flags::kFanVertex,
                       //                      flags::kFanMidpointVertex]"
-  float mirroredVertexID;
+  float mirroredSpokeID;
   float mirroredOutset;
   float mirroredFillCoverage;
   int32_t padding = 0;
@@ -1670,8 +1669,8 @@ enum class SynthesizedFailureType
 //     the top of the gradient texture (simpleGradTexelsWidth,
 //     simpleGradTexelsHeight, simpleGradDataOffsetInBytes, tessDataHeight).
 //
-//  3. Render the tessellation texture from the tessVertexSpanBuffer
-//     (tessVertexSpanCount, firstTessVertexSpan).
+//  3. Render the tessellation texture from the tessSpokeSpanBuffer
+//     (tessSpokeSpanCount, firstTessSpokeSpan).
 //
 //  4. Execute the drawList, reading from the newly rendered resource textures.
 //
@@ -1750,12 +1749,12 @@ struct FlushDescriptor
   size_t firstVirtualPatch = 0;
   uint32_t gradSpanCount = 0;
   size_t firstGradSpan = 0;
-  uint32_t tessVertexSpanCount = 0;
-  size_t firstTessVertexSpan = 0;
+  uint32_t tessSpokeSpanCount = 0;
+  size_t firstTessSpokeSpan = 0;
   uint32_t gradDataHeight = 0;
   uint32_t gradTextureHeight = 0;
   uint32_t tessDataHeight = 0;
-  uint32_t tessVertexCount = 0;
+  uint32_t tessSpokeCount = 0;
   // Override path fill rules with "clockwise".
   bool clockwiseFillOverride = false;
   bool hasTriangleVertices = false;
@@ -1897,9 +1896,9 @@ private:
   WRITEONLY float m_gradTextureYScale;
   WRITEONLY float m_gradTextureYBias;
   // Selects which mode the tessellator should operate in for non-feathers.
-  //   0: Legacy -- tessellator outputs vertices and tangents in path space.
+  //   0: Legacy -- tessellator outputs spokes and tangents in path space.
   //      Vertex shader transforms and figures out stroke outsets.
-  //   1: Modern (depthStencil) -- tessellator transforms vertices by the
+  //   1: Modern (depthStencil) -- tessellator transforms spokes by the
   //      viewMatrix and outputs complete stroke outsets, including for joins.
   //   1 | TESS_FLAG_DS_OUT_MSAA_BEVEL: Same as 1, but also inkbleed MSAA
   //                                    bevels by 1/2px to visually match other
@@ -1907,12 +1906,12 @@ private:
   WRITEONLY uint32_t m_tessellationMode;
   // Number of spans in the flush. Compute tessellation can have more threads
   // than spans, and the extra threads use this to skip their work.
-  WRITEONLY uint32_t m_tessVertexSpanCount;
+  WRITEONLY uint32_t m_tessSpokeSpanCount;
   // Number of workgroups in each row of the compute tessellation grid. Used to
   // turn a 2D workgroup ID into a 1D index.
   WRITEONLY uint32_t m_tessWorkgroupGridWidth;
-  // Number of tessellation vertices written by this flush, including padding.
-  WRITEONLY uint32_t m_tessVertexCount;
+  // Number of tessellation spokes written by this flush, including padding.
+  WRITEONLY uint32_t m_tessSpokeCount;
   // Number of virtual patches written by this flush.
   WRITEONLY uint32_t m_virtualPatchCount;
   // Uniform blocks must be multiples of 256 bytes in size.
@@ -2101,7 +2100,7 @@ public:
       bool closed,
       bool isStroke,
       uint8_t inkbleedComplement,
-      uint32_t vertexIndex0,
+      uint32_t spokeIndex0,
       const ContourPathParams& pathParams = {})
       : m_midpoint(midpoint)
       , m_pathIDAndFlags([&]() {
@@ -2116,7 +2115,7 @@ public:
                           << InkbleedComplementShift;
         return pathIDAndFlags;
       }())
-      , m_vertexIndex0(vertexIndex0)
+      , m_spokeIndex0(spokeIndex0)
       , m_pathParams(pathParams)
   {
     assert(pathID <= PathIDMask);
@@ -2137,13 +2136,12 @@ private:
   WRITEONLY uint32_t m_pathIDAndFlags;
   // Indexes the tessellation texture and has a different meaning depending on
   // interlockMode:
-  //   - non-depthStencil: Index of the contour's logical vertex zero. If the
-  //     contour is mirrored, this will be the final vertex in memory rather
-  //     than the first.
-  //   - depthStencil: Index of the first vertex in tessellation memory that
-  //     belongs to the contour, regardless of whether the contour is
-  //     mirrored.
-  WRITEONLY uint32_t m_vertexIndex0;
+  //   - non-depthStencil: Index of the contour's logical spoke zero. If the
+  //     contour is mirrored, this will be the final spoke in memory rather than
+  //     the first.
+  //   - depthStencil: Index of the first spoke in tessellation memory that
+  //     belongs to the contour, regardless of whether the contour is mirrored.
+  WRITEONLY uint32_t m_spokeIndex0;
 
   // Second uint4: the path's ContourPathParams, so the contour's readers don't
   // have to follow the pathID.

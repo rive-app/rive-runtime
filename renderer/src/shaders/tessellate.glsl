@@ -36,7 +36,7 @@ ATTR_BLOCK_END
 VARYING_BLOCK_BEGIN
 NO_PERSPECTIVE VARYING(0, float4, v_p0p1);
 NO_PERSPECTIVE VARYING(1, float4, v_p2p3);
-// [vertexIdx, totalVertexCount, joinSegmentCount,
+// [spokeIdx, totalSpokeCount, joinSegmentCount,
 //  parametricSegmentCount, radsPerPolarSegment]
 NO_PERSPECTIVE VARYING(2, float4, v_args);
 // [joinTangent, radsPerJoinSegment,
@@ -122,7 +122,7 @@ VERTEX_MAIN(@tessellateVertexMain, Attrs, attrs, _vertexID, _instanceID)
   }
 
   float2 joinTangent = @a_joinTan_and_ys.xy;
-  uint totalVertexCount;
+  uint totalSpokeCount;
   uint parametricSegmentCount;
   uint joinSegmentCount;
   float radsPerPolarSegment;
@@ -140,7 +140,7 @@ VERTEX_MAIN(@tessellateVertexMain, Attrs, attrs, _vertexID, _instanceID)
       @a_args.w,
       uniforms.tessellationMode,
       x1 < x0, // isBackwards
-      totalVertexCount,
+      totalSpokeCount,
       parametricSegmentCount,
       joinSegmentCount,
       radsPerPolarSegment,
@@ -153,8 +153,8 @@ VERTEX_MAIN(@tessellateVertexMain, Attrs, attrs, _vertexID, _instanceID)
   v_p0p1 = float4(p0, p1);
   v_p2p3 = float4(p2, p3);
   v_args = float4(
-      float(totalVertexCount) - abs(x1 - coord.x), // vertexIdx
-      float(totalVertexCount),                     // totalVertexCount
+      float(totalSpokeCount) - abs(x1 - coord.x), // spokeIdx
+      float(totalSpokeCount),                     // totalSpokeCount
       (joinSegmentCount << 10) | parametricSegmentCount,
       radsPerPolarSegment);
   v_joinArgs = float4(joinTangent, radsPerJoinSegment, dsStrokeOutsetScale);
@@ -198,8 +198,8 @@ FRAG_DATA_MAIN(uint4, @tessellateFragmentMain)
   VARYING_UNPACK(v_dsViewMatrix, float4);
   VARYING_UNPACK(v_contourIDWithFlagsAndDSInsets, uint2);
 
-  float vertexIdx = floor(v_args.x);
-  float totalVertexCount = v_args.y;
+  float spokeIdx = floor(v_args.x);
+  float totalSpokeCount = v_args.y;
   uint joinSegmentCount_and_parametricSegmentCount = uint(v_args.z);
   float parametricSegmentCount = float(
       joinSegmentCount_and_parametricSegmentCount & 0x3ffu);
@@ -216,8 +216,8 @@ FRAG_DATA_MAIN(uint4, @tessellateFragmentMain)
       v_p2p3.xy,
       v_p2p3.zw,
       joinTangent,
-      vertexIdx,
-      totalVertexCount,
+      spokeIdx,
+      totalSpokeCount,
       parametricSegmentCount,
       joinSegmentCount,
       radsPerPolarSegment,

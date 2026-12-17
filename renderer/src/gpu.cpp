@@ -25,7 +25,7 @@ namespace rive::gpu
 static_assert(kGradTextureWidth == GRAD_TEXTURE_WIDTH);
 static_assert(kTessTextureWidth == TESS_TEXTURE_WIDTH);
 static_assert(kTessTextureWidthLog2 == TESS_TEXTURE_WIDTH_LOG2);
-static_assert(TessVertexPlacement::NoVertices == TESS_PLACEMENT_NO_VERTICES);
+static_assert(TessSpokePlacement::NoSpokes == TESS_PLACEMENT_NO_SPOKES);
 static_assert(StorageTextureWidth == STORAGE_TEXTURE_WIDTH);
 static_assert(kMidpointFanPatchSegmentSpan == MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
 static_assert(OuterCubicPatchSegmentSpan == OUTER_CUBIC_PATCH_SEGMENT_SPAN);
@@ -858,7 +858,7 @@ static void generateDepthStencilFillIndices(
     }
     else
     {
-      // outerCubics tessellate a bowtie vertex at the end of each patch,
+      // outerCubics tessellate a bowtie spoke at the end of each patch,
       // but it is completely unused by depthStencil fills, so just don't
       // reference it in the index buffer.
     }
@@ -1132,10 +1132,10 @@ FlushUniforms::FlushUniforms(
       }
       return 0u;
     }())
-    , m_tessVertexSpanCount(flushDesc.tessVertexSpanCount)
+    , m_tessSpokeSpanCount(flushDesc.tessSpokeSpanCount)
     , m_tessWorkgroupGridWidth(
-          std::get<0>(tessComputeWorkgroupGrid(flushDesc.tessVertexSpanCount)))
-    , m_tessVertexCount(flushDesc.tessVertexCount)
+          std::get<0>(tessComputeWorkgroupGrid(flushDesc.tessSpokeSpanCount)))
+    , m_tessSpokeCount(flushDesc.tessSpokeCount)
     , m_virtualPatchCount(flushDesc.virtualPatchCount)
 {}
 
@@ -1145,11 +1145,11 @@ static uint32_t divideRoundingUp(uint32_t numerator, uint32_t denominator)
 }
 
 std::tuple<uint32_t, uint32_t> tessComputeWorkgroupGrid(
-    uint32_t tessVertexSpanCount)
+    uint32_t tessSpokeSpanCount)
 {
   constexpr uint32_t MaxDimension = MaxComputeWorkgroupCountPerDimension;
   const uint32_t workgroupCount = divideRoundingUp(
-      tessVertexSpanCount,
+      tessSpokeSpanCount,
       TESS_WORKGROUP_SIZE);
   const uint32_t gridHeight = divideRoundingUp(workgroupCount, MaxDimension);
   if (gridHeight == 0)

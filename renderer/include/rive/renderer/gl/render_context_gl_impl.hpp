@@ -259,7 +259,7 @@ private:
       size_t capacityInBytes) override;
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override;
-  void resizeTessellationStorage(uint32_t vertexCount) override;
+  void resizeTessellationStorage(uint32_t spokeCount) override;
   void resizeFeatherAtlasTexture(uint32_t width, uint32_t height) override;
   void resizeTransientPLSBacking(
       uint32_t width,
@@ -332,7 +332,7 @@ private:
   glutils::VAO m_tessellateVAO;
   glutils::Buffer m_tessSpanIndexBuffer;
   glutils::Framebuffer m_tessellateFBO;
-  GLuint m_tessVertexTexture = 0;
+  GLuint m_tessSpokeTexture = 0;
 
   // Renders feathers to the feather atlas texture.
   class FeatherAtlasProgram

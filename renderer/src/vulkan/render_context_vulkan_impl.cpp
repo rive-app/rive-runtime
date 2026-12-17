@@ -857,7 +857,7 @@ private:
   {
     VkDescriptorSetLayoutBinding layoutBindings[] = {
         {
-            .binding = TESS_VERTEX_OUTPUT_BUFFER_IDX,
+            .binding = TESS_SPOKE_OUTPUT_BUFFER_IDX,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .descriptorCount = 1,
             .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
@@ -1371,7 +1371,7 @@ bool RenderContextVulkanImpl::initGPUObjects(
   // span data as a storage buffer, make sure that the declared offset alignment
   // actually meet's Vulkan's requirement.
   assert(
-      gpu::kTessVertexBufferAlignmentInBytes %
+      gpu::TessSpanBufferAlignmentInBytes %
           m_vk->physicalDeviceProperties.limits
               .minStorageBufferOffsetAlignment ==
       0);
@@ -1561,12 +1561,12 @@ void RenderContextVulkanImpl::resizeGradientTexture(
   });
 }
 
-void RenderContextVulkanImpl::resizeTessellationStorage(uint32_t vertexCount)
+void RenderContextVulkanImpl::resizeTessellationStorage(uint32_t spokeCount)
 {
-  m_tessVertexBuffer = m_vk->makeBuffer(
+  m_tessSpokeBuffer = m_vk->makeBuffer(
       {
-          .size = VkDeviceSize(std::max(vertexCount, 1u)) *
-                  gpu::TessVertexSizeInBytes,
+          .size = VkDeviceSize(std::max(spokeCount, 1u)) *
+                  gpu::TessSpokeSizeInBytes,
           .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
       },
       vkutil::Mappability::none);
@@ -2085,11 +2085,11 @@ constexpr static uint32_t
     kMaxStorageImageUpdates = 4; // clockwise color/coverage/clip/scratch
 constexpr static uint32_t
     kMaxStorageBufferUpdates = 7 + // path/contour/patch/uniform buffers
-                               1 + // tess vertex buffer in the draw shaders
+                               1 + // tess spoke buffer in the draw shaders
 #if RIVE_USE_COVERAGE_BUFFER
                                1 + // coverage buffer
 #endif
-                               2; // compute tessellation spans and vertices
+                               2; // compute tessellation spans and spokes
 constexpr static uint32_t kMaxDescriptorSets = 1 + // per-flush
                                                1 + // PLS
                                                1 + // compute tessellation
@@ -2683,17 +2683,17 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
   m_vk->updateBufferDescriptorSets(
       descriptorSetAllocator.perFlushDescriptorSet(),
       {
-          .dstBinding = TESS_VERTEX_BUFFER_IDX,
+          .dstBinding = TESS_SPOKE_BUFFER_IDX,
           .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       },
       {{
-          .buffer = *m_tessVertexBuffer,
+          .buffer = *m_tessSpokeBuffer,
           .offset = 0,
           .range = VK_WHOLE_SIZE,
       }});
 
   VkDescriptorSet tessComputeDescriptorSet = VK_NULL_HANDLE;
-  if (desc.tessVertexSpanCount > 0)
+  if (desc.tessSpokeSpanCount > 0)
   {
     tessComputeDescriptorSet = descriptorSetAllocator.allocateDescriptorSet(
         m_tessellateComputePipeline->descriptorSetLayout());
@@ -2701,17 +2701,17 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
     m_vk->updateBufferDescriptorSets(
         tessComputeDescriptorSet,
         {
-            .dstBinding = TESS_VERTEX_OUTPUT_BUFFER_IDX,
+            .dstBinding = TESS_SPOKE_OUTPUT_BUFFER_IDX,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
         },
         {{
-            .buffer = *m_tessVertexBuffer,
+            .buffer = *m_tessSpokeBuffer,
             .offset = 0,
             .range = VK_WHOLE_SIZE,
         }});
 
-    VkDeviceSize tessSpanOffset = desc.firstTessVertexSpan *
-                                  sizeof(gpu::TessVertexSpan);
+    VkDeviceSize tessSpanOffset = desc.firstTessSpokeSpan *
+                                  sizeof(gpu::TessSpokeSpan);
     assert(
         tessSpanOffset % m_vk->physicalDeviceProperties.limits
                              .minStorageBufferOffsetAlignment ==
@@ -2725,7 +2725,7 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
         {{
             .buffer = *m_tessSpanBuffer,
             .offset = tessSpanOffset,
-            .range = desc.tessVertexSpanCount * sizeof(gpu::TessVertexSpan),
+            .range = desc.tessSpokeSpanCount * sizeof(gpu::TessSpokeSpan),
         }});
   }
 
@@ -2846,10 +2846,10 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
         .layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
   }
 
-  // Tessellate all curves into vertices in the tess vertex buffer.
-  if (desc.tessVertexSpanCount > 0)
+  // Tessellate all curves into spokes in the tess spoke buffer.
+  if (desc.tessSpokeSpanCount > 0)
   {
-    // Don't write new vertices until the previous flush's draws have finished
+    // Don't write new spokes until the previous flush's draws have finished
     // reading them.
     m_vk->bufferMemoryBarrier(
         commandBuffer,
@@ -2859,7 +2859,7 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
         {
             .srcAccessMask = 0,
             .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
-            .buffer = *m_tessVertexBuffer,
+            .buffer = *m_tessSpokeBuffer,
         });
 
     if (m_workarounds.needsGraphicsPipelineBeforeDispatch)
@@ -2892,10 +2892,10 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
         nullptr);
 
     auto [tessWorkgroupGridX, tessWorkgroupGridY] = gpu::
-        tessComputeWorkgroupGrid(desc.tessVertexSpanCount);
+        tessComputeWorkgroupGrid(desc.tessSpokeSpanCount);
     m_vk->CmdDispatch(commandBuffer, tessWorkgroupGridX, tessWorkgroupGridY, 1);
 
-    // Finish writing the vertices before the draws read them.
+    // Finish writing the spokes before the draws read them.
     m_vk->bufferMemoryBarrier(
         commandBuffer,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -2904,7 +2904,7 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
         {
             .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
-            .buffer = *m_tessVertexBuffer,
+            .buffer = *m_tessSpokeBuffer,
         });
   }
 
@@ -3999,7 +3999,7 @@ void RenderContextVulkanImpl::submitDrawList(
       case DrawType::midpointFanCenterAAPatches:
       case DrawType::outerCurvePatches:
       {
-        // Draw patches that connect the tessellation vertices.
+        // Draw patches that connect the tessellation spokes.
         pipelineBinder.bindVertexBuffer(
             commandBuffer,
             0,

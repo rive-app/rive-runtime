@@ -942,18 +942,18 @@ void rive::gpu::RenderContextD3D12Impl::resizeGradientTexture(
 }
 
 void rive::gpu::RenderContextD3D12Impl::resizeTessellationStorage(
-    uint32_t vertexCount)
+    uint32_t spokeCount)
 {
-  if (vertexCount == 0)
+  if (spokeCount == 0)
   {
-    m_tessVertexBuffer = nullptr;
+    m_tessSpokeBuffer = nullptr;
   }
   else
   {
-    m_tessVertexBuffer = m_resourceManager->makeBuffer(
-        vertexCount * gpu::TessVertexSizeInBytes,
+    m_tessSpokeBuffer = m_resourceManager->makeBuffer(
+        spokeCount * gpu::TessSpokeSizeInBytes,
         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    SNAME_D3D12_OBJECT(m_tessVertexBuffer, "tessVertexBuffer");
+    SNAME_D3D12_OBJECT(m_tessSpokeBuffer, "tessSpokeBuffer");
   }
 }
 
@@ -1222,22 +1222,22 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
           GRAD_IMAGE_HEAP_OFFSET,
           DXGI_FORMAT_R8G8B8A8_UNORM);
     }
-    if (m_tessVertexBuffer)
+    if (m_tessSpokeBuffer)
     {
       m_cpuSrvUavCbvHeap->markSrvToIndex(
           m_device.Get(),
-          m_tessVertexBuffer.get(),
-          TESS_VERTEX_BUFFER_HEAP_OFFSET,
-          m_tessVertexBuffer->sizeInBytes() / gpu::TessVertexSizeInBytes,
-          gpu::TessVertexSizeInBytes,
+          m_tessSpokeBuffer.get(),
+          TESS_SPOKE_BUFFER_HEAP_OFFSET,
+          m_tessSpokeBuffer->sizeInBytes() / gpu::TessSpokeSizeInBytes,
+          gpu::TessSpokeSizeInBytes,
           0);
     }
     else
     {
       m_cpuSrvUavCbvHeap->markNullStructuredBufferSrvToIndex(
           m_device.Get(),
-          TESS_VERTEX_BUFFER_HEAP_OFFSET,
-          gpu::TessVertexSizeInBytes);
+          TESS_SPOKE_BUFFER_HEAP_OFFSET,
+          gpu::TessSpokeSizeInBytes);
     }
     if (m_featherAtlasTexture)
     {
@@ -1456,13 +1456,13 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
     cmdList->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
   }
 
-  if (desc.tessVertexSpanCount)
+  if (desc.tessSpokeSpanCount)
   {
     RIVE_PROF_GPUNAME_L(1, "Tessellate Curves");
 
     m_resourceManager->transition(
         cmdList,
-        m_tessVertexBuffer.get(),
+        m_tessSpokeBuffer.get(),
         D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
     m_pipelineManager.setTessellateComputePipeline(cmdList);
@@ -1476,7 +1476,7 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
     cmdList->SetComputeRootShaderResourceView(
         TESS_COMPUTE_SPAN_BUFFER_SIG_INDEX,
         m_tessSpanBuffer->GPUVirtualAddress() +
-            desc.firstTessVertexSpan * sizeof(TessVertexSpan));
+            desc.firstTessSpokeSpan * sizeof(TessSpokeSpan));
     cmdList->SetComputeRootShaderResourceView(
         TESS_COMPUTE_PATH_BUFFER_SIG_INDEX,
         m_pathBuffer->GPUVirtualAddress() + desc.firstPath * sizeof(PathData));
@@ -1485,21 +1485,21 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
         m_contourBuffer->GPUVirtualAddress() +
             desc.firstContour * sizeof(ContourData));
     cmdList->SetComputeRootUnorderedAccessView(
-        TESS_COMPUTE_VERTEX_OUTPUT_SIG_INDEX,
-        m_tessVertexBuffer->getGPUVirtualAddress());
+        TESS_COMPUTE_SPOKE_OUTPUT_SIG_INDEX,
+        m_tessSpokeBuffer->getGPUVirtualAddress());
     cmdList->SetComputeRootDescriptorTable(
         TESS_COMPUTE_GAUSSIAN_INTEGRAL_SIG_INDEX,
         m_srvUavCbvHeap->gpuHandleForIndex(
             GAUSSIAN_INTEGRAL_IMAGE_HEAP_OFFSET));
 
     auto [tessWorkgroupGridX, tessWorkgroupGridY] = gpu::
-        tessComputeWorkgroupGrid(desc.tessVertexSpanCount);
+        tessComputeWorkgroupGrid(desc.tessSpokeSpanCount);
     cmdList->Dispatch(tessWorkgroupGridX, tessWorkgroupGridY, 1);
 
-    // Finish writing the vertices before the draws read them.
+    // Finish writing the spokes before the draws read them.
     m_resourceManager->transition(
         cmdList,
-        m_tessVertexBuffer.get(),
+        m_tessSpokeBuffer.get(),
         D3D12_RESOURCE_STATE_COMMON);
   }
 

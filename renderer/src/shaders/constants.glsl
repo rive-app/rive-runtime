@@ -7,17 +7,17 @@
 
 #define TESS_WORKGROUP_SIZE 64
 
-// Values for @TESS_VERTEX_SOURCE:
-// - TESS_VERTEX_SOURCE_TEXTURE: tessellation vertices are stored in a texture
+// Values for @TESS_SPOKE_SOURCE:
+// - TESS_SPOKE_SOURCE_TEXTURE: tessellation spokes are stored in a texture
 //   filled out by the raster tessellation pipeline.
-// - TESS_VERTEX_SOURCE_BUFFER: tessellation vertices are stored in a buffer
+// - TESS_SPOKE_SOURCE_BUFFER: tessellation spokes are stored in a buffer
 //   filled out by the compute tessellation pipeline.
-#define TESS_VERTEX_SOURCE_TEXTURE 0
-#define TESS_VERTEX_SOURCE_BUFFER 1
+#define TESS_SPOKE_SOURCE_TEXTURE 0
+#define TESS_SPOKE_SOURCE_BUFFER 1
 
-// TessVertexPlacement::NoVertices. Marks a missing side of a span when
+// TessSpokePlacement::NoSpokes. Marks a missing side of a span when
 // tessellating to a buffer.
-#define TESS_PLACEMENT_NO_VERTICES 0xffffffffu
+#define TESS_PLACEMENT_NO_SPOKES 0xffffffffu
 
 // # of tessellation segments spanned by each patch type. Kept in sync with
 // gpu::kMidpointFanPatchSegmentSpan and gpu::OuterCubicPatchSegmentSpan (see
@@ -85,17 +85,16 @@
 #define FEATHER_INVERSE_FUNCTION_ARRAY_INDEX 1
 #define GAUSSIAN_INTEGRAL_TEXTURE_1D_ARRAY_LENGTH 2
 
-// Number of additional tessellation "helper" vertices that need to be allocated
+// Number of additional tessellation "helper" spokes that need to be allocated
 // for a feather join.
-#define FEATHER_JOIN_HELPER_VERTEX_COUNT 3u
+#define FEATHER_JOIN_HELPER_SPOKE_COUNT 3u
 
 // Amount to increase "joinSegmentCount" in a feather join so the number of
-// literal vertices allocated increases by FEATHER_JOIN_HELPER_VERTEX_COUNT.
-#define FEATHER_JOIN_HELPER_SEGMENT_COUNT                                      \
-  (FEATHER_JOIN_HELPER_VERTEX_COUNT + 1u)
+// literal spokes allocated increases by FEATHER_JOIN_HELPER_SPOKE_COUNT.
+#define FEATHER_JOIN_HELPER_SEGMENT_COUNT (FEATHER_JOIN_HELPER_SPOKE_COUNT + 1u)
 
 // Feather joins are split into a backward and forward section. Both sections
-// need at least one segment, thus a minimum of 2 (plus helper vertices).
+// need at least one segment, thus a minimum of 2 (plus helper spokes).
 #define FEATHER_JOIN_MIN_SEGMENT_COUNT (2u + FEATHER_JOIN_HELPER_SEGMENT_COUNT)
 
 #define MIN_FEATHER float(0.0)
@@ -140,7 +139,7 @@
 
 // Tells the tessellation shader to re-run Wang's formula on the given curve,
 // figure out how many segments it actually needs, and make any excess segments
-// degenerate by co-locating their vertices at T=0. (Used on the "outerCurve"
+// degenerate by co-locating their spokes at T=0. (Used on the "outerCurve"
 // patches that are drawn with interior triangulations.)
 #define TESS_FLAG_CULL_EXCESS_TESSELLATION_SEGMENTS (1u << 28u)
 
@@ -154,7 +153,7 @@
 #define TESS_FLAG_FEATHER_JOIN (1u << 25u)
 
 // When a join is being used to emulate a stroke cap, the shader emits
-// additional vertices at T=0 and T=1 for round joins, and changes the miter
+// additional spokes at T=0 and T=1 for round joins, and changes the miter
 // limit to 1 for miter-clip joins.
 #define TESS_FLAG_EMULATED_STROKE_CAP (1u << 24u)
 
@@ -276,10 +275,10 @@
 // Coverage buffer, enabled by RIVE_USE_COVERAGE_BUFFER.
 #define COVERAGE_BUFFER_IDX 4
 #define VIRTUAL_PATCH_BUFFER_IDX 5
-// TESS_VERTEX_TEXTURE_IDX and TESS_VERTEX_BUFFER_IDX share an index because
+// TESS_SPOKE_TEXTURE_IDX and TESS_SPOKE_BUFFER_IDX share an index because
 // only one of them is in use at a time.
-#define TESS_VERTEX_TEXTURE_IDX 6
-#define TESS_VERTEX_BUFFER_IDX 6
+#define TESS_SPOKE_TEXTURE_IDX 6
+#define TESS_SPOKE_BUFFER_IDX 6
 #define GRAD_TEXTURE_IDX 7
 #define GAUSSIAN_INTEGRAL_TEXTURE_IDX 8
 #define FEATHER_ATLAS_TEXTURE_IDX 9
@@ -318,7 +317,7 @@
 // bound at the same time. It can't be 0 because that would collide with
 // FLUSH_UNIFORM_BUFFER_IDX on Metal, where uniform and storage buffers share
 // one index space.
-#define TESS_VERTEX_OUTPUT_BUFFER_IDX 4
+#define TESS_SPOKE_OUTPUT_BUFFER_IDX 4
 
 // Index of each pixel local storage plane.
 #define COLOR_PLANE_IDX 0

@@ -224,7 +224,7 @@ private:
   class DrawPipeline;
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override;
-  void resizeTessellationStorage(uint32_t vertexCount) override;
+  void resizeTessellationStorage(uint32_t spokeCount) override;
   void resizeFeatherAtlasTexture(uint32_t width, uint32_t height) override;
 
   // Obtains an exclusive lock on the next buffer ring index, potentially
@@ -328,11 +328,11 @@ private:
   // Gaussian integral table for feathering.
   id<MTLTexture> m_gaussianIntegralTexture = nullptr;
 
-  // Renders tessellated vertices to the tessellation texture.
+  // Renders tessellated spokes to the tessellation texture.
   class TessellatePipeline;
   std::unique_ptr<TessellatePipeline> m_tessPipeline;
   id<MTLBuffer> m_tessSpanIndexBuffer = nullptr;
-  id<MTLTexture> m_tessVertexTexture = nullptr;
+  id<MTLTexture> m_tessSpokeTexture = nullptr;
 
   // Atlas rendering.
   class FeatherAtlasPipeline;

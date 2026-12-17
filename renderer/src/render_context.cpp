@@ -42,18 +42,18 @@ namespace rive::gpu
 {
 // TODO: Move this variable to PlatformFeatures.
 constexpr uint32_t kMaxTextureHeight = 2048;
-constexpr size_t kMaxTessellationVertexCount = kMaxTextureHeight *
-                                               kTessTextureWidth;
+constexpr size_t kMaxTessellationSpokeCount = kMaxTextureHeight *
+                                              kTessTextureWidth;
 // Real depthStencil vertex IDs (after virtual patch resolution) carry flags
 // above VERTEX_FLAGS_SHIFT. Virtual stroke vertex IDs don't, but
 // DSIndexRangeChunker still asserts they fit below it because it fits anyway.
 // Their worst case is every patch being an AA stroke, which draws as 5 virtual
 // patches.
 static_assert(
-    (5 * (kMaxTessellationVertexCount / kMidpointFanPatchSegmentSpan)
+    (5 * (kMaxTessellationSpokeCount / kMidpointFanPatchSegmentSpan)
      << DSStrokeBandShift) <= 1u << VERTEX_FLAGS_SHIFT);
 static_assert(
-    (kMaxTessellationVertexCount / kMidpointFanPatchSegmentSpan
+    (kMaxTessellationSpokeCount / kMidpointFanPatchSegmentSpan
      << DSStrokePatchIdxShift) <= 1u << VERTEX_FLAGS_SHIFT);
 
 // Every texture that polyfills a storage buffer has to fit a single flush's
@@ -74,7 +74,7 @@ static_assert(
 // Inkbleed AA strokes draw up to 5 virtual patches per midpointFan patch.
 static_assert(
     storageTextureHeight(
-        kMaxTessellationVertexCount / kMidpointFanPatchSegmentSpan * 5 *
+        kMaxTessellationSpokeCount / kMidpointFanPatchSegmentSpan * 5 *
         (sizeof(VirtualPatchData) / StorageBufferElementSizeInBytes(
                                         VirtualPatchData::kBufferStructure))) <=
     MaxStorageTextureHeight);
@@ -82,11 +82,11 @@ static_assert(
 // The depthStencil vertex shader requires contourIDs to be consecutive in the
 // tessellation texture, so a flush allocates 2 throwaway contourIDs:
 //   * A padding-only ID between midpointFan and outerCubic regions.
-//   * A padding-only ID on the final padding vertex (lastContourID + 1).
-// (The initial padding vertex just uses 0, which is invalid for 1-based IDs.)
+//   * A padding-only ID on the final padding spoke (lastContourID + 1).
+// (The initial padding spoke just uses 0, which is invalid for 1-based IDs.)
 constexpr size_t PaddingContourIDsPerFlush = 2;
 
-constexpr size_t kMaxTessellationPaddingVertexCount =
+constexpr size_t kMaxTessellationPaddingSpokeCount =
     // Padding at the beginning of the tessellation texture.
     gpu::kMidpointFanPatchSegmentSpan +
     // Max padding between patch types in the tessellation texture: A 2-spoke
@@ -95,11 +95,12 @@ constexpr size_t kMaxTessellationPaddingVertexCount =
     2 + (gpu::OuterCubicPatchSegmentSpanPlusBowtie - 1) +
     // Padding at the end of the tessellation texture.
     1;
-constexpr size_t kMaxTessellationVertexCountBeforePadding =
-    kMaxTessellationVertexCount - kMaxTessellationPaddingVertexCount;
+constexpr size_t
+    kMaxTessellationSpokeCountBeforePadding = kMaxTessellationSpokeCount -
+                                              kMaxTessellationPaddingSpokeCount;
 
-constexpr size_t kMaxTessellationAlignmentVertices =
-    gpu::kTessVertexBufferAlignmentInElements - 1;
+constexpr size_t
+    kMaxTessSpanAlignmentPadding = gpu::TessSpanBufferAlignmentInElements - 1;
 
 // We can only reorder 32767 draws at a time since the one-based groupIndex
 // returned by IntersectionBoard is a signed 16-bit integer.
@@ -419,8 +420,8 @@ void RenderContext::LogicalFlush::rewind()
   m_gradSpanPaddingCount = 0;
   m_midpointFanTessEndLocation = 0;
   m_outerCubicTessEndLocation = 0;
-  m_outerCubicTessVertexIdx = 0;
-  m_midpointFanTessVertexIdx = 0;
+  m_outerCubicTessSpokeIdx = 0;
+  m_midpointFanTessSpokeIdx = 0;
   m_baselineShaderMiscFlags = gpu::ShaderMiscFlags::none;
 
   m_flushDesc = FlushDescriptor();
@@ -643,9 +644,9 @@ bool RenderContext::LogicalFlush::pushDraws(
   if (countsWithNewBatch.pathCount > m_ctx->m_maxPathID ||
       countsWithNewBatch.contourCount() + PaddingContourIDsPerFlush >
           kMaxContourID ||
-      countsWithNewBatch.midpointFanTessVertexCount +
-              countsWithNewBatch.outerCubicTessVertexCount >
-          kMaxTessellationVertexCountBeforePadding)
+      countsWithNewBatch.midpointFanTessSpokeCount +
+              countsWithNewBatch.outerCubicTessSpokeCount >
+          kMaxTessellationSpokeCountBeforePadding)
   {
     return false;
   }
@@ -1339,18 +1340,18 @@ void RenderContext::LogicalFlush::layoutResources(
   m_gradSpanPaddingCount = math::padding_to_align_up<
       gpu::kGradSpanBufferAlignmentInElements>(m_pendingGradSpanCount);
 
-  size_t totalTessVertexCountWithPadding = 0;
-  if ((m_resourceCounts.midpointFanTessVertexCount |
-       m_resourceCounts.outerCubicTessVertexCount) != 0)
+  size_t totalTessSpokeCountWithPadding = 0;
+  if ((m_resourceCounts.midpointFanTessSpokeCount |
+       m_resourceCounts.outerCubicTessSpokeCount) != 0)
   {
     // midpointFan tessellation spokes reside at the beginning of the
     // tessellation texture, after 1 patch of padding spokes.
     constexpr uint32_t kPrePadding = gpu::kMidpointFanPatchSegmentSpan;
-    m_midpointFanTessVertexIdx = kPrePadding;
-    m_midpointFanTessEndLocation = m_midpointFanTessVertexIdx +
+    m_midpointFanTessSpokeIdx = kPrePadding;
+    m_midpointFanTessEndLocation = m_midpointFanTessSpokeIdx +
                                    math::lossless_numeric_cast<uint32_t>(
                                        m_resourceCounts
-                                           .midpointFanTessVertexCount);
+                                           .midpointFanTessSpokeCount);
 
     // outerCubic tessellation spokes reside after the midpointFan spokes,
     // aligned on a multiple of the outerCubic patch size.
@@ -1360,26 +1361,25 @@ void RenderContext::LogicalFlush::layoutResources(
                                    gpu::OuterCubicPatchSegmentSpanPlusBowtie>(
                                    m_midpointFanTessEndLocation + 2) +
                                2;
-    m_outerCubicTessVertexIdx = m_midpointFanTessEndLocation + interiorPadding;
-    m_outerCubicTessEndLocation = m_outerCubicTessVertexIdx +
+    m_outerCubicTessSpokeIdx = m_midpointFanTessEndLocation + interiorPadding;
+    m_outerCubicTessEndLocation = m_outerCubicTessSpokeIdx +
                                   math::lossless_numeric_cast<uint32_t>(
                                       m_resourceCounts
-                                          .outerCubicTessVertexCount);
+                                          .outerCubicTessSpokeCount);
 
-    // We need one more padding vertex after all the tessellation vertices.
+    // We need one more padding spoke after all the tessellation spokes.
     constexpr uint32_t kPostPadding = 1;
-    totalTessVertexCountWithPadding = m_outerCubicTessEndLocation +
-                                      kPostPadding;
+    totalTessSpokeCountWithPadding = m_outerCubicTessEndLocation + kPostPadding;
 
     assert(
         kPrePadding + interiorPadding + kPostPadding <=
-        kMaxTessellationPaddingVertexCount);
-    assert(totalTessVertexCountWithPadding <= kMaxTessellationVertexCount);
+        kMaxTessellationPaddingSpokeCount);
+    assert(totalTessSpokeCountWithPadding <= kMaxTessellationSpokeCount);
   }
 
   uint32_t tessDataHeight = math::lossless_numeric_cast<uint32_t>(
       resource_texture_height<kTessTextureWidth>(
-          totalTessVertexCountWithPadding));
+          totalTessSpokeCountWithPadding));
   if (m_resourceCounts.maxTessellatedSegmentCount != 0)
   {
     // Conservatively account for line breaks and padding in the tessellation
@@ -1391,12 +1391,12 @@ void RenderContext::LogicalFlush::layoutResources(
                                        gpu::TessellationTarget::texture
                                    ? tessDataHeight * 2
                                    : 0;
-    // The tessellation texture requires 3 separate spans of padding
-    // vertices (see above and below).
+    // The tessellation texture requires 3 separate spans of padding spokes (see
+    // above and below).
     constexpr size_t kPaddingSpanCount = 3;
-    m_resourceCounts
-        .maxTessellatedSegmentCount += maxSpanBreakCount + kPaddingSpanCount +
-                                       kMaxTessellationAlignmentVertices;
+    m_resourceCounts.maxTessellatedSegmentCount += maxSpanBreakCount +
+                                                   kPaddingSpanCount +
+                                                   kMaxTessSpanAlignmentPadding;
   }
 
   auto pendingSimpleGradCount = m_perFrame.has_value()
@@ -1558,8 +1558,8 @@ void RenderContext::LogicalFlush::layoutResources(
   m_flushDesc.gradDataHeight = math::lossless_numeric_cast<uint32_t>(
       m_gradTextureLayout.complexOffsetY + pendingComplexGradCount);
   m_flushDesc.tessDataHeight = tessDataHeight;
-  m_flushDesc.tessVertexCount = math::lossless_numeric_cast<uint32_t>(
-      totalTessVertexCountWithPadding);
+  m_flushDesc.tessSpokeCount = math::lossless_numeric_cast<uint32_t>(
+      totalTessSpokeCountWithPadding);
   m_flushDesc.clockwiseFillOverride = frameDescriptor.clockwiseFillOverride;
   m_flushDesc.wireframe = frameDescriptor.wireframe;
   m_flushDesc.ditherMode = m_ctx->frameDescriptor().ditherMode;
@@ -1641,7 +1641,7 @@ void RenderContext::LogicalFlush::writeResources()
 
   // Exact tessSpan/triangleVertex counts aren't known until after their data
   // is written out.
-  size_t firstTessVertexSpan = m_ctx->m_tessSpanData.elementsWritten();
+  size_t firstTessSpokeSpan = m_ctx->m_tessSpanData.elementsWritten();
   if (m_ctx->m_triangleVertexData)
   {
     // Start on a vertex group, so neither this flush nor the one before it
@@ -1658,12 +1658,12 @@ void RenderContext::LogicalFlush::writeResources()
                                              .bytesWritten();
 
   size_t tessAlignmentPadding = math::padding_to_align_up<
-      gpu::kTessVertexBufferAlignmentInElements>(firstTessVertexSpan);
-  assert(tessAlignmentPadding <= kMaxTessellationAlignmentVertices);
+      gpu::TessSpanBufferAlignmentInElements>(firstTessSpokeSpan);
+  assert(tessAlignmentPadding <= kMaxTessSpanAlignmentPadding);
   m_ctx->m_tessSpanData.push_back_n(nullptr, tessAlignmentPadding);
-  m_flushDesc.firstTessVertexSpan = firstTessVertexSpan + tessAlignmentPadding;
+  m_flushDesc.firstTessSpokeSpan = firstTessSpokeSpan + tessAlignmentPadding;
   assert(
-      m_flushDesc.firstTessVertexSpan ==
+      m_flushDesc.firstTessSpokeSpan ==
       m_ctx->m_tessSpanData.elementsWritten());
 
   // Write out the simple gradient data.
@@ -1765,19 +1765,19 @@ void RenderContext::LogicalFlush::writeResources()
         /*closed=*/true,
         /*isStroke=*/false,
         /*inkbleedComplement=*/0,
-        /*vertexIndex0=*/0);
+        /*spokeIndex0=*/0);
   }
 
   m_nextMidpointFanContourID = 1;
   m_nextOuterCubicContourID = middlePaddingContourID + 1;
-  const uint32_t interiorTessPaddingCount = m_outerCubicTessVertexIdx -
+  const uint32_t interiorTessPaddingCount = m_outerCubicTessSpokeIdx -
                                             m_midpointFanTessEndLocation;
 
-  // Render padding vertices in the tessellation texture.
+  // Render padding spokes in the tessellation texture.
   if (m_flushDesc.tessDataHeight > 0)
   {
     // Padding at the beginning of the tessellation texture. (Non-depthStencil
-    // mirrored contours can peek one vertex before their first.)
+    // mirrored contours can peek one spoke before their first.)
     pushPaddingSpokes(
         gpu::kMidpointFanPatchSegmentSpan,
         0,
@@ -2071,21 +2071,18 @@ void RenderContext::LogicalFlush::writeResources()
         indirectDrawList.begin(),
         indirectDrawList.end(),
         [](const auto& a, const auto& b) {
-          // Break ties by signedDrawIndex. This is needed for
-          // overlappable draws, as well as so multi-pass draws all
-          // execute their subpasses in the same order
-          // (front-to-back for (opaque) prepasses, back-to-front
-          // otherwise).
+          // Break ties by signedDrawIndex. This is needed for overlappable
+          // draws, as well as so multi-pass draws all execute their subpasses
+          // in the same order (front-to-back for (opaque) prepasses,
+          // back-to-front otherwise).
           //
-          // The first pass of a draw allocates its tessellation
-          // vertices, and subsequent passes reuse those same
-          // vertices from pass 1.
+          // The first pass of a draw allocates its tessellation spokes, and
+          // subsequent passes reuse those same spokes from pass 1.
           //
-          // Since batching is only possible when the tessellation
-          // vertices are in order and contiguous, subsequent passes
-          // (hairline strokes, non-dynamic-state fills) are highly
-          // likely to not batch unless we guarantee their ordering
-          // by breaking the tie here.
+          // Since batching is only possible when the tessellation spokes are in
+          // order and contiguous, subsequent passes (hairline strokes,
+          // non-dynamic-state fills) are highly likely to not batch unless we
+          // guarantee their ordering by breaking the tie here.
           return a.sortKey != b.sortKey ? a.sortKey < b.sortKey
                                         : a.signedDrawIndex < b.signedDrawIndex;
         });
@@ -2568,21 +2565,20 @@ void RenderContext::LogicalFlush::writeResources()
           {
             continue;
           }
-          uint32_t tessVertexCount, tessBaseVertex;
+          uint32_t tessSpokeCount, tessBaseSpoke;
           draw->pushFeatherAtlasTessellation(
               this,
-              &tessVertexCount,
-              &tessBaseVertex);
-          uint32_t patchCount = tessVertexCount /
+              &tessSpokeCount,
+              &tessBaseSpoke);
+          uint32_t patchCount = tessSpokeCount /
                                 gpu::kMidpointFanPatchSegmentSpan;
-          uint32_t basePatch = tessBaseVertex /
+          uint32_t basePatch = tessBaseSpoke /
                                gpu::kMidpointFanPatchSegmentSpan;
           assert(patchCount > 0);
           assert(
-              patchCount * gpu::kMidpointFanPatchSegmentSpan ==
-              tessVertexCount);
+              patchCount * gpu::kMidpointFanPatchSegmentSpan == tessSpokeCount);
           assert(
-              basePatch * gpu::kMidpointFanPatchSegmentSpan == tessBaseVertex);
+              basePatch * gpu::kMidpointFanPatchSegmentSpan == tessBaseSpoke);
           if (lastBatch == nullptr || scissored)
           {
             lastBatch = currentBatch++;
@@ -2650,8 +2646,8 @@ void RenderContext::LogicalFlush::writeResources()
       m_ctx->m_gradSpanData.elementsWritten() == m_flushDesc.firstGradSpan +
                                                      m_pendingGradSpanCount +
                                                      m_gradSpanPaddingCount);
-  assert(m_midpointFanTessVertexIdx == m_midpointFanTessEndLocation);
-  assert(m_outerCubicTessVertexIdx == m_outerCubicTessEndLocation);
+  assert(m_midpointFanTessSpokeIdx == m_midpointFanTessEndLocation);
+  assert(m_outerCubicTessSpokeIdx == m_outerCubicTessEndLocation);
 
   // Some of the flushDescriptor's data isn't known until after
   // writeResources(). Update it now that it's known.
@@ -2667,9 +2663,8 @@ void RenderContext::LogicalFlush::writeResources()
   }
 #endif
 
-  m_flushDesc.tessVertexSpanCount = math::lossless_numeric_cast<uint32_t>(
-      m_ctx->m_tessSpanData.elementsWritten() -
-      m_flushDesc.firstTessVertexSpan);
+  m_flushDesc.tessSpokeSpanCount = math::lossless_numeric_cast<uint32_t>(
+      m_ctx->m_tessSpanData.elementsWritten() - m_flushDesc.firstTessSpokeSpan);
 
   m_flushDesc.hasTriangleVertices = m_ctx->m_triangleVertexData
                                         .bytesWritten() !=
@@ -2983,13 +2978,13 @@ void RenderContext::setResourceSizes(
         allocs.gradSpanBufferCount * sizeof(gpu::GradientSpan));
   }
 
-  LOG_BUFFER_RING_SIZE(tessSpanBufferCount, sizeof(gpu::TessVertexSpan));
+  LOG_BUFFER_RING_SIZE(tessSpanBufferCount, sizeof(gpu::TessSpokeSpan));
   if (allocs.tessSpanBufferCount !=
           m_currentResourceAllocations.tessSpanBufferCount ||
       forceRealloc)
   {
-    m_impl->resizeTessVertexSpanBuffer(
-        allocs.tessSpanBufferCount * sizeof(gpu::TessVertexSpan));
+    m_impl->resizeTessSpokeSpanBuffer(
+        allocs.tessSpanBufferCount * sizeof(gpu::TessSpokeSpan));
   }
 
   LOG_BUFFER_RING_SIZE(triangleVertexBufferCount, sizeof(gpu::TriangleVertex));
@@ -3198,7 +3193,7 @@ bool RenderContext::mapResourceBuffers(
   {
     HANDLE_MAP_FAILURE(m_tessSpanData.mapElements(
         m_impl.get(),
-        &RenderContextImpl::mapTessVertexSpanBuffer,
+        &RenderContextImpl::mapTessSpokeSpanBuffer,
         mapCounts.tessSpanBufferCount));
   }
   assert(m_tessSpanData.hasRoomFor(mapCounts.tessSpanBufferCount));
@@ -3279,7 +3274,7 @@ void RenderContext::unmapResourceBuffers(
   {
     m_tessSpanData.unmapElements(
         m_impl.get(),
-        &RenderContextImpl::unmapTessVertexSpanBuffer,
+        &RenderContextImpl::unmapTessSpokeSpanBuffer,
         mapCounts.tessSpanBufferCount);
   }
   if (m_triangleVertexData)
@@ -3328,21 +3323,21 @@ uint32_t RenderContext::incrementCoverageBufferPrefix(
 }
 #endif
 
-uint32_t RenderContext::LogicalFlush::allocateMidpointFanTessVertices(
+uint32_t RenderContext::LogicalFlush::allocateMidpointFanTessSpokes(
     uint32_t count)
 {
-  uint32_t location = m_midpointFanTessVertexIdx;
-  m_midpointFanTessVertexIdx += count;
-  assert(m_midpointFanTessVertexIdx <= m_midpointFanTessEndLocation);
+  uint32_t location = m_midpointFanTessSpokeIdx;
+  m_midpointFanTessSpokeIdx += count;
+  assert(m_midpointFanTessSpokeIdx <= m_midpointFanTessEndLocation);
   return location;
 }
 
-uint32_t RenderContext::LogicalFlush::allocateOuterCubicTessVertices(
+uint32_t RenderContext::LogicalFlush::allocateOuterCubicTessSpokes(
     uint32_t count)
 {
-  uint32_t location = m_outerCubicTessVertexIdx;
-  m_outerCubicTessVertexIdx += count;
-  assert(m_outerCubicTessVertexIdx <= m_outerCubicTessEndLocation);
+  uint32_t location = m_outerCubicTessSpokeIdx;
+  m_outerCubicTessSpokeIdx += count;
+  assert(m_outerCubicTessSpokeIdx <= m_outerCubicTessEndLocation);
   return location;
 }
 
@@ -3374,9 +3369,9 @@ RenderContext::TessellationWriter::TessellationWriter(
     const gpu::ContourPathParams& pathParams,
     uint8_t inkbleedComplement,
     gpu::ContourDirections contourDirections,
-    uint32_t forwardTessVertexCount,
+    uint32_t forwardTessSpokeCount,
     uint32_t forwardTessLocation,
-    uint32_t mirroredTessVertexCount,
+    uint32_t mirroredTessSpokeCount,
     uint32_t mirroredTessLocation,
     uint32_t nonEmptyContourCount,
     bool isOuterCubic,
@@ -3397,13 +3392,13 @@ RenderContext::TessellationWriter::TessellationWriter(
   assert(m_flush->m_hasDoneLayout);
   assert(m_flush->m_ctx->m_pathData.elementsWritten() > 0);
   assert(
-      forwardTessVertexCount == 0 || mirroredTessVertexCount == 0 ||
-      forwardTessVertexCount == mirroredTessVertexCount);
+      forwardTessSpokeCount == 0 || mirroredTessSpokeCount == 0 ||
+      forwardTessSpokeCount == mirroredTessSpokeCount);
   assert(
       !gpu::ContourDirectionsAreDoubleSided(m_contourDirections) ||
-      forwardTessVertexCount == mirroredTessVertexCount);
+      forwardTessSpokeCount == mirroredTessSpokeCount);
   assert(m_pathTessLocation >= 0);
-  assert(m_pathMirroredTessLocation <= kMaxTessellationVertexCount);
+  assert(m_pathMirroredTessLocation <= kMaxTessellationSpokeCount);
 
   // Reserve the contourIDs all up front. This lets us assign them in any order.
   uint32_t& nextContourID = isOuterCubic ? m_flush->m_nextOuterCubicContourID
@@ -3430,19 +3425,19 @@ RenderContext::TessellationWriter::TessellationWriter(
   nextContourID += nonEmptyContourCount;
 
   RIVE_DEBUG_CODE(m_expectedPathTessEndLocation = m_pathTessLocation +
-                                                  forwardTessVertexCount;)
-  assert(m_expectedPathTessEndLocation <= kMaxTessellationVertexCount);
+                                                  forwardTessSpokeCount;)
+  assert(m_expectedPathTessEndLocation <= kMaxTessellationSpokeCount);
 
   RIVE_DEBUG_CODE(
       m_expectedPathMirroredTessEndLocation = m_pathMirroredTessLocation -
-                                              mirroredTessVertexCount;)
+                                              mirroredTessSpokeCount;)
   assert(m_expectedPathMirroredTessEndLocation >= 0);
 }
 
 RenderContext::TessellationWriter::~TessellationWriter()
 {
   assert(m_nextContourID == m_endContourID);
-  assert(m_contourTessVerticesRemaining == 0);
+  assert(m_contourTessSpokesRemaining == 0);
   assert(m_pathTessLocation == m_expectedPathTessEndLocation);
   assert(m_pathMirroredTessLocation == m_expectedPathMirroredTessEndLocation);
 }
@@ -3455,7 +3450,7 @@ uint32_t RenderContext::LogicalFlush::pushContour(
     Vec2D midpoint,
     bool isStroke,
     bool closed,
-    uint32_t vertexIndex0)
+    uint32_t spokeIndex0)
 {
   RIVE_PROF_SCOPE_L(2)
   assert(pathID != 0);
@@ -3472,7 +3467,7 @@ uint32_t RenderContext::LogicalFlush::pushContour(
       closed,
       isStroke,
       inkbleedComplement,
-      vertexIndex0,
+      spokeIndex0,
       pathParams);
   return contourID;
 }
@@ -3481,38 +3476,36 @@ uint32_t RenderContext::TessellationWriter::pushContour(
     Vec2D midpoint,
     bool isStroke,
     bool closed,
-    uint32_t paddingVertexCount,
-    uint32_t totalTessVertexCount)
+    uint32_t paddingSpokeCount,
+    uint32_t totalTessSpokeCount)
 {
   RIVE_PROF_SCOPE_L(2)
 
-  // The previous contour should have pushed exactly the vertices it said it
+  // The previous contour should have pushed exactly the spokes it said it
   // would.
-  assert(m_contourTessVerticesRemaining == 0);
+  assert(m_contourTessSpokesRemaining == 0);
 
-  // The first curve of the contour will be pre-padded with
-  // 'paddingVertexCount' tessellation vertices, colocated at T=0. The caller
-  // must use this argument align the end of the contour on a boundary of the
-  // patch size. (See math::padding_to_align_up().)
-  m_nextCubicPaddingVertexCount = paddingVertexCount;
+  // The first curve of the contour will be pre-padded with 'paddingSpokeCount'
+  // tessellation spokes, colocated at T=0. The caller must use this argument
+  // align the end of the contour on a boundary of the patch size. (See
+  // math::padding_to_align_up().)
+  m_nextCubicPaddingSpokeCount = paddingSpokeCount;
 
   // Empty contours should get discarded before reaching here.
-  assert(totalTessVertexCount != 0);
+  assert(totalTessSpokeCount != 0);
   assert(m_nextContourID != m_endContourID);
   uint32_t contourID = m_nextContourID;
   m_nextContourID += m_contourIDStep;
   m_wroteFirstCubicInContour = false;
-  m_contourTessVerticesRemaining = totalTessVertexCount;
+  m_contourTessSpokesRemaining = totalTessSpokeCount;
 
-  // A closed contour wraps back around to its record's vertexIndex0. Usually
-  // that's its logical first vertex, but mirrored depthStencil contours wrap to
+  // A closed contour wraps back around to its record's spokeIndex0. Usually
+  // that's its logical first spoke, but mirrored depthStencil contours wrap to
   // the first in memory (which is the logical last).
-  uint32_t vertexIndex0 = m_isDepthStencil &&
-                                  m_contourDirections ==
-                                      gpu::ContourDirections::reverse
-                              ? m_pathMirroredTessLocation -
-                                    totalTessVertexCount
-                              : nextVertexIndex();
+  uint32_t spokeIndex0 = m_isDepthStencil && m_contourDirections ==
+                                                 gpu::ContourDirections::reverse
+                             ? m_pathMirroredTessLocation - totalTessSpokeCount
+                             : nextSpokeIndex();
   return m_flush->pushContour(
       contourID,
       m_pathID,
@@ -3521,7 +3514,7 @@ uint32_t RenderContext::TessellationWriter::pushContour(
       midpoint,
       isStroke,
       closed,
-      vertexIndex0);
+      spokeIndex0);
 }
 
 void RenderContext::TessellationWriter::pushCubic(
@@ -3556,12 +3549,12 @@ void RenderContext::TessellationWriter::pushCubic(
   // a contour's FIRST and LAST boundary flags on the same spoke.
   assert(mergedSpokeCount >= 2);
 
-  // Only the first curve of a contour gets padding vertices.
-  uint32_t paddedSpokeCount = m_nextCubicPaddingVertexCount + mergedSpokeCount;
-  m_nextCubicPaddingVertexCount = 0;
+  // Only the first curve of a contour gets padding spokes.
+  uint32_t paddedSpokeCount = m_nextCubicPaddingSpokeCount + mergedSpokeCount;
+  m_nextCubicPaddingSpokeCount = 0;
 
-  assert(m_contourTessVerticesRemaining >= paddedSpokeCount);
-  m_contourTessVerticesRemaining -= paddedSpokeCount;
+  assert(m_contourTessSpokesRemaining >= paddedSpokeCount);
+  m_contourTessSpokesRemaining -= paddedSpokeCount;
 
   // Mark the spans holding a contour's first and last spokes. (The tessellator
   // narrows these flags to the single boundary spokes.)
@@ -3570,7 +3563,7 @@ void RenderContext::TessellationWriter::pushCubic(
     contourIDWithFlags |= TESS_FLAG_FIRST_IN_MEMORY;
     m_wroteFirstCubicInContour = true;
   }
-  if (m_contourTessVerticesRemaining == 0)
+  if (m_contourTessSpokesRemaining == 0)
   {
     contourIDWithFlags |= TESS_FLAG_LAST_IN_MEMORY;
   }
@@ -3620,7 +3613,7 @@ void RenderContext::TessellationWriter::pushRetrofitCubicTriStrip(
     gpu::ContourDirections contourDirections,
     uint32_t contourIDWithFlags)
 {
-  // gpu::TessVertexSpan has 5 points into which we can retrofit strip
+  // gpu::TessSpokeSpan has 5 points into which we can retrofit strip
   // vertices (pts[4] and joinTangent), giving us a maximum of 3 triangles we
   // can shoehorn into a single patch. Due to the topology of an outer cubic
   // patch, and the structure of the tessellation shader, the strip ordering
@@ -3645,24 +3638,24 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
     pushTessellationSpans(
         const Vec2D pts[4],
         Vec2D joinTangent,
-        uint32_t totalVertexCount,
+        uint32_t totalSpokeCount,
         uint32_t parametricSegmentCount,
         uint32_t polarSegmentCount,
         uint32_t joinSegmentCount,
         uint32_t contourIDWithFlags)
 {
   RIVE_PROF_SCOPE_L(3)
-  assert(totalVertexCount > 0);
+  assert(totalSpokeCount > 0);
 
   if (m_tessellationTarget == gpu::TessellationTarget::buffer)
   {
     m_tessSpanData.set_back(
         pts,
         joinTangent,
-        gpu::TessVertexPlacement::Buffer(
+        gpu::TessSpokePlacement::Buffer(
             m_pathTessLocation,
-            gpu::TessVertexPlacement::NoVertices,
-            totalVertexCount),
+            gpu::TessSpokePlacement::NoSpokes,
+            totalSpokeCount),
         parametricSegmentCount,
         polarSegmentCount,
         joinSegmentCount,
@@ -3672,13 +3665,13 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
   {
     uint32_t y = m_pathTessLocation / kTessTextureWidth;
     int32_t x0 = m_pathTessLocation % kTessTextureWidth;
-    int32_t x1 = x0 + totalVertexCount;
+    int32_t x1 = x0 + totalSpokeCount;
     for (;;)
     {
       m_tessSpanData.set_back(
           pts,
           joinTangent,
-          gpu::TessVertexPlacement::Texture(static_cast<float>(y), x0, x1),
+          gpu::TessSpokePlacement::Texture(static_cast<float>(y), x0, x1),
           parametricSegmentCount,
           polarSegmentCount,
           joinSegmentCount,
@@ -3695,11 +3688,10 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
       }
       break;
     }
-    assert(
-        y == (m_pathTessLocation + totalVertexCount - 1) / kTessTextureWidth);
+    assert(y == (m_pathTessLocation + totalSpokeCount - 1) / kTessTextureWidth);
   }
 
-  m_pathTessLocation += totalVertexCount;
+  m_pathTessLocation += totalSpokeCount;
   assert(m_pathTessLocation <= m_expectedPathTessEndLocation);
 }
 
@@ -3707,25 +3699,25 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
     pushMirroredTessellationSpans(
         const Vec2D pts[4],
         Vec2D joinTangent,
-        uint32_t totalVertexCount,
+        uint32_t totalSpokeCount,
         uint32_t parametricSegmentCount,
         uint32_t polarSegmentCount,
         uint32_t joinSegmentCount,
         uint32_t contourIDWithFlags)
 {
-  assert(totalVertexCount > 0);
+  assert(totalSpokeCount > 0);
 
   if (m_tessellationTarget == gpu::TessellationTarget::buffer)
   {
-    // In a buffer, the reflection is what marks vertices as mirrored, so a
+    // In a buffer, the reflection is what marks spokes as mirrored, so a
     // mirrored-only span has no forward side.
     m_tessSpanData.set_back(
         pts,
         joinTangent,
-        gpu::TessVertexPlacement::Buffer(
-            gpu::TessVertexPlacement::NoVertices,
-            m_pathMirroredTessLocation - totalVertexCount,
-            totalVertexCount),
+        gpu::TessSpokePlacement::Buffer(
+            gpu::TessSpokePlacement::NoSpokes,
+            m_pathMirroredTessLocation - totalSpokeCount,
+            totalSpokeCount),
         parametricSegmentCount,
         polarSegmentCount,
         joinSegmentCount,
@@ -3737,14 +3729,14 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
     int32_t reflectionX0 = (m_pathMirroredTessLocation - 1) %
                                kTessTextureWidth +
                            1;
-    int32_t reflectionX1 = reflectionX0 - totalVertexCount;
+    int32_t reflectionX1 = reflectionX0 - totalSpokeCount;
 
     for (;;)
     {
       m_tessSpanData.set_back(
           pts,
           joinTangent,
-          gpu::TessVertexPlacement::Texture(
+          gpu::TessSpokePlacement::Texture(
               static_cast<float>(reflectionY),
               reflectionX0,
               reflectionX1),
@@ -3763,7 +3755,7 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
     }
   }
 
-  m_pathMirroredTessLocation -= totalVertexCount;
+  m_pathMirroredTessLocation -= totalSpokeCount;
   assert(m_pathMirroredTessLocation >= m_expectedPathMirroredTessEndLocation);
 }
 
@@ -3771,23 +3763,23 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
     pushDoubleSidedTessellationSpans(
         const Vec2D pts[4],
         Vec2D joinTangent,
-        uint32_t totalVertexCount,
+        uint32_t totalSpokeCount,
         uint32_t parametricSegmentCount,
         uint32_t polarSegmentCount,
         uint32_t joinSegmentCount,
         uint32_t contourIDWithFlags)
 {
-  assert(totalVertexCount > 0);
+  assert(totalSpokeCount > 0);
 
   if (m_tessellationTarget == gpu::TessellationTarget::buffer)
   {
     m_tessSpanData.set_back(
         pts,
         joinTangent,
-        gpu::TessVertexPlacement::Buffer(
+        gpu::TessSpokePlacement::Buffer(
             m_pathTessLocation,
-            m_pathMirroredTessLocation - totalVertexCount,
-            totalVertexCount),
+            m_pathMirroredTessLocation - totalSpokeCount,
+            totalSpokeCount),
         parametricSegmentCount,
         polarSegmentCount,
         joinSegmentCount,
@@ -3797,20 +3789,20 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
   {
     int32_t y = m_pathTessLocation / kTessTextureWidth;
     int32_t x0 = m_pathTessLocation % kTessTextureWidth;
-    int32_t x1 = x0 + totalVertexCount;
+    int32_t x1 = x0 + totalSpokeCount;
 
     uint32_t reflectionY = (m_pathMirroredTessLocation - 1) / kTessTextureWidth;
     int32_t reflectionX0 = (m_pathMirroredTessLocation - 1) %
                                kTessTextureWidth +
                            1;
-    int32_t reflectionX1 = reflectionX0 - totalVertexCount;
+    int32_t reflectionX1 = reflectionX0 - totalSpokeCount;
 
     for (;;)
     {
       m_tessSpanData.set_back(
           pts,
           joinTangent,
-          gpu::TessVertexPlacement::Texture(
+          gpu::TessSpokePlacement::Texture(
               static_cast<float>(y),
               x0,
               x1,
@@ -3840,10 +3832,10 @@ RIVE_ALWAYS_INLINE void RenderContext::TessellationWriter::
     }
   }
 
-  m_pathTessLocation += totalVertexCount;
+  m_pathTessLocation += totalSpokeCount;
   assert(m_pathTessLocation <= m_expectedPathTessEndLocation);
 
-  m_pathMirroredTessLocation -= totalVertexCount;
+  m_pathMirroredTessLocation -= totalSpokeCount;
   assert(m_pathMirroredTessLocation >= m_expectedPathMirroredTessEndLocation);
 }
 
@@ -3879,7 +3871,7 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushMidpointFanDraw(
     const PathDraw* draw,
     gpu::DrawType drawType,
     gpu::DrawContents drawContents,
-    uint32_t tessVertexCount,
+    uint32_t tessSpokeCount,
     uint32_t tessLocation,
     gpu::ShaderMiscFlags shaderMiscFlags)
 {
@@ -3891,9 +3883,9 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushMidpointFanDraw(
   // flush() is responsible for alignment.
   assert(baseInstance * kMidpointFanPatchSegmentSpan == tessLocation);
 
-  uint32_t instanceCount = tessVertexCount / kMidpointFanPatchSegmentSpan;
+  uint32_t instanceCount = tessSpokeCount / kMidpointFanPatchSegmentSpan;
   // flush() is responsible for alignment.
-  assert(instanceCount * kMidpointFanPatchSegmentSpan == tessVertexCount);
+  assert(instanceCount * kMidpointFanPatchSegmentSpan == tessSpokeCount);
 
   return pushPathDraw(
       draw,
@@ -3908,7 +3900,7 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushOuterCubicsDraw(
     const PathDraw* draw,
     gpu::DrawType drawType,
     gpu::DrawContents drawContents,
-    uint32_t tessVertexCount,
+    uint32_t tessSpokeCount,
     uint32_t tessLocation,
     gpu::ShaderMiscFlags shaderMiscFlags)
 {
@@ -3920,11 +3912,11 @@ gpu::DrawBatch& RenderContext::LogicalFlush::pushOuterCubicsDraw(
   // flush() is responsible for alignment.
   assert(baseInstance * OuterCubicPatchSegmentSpanPlusBowtie == tessLocation);
 
-  uint32_t instanceCount = tessVertexCount /
+  uint32_t instanceCount = tessSpokeCount /
                            OuterCubicPatchSegmentSpanPlusBowtie;
   // flush() is responsible for alignment.
   assert(
-      instanceCount * OuterCubicPatchSegmentSpanPlusBowtie == tessVertexCount);
+      instanceCount * OuterCubicPatchSegmentSpanPlusBowtie == tessSpokeCount);
 
   return pushPathDraw(
       draw,

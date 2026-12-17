@@ -13,16 +13,16 @@
   #define @GLSL_VERSION __VERSION__
 #endif
 
-// Where the draw shaders read tessellated vertices from. Backends that compile
+// Where the draw shaders read tessellated spokes from. Backends that compile
 // GLSL at runtime (GL, Wagyu) define this before the shader source, so only the
 // offline SPIR-V targets define it here.
-#if defined(@TARGET_SPIRV) && !defined(@TESS_VERTEX_SOURCE)
+#if defined(@TARGET_SPIRV) && !defined(@TESS_SPOKE_SOURCE)
   #ifdef @TARGET_WGSL
     // WebGPU tessellates with the raster pipeline.
-    #define @TESS_VERTEX_SOURCE TESS_VERTEX_SOURCE_TEXTURE
+    #define @TESS_SPOKE_SOURCE TESS_SPOKE_SOURCE_TEXTURE
   #else
     // Vulkan always tessellates with compute.
-    #define @TESS_VERTEX_SOURCE TESS_VERTEX_SOURCE_BUFFER
+    #define @TESS_SPOKE_SOURCE TESS_SPOKE_SOURCE_BUFFER
   #endif
 #endif
 

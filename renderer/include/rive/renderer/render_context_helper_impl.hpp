@@ -22,7 +22,7 @@ public:
   void resizeVirtualPatchBuffer(size_t sizeInBytes, gpu::StorageBufferStructure)
       override;
   void resizeGradSpanBuffer(size_t sizeInBytes) override;
-  void resizeTessVertexSpanBuffer(size_t sizeInBytes) override;
+  void resizeTessSpokeSpanBuffer(size_t sizeInBytes) override;
   void resizeTriangleVertexBuffer(size_t sizeInBytes) override;
   void resizeImageRectInstanceBuffer(size_t sizeInBytes) override;
   void resizeImageMeshInstanceBuffer(size_t sizeInBytes) override;
@@ -32,7 +32,7 @@ public:
   void* mapContourBuffer(size_t mapSizeInBytes) override;
   void* mapVirtualPatchBuffer(size_t mapSizeInBytes) override;
   void* mapGradSpanBuffer(size_t mapSizeInBytes) override;
-  void* mapTessVertexSpanBuffer(size_t mapSizeInBytes) override;
+  void* mapTessSpokeSpanBuffer(size_t mapSizeInBytes) override;
   void* mapTriangleVertexBuffer(size_t mapSizeInBytes) override;
   void* mapImageRectInstanceBuffer(size_t mapSizeInBytes) override;
   void* mapImageMeshInstanceBuffer(size_t mapSizeInBytes) override;
@@ -42,7 +42,7 @@ public:
   void unmapContourBuffer(size_t mapSizeInBytes) override;
   void unmapVirtualPatchBuffer(size_t mapSizeInBytes) override;
   void unmapGradSpanBuffer(size_t mapSizeInBytes) override;
-  void unmapTessVertexSpanBuffer(size_t mapSizeInBytes) override;
+  void unmapTessSpokeSpanBuffer(size_t mapSizeInBytes) override;
   void unmapTriangleVertexBuffer(size_t mapSizeInBytes) override;
   void unmapImageRectInstanceBuffer(size_t mapSizeInBytes) override;
   void unmapImageMeshInstanceBuffer(size_t mapSizeInBytes) override;
@@ -77,7 +77,7 @@ protected:
       gpu::StorageBufferStructure) = 0;
   virtual std::unique_ptr<BufferRing> makeVertexBufferRing(
       size_t capacityInBytes) = 0;
-  // Holds the TessVertexSpans that the tessellation pass reads. The backend
+  // Holds the TessSpokeSpans that the tessellation pass reads. The backend
   // implementation decides whether this is a vertex buffer or a storage buffer
   // based on whether tessellation is done via raster or compute.
   virtual std::unique_ptr<BufferRing> makeTessSpanBufferRing(

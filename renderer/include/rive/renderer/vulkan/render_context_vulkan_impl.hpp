@@ -195,7 +195,7 @@ private:
   IMPLEMENT_PLS_STRUCTURED_BUFFER(ContourBuffer, m_contourBuffer)
   IMPLEMENT_PLS_STRUCTURED_BUFFER(VirtualPatchBuffer, m_virtualPatchBuffer)
   IMPLEMENT_PLS_BUFFER(GradSpanBuffer, m_gradSpanBuffer)
-  IMPLEMENT_PLS_BUFFER(TessVertexSpanBuffer, m_tessSpanBuffer)
+  IMPLEMENT_PLS_BUFFER(TessSpokeSpanBuffer, m_tessSpanBuffer)
   IMPLEMENT_PLS_BUFFER(TriangleVertexBuffer, m_triangleBuffer)
   IMPLEMENT_PLS_BUFFER(ImageRectInstanceBuffer, m_imageRectInstanceBuffer)
   IMPLEMENT_PLS_BUFFER(ImageMeshInstanceBuffer, m_imageMeshInstanceBuffer)
@@ -204,7 +204,7 @@ private:
 #undef IMPLEMENT_PLS_STRUCTURED_BUFFER
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override;
-  void resizeTessellationStorage(uint32_t vertexCount) override;
+  void resizeTessellationStorage(uint32_t spokeCount) override;
   void resizeFeatherAtlasTexture(uint32_t width, uint32_t height) override;
   void resizeTransientPLSBacking(
       uint32_t width,
@@ -475,11 +475,11 @@ private:
   rcp<vkutil::Texture2D> m_gradTexture;
   rcp<vkutil::Framebuffer> m_gradTextureFramebuffer;
 
-  // Writes tessellated vertices to m_tessVertexBuffer from a compute shader.
+  // Writes tessellated spokes to m_tessSpokeBuffer from a compute shader.
   class TessellateComputePipeline;
   std::unique_ptr<TessellateComputePipeline> m_tessellateComputePipeline;
   // Sized by resizeTessellationStorage().
-  rcp<vkutil::Buffer> m_tessVertexBuffer;
+  rcp<vkutil::Buffer> m_tessSpokeBuffer;
 
   // Renders feathers to the feather atlas.
   class FeatherAtlasPipeline;

@@ -130,7 +130,7 @@ public:
       size_t sizeInBytes,
       gpu::StorageBufferStructure) = 0;
   virtual void resizeGradSpanBuffer(size_t sizeInBytes) = 0;
-  virtual void resizeTessVertexSpanBuffer(size_t sizeInBytes) = 0;
+  virtual void resizeTessSpokeSpanBuffer(size_t sizeInBytes) = 0;
   virtual void resizeTriangleVertexBuffer(size_t sizeInBytes) = 0;
   virtual void resizeImageRectInstanceBuffer(size_t sizeInBytes) = 0;
   virtual void resizeImageMeshInstanceBuffer(size_t sizeInBytes) = 0;
@@ -175,7 +175,7 @@ public:
   virtual void* mapContourBuffer(size_t mapSizeInBytes) = 0;
   virtual void* mapVirtualPatchBuffer(size_t mapSizeInBytes) = 0;
   virtual void* mapGradSpanBuffer(size_t mapSizeInBytes) = 0;
-  virtual void* mapTessVertexSpanBuffer(size_t mapSizeInBytes) = 0;
+  virtual void* mapTessSpokeSpanBuffer(size_t mapSizeInBytes) = 0;
   virtual void* mapTriangleVertexBuffer(size_t mapSizeInBytes) = 0;
   virtual void* mapImageRectInstanceBuffer(size_t mapSizeInBytes) = 0;
   virtual void* mapImageMeshInstanceBuffer(size_t mapSizeInBytes) = 0;
@@ -186,16 +186,16 @@ public:
   virtual void unmapContourBuffer(size_t mapSizeInBytes) = 0;
   virtual void unmapVirtualPatchBuffer(size_t mapSizeInBytes) = 0;
   virtual void unmapGradSpanBuffer(size_t mapSizeInBytes) = 0;
-  virtual void unmapTessVertexSpanBuffer(size_t mapSizeInBytes) = 0;
+  virtual void unmapTessSpokeSpanBuffer(size_t mapSizeInBytes) = 0;
   virtual void unmapTriangleVertexBuffer(size_t mapSizeInBytes) = 0;
   virtual void unmapImageRectInstanceBuffer(size_t mapSizeInBytes) = 0;
   virtual void unmapImageMeshInstanceBuffer(size_t mapSizeInBytes) = 0;
 
   // Allocate resources that are updated and used during flush().
   virtual void resizeGradientTexture(uint32_t width, uint32_t height) = 0;
-  // vertexCount should be a multiple of kTessTextureWidth because texture
-  // targets allocate vertexCount / kTessTextureWidth rows.
-  virtual void resizeTessellationStorage(uint32_t vertexCount) = 0;
+  // spokeCount should be a multiple of kTessTextureWidth because texture
+  // targets allocate spokeCount / kTessTextureWidth rows.
+  virtual void resizeTessellationStorage(uint32_t spokeCount) = 0;
   virtual void resizeFeatherAtlasTexture(uint32_t width, uint32_t height)
   {
     // Override this method to support atlas feathering.
@@ -230,7 +230,8 @@ public:
   //      * Render the GradientSpan instances into the gradient texture.
   //      * Copy the TwoTexelRamp data directly into the gradient texture.
   //
-  //  2. Render the TessVertexSpan instances into the tessellation texture.
+  //  2. Render the TessSpokeSpan instances into the tessellation texture or
+  //     buffer.
   //
   //  3. Execute the draw list. (The Rive renderer shaders read the gradient
   //     and tessellation textures in order to do path rendering.)

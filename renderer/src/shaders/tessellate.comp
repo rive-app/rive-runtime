@@ -17,13 +17,13 @@ WORKGROUP_SHARED_ARRAY(float4, setupP2P3s, TESS_WORKGROUP_SIZE);
 // Shrinkbleed fills repurpose setupDSViewMatrices for inset corners at p0 & p3.
 WORKGROUP_SHARED_ARRAY(float4, setupJoinArgs, TESS_WORKGROUP_SIZE);
 WORKGROUP_SHARED_ARRAY(float4, setupDSViewMatrices, TESS_WORKGROUP_SIZE);
-// [totalVertexCount, parametricSegmentCount | joinSegmentCount << 16,
+// [totalSpokeCount, parametricSegmentCount | joinSegmentCount << 16,
 //  radsPerPolarSegment, dsInsets]
 WORKGROUP_SHARED_ARRAY(uint4, setupArgs, TESS_WORKGROUP_SIZE);
 WORKGROUP_SHARED_BLOCK_END
 
 // Each workgroup tessellates (up to) TESS_WORKGROUP_SIZE consecutive
-// TessVertexSpans. First, each thread sets up one span. Then the threads split
+// TessSpokeSpans. First, each thread sets up one span. Then the threads split
 // all the spans' spokes evenly, so short spans don't leave most of the threads
 // idle.
 COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
@@ -35,26 +35,26 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
   // Set up this thread's span. Threads past the last span just skip this work,
   // but still have to reach every barrier.
   uint spanIdx = firstSpanIdx + _localIndex;
-  uint spokeCount = 0u;
-  if (spanIdx < uniforms.tessVertexSpanCount)
+  uint spanSpokeCount = 0u;
+  if (spanIdx < uniforms.tessSpokeSpanCount)
   {
     float4 p0p1 = uintBitsToFloat(
-        STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u));
+        STORAGE_BUFFER_LOAD4(@tessSpokeSpanBuffer, spanIdx * 4u));
     float4 p2p3 = uintBitsToFloat(
-        STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u + 1u));
-    // [joinTangent, firstVertex, reflectionFirstVertex]
-    uint4 joinTan_and_firstVertices = STORAGE_BUFFER_LOAD4(
-        @tessVertexSpanBuffer,
+        STORAGE_BUFFER_LOAD4(@tessSpokeSpanBuffer, spanIdx * 4u + 1u));
+    // [joinTangent, firstSpoke, reflectionFirstSpoke]
+    uint4 joinTan_and_firstSpokes = STORAGE_BUFFER_LOAD4(
+        @tessSpokeSpanBuffer,
         spanIdx * 4u + 2u);
-    float2 joinTangent = uintBitsToFloat(joinTan_and_firstVertices.xy);
-    // [vertexCount, 0, segmentCounts, contourIDWithFlags]
-    uint4 args = STORAGE_BUFFER_LOAD4(@tessVertexSpanBuffer, spanIdx * 4u + 3u);
+    float2 joinTangent = uintBitsToFloat(joinTan_and_firstSpokes.xy);
+    // [spokeCount, 0, segmentCounts, contourIDWithFlags]
+    uint4 args = STORAGE_BUFFER_LOAD4(@tessSpokeSpanBuffer, spanIdx * 4u + 3u);
 
     float2 p0 = p0p1.xy;
     float2 p1 = p0p1.zw;
     float2 p2 = p2p3.xy;
     float2 p3 = p2p3.zw;
-    uint totalVertexCount;
+    uint totalSpokeCount;
     uint parametricSegmentCount;
     uint joinSegmentCount;
     float radsPerPolarSegment;
@@ -62,14 +62,14 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
     float dsStrokeOutsetScale;
     float4 dsViewMatrix;
     uint dsInsets;
-    bool hasForwardVertices = joinTan_and_firstVertices.z !=
-                              TESS_PLACEMENT_NO_VERTICES;
-    bool hasReflectionVertices = joinTan_and_firstVertices.w !=
-                                 TESS_PLACEMENT_NO_VERTICES;
+    bool hasForwardSpokes = joinTan_and_firstSpokes.z !=
+                            TESS_PLACEMENT_NO_SPOKES;
+    bool hasReflectionSpokes = joinTan_and_firstSpokes.w !=
+                               TESS_PLACEMENT_NO_SPOKES;
     // The only spans that care about "isBackwards" are depthStencil fills,
     // which are never double-sided. A backwards span only has reflection
-    // vertices.
-    bool isBackwards = !hasForwardVertices;
+    // spokes.
+    bool isBackwards = !hasForwardSpokes;
     tessSpanSetup(
         p0,
         p1,
@@ -80,7 +80,7 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
         args.w,
         uniforms.tessellationMode,
         isBackwards,
-        totalVertexCount,
+        totalSpokeCount,
         parametricSegmentCount,
         joinSegmentCount,
         radsPerPolarSegment,
@@ -99,20 +99,20 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
     WORKGROUP_SHARED(setupDSViewMatrices)[_localIndex] = dsViewMatrix;
     WORKGROUP_SHARED(setupArgs)
     [_localIndex] = uint4(
-        totalVertexCount,
+        totalSpokeCount,
         parametricSegmentCount | (joinSegmentCount << 16),
         floatBitsToUint(radsPerPolarSegment),
         dsInsets);
-    if (hasForwardVertices)
+    if (hasForwardSpokes)
     {
-      spokeCount += args.x;
+      spanSpokeCount += args.x;
     }
-    if (hasReflectionVertices)
+    if (hasReflectionSpokes)
     {
-      spokeCount += args.x;
+      spanSpokeCount += args.x;
     }
   }
-  WORKGROUP_SHARED(spokeCountPrefixes)[_localIndex] = spokeCount;
+  WORKGROUP_SHARED(spokeCountPrefixes)[_localIndex] = spanSpokeCount;
   WORKGROUP_BARRIER;
 
   // Compute inclusive prefix sums for the spoke counts.
@@ -127,25 +127,27 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
     WORKGROUP_SHARED(spokeCountPrefixes)[_localIndex] += addend;
     WORKGROUP_BARRIER;
   }
-  uint totalSpokeCount = WORKGROUP_SHARED(
+  uint workgroupSpokeCount = WORKGROUP_SHARED(
       spokeCountPrefixes)[TESS_WORKGROUP_SIZE - 1];
 
-  for (uint spokeIdx = _localIndex; spokeIdx < totalSpokeCount;
-       spokeIdx += uint(TESS_WORKGROUP_SIZE))
+  for (uint workgroupSpokeIdx = _localIndex;
+       workgroupSpokeIdx < workgroupSpokeCount;
+       workgroupSpokeIdx += uint(TESS_WORKGROUP_SIZE))
   {
     // Find the span this spoke belongs to. spokeCountPrefixes[i] is where span
-    // i + 1 starts, so the span index is the number of entries <= spokeIdx.
-    // The entries are sorted, so a binary search can count them. Spans with no
-    // spokes are skipped.
+    // i + 1 starts, so the span index is the number of entries <=
+    // workgroupSpokeIdx. The entries are sorted, so a binary search can count
+    // them. Spans with no spokes are skipped.
     uint i = 0u;
     for (uint step = uint(TESS_WORKGROUP_SIZE) >> 1; step != 0u; step >>= 1)
     {
-      if (WORKGROUP_SHARED(spokeCountPrefixes)[i + step - 1u] <= spokeIdx)
+      if (WORKGROUP_SHARED(spokeCountPrefixes)[i + step - 1u] <=
+          workgroupSpokeIdx)
       {
         i += step;
       }
     }
-    uint spokeIdxInSpan = spokeIdx -
+    uint spokeIdxInSpan = workgroupSpokeIdx -
                           (i != 0u
                                ? WORKGROUP_SHARED(spokeCountPrefixes)[i - 1u]
                                : 0u);
@@ -153,14 +155,14 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
 
     // Setup doesn't change the placement or contour flags, so they come
     // straight from the span buffer instead of shared memory.
-    // [firstVertex, reflectionFirstVertex]
-    uint2 firstVertices = STORAGE_BUFFER_LOAD4(
-                              @tessVertexSpanBuffer,
-                              ownerSpanIdx * 4u + 2u)
-                              .zw;
-    // [vertexCount, 0, segmentCounts, contourIDWithFlags]
+    // [firstSpoke, reflectionFirstSpoke]
+    uint2 firstSpokes = STORAGE_BUFFER_LOAD4(
+                            @tessSpokeSpanBuffer,
+                            ownerSpanIdx * 4u + 2u)
+                            .zw;
+    // [spokeCount, 0, segmentCounts, contourIDWithFlags]
     uint4 args = STORAGE_BUFFER_LOAD4(
-        @tessVertexSpanBuffer,
+        @tessSpokeSpanBuffer,
         ownerSpanIdx * 4u + 3u);
     float4 p0p1 = WORKGROUP_SHARED(setupP0P1s)[i];
     float4 p2p3 = WORKGROUP_SHARED(setupP2P3s)[i];
@@ -169,26 +171,25 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
     uint4 setup = WORKGROUP_SHARED(setupArgs)[i];
 
     // The forward spokes come first, then the reflection's. Each side writes
-    // vertexCount vertices, including any padding spokes (vertexIdx < 0).
-    uint vertexCount = args.x;
-    uint forwardCount = firstVertices.x != TESS_PLACEMENT_NO_VERTICES
-                            ? vertexCount
-                            : 0u;
-    float totalVertexCount = float(setup.x);
+    // spokeCount spokes, including any padding spokes (spokeIdx < 0).
+    uint spokeCount = args.x;
+    uint forwardCount = firstSpokes.x != TESS_PLACEMENT_NO_SPOKES ? spokeCount
+                                                                  : 0u;
+    float totalSpokeCount = float(setup.x);
     uint contourIDWithFlags = args.w;
-    uint globalVertexIdx;
-    float vertexIdx;
+    uint globalSpokeIdx;
+    float spokeIdx;
     if (spokeIdxInSpan < forwardCount)
     {
-      globalVertexIdx = firstVertices.x + spokeIdxInSpan;
-      vertexIdx = totalVertexCount - float(vertexCount) + float(spokeIdxInSpan);
+      globalSpokeIdx = firstSpokes.x + spokeIdxInSpan;
+      spokeIdx = totalSpokeCount - float(spokeCount) + float(spokeIdxInSpan);
     }
     else
     {
-      // The reflection writes the same vertices in reverse order.
+      // The reflection writes the same spokes in reverse order.
       spokeIdxInSpan -= forwardCount;
-      globalVertexIdx = firstVertices.y + spokeIdxInSpan;
-      vertexIdx = totalVertexCount - 1. - float(spokeIdxInSpan);
+      globalSpokeIdx = firstSpokes.y + spokeIdxInSpan;
+      spokeIdx = totalSpokeCount - 1. - float(spokeIdxInSpan);
       contourIDWithFlags |= TESS_FLAG_MIRRORED;
     }
     uint4 tessData = processTessSpoke(
@@ -197,8 +198,8 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
         p2p3.xy,
         p2p3.zw,
         joinArgs.xy,
-        vertexIdx,
-        totalVertexCount,
+        spokeIdx,
+        totalSpokeCount,
         float(setup.y & 0xffffu),
         float(setup.y >> 16),
         uintBitsToFloat(setup.z),
@@ -208,6 +209,6 @@ COMPUTE_MAIN(@tessellateComputeMain, TESS_WORKGROUP_SIZE, 1, 1)
         setup.w,
         contourIDWithFlags,
         uniforms.tessellationMode);
-    STORAGE_BUFFER_STORE4(@tessVertexOutputBuffer, globalVertexIdx, tessData);
+    STORAGE_BUFFER_STORE4(@tessSpokeOutputBuffer, globalSpokeIdx, tessData);
   }
 }

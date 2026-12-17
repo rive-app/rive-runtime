@@ -5,8 +5,8 @@
 // This header provides GLSL-specific #defines and declarations that enable our
 // shaders to be compiled on MSL and GLSL both.
 
-// Where the draw shaders read tessellated vertices from.
-#define @TESS_VERTEX_SOURCE TESS_VERTEX_SOURCE_TEXTURE
+// Where the draw shaders read tessellated spokes from.
+#define @TESS_SPOKE_SOURCE TESS_SPOKE_SOURCE_TEXTURE
 
 // HLSL warns that it will unroll the loops through r,g,b values in
 // advanced_blend.glsl, but unrolling these loops is exactly what we want.

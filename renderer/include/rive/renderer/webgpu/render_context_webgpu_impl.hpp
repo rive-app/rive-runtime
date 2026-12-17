@@ -193,7 +193,7 @@ private:
       size_t capacityInBytes) override;
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override;
-  void resizeTessellationStorage(uint32_t vertexCount) override;
+  void resizeTessellationStorage(uint32_t spokeCount) override;
   void resizeFeatherAtlasTexture(uint32_t width, uint32_t height) override;
   void resizeAtomicCoverageBacking(uint32_t width, uint32_t height) override;
 
@@ -239,12 +239,12 @@ private:
   wgpu::Texture m_gradientTexture;
   wgpu::TextureView m_gradientTextureView;
 
-  // Renders tessellated vertices to the tessellation texture.
+  // Renders tessellated spokes to the tessellation texture.
   class TessellatePipeline;
   std::unique_ptr<TessellatePipeline> m_tessellatePipeline;
   wgpu::Buffer m_tessSpanIndexBuffer;
-  wgpu::Texture m_tessVertexTexture;
-  wgpu::TextureView m_tessVertexTextureView;
+  wgpu::Texture m_tessSpokeTexture;
+  wgpu::TextureView m_tessSpokeTextureView;
 
   // Renders feathers to the atlas.
   class FeatherAtlasPipeline;

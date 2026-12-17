@@ -174,7 +174,7 @@ public:
   IMPLEMENT_RIVE_STRUCTURED_BUFFER(ContourBuffer, m_contourBuffer)
   IMPLEMENT_RIVE_STRUCTURED_BUFFER(VirtualPatchBuffer, m_virtualPatchBuffer)
   IMPLEMENT_RIVE_BUFFER(GradSpanBuffer, m_gradSpanBuffer)
-  IMPLEMENT_RIVE_BUFFER(TessVertexSpanBuffer, m_tessSpanBuffer)
+  IMPLEMENT_RIVE_BUFFER(TessSpokeSpanBuffer, m_tessSpanBuffer)
   IMPLEMENT_RIVE_BUFFER(TriangleVertexBuffer, m_triangleBuffer)
   IMPLEMENT_RIVE_BUFFER(ImageRectInstanceBuffer, m_imageRectInstanceBuffer)
   IMPLEMENT_RIVE_BUFFER(ImageMeshInstanceBuffer, m_imageMeshInstanceBuffer)
@@ -183,7 +183,7 @@ public:
 #undef IMPLEMENT_RIVE_STRUCTURED_BUFFER
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override;
-  void resizeTessellationStorage(uint32_t vertexCount) override;
+  void resizeTessellationStorage(uint32_t spokeCount) override;
   void resizeFeatherAtlasTexture(uint32_t width, uint32_t height) override;
 
   void flush(const FlushDescriptor&) override;
@@ -236,7 +236,7 @@ private:
   const D3DCapabilities m_capabilities;
 
   rcp<D3D12Texture> m_gradientTexture;
-  rcp<D3D12Buffer> m_tessVertexBuffer;
+  rcp<D3D12Buffer> m_tessSpokeBuffer;
   rcp<D3D12Texture> m_featherAtlasTexture;
   rcp<D3D12TextureArray> m_gaussianIntegralTexture;
 

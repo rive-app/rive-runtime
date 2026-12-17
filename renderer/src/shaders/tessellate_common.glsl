@@ -35,14 +35,14 @@ INLINE void swap(INOUT(bool) a, INOUT(bool) b)
 // both boundary flags.
 INLINE uint resolveContourBoundaryFlags(
     uint contourIDWithFlags,
-    float vertexIdx,
-    float totalVertexCount)
+    float spokeIdx,
+    float totalSpokeCount)
 {
   bool isContourFirst = (contourIDWithFlags & TESS_FLAG_FIRST_IN_MEMORY) !=
                             0u &&
-                        vertexIdx <= .0;
+                        spokeIdx <= .0;
   bool isContourLast = (contourIDWithFlags & TESS_FLAG_LAST_IN_MEMORY) != 0u &&
-                       vertexIdx >= totalVertexCount - 1.;
+                       spokeIdx >= totalSpokeCount - 1.;
 
   // Mirrored contour data is rendered right to left, so swap last/first.
   if ((contourIDWithFlags & TESS_FLAG_MIRRORED) != 0u)
@@ -117,19 +117,19 @@ STORAGE_BUFFER_U32x4(
     CONTOUR_BUFFER_IDX,
     ContourBuffer,
     @contourBuffer);
-// Each TessVertexSpan is 4 uint4s, in the same order as the vertex attributes.
+// Each TessSpokeSpan is 4 uint4s, in the same order as the vertex attributes.
 STORAGE_BUFFER_U32x4(
     TESS_COMPUTE_BINDINGS_SET,
     TESS_SPAN_BUFFER_IDX,
-    TessVertexSpanBuffer,
-    @tessVertexSpanBuffer);
-// The tessellated vertices, in order. The raster path stores the same order in
+    TessSpokeSpanBuffer,
+    @tessSpokeSpanBuffer);
+// The tessellated spokes, in order. The raster path stores the same order in
 // a texture by wrapping it into rows of TESS_TEXTURE_WIDTH.
 STORAGE_BUFFER_U32x4_WRITEONLY(
     TESS_COMPUTE_BINDINGS_SET,
-    TESS_VERTEX_OUTPUT_BUFFER_IDX,
-    TessVertexOutputBuffer,
-    @tessVertexOutputBuffer);
+    TESS_SPOKE_OUTPUT_BUFFER_IDX,
+    TessSpokeOutputBuffer,
+    @tessSpokeOutputBuffer);
 COMPUTE_STORAGE_BUFFER_BLOCK_END
 
   // Resources for tessSpanSetup(), called by both vertex and compute shaders
@@ -222,7 +222,7 @@ INLINE float2 insetFillCorner(
   return corner + reach * min(maxCornerInset / length(reach), 1.);
 }
 
-// Computes the values that are the same for every vertex of a TessVertexSpan.
+// Computes the values that are the same for every spoke of a TessSpokeSpan.
 // For feathered fills, also softens p1 and p2 in place. For depthStencil, also
 // transforms the points and join tangent in place.
 // (Fills with a bisector spoke repurpose joinTangent for the bisector dir.
@@ -237,7 +237,7 @@ INLINE void tessSpanSetup(
     uint contourIDWithFlags,
     uint tessellationMode,
     bool isBackwards,
-    OUT(uint) outTotalVertexCount,
+    OUT(uint) outTotalSpokeCount,
     OUT(uint) outParametricSegmentCount,
     OUT(uint) outJoinSegmentCount,
     OUT(float) outRadsPerPolarSegment,
@@ -326,11 +326,11 @@ INLINE void tessSpanSetup(
 
   if ((contourIDWithFlags & TESS_FLAG_CULL_EXCESS_TESSELLATION_SEGMENTS) != 0u)
   {
-    // This span may have more tessellation vertices allocated to it than
+    // This span may have more tessellation spokes allocated to it than
     // necessary (e.g., outerCurve patches all have a fixed patch size,
     // regardless of how many segments the curve actually needs). Re-run
     // Wang's formula to figure out how many segments we actually need, and
-    // make any excess segments degenerate by co-locating their vertices at
+    // make any excess segments degenerate by co-locating their spokes at
     // T=0.
     float2x2 mat = make_float2x2(uintBitsToFloat(
         STORAGE_BUFFER_LOAD4(@pathBuffer, pathID * PATH_DATA_ELEMENT_COUNT)));
@@ -351,7 +351,7 @@ INLINE void tessSpanSetup(
     // We are a depthStencil spoke. dsStrokeOutsetScale >= 0 indicates this to
     // processTessSpoke().
     dsStrokeOutsetScale = .0;
-    if (pathID != 0u) // Don't transform padding vertices.
+    if (pathID != 0u) // Don't transform padding spokes.
     {
       // How far to inset, in pixels, to counteract the thickening effect of
       // inkbleed (aka "shrinkbleed"). 0xff => 1/2px.
@@ -426,10 +426,10 @@ INLINE void tessSpanSetup(
   }
 
   // Polar and parametric segments share the same beginning and ending
-  // vertices, so the merged *vertex* count is equal to the sum of polar and
+  // spokes, so the merged *spoke* count is equal to the sum of polar and
   // parametric *segment* counts.
-  uint totalVertexCount = parametricSegmentCount + polarSegmentCount +
-                          joinSegmentCount - 1u;
+  uint totalSpokeCount = parametricSegmentCount + polarSegmentCount +
+                         joinSegmentCount - 1u;
 
   float2x2 tangents = find_cubic_tangents(p0, p1, p2, p3);
   float theta = acos(cosine_between_vectors(tangents[0], tangents[1]));
@@ -489,7 +489,7 @@ INLINE void tessSpanSetup(
          (TESS_MASK_JOIN_TYPE | TESS_FLAG_EMULATED_STROKE_CAP)) ==
         (TESS_FLAG_ROUND_JOIN | TESS_FLAG_EMULATED_STROKE_CAP))
     {
-      // Round caps emulated as joins need to emit vertices at T=0 and T=1,
+      // Round caps emulated as joins need to emit spokes at T=0 and T=1,
       // unlike normal round joins. processTessSpoke() will handle most of
       // this, but here we need to adjust radsPerJoinSegment to account for
       // the fact that this join will be rotating around two more segments.
@@ -500,7 +500,7 @@ INLINE void tessSpanSetup(
       radsPerJoinSegment = -radsPerJoinSegment;
   }
 
-  outTotalVertexCount = totalVertexCount;
+  outTotalSpokeCount = totalSpokeCount;
   outParametricSegmentCount = parametricSegmentCount;
   outJoinSegmentCount = joinSegmentCount;
   outRadsPerPolarSegment = radsPerPolarSegment;
@@ -548,7 +548,7 @@ INLINE bool isDepthStencilPolarStroke(float dsStrokeOutsetScale)
   return dsStrokeOutsetScale > .0;
 }
 
-// Computes the tessellation spoke for one vertex of a TessVertexSpan, using the
+// Computes the tessellation spoke for one spoke of a TessSpokeSpan, using the
 // values that tessSpanSetup() computed.
 INLINE uint4 processTessSpoke(
     float2 p0,
@@ -556,8 +556,8 @@ INLINE uint4 processTessSpoke(
     float2 p2,
     float2 p3,
     float2 joinTangent,
-    float vertexIdx,
-    float totalVertexCount,
+    float spokeIdx,
+    float totalSpokeCount,
     float parametricSegmentCount,
     float joinSegmentCount,
     float radsPerPolarSegment,
@@ -569,24 +569,24 @@ INLINE uint4 processTessSpoke(
     uint tessellationMode)
 {
   float2x2 tangents = find_cubic_tangents(p0, p1, p2, p3);
-  // Colocate any padding vertices at T=0.
-  vertexIdx = max(vertexIdx, .0);
+  // Colocate any padding spokes at T=0.
+  spokeIdx = max(spokeIdx, .0);
   contourIDWithFlags = resolveContourBoundaryFlags(
       contourIDWithFlags,
-      vertexIdx,
-      totalVertexCount);
+      spokeIdx,
+      totalSpokeCount);
 
-  // mergedVertexID/mergedSegmentCount are relative to the sub-section of the
-  // instance this vertex belongs to (either the curve section that consists
+  // mergedSpokeID/mergedSegmentCount are relative to the sub-section of the
+  // instance this spoke belongs to (either the curve section that consists
   // of merged polar and parametric segments, or the join section composed of
   // just polar segments).
   //
   // Begin with the assumption that we belong to the curve section.
-  float mergedSegmentCount = totalVertexCount - joinSegmentCount;
-  float mergedVertexID = vertexIdx;
+  float mergedSegmentCount = totalSpokeCount - joinSegmentCount;
+  float mergedSpokeID = spokeIdx;
   bool isDSFillBisectorSpoke = false;
   bool isReflexBisectorSpoke = false;
-  if (mergedVertexID <= mergedSegmentCount)
+  if (mergedSpokeID <= mergedSegmentCount)
   {
     // We do belong to the curve section. Clear out any stroke join flags.
     contourIDWithFlags &= ~TESS_MASK_JOIN_TYPE;
@@ -596,7 +596,7 @@ INLINE uint4 processTessSpoke(
     // depthStencil fills only have joins for a bisector spoke. It sits on the
     // same corner as the curve's final spoke, so place it there, then swap in
     // the bisector's AA direction below.
-    mergedVertexID = mergedSegmentCount;
+    mergedSpokeID = mergedSegmentCount;
     isDSFillBisectorSpoke = true;
   }
   else
@@ -606,7 +606,7 @@ INLINE uint4 processTessSpoke(
     p0 = p1 = p2 = p3;
     tangents = float2x2(tangents[1], joinTangent);
     parametricSegmentCount = 1.;
-    mergedVertexID -= mergedSegmentCount;
+    mergedSpokeID -= mergedSegmentCount;
     mergedSegmentCount = joinSegmentCount;
     radsPerPolarSegment = radsPerJoinSegment;
     bool isEmulatedCap = (contourIDWithFlags & TESS_FLAG_EMULATED_STROKE_CAP) !=
@@ -623,16 +623,16 @@ INLINE uint4 processTessSpoke(
       // and end of the section. Feather joins also need spokes at the
       // beginning and end.
       //
-      // Preserve the same number of vertices, but adjust our stepping
+      // Preserve the same number of spokes, but adjust our stepping
       // parameters so we begin at T=0 and end at T=1. (The CPU should
-      // have known we were going to add vertices here and increased our
+      // have known we were going to add spokes here and increased our
       // count to make sure the tessellation would still be smooth).
       mergedSegmentCount -= 2.;
-      --mergedVertexID;
+      --mergedSpokeID;
     }
     bool isCapClosingSpoke = isEmulatedCap &&
-                             (mergedVertexID == 0. ||
-                              mergedVertexID == mergedSegmentCount);
+                             (mergedSpokeID == 0. ||
+                              mergedSpokeID == mergedSegmentCount);
     if (isCapClosingSpoke)
     {
       // The tessellator and vertex shader need to treat opening and
@@ -656,26 +656,26 @@ INLINE uint4 processTessSpoke(
     {
       // We belong to a miter or bevel join.
       float halfJoin = mergedSegmentCount * .5;
-      if (mergedVertexID < halfJoin)
+      if (mergedSpokeID < halfJoin)
         contourIDWithFlags |= TESS_FLAG_JOIN_TANGENT_0;
-      if (mergedSegmentCount > 3. && mergedVertexID > halfJoin - 1. &&
-          mergedVertexID < halfJoin + 1.)
+      if (mergedSegmentCount > 3. && mergedSpokeID > halfJoin - 1. &&
+          mergedSpokeID < halfJoin + 1.)
         contourIDWithFlags |= TESS_FLAG_JOIN_TANGENT_INNER;
       // Miter and bevel spokes snap to either the beginning or end
       // of the join section, and then get placed later on.
-      mergedVertexID = mergedVertexID < halfJoin ? .0 : mergedSegmentCount;
+      mergedSpokeID = mergedSpokeID < halfJoin ? .0 : mergedSegmentCount;
     }
   }
 
   float2 tessCoord;
   float theta = .0; // Unused by (non-feathered) depthStencil.
   float2 spokeTangent = float2(1., .0); // [cos(theta == 0), sin(theta == 0)]
-  if (mergedVertexID == .0 || mergedVertexID == mergedSegmentCount)
+  if (mergedSpokeID == .0 || mergedSpokeID == mergedSegmentCount)
   {
-    // Tessellated vertices at the beginning and end of the strip use exact
+    // Tessellated spokes at the beginning and end of the strip use exact
     // endpoints and tangents. This ensures crack-free seaming between
     // instances.
-    bool isTan0 = mergedVertexID < mergedSegmentCount * .5;
+    bool isTan0 = mergedSpokeID < mergedSegmentCount * .5;
     tessCoord = isTan0 ? p0 : p3;
     spokeTangent = isTan0 ? tangents[0] : tangents[1];
     if (!isDepthStencilSpoke(dsStrokeOutsetScale))
@@ -688,11 +688,11 @@ INLINE uint4 processTessSpoke(
     // and pipeline transitions by squeezing in triangles that don't
     // otherwise need special state or shading logic.
     tessCoord = p0;
-    if (mergedVertexID >= float(OUTER_CUBIC_PATCH_SEGMENT_SPAN / 2u))
+    if (mergedSpokeID >= float(OUTER_CUBIC_PATCH_SEGMENT_SPAN / 2u))
       tessCoord = p1;
-    if (mergedVertexID >= float(OUTER_CUBIC_PATCH_SEGMENT_SPAN * 3u / 4u))
+    if (mergedSpokeID >= float(OUTER_CUBIC_PATCH_SEGMENT_SPAN * 3u / 4u))
       tessCoord = p2;
-    if (mergedVertexID >= float(OUTER_CUBIC_PATCH_SEGMENT_SPAN * 7u / 8u))
+    if (mergedSpokeID >= float(OUTER_CUBIC_PATCH_SEGMENT_SPAN * 7u / 8u))
       tessCoord = joinTangent;
   }
   else
@@ -700,18 +700,18 @@ INLINE uint4 processTessSpoke(
     float T, polarT;
     if (parametricSegmentCount == mergedSegmentCount)
     {
-      // There are no polar vertices. This is (probably) a fill. Vertices
+      // There are no polar spokes. This is (probably) a fill. Spokes
       // are spaced evenly in parametric space.
-      T = mergedVertexID / parametricSegmentCount;
+      T = mergedSpokeID / parametricSegmentCount;
       polarT = .0; // Set polarT != T to ensure we calculate the
                    // parametric tangent later.
     }
     else
     {
       // Compute the location and tangent direction of the tessellated
-      // stroke vertex with the integral id "mergedVertexID", where
-      // mergedVertexID is the sorted-order index of parametric and polar
-      // vertices. Start by finding the tangent function's power basis
+      // stroke spoke with the integral id "mergedSpokeID", where
+      // mergedSpokeID is the sorted-order index of parametric and polar
+      // spokes. Start by finding the tangent function's power basis
       // coefficients. These define a tangent direction (scaled by some
       // uniform value) as:
       //
@@ -728,39 +728,39 @@ INLINE uint4 processTessSpoke(
       // overflow.
 
       // Now find the coefficients that give a tangent direction from a
-      // parametric vertex ID:
+      // parametric spoke ID:
       //
-      //  Tangent_Direction(parametricVertexID) = dx,dy =
+      //  Tangent_Direction(parametricSpokeID) = dx,dy =
       //
-      //                     |parametricVertexID^2|
-      //      |A  B_  C_| *  |parametricVertexID  |
-      //      |.   .   .|    |1                   |
+      //                     |parametricSpokeID^2|
+      //      |A  B_  C_| *  |parametricSpokeID  |
+      //      |.   .   .|    |1                  |
       //
       float2 B_ = B * (parametricSegmentCount * 2.);
       float2 C_ = C * (parametricSegmentCount * parametricSegmentCount);
 
-      // Run a binary search to determine the highest parametric vertex
-      // that is located on or before the mergedVertexID. A merged ID is
+      // Run a binary search to determine the highest parametric spoke
+      // that is located on or before the mergedSpokeID. A merged ID is
       // determined by the sum of complete parametric and polar segments
-      // behind it. i.e., find the highest parametric vertex where:
+      // behind it. i.e., find the highest parametric spoke where:
       //
-      //    parametricVertexID + floor(numPolarSegmentsAtParametricT) <=
-      //    mergedVertexID
+      //    parametricSpokeID + floor(numPolarSegmentsAtParametricT) <=
+      //    mergedSpokeID
       //
-      float lastParametricVertexID = .0;
-      float maxParametricVertexID = min(
+      float lastParametricSpokeID = .0;
+      float maxParametricSpokeID = min(
           parametricSegmentCount - 1.,
-          mergedVertexID);
+          mergedSpokeID);
       // FIXME(crbug.com/800804,skbug.com/11268): This normalize() can
       // overflow.
       float2 tan0norm = normalize(tangents[0]);
       float negAbsRadsPerSegment = -abs(radsPerPolarSegment);
-      float maxRotation0 = (1. + mergedVertexID) * abs(radsPerPolarSegment);
+      float maxRotation0 = (1. + mergedSpokeID) * abs(radsPerPolarSegment);
       for (int p = MAX_PARAMETRIC_SEGMENTS_LOG2 - 1; p >= 0; --p)
       {
-        // Test the parametric vertex at lastParametricVertexID + 2^p.
-        float testParametricID = lastParametricVertexID + exp2(float(p));
-        if (testParametricID <= maxParametricVertexID)
+        // Test the parametric spoke at lastParametricSpokeID + 2^p.
+        float testParametricID = lastParametricSpokeID + exp2(float(p));
+        if (testParametricID <= maxParametricSpokeID)
         {
           float2 testTan = testParametricID * A + B_;
           testTan = testParametricID * testTan + C_;
@@ -770,27 +770,27 @@ INLINE uint4 processTessSpoke(
           maxRotation = min(maxRotation, PI);
           // Is rotation <= maxRotation? (i.e., is the number of
           // complete polar segments behind testT, + testParametricID
-          // <= mergedVertexID?)
+          // <= mergedSpokeID?)
           if (cosRotation >= cos(maxRotation))
-            lastParametricVertexID = testParametricID;
+            lastParametricSpokeID = testParametricID;
         }
       }
 
-      // Find the T value of the parametric vertex at
-      // lastParametricVertexID.
-      float parametricT = lastParametricVertexID / parametricSegmentCount;
+      // Find the T value of the parametric spoke at
+      // lastParametricSpokeID.
+      float parametricT = lastParametricSpokeID / parametricSegmentCount;
 
-      // Now that we've identified the highest parametric vertex on or
-      // before the mergedVertexID, the highest polar vertex is easy:
-      float lastPolarVertexID = mergedVertexID - lastParametricVertexID;
+      // Now that we've identified the highest parametric spoke on or
+      // before the mergedSpokeID, the highest polar spoke is easy:
+      float lastPolarSpokeID = mergedSpokeID - lastParametricSpokeID;
 
       // Find the angle of tan0, or the angle between tan0norm and the
       // positive x axis.
       float theta0 = acos(clamp(tan0norm.x, -1., 1.));
       theta0 = tan0norm.y >= .0 ? theta0 : -theta0;
 
-      // Find the tangent vector on the vertex at lastPolarVertexID.
-      theta = lastPolarVertexID * radsPerPolarSegment + theta0;
+      // Find the tangent vector on the spoke at lastPolarSpokeID.
+      theta = lastPolarSpokeID * radsPerPolarSegment + theta0;
       float2 norm = float2(sin(theta), -cos(theta));
       spokeTangent = float2(-norm.y, norm.x);
 
@@ -819,14 +819,14 @@ INLINE uint4 processTessSpoke(
       polarT = (root.t != .0) ? root.s / root.t : .0;
       polarT = clamp(polarT, .0, 1.);
 
-      // The root finder above can become unstable when lastPolarVertexID
+      // The root finder above can become unstable when lastPolarSpokeID
       // == 0 (e.g., if there are roots at exatly 0 and 1 both). polarT
       // should always == 0 in this case.
-      if (lastPolarVertexID == .0)
+      if (lastPolarSpokeID == .0)
         polarT = .0;
 
       // Now that we've identified the T values of the last parametric and
-      // polar vertices, our final T value for mergedVertexID is whichever
+      // polar spokes, our final T value for mergedSpokeID is whichever
       // is larger.
       T = max(parametricT, polarT);
     }
@@ -862,7 +862,7 @@ INLINE uint4 processTessSpoke(
       // angle and let the vertex shader work it all out.
       // Pack these as integers instead of using packHalf2x16() because the
       // latter does not work on ARM Mali.
-      tessData = (uint(mergedSegmentCount) << 16) | uint(mergedVertexID);
+      tessData = (uint(mergedSegmentCount) << 16) | uint(mergedSpokeID);
     }
     else
     {
@@ -1097,11 +1097,11 @@ INLINE uint4 processTessSpoke(
       // Inset fills (and their hairlines) when inkbleed isn't fully on, to
       // counteract the thickening effect.
       if (dsInset == .0 || isReflexBisectorSpoke ||
-          (mergedVertexID != .0 && mergedVertexID != mergedSegmentCount))
+          (mergedSpokeID != .0 && mergedSpokeID != mergedSegmentCount))
         tessCoord -= aaSigns * dsInset;
       else
         // Corner. tessSpanSetup() already inset these.
-        tessCoord = mergedVertexID == .0 ? dsViewMatrix.xy : dsViewMatrix.zw;
+        tessCoord = mergedSpokeID == .0 ? dsViewMatrix.xy : dsViewMatrix.zw;
     }
   }
   return uint4(floatBitsToUint(tessCoord), tessData, outContourIDWithFlags);

@@ -65,7 +65,7 @@ struct FlushStats
   uint64_t flushes = 0;
   uint64_t pathCount = 0;
   uint64_t contourCount = 0;
-  uint64_t tessVertexSpans = 0;
+  uint64_t tessSpokeSpans = 0;
   uint64_t gradSpans = 0;
   uint64_t gradDataHeight = 0;
   uint64_t tessDataHeight = 0;
@@ -80,7 +80,7 @@ FlushStats operator-(const FlushStats& a, const FlushStats& b)
       a.flushes - b.flushes,
       a.pathCount - b.pathCount,
       a.contourCount - b.contourCount,
-      a.tessVertexSpans - b.tessVertexSpans,
+      a.tessSpokeSpans - b.tessSpokeSpans,
       a.gradSpans - b.gradSpans,
       a.gradDataHeight - b.gradDataHeight,
       a.tessDataHeight - b.tessDataHeight,
@@ -101,7 +101,7 @@ public:
     stats.flushes++;
     stats.pathCount += d.pathCount;
     stats.contourCount += d.contourCount;
-    stats.tessVertexSpans += d.tessVertexSpanCount;
+    stats.tessSpokeSpans += d.tessSpokeSpanCount;
     stats.gradSpans += d.gradSpanCount;
     stats.gradDataHeight += d.gradDataHeight;
     stats.tessDataHeight += d.tessDataHeight;
@@ -251,7 +251,7 @@ void printFlushParity(
   row("flushes", [](const FlushStats& s) { return s.flushes; });
   row("paths", [](const FlushStats& s) { return s.pathCount; });
   row("contours", [](const FlushStats& s) { return s.contourCount; });
-  row("tessSpans", [](const FlushStats& s) { return s.tessVertexSpans; });
+  row("tessSpans", [](const FlushStats& s) { return s.tessSpokeSpans; });
   row("tessDataHeight", [](const FlushStats& s) { return s.tessDataHeight; });
   row("gradSpans", [](const FlushStats& s) { return s.gradSpans; });
   row("gradDataHeight", [](const FlushStats& s) { return s.gradDataHeight; });
@@ -307,7 +307,7 @@ void checkParity(
   {
     INFO(name << " frame " << i);
     CHECK(imm[i].flushes == def[i].flushes);
-    CHECK(imm[i].tessVertexSpans == def[i].tessVertexSpans);
+    CHECK(imm[i].tessSpokeSpans == def[i].tessSpokeSpans);
     CHECK(imm[i].atlasContentArea == def[i].atlasContentArea);
     CHECK(imm[i].gradDataHeight == def[i].gradDataHeight);
   }

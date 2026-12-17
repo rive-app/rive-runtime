@@ -45,7 +45,7 @@ void RenderContextHelperImpl::resizeGradSpanBuffer(size_t sizeInBytes)
   m_gradSpanBuffer = makeVertexBufferRing(sizeInBytes);
 }
 
-void RenderContextHelperImpl::resizeTessVertexSpanBuffer(size_t sizeInBytes)
+void RenderContextHelperImpl::resizeTessSpokeSpanBuffer(size_t sizeInBytes)
 {
   m_tessSpanBuffer = makeTessSpanBufferRing(sizeInBytes);
 }
@@ -90,7 +90,7 @@ void* RenderContextHelperImpl::mapGradSpanBuffer(size_t mapSizeInBytes)
   return m_gradSpanBuffer->mapBuffer(mapSizeInBytes);
 }
 
-void* RenderContextHelperImpl::mapTessVertexSpanBuffer(size_t mapSizeInBytes)
+void* RenderContextHelperImpl::mapTessSpokeSpanBuffer(size_t mapSizeInBytes)
 {
   return m_tessSpanBuffer->mapBuffer(mapSizeInBytes);
 }
@@ -140,7 +140,7 @@ void RenderContextHelperImpl::unmapGradSpanBuffer(size_t mapSizeInBytes)
   m_gradSpanBuffer->unmapAndSubmitBuffer();
 }
 
-void RenderContextHelperImpl::unmapTessVertexSpanBuffer(size_t mapSizeInBytes)
+void RenderContextHelperImpl::unmapTessSpokeSpanBuffer(size_t mapSizeInBytes)
 {
   assert(m_tessSpanBuffer->mapSizeInBytes() == mapSizeInBytes);
   m_tessSpanBuffer->unmapAndSubmitBuffer();

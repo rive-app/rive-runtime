@@ -27,16 +27,16 @@
 #ifdef @VERTEX
   // The dialect header (glsl.glsl, metal.glsl, etc.) or the backend that builds
   // the shader chooses the source.
-  #ifndef @TESS_VERTEX_SOURCE
-    #error TESS_VERTEX_SOURCE must be defined.
+  #ifndef @TESS_SPOKE_SOURCE
+    #error TESS_SPOKE_SOURCE must be defined.
   #endif
 
 VERTEX_TEXTURE_BLOCK_BEGIN
-  #if @TESS_VERTEX_SOURCE == TESS_VERTEX_SOURCE_TEXTURE
+  #if @TESS_SPOKE_SOURCE == TESS_SPOKE_SOURCE_TEXTURE
 TEXTURE_RGBA32UI(
     PER_FLUSH_BINDINGS_SET,
-    TESS_VERTEX_TEXTURE_IDX,
-    @tessVertexTexture);
+    TESS_SPOKE_TEXTURE_IDX,
+    @tessSpokeTexture);
   #endif
   #ifdef @ENABLE_FEATHER
 TEXTURE_R16F_1D_ARRAY(
@@ -57,12 +57,12 @@ STORAGE_BUFFER_U32x4(
     CONTOUR_BUFFER_IDX,
     ContourBuffer,
     @contourBuffer);
-  #if @TESS_VERTEX_SOURCE == TESS_VERTEX_SOURCE_BUFFER
+  #if @TESS_SPOKE_SOURCE == TESS_SPOKE_SOURCE_BUFFER
 STORAGE_BUFFER_U32x4(
     PER_FLUSH_BINDINGS_SET,
-    TESS_VERTEX_BUFFER_IDX,
-    TessVertexBuffer,
-    @tessVertexBuffer);
+    TESS_SPOKE_BUFFER_IDX,
+    TessSpokeBuffer,
+    @tessSpokeBuffer);
   #endif
 // clang-format off
 // The Qualcomm compiler can't handle line breaks in #ifs.
@@ -302,16 +302,16 @@ INLINE half eval_feathered_stroke(float4 coverages TEXTURE_CONTEXT_DECL)
 #endif // @ENABLE_FEATHER
 
 #ifdef @VERTEX
-  // Loads the tessellated vertex at index IDX. We clamp to the vertices this
+  // Loads the tessellated spoke at index IDX. We clamp to the spokes this
   // flush wrote because Mali runs the vertex shader past the end of the draw,
   // where IDX is garbage.
-  #define CLAMP_TESS_VERTEX_IDX(IDX)                                           \
-    clamp(int(IDX), 0, int(uniforms.tessVertexCount) - 1)
-  #if @TESS_VERTEX_SOURCE == TESS_VERTEX_SOURCE_BUFFER
-    #define LOAD_TESS_VERTEX(IDX)                                              \
-      STORAGE_BUFFER_LOAD4(@tessVertexBuffer, CLAMP_TESS_VERTEX_IDX(IDX))
+  #define CLAMP_TESS_SPOKE_IDX(IDX)                                            \
+    clamp(int(IDX), 0, int(uniforms.tessSpokeCount) - 1)
+  #if @TESS_SPOKE_SOURCE == TESS_SPOKE_SOURCE_BUFFER
+    #define LOAD_TESS_SPOKE(IDX)                                               \
+      STORAGE_BUFFER_LOAD4(@tessSpokeBuffer, CLAMP_TESS_SPOKE_IDX(IDX))
   #else
-// The texture holds the vertices in order, wrapped into rows of
+// The texture holds the spokes in order, wrapped into rows of
 // TESS_TEXTURE_WIDTH.
 INLINE int2 tess_texel_coord(int texelIndex)
 {
@@ -319,13 +319,13 @@ INLINE int2 tess_texel_coord(int texelIndex)
       texelIndex & ((1 << TESS_TEXTURE_WIDTH_LOG2) - 1),
       texelIndex >> TESS_TEXTURE_WIDTH_LOG2);
 }
-    #define LOAD_TESS_VERTEX(IDX)                                              \
+    #define LOAD_TESS_SPOKE(IDX)                                               \
       TEXEL_FETCH(                                                             \
-          @tessVertexTexture,                                                  \
-          tess_texel_coord(CLAMP_TESS_VERTEX_IDX(IDX)))
+          @tessSpokeTexture,                                                   \
+          tess_texel_coord(CLAMP_TESS_SPOKE_IDX(IDX)))
   #endif
 
-// The tessellator packs "tangentAngle:miterRatio" in tessVertex.z, both 16-bit
+// The tessellator packs "tangentAngle:miterRatio" in tessSpoke.z, both 16-bit
 // unorm.
 INLINE float unpackTessTheta(uint z)
 {
@@ -367,19 +367,19 @@ INLINE bool unpack_tessellated_path_vertex(
         VERTEX_CONTEXT_DECL)
 {
   // Unpack patchVertexData.
-  int localVertexID = int(patchVertexData.x);
+  int localSpokeID = int(patchVertexData.x);
   float outset = patchVertexData.y;
   float fillCoverage = patchVertexData.z;
   int patchSegmentSpan = floatBitsToInt(patchVertexData.w) >> 2;
   int vertexType = floatBitsToInt(patchVertexData.w) & 3;
 
-  // Fetch a vertex that definitely belongs to the contour we're drawing.
-  int vertexIDOnContour = min(localVertexID, patchSegmentSpan - 1);
-  int tessVertexIdx = _instanceID * patchSegmentSpan + vertexIDOnContour;
-  uint4 tessVertexData = LOAD_TESS_VERTEX(tessVertexIdx);
-  uint contourIDWithFlags = tessVertexData.w;
+  // Fetch a spoke that definitely belongs to the contour we're drawing.
+  int spokeIDOnContour = min(localSpokeID, patchSegmentSpan - 1);
+  int tessSpokeIdx = _instanceID * patchSegmentSpan + spokeIDOnContour;
+  uint4 tessSpokeData = LOAD_TESS_SPOKE(tessSpokeIdx);
+  uint contourIDWithFlags = tessSpokeData.w;
 
-  // Fetch and unpack the contour referenced by the tessellation vertex.
+  // Fetch and unpack the contour referenced by the tessellation spoke.
   // NOTE: The contourID is guaranteed to be >= 1 at this point, but clamp it
   // anyway because in the event of a bug, a buffer load at index "0u - 1" can
   // be very serious and hard to catch.
@@ -389,7 +389,7 @@ INLINE bool unpack_tessellated_path_vertex(
       (contourID - 1u) * 2u);
   float2 midpoint = uintBitsToFloat(contourData.xy);
   outPathID = contourData.z & CONTOUR_PATH_ID_MASK;
-  uint vertexIndex0 = contourData.w;
+  uint spokeIndex0 = contourData.w;
 
   // Fetch and unpack the path.
   float2x2 M = make_float2x2(uintBitsToFloat(
@@ -412,47 +412,46 @@ INLINE bool unpack_tessellated_path_vertex(
     featherRadius = uintBitsToFloat(contourPathParams.w);
   }
 
-  // Fix the tessellation vertex if we fetched the wrong one in order to
+  // Fix the tessellation spoke if we fetched the wrong one in order to
   // guarantee we got the correct contour ID and flags, or if we belong to a
   // mirrored contour and this vertex has an alternate position when mirrored.
   uint mirroredTessFlag = contourIDWithFlags & TESS_FLAG_MIRRORED;
   if (mirroredTessFlag != 0u)
   {
-    localVertexID = int(mirroredVertexData.x);
+    localSpokeID = int(mirroredVertexData.x);
     outset = mirroredVertexData.y;
     fillCoverage = mirroredVertexData.z;
   }
-  if (localVertexID != vertexIDOnContour)
+  if (localSpokeID != spokeIDOnContour)
   {
-    // This can peek one vertex before or after the contour, but the
-    // tessellator guarantees there is always at least one padding vertex at
+    // This can peek one spoke before or after the contour, but the
+    // tessellator guarantees there is always at least one padding spoke at
     // the beginning and end of the data.
-    int replacementTessVertexIdx = tessVertexIdx + localVertexID -
-                                   vertexIDOnContour;
-    uint4 replacementTessVertexData = LOAD_TESS_VERTEX(
-        replacementTessVertexIdx);
-    if ((replacementTessVertexData.w & (TESS_FLAG_MIRRORED | 0xffffu)) !=
+    int replacementTessSpokeIdx = tessSpokeIdx + localSpokeID -
+                                  spokeIDOnContour;
+    uint4 replacementTessSpokeData = LOAD_TESS_SPOKE(replacementTessSpokeIdx);
+    if ((replacementTessSpokeData.w & (TESS_FLAG_MIRRORED | 0xffffu)) !=
         (contourIDWithFlags & (TESS_FLAG_MIRRORED | 0xffffu)))
     {
       // We crossed over into a new contour. Either wrap to the first
-      // vertex in the contour or leave it clamped at the final vertex of
+      // spoke in the contour or leave it clamped at the final spoke of
       // the contour.
       bool isClosed = (contourData.z & CONTOUR_FLAG_CLOSED) != 0u;
       if (isClosed)
       {
-        tessVertexIdx = int(vertexIndex0);
-        tessVertexData = LOAD_TESS_VERTEX(tessVertexIdx);
+        tessSpokeIdx = int(spokeIndex0);
+        tessSpokeData = LOAD_TESS_SPOKE(tessSpokeIdx);
       }
     }
     else
     {
-      tessVertexIdx = replacementTessVertexIdx;
-      tessVertexData = replacementTessVertexData;
+      tessSpokeIdx = replacementTessSpokeIdx;
+      tessSpokeData = replacementTessSpokeData;
     }
-    // TESS_FLAG_MIRRORED is not preserved at vertexIndex0.
+    // TESS_FLAG_MIRRORED is not preserved at spokeIndex0.
     // Preserve it here. By not preserving this flag, the normal and
     // mirrored contour can both share the same contour record.
-    contourIDWithFlags = (tessVertexData.w & ~TESS_FLAG_MIRRORED) |
+    contourIDWithFlags = (tessSpokeData.w & ~TESS_FLAG_MIRRORED) |
                          mirroredTessFlag;
   }
 
@@ -469,27 +468,27 @@ INLINE bool unpack_tessellated_path_vertex(
     // Feather joins work out their stepping here in the vertex shader.
     // Instead of emitting just the tangent angle, the tessellation shader
     // gave us the original tessellation parameters.
-    uint joinDataPacked = tessVertexData.z;
-    float joinVertexID = float(joinDataPacked & 0xffffu);
+    uint joinDataPacked = tessSpokeData.z;
+    float joinSpokeID = float(joinDataPacked & 0xffffu);
     float joinSegmentCount = float(joinDataPacked >> 16);
 
-    // Find the tessellation vertices immediately before and after the
+    // Find the tessellation spokes immediately before and after the
     // feather join in order to work out the corner angles.
-    int2 edgeVertexOffsets = int2(
-        -joinVertexID - 1.,
-        joinSegmentCount - joinVertexID + 1.);
+    int2 edgeSpokeOffsets = int2(
+        -joinSpokeID - 1.,
+        joinSegmentCount - joinSpokeID + 1.);
     if ((contourIDWithFlags & TESS_FLAG_MIRRORED) != 0u)
-      edgeVertexOffsets = -edgeVertexOffsets;
-    uint4 tessDataBeforeJoin = LOAD_TESS_VERTEX(
-        tessVertexIdx + edgeVertexOffsets.x);
-    uint4 tessDataAfterJoin = LOAD_TESS_VERTEX(
-        tessVertexIdx + edgeVertexOffsets.y);
+      edgeSpokeOffsets = -edgeSpokeOffsets;
+    uint4 tessDataBeforeJoin = LOAD_TESS_SPOKE(
+        tessSpokeIdx + edgeSpokeOffsets.x);
+    uint4 tessDataAfterJoin = LOAD_TESS_SPOKE(
+        tessSpokeIdx + edgeSpokeOffsets.y);
     if ((tessDataAfterJoin.w & (TESS_FLAG_MIRRORED | 0xffffu)) !=
         (tessDataBeforeJoin.w & (TESS_FLAG_MIRRORED | 0xffffu)))
     {
       // We reached over into a new contour. The edge immediately after
-      // this feather join is actually the first vertex in the countour.
-      tessDataAfterJoin = LOAD_TESS_VERTEX(int(vertexIndex0));
+      // this feather join is actually the first spoke in the countour.
+      tessDataAfterJoin = LOAD_TESS_SPOKE(int(spokeIndex0));
     }
 
     featherJoinEdge0Theta = unpackTessTheta(tessDataBeforeJoin.z);
@@ -503,41 +502,41 @@ INLINE bool unpack_tessellated_path_vertex(
     // the forward and backward segments proportionally to their respective
     // angles.
     float nonHelperSegmentCount = joinSegmentCount + 1. -
-                                  float(FEATHER_JOIN_HELPER_VERTEX_COUNT);
+                                  float(FEATHER_JOIN_HELPER_SPOKE_COUNT);
     float forwardSegmentCount = clamp(
         round(abs(featherJoinCornerTheta) / PI * nonHelperSegmentCount),
         1.,
         nonHelperSegmentCount - 1.);
     float backwardSegmentCount = nonHelperSegmentCount - forwardSegmentCount;
-    if (joinVertexID <= backwardSegmentCount)
+    if (joinSpokeID <= backwardSegmentCount)
     {
       // We're a backwards segment of the feather join.
       featherJoinCornerTheta = -(
           PI * sign(featherJoinCornerTheta) - featherJoinCornerTheta);
       joinSegmentCount = backwardSegmentCount;
-      // On the final backward vertex, negate outset (later we will use
+      // On the final backward spoke, negate outset (later we will use
       // theta=featherJoinEdge1Theta instead of
       // featherJoinEdge1Theta - PI). This creates a crack-free
       // tessellation with the edge we're joining.
-      if (joinVertexID == backwardSegmentCount)
+      if (joinSpokeID == backwardSegmentCount)
         outset = -outset;
     }
-    else if (joinVertexID == backwardSegmentCount + 1.)
+    else if (joinSpokeID == backwardSegmentCount + 1.)
     {
       // There's a discontinuous jump between the backward and forward
-      // segments. This is a throwaway vertex to disconnect them.
-      joinVertexID = .0;
+      // segments. This is a throwaway spoke to disconnect them.
+      joinSpokeID = .0;
       joinSegmentCount = .0;
       outset = .0;
     }
     else
     {
       // We're a forward segment of the feather join.
-      joinVertexID -= backwardSegmentCount + 2.;
+      joinSpokeID -= backwardSegmentCount + 2.;
       joinSegmentCount = forwardSegmentCount;
     }
 
-    if (joinVertexID == joinSegmentCount)
+    if (joinSpokeID == joinSegmentCount)
     {
       // Emit "featherJoinEdge1Theta" precisely (instead of the
       // approximate lerp below) to create crack-free tessellation with
@@ -547,16 +546,16 @@ INLINE bool unpack_tessellated_path_vertex(
     else
     {
       theta = featherJoinEdge0Theta +
-              featherJoinCornerTheta * (joinVertexID / joinSegmentCount);
+              featherJoinCornerTheta * (joinSpokeID / joinSegmentCount);
     }
   }
   else
   #endif // @ENABLE_FEATHER
   {
-    theta = unpackTessTheta(tessVertexData.z);
+    theta = unpackTessTheta(tessSpokeData.z);
   }
   float2 norm = float2(sin(theta), -cos(theta));
-  float2 origin = uintBitsToFloat(tessVertexData.xy);
+  float2 origin = uintBitsToFloat(tessSpokeData.xy);
   float2 postTransformVertexOffset = float2(0, 0);
 
   if (featherRadius != .0)
@@ -617,7 +616,7 @@ INLINE bool unpack_tessellated_path_vertex(
       // the bisector, which is the same as norm rotated by joinAngle/2.
       // The tessellator already packed cos(joinAngle/2) (the miterRatio),
       // so we use that.
-      float miterRatio = unpackTessMiterJoinRatio(tessVertexData.z);
+      float miterRatio = unpackTessMiterJoinRatio(tessSpokeData.z);
       // Trig identity to find sin(joinAngle/2).
       // (miterRatio == cos(joinAngle/2).)
       float sinJoinAngleOver2 = sqrt(max(1. - miterRatio * miterRatio, .0));

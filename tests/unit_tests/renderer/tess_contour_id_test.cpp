@@ -4,7 +4,7 @@
 
 // depthStencil vertex shaders step from the next contour's spoke back to their
 // own by ID - 1, trusting the tessellation layout instead of fetching. These
-// tests write each flush's TessVertexSpans into a CPU copy of the tessellation
+// tests write each flush's TessSpokeSpans into a CPU copy of the tessellation
 // texture or buffer (the way the tessellator does, with its own flag narrowing
 // compiled as C++) and walk it in memory order:
 //
@@ -16,7 +16,7 @@
 //     spoke for featherAtlas (which reads it as such), or its first spoke in
 //     memory for depthStencil (which walks every contour in memory order).
 //   * Every spoke is written exactly once, through the final padding spoke,
-//     whose ID is one past the last contour, and the flush's tessVertexCount
+//     whose ID is one past the last contour, and the flush's tessSpokeCount
 //     ends right after it.
 //
 // The walk's ordering checks only hold in depthStencil. Other interlock modes
@@ -64,20 +64,20 @@ public:
     m_platformFeatures.tessellationTarget = target;
   }
 
-  void* mapTessVertexSpanBuffer(size_t mapSizeInBytes) override
+  void* mapTessSpokeSpanBuffer(size_t mapSizeInBytes) override
   {
-    m_mappedSpans = static_cast<const TessVertexSpan*>(
-        RenderContextNULL::mapTessVertexSpanBuffer(mapSizeInBytes));
-    return const_cast<TessVertexSpan*>(m_mappedSpans);
+    m_mappedSpans = static_cast<const TessSpokeSpan*>(
+        RenderContextNULL::mapTessSpokeSpanBuffer(mapSizeInBytes));
+    return const_cast<TessSpokeSpan*>(m_mappedSpans);
   }
 
-  void unmapTessVertexSpanBuffer(size_t mapSizeInBytes) override
+  void unmapTessSpokeSpanBuffer(size_t mapSizeInBytes) override
   {
     // Keep a copy so flush() can read the spans back.
     m_spans.assign(
         m_mappedSpans,
-        m_mappedSpans + mapSizeInBytes / sizeof(TessVertexSpan));
-    RenderContextNULL::unmapTessVertexSpanBuffer(mapSizeInBytes);
+        m_mappedSpans + mapSizeInBytes / sizeof(TessSpokeSpan));
+    RenderContextNULL::unmapTessSpokeSpanBuffer(mapSizeInBytes);
   }
 
   void* mapContourBuffer(size_t mapSizeInBytes) override
@@ -105,7 +105,7 @@ public:
         m_drawTypes.insert(batch.drawType);
       }
     }
-    if (desc.tessVertexSpanCount != 0)
+    if (desc.tessSpokeSpanCount != 0)
     {
       ++m_tessFlushCount;
       checkTessInvariants(desc);
@@ -154,7 +154,7 @@ private:
     uint32_t writeCount = 0;
   };
 
-  static float totalSpokeCountOf(const TessVertexSpan& span)
+  static float totalSpokeCountOf(const TessSpokeSpan& span)
   {
     const uint32_t parametricSegmentCount = span.segmentCounts & 0x3ff;
     const uint32_t polarSegmentCount = (span.segmentCounts >> 10) & 0x3ff;
@@ -169,7 +169,7 @@ private:
   // spokes collapse onto T=0 and take the same boundary flag as the T=0 spoke,
   // but they sit inside the contour, so no checked boundary changes.)
   static void writeSpoke(
-      const TessVertexSpan& span,
+      const TessSpokeSpan& span,
       size_t memoryIdx,
       float spokeIdx,
       bool mirrored,
@@ -192,7 +192,7 @@ private:
   // Rasterizes one half of a texture span (forward or reflection) the way
   // tessellate.glsl does.
   static void rasterizeSpanHalf(
-      const TessVertexSpan& span,
+      const TessSpokeSpan& span,
       float y,
       int32_t x0x1,
       uint32_t tessDataHeight,
@@ -236,7 +236,7 @@ private:
   // Writes one side of a buffer span the way tessellate.comp does: forward
   // spokes in order, the reflection's in reverse.
   static void writeBufferSpanSide(
-      const TessVertexSpan& span,
+      const TessSpokeSpan& span,
       uint32_t firstSpoke,
       uint32_t spokeCount,
       bool mirrored,
@@ -259,17 +259,17 @@ private:
   // Writes a span to its target, and tallies its placement.
   void writeSpan(
       const FlushDescriptor& desc,
-      const TessVertexSpan& span,
+      const TessSpokeSpan& span,
       std::vector<Spoke>* spokes)
   {
-    const uint32_t* placement = span.vertexPlacement.data;
+    const uint32_t* placement = span.spokePlacement.data;
     bool hasForward, hasReflection;
     uint32_t spokeCount;
     if (platformFeatures().tessellationTarget == TessellationTarget::buffer)
     {
-      // [firstVertex, reflectionFirstVertex, vertexCount, 0]
-      hasForward = placement[0] != TessVertexPlacement::NoVertices;
-      hasReflection = placement[1] != TessVertexPlacement::NoVertices;
+      // [firstSpoke, reflectionFirstSpoke, spokeCount, 0]
+      hasForward = placement[0] != TessSpokePlacement::NoSpokes;
+      hasReflection = placement[1] != TessSpokePlacement::NoSpokes;
       spokeCount = placement[2];
       CHECK(placement[3] == 0);
       if (hasForward)
@@ -327,15 +327,15 @@ private:
   void checkTessInvariants(const FlushDescriptor& desc)
   {
     REQUIRE(
-        desc.firstTessVertexSpan + desc.tessVertexSpanCount <= m_spans.size());
+        desc.firstTessSpokeSpan + desc.tessSpokeSpanCount <= m_spans.size());
     REQUIRE(
         (desc.firstContour + desc.contourCount) * ContourWords <=
         m_contourWords.size());
     // Buffers are allocated in whole texture rows too.
     std::vector<Spoke> spokes(size_t(desc.tessDataHeight) * kTessTextureWidth);
-    for (size_t i = 0; i < desc.tessVertexSpanCount; ++i)
+    for (size_t i = 0; i < desc.tessSpokeSpanCount; ++i)
     {
-      writeSpan(desc, m_spans[desc.firstTessVertexSpan + i], &spokes);
+      writeSpan(desc, m_spans[desc.firstTessSpokeSpan + i], &spokes);
     }
 
     size_t end = spokes.size();
@@ -345,7 +345,7 @@ private:
     }
     REQUIRE(end > 0);
     // The draw shaders clamp their tessellation loads to this.
-    CHECK(end == desc.tessVertexCount);
+    CHECK(end == desc.tessSpokeCount);
     m_flushSpokes.emplace_back();
     for (size_t i = 0; i < end; ++i)
     {
@@ -397,7 +397,7 @@ private:
       return;
     }
 
-    auto vertexIndex0Of = [&](uint32_t contourID) {
+    auto spokeIndex0Of = [&](uint32_t contourID) {
       return m_contourWords
           [(desc.firstContour + contourID - 1) * ContourWords + 3];
     };
@@ -409,37 +409,36 @@ private:
              0; // Any nonzero float.
     };
     // Checks a finished contour's record, given its spokes in memory.
-    auto checkVertexIndex0 =
-        [&](uint32_t contourID, size_t first, size_t last) {
-          if (pathIDOf(desc, contourID) == 0)
-          {
-            return true; // Padding: nothing wraps to it.
-          }
-          const bool feathered = isFeathered(contourID);
-          const bool mirrored = (spokes[first].contourIDWithFlags &
-                                 TESS_FLAG_MIRRORED) != 0;
-          ++m_pathContourCount;
-          m_featheredContourCount += feathered;
-          m_mirroredFeatheredContourCount += feathered && mirrored;
-          m_mirroredDepthStencilContourCount += !feathered && mirrored;
-          // A mirrored contour is written top-down, so its logical first spoke
-          // is its last in memory.
-          const size_t expected = feathered && mirrored ? last : first;
-          if (vertexIndex0Of(contourID) != expected)
-          {
-            FAIL_CHECK(
-                "contour " << contourID
-                           << (feathered ? " (feathered"
-                                         : " (not "
-                                           "feathered")
-                           << (mirrored ? ", mirrored)" : ")")
-                           << "'s record points at spoke "
-                           << vertexIndex0Of(contourID) << ", expected "
-                           << expected << ": " << describe(first));
-            return false;
-          }
-          return true;
-        };
+    auto checkSpokeIndex0 = [&](uint32_t contourID, size_t first, size_t last) {
+      if (pathIDOf(desc, contourID) == 0)
+      {
+        return true; // Padding: nothing wraps to it.
+      }
+      const bool feathered = isFeathered(contourID);
+      const bool mirrored = (spokes[first].contourIDWithFlags &
+                             TESS_FLAG_MIRRORED) != 0;
+      ++m_pathContourCount;
+      m_featheredContourCount += feathered;
+      m_mirroredFeatheredContourCount += feathered && mirrored;
+      m_mirroredDepthStencilContourCount += !feathered && mirrored;
+      // A mirrored contour is written top-down, so its logical first spoke
+      // is its last in memory.
+      const size_t expected = feathered && mirrored ? last : first;
+      if (spokeIndex0Of(contourID) != expected)
+      {
+        FAIL_CHECK(
+            "contour " << contourID
+                       << (feathered ? " (feathered"
+                                     : " (not "
+                                       "feathered")
+                       << (mirrored ? ", mirrored)" : ")")
+                       << "'s record points at spoke "
+                       << spokeIndex0Of(contourID) << ", expected " << expected
+                       << ": " << describe(first));
+        return false;
+      }
+      return true;
+    };
     size_t contourBegin = 0;
     uint32_t paddingContourID = 0;
     size_t paddingContourBegin = 0;
@@ -491,7 +490,7 @@ private:
                                                   << describe(i));
         return;
       }
-      if (prevID != 0 && !checkVertexIndex0(prevID, contourBegin, i - 1))
+      if (prevID != 0 && !checkSpokeIndex0(prevID, contourBegin, i - 1))
       {
         return;
       }
@@ -510,7 +509,7 @@ private:
                               paddingContourID + 1 < desc.contourCount;
   }
 
-  const TessVertexSpan* m_mappedSpans = nullptr;
+  const TessSpokeSpan* m_mappedSpans = nullptr;
   const uint32_t* m_mappedContours = nullptr;
   std::vector<uint32_t> m_contourWords;
   constexpr static size_t ContourWords = sizeof(gpu::ContourData) /
@@ -525,7 +524,7 @@ private:
   size_t m_paddingContourSpanCount = 0;
   size_t m_paddedSpanCount = 0;
   std::vector<std::vector<uint32_t>> m_flushSpokes;
-  std::vector<TessVertexSpan> m_spans;
+  std::vector<TessSpokeSpan> m_spans;
   std::set<DrawType> m_drawTypes;
   size_t m_tessFlushCount = 0;
   size_t m_mixedPatchFlushCount = 0;

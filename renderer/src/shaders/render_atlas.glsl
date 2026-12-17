@@ -4,7 +4,7 @@
 
 #ifdef @VERTEX
 ATTR_BLOCK_BEGIN(Attrs)
-// [localVertexID, outset, fillCoverage, vertexType]
+// [localSpokeID, outset, fillCoverage, vertexType]
 ATTR(0, float4, @a_patchVertexData);
 ATTR(1, float4, @a_mirroredVertexData);
 ATTR_BLOCK_END

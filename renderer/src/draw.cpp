@@ -170,9 +170,9 @@ RIVE_ALWAYS_INLINE constexpr uint8_t simpleChopKey(uint8_t n)
 RIVE_ALWAYS_INLINE std::array<Vec2D, 4> convertLineToCubic(float4 endPts)
 {
   float4 controlPts = simd::mix(endPts, endPts.zwxy, float4(1 / 3.f));
-  // This data gets read in TessVertexSpan::set(), typically using 16-byte
-  // reads, so if we use matching 16-byte writes (rather than multiple smaller
-  // writes), we can avoid store forwarding stalls.
+  // This data gets read in TessSpokeSpan::set(), typically using 16-byte reads,
+  // so if we use matching 16-byte writes (rather than multiple smaller writes),
+  // we can avoid store forwarding stalls.
   std::array<Vec2D, 4> cubic;
   simd::store(&cubic[0], simd::join(endPts.xy, controlPts.xy));
   simd::store(&cubic[2], simd::join(controlPts.zw, endPts.zw));
@@ -1463,34 +1463,34 @@ size_t PathDraw::appendChoppedPieces(
   return extraRotationIdx - mainRotationCount;
 }
 
-RIVE_NEVER_INLINE uint32_t PathDraw::countStrokeContourVertices(
+RIVE_NEVER_INLINE uint32_t PathDraw::countStrokeContourSpokes(
     MidpointFanContourInfo* contour,
     bool empty,
     size_t* extraRotationIdx,
     size_t* emptyStrokeCountForCaps)
 {
-  uint32_t vertexCount = 0;
-  // Polar and parametric segments share the first and final vertices.
+  uint32_t spokeCount = 0;
+  // Polar and parametric segments share the first and final spokes.
   // Therefore:
   //
-  //   parametricVertexCount = parametricSegmentCount + 1
+  //   parametricSpokeCount = parametricSegmentCount + 1
   //
-  //   polarVertexCount = polarVertexCount + 1
+  //   polarSpokeCount = polarSegmentCount + 1
   //
-  //   mergedVertexCount
-  //     = parametricVertexCount + polarVertexCount - 2
+  //   mergedSpokeCount
+  //     = parametricSpokeCount + polarSpokeCount - 2
   //     = parametricSegmentCount + 1 + polarSegmentCount + 1 - 2
   //     = parametricSegmentCount + polarSegmentCount
   //
   for (size_t j = contour->firstRotationIdx; j < contour->endRotationIdx; ++j)
   {
-    vertexCount += m_polarSegmentCounts[j];
+    spokeCount += m_polarSegmentCounts[j];
   }
   size_t extraIdx = *extraRotationIdx;
   for (size_t end = extraIdx + contour->extraRotationCount; extraIdx < end;
        ++extraIdx)
   {
-    vertexCount += m_polarSegmentCounts[extraIdx];
+    spokeCount += m_polarSegmentCounts[extraIdx];
   }
   *extraRotationIdx = extraIdx;
 
@@ -1500,23 +1500,23 @@ RIVE_NEVER_INLINE uint32_t PathDraw::countStrokeContourVertices(
     assert(isFeatheredFill());
     uint32_t numSegmentsInFeatherJoin = feather_join_segment_count(
         m_polarSegmentsPerRadian);
-    vertexCount += contour->strokeJoinCount * (numSegmentsInFeatherJoin - 1);
+    spokeCount += contour->strokeJoinCount * (numSegmentsInFeatherJoin - 1);
   }
   else if (m_strokeJoin == StrokeJoin::round)
   {
     // Round joins share their beginning and ending spokes with the curve
     // on either side. Therefore, the number of spokes we need to allocate
     // for a round join is "joinSegmentCount - 1". Do all the -1's here.
-    vertexCount -= contour->strokeJoinCount;
+    spokeCount -= contour->strokeJoinCount;
   }
   else
   {
-    vertexCount += contour->strokeJoinCount *
-                   numSpokesInFixedJoin(m_coverageType, m_strokeJoin);
+    spokeCount += contour->strokeJoinCount *
+                  numSpokesInFixedJoin(m_coverageType, m_strokeJoin);
   }
-  // Cusp joins share both end vertices (like round joins). Their polar
-  // segments were summed above, with the other rotations.
-  vertexCount -= contour->cuspJoinCount;
+  // Cusp joins share both end spokes (like round joins). Their polar segments
+  // were summed above, with the other rotations.
+  spokeCount -= contour->cuspJoinCount;
 
   // Count stroke caps, if any.
   StrokeCap cap;
@@ -1566,9 +1566,9 @@ RIVE_NEVER_INLINE uint32_t PathDraw::countStrokeContourVertices(
     // introduce 0-tessellation-segment curves with non-empty joins to
     // carry the caps.
     *emptyStrokeCountForCaps += empty ? 2 : 1;
-    vertexCount += (contour->strokeCapSegmentCount - 1) * 2;
+    spokeCount += (contour->strokeCapSegmentCount - 1) * 2;
   }
-  return vertexCount;
+  return spokeCount;
 }
 
 void PathDraw::initForMidpointFan(
@@ -1578,8 +1578,8 @@ void PathDraw::initForMidpointFan(
   RIVE_PROF_SCOPE_L(2)
   // Only call init() once.
   assert(
-      (m_resourceCounts.midpointFanTessVertexCount |
-       m_resourceCounts.outerCubicTessVertexCount) == 0);
+      (m_resourceCounts.midpointFanTessSpokeCount |
+       m_resourceCounts.outerCubicTessSpokeCount) == 0);
 
   if (isStrokeOrFeather())
   {
@@ -1662,12 +1662,12 @@ void PathDraw::initForMidpointFan(
     maxRotations += cubicCount * 5;
     if (m_strokeJoin == StrokeJoin::round)
     {
-      // If the stroke has round joins, we also record the rotations
-      // between (pre-chopped) joins in order to calculate how many
-      // vertices are in each round join. Each line or cubic has at most
-      // one join before it, and closing a contour can add an additional
-      // join. Note that we append `contourCount` rather than the number
-      // of explicit `close` verbs to account for implicit closes.
+      // If the stroke has round joins, we also record the rotations between
+      // (pre-chopped) joins in order to calculate how many spokes are in each
+      // round join. Each line or cubic has at most one join before it, and
+      // closing a contour can add an additional join. Note that we append
+      // `contourCount` rather than the number of explicit `close` verbs to
+      // account for implicit closes.
       maxRotations += rawPath.verbCount(PathVerb::line) + cubicCount +
                       contourCount;
     }
@@ -1832,8 +1832,8 @@ void PathDraw::initForMidpointFan(
         0, // extraRotationCount
         0, // strokeCapSegmentCount
         hairlineBisectorSpokeCount,
-        0,                 // paddingVertexCount
-        RIVE_DEBUG_CODE(0) // tessVertexCount
+        0,                 // paddingSpokeCount
+        RIVE_DEBUG_CODE(0) // tessSpokeCount
     };
     contourFirstCurveIdx = curveIdx;
     contourFirstRotationIdx = rotationIdx;
@@ -2105,9 +2105,9 @@ void PathDraw::initForMidpointFan(
         m_polarSegmentCounts);
   }
 
-  // Iteration pass 2: Count the tessellation vertices in each contour.
+  // Iteration pass 2: Count the tessellation spokes in each contour.
   size_t contourFirstLineIdx = 0;
-  size_t tessVertexCount = 0;
+  size_t tessSpokeCount = 0;
   size_t nonEmptyContourCount = 0;
   size_t extraCurveIdx = m_firstExtraCurveIdx;
   size_t extraRotationIdx = m_firstExtraRotationIdx;
@@ -2115,25 +2115,25 @@ void PathDraw::initForMidpointFan(
   {
     MidpointFanContourInfo* contour = &m_midpointFanContours[i];
     size_t contourLineCount = contour->endLineIdx - contourFirstLineIdx;
-    uint32_t contourVertexCount = math::lossless_numeric_cast<uint32_t>(
-        contourLineCount * 2); // Each line tessellates to 2 vertices.
+    uint32_t contourSpokeCount = math::lossless_numeric_cast<uint32_t>(
+        contourLineCount * 2); // Each line tessellates to 2 spokes.
 
     if (contourCount == 1)
     {
       // A single contour has every curve.
-      contourVertexCount += parametricSegmentTotal;
+      contourSpokeCount += parametricSegmentTotal;
     }
     else
     {
       for (size_t c = contour->firstCurveIdx; c < contour->endCurveIdx; ++c)
       {
-        contourVertexCount += m_parametricSegmentCounts[c];
+        contourSpokeCount += m_parametricSegmentCounts[c];
       }
       for (size_t end = extraCurveIdx + contour->extraCurveCount;
            extraCurveIdx < end;
            ++extraCurveIdx)
       {
-        contourVertexCount += m_parametricSegmentCounts[extraCurveIdx];
+        contourSpokeCount += m_parametricSegmentCounts[extraCurveIdx];
       }
     }
 
@@ -2141,7 +2141,7 @@ void PathDraw::initForMidpointFan(
     {
       bool empty = contour->endLineIdx == contourFirstLineIdx &&
                    contour->endCurveIdx == contour->firstCurveIdx;
-      contourVertexCount += countStrokeContourVertices(
+      contourSpokeCount += countStrokeContourSpokes(
           contour,
           empty,
           &extraRotationIdx,
@@ -2151,28 +2151,28 @@ void PathDraw::initForMidpointFan(
     {
       // Fills don't have polar segments:
       //
-      //   mergedVertexCount = parametricVertexCount =
+      //   mergedSpokeCount = parametricSpokeCount =
       //   parametricSegmentCount + 1
       //
       // Just collect the +1 for each non-stroked curve.
       size_t contourCurveCount = contour->endCurveIdx - contour->firstCurveIdx;
-      contourVertexCount += contourCurveCount;
-      contourVertexCount += contour->hairlineBisectorSpokeCount;
+      contourSpokeCount += contourCurveCount;
+      contourSpokeCount += contour->hairlineBisectorSpokeCount;
     }
 
-    // Add padding vertices until the number of tessellation vertices in the
-    // contour is an exact multiple of kMidpointFanPatchSegmentSpan. This
-    // ensures that patch boundaries align with contour boundaries.
-    contour->paddingVertexCount = math::padding_to_align_up<
-        kMidpointFanPatchSegmentSpan>(contourVertexCount);
-    contourVertexCount += contour->paddingVertexCount;
-    assert(contourVertexCount % kMidpointFanPatchSegmentSpan == 0);
-    contour->tessVertexCount = math::lossless_numeric_cast<uint32_t>(
-        contourVertexCount);
-    if (contourVertexCount != 0)
+    // Add padding spokes until the number of tessellation spokes in the contour
+    // is an exact multiple of kMidpointFanPatchSegmentSpan. This ensures that
+    // patch boundaries align with contour boundaries.
+    contour->paddingSpokeCount = math::padding_to_align_up<
+        kMidpointFanPatchSegmentSpan>(contourSpokeCount);
+    contourSpokeCount += contour->paddingSpokeCount;
+    assert(contourSpokeCount % kMidpointFanPatchSegmentSpan == 0);
+    contour->tessSpokeCount = math::lossless_numeric_cast<uint32_t>(
+        contourSpokeCount);
+    if (contourSpokeCount != 0)
       ++nonEmptyContourCount;
 
-    tessVertexCount += contourVertexCount;
+    tessSpokeCount += contourSpokeCount;
     contourFirstLineIdx = contour->endLineIdx;
   }
 
@@ -2182,7 +2182,7 @@ void PathDraw::initForMidpointFan(
   RIVE_DEBUG_CODE(m_pendingRotationCount = rotationIdx);
   RIVE_DEBUG_CODE(m_pendingEmptyStrokeCountForCaps = emptyStrokeCountForCaps);
 
-  if (tessVertexCount > 0)
+  if (tessSpokeCount > 0)
   {
     m_resourceCounts.pathCount = 1;
     // The depthStencil vertex shader requires contourIDs to be consecutive in
@@ -2192,14 +2192,14 @@ void PathDraw::initForMidpointFan(
     m_resourceCounts.midpointFanContourCount = nonEmptyContourCount;
     // maxTessellatedSegmentCount does not get doubled when we emit both forward
     // and mirrored contours because the forward and mirrored pair both get
-    // packed into a single gpu::TessVertexSpan.
+    // packed into a single gpu::TessSpokeSpan.
     m_resourceCounts.maxTessellatedSegmentCount = lineCount + curveIdx +
                                                   emptyStrokeCountForCaps;
     m_resourceCounts
-        .midpointFanTessVertexCount = gpu::ContourDirectionsAreDoubleSided(
-                                          m_contourDirections)
-                                          ? tessVertexCount * 2
-                                          : tessVertexCount;
+        .midpointFanTessSpokeCount = gpu::ContourDirectionsAreDoubleSided(
+                                         m_contourDirections)
+                                         ? tessSpokeCount * 2
+                                         : tessSpokeCount;
     if (usesDepthStencil() && (isStroke() || m_hasHairlinePass))
     {
       // depthStencil strokes use the virtual patch buffer for better batching.
@@ -2217,7 +2217,7 @@ void PathDraw::initForMidpointFan(
                   // + outer/inner AA color pass
       }();
       m_resourceCounts.virtualPatchCount = m_resourceCounts
-                                               .midpointFanTessVertexCount /
+                                               .midpointFanTessSpokeCount /
                                            gpu::kMidpointFanPatchSegmentSpan *
                                            virtualPatchesPerPatch;
     }
@@ -2433,11 +2433,11 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
   assert(!isEmpty());
 
   assert(
-      m_resourceCounts.outerCubicTessVertexCount == 0 ||
-      m_resourceCounts.midpointFanTessVertexCount == 0);
-  uint32_t tessVertexCount = math::lossless_numeric_cast<uint32_t>(
-      m_resourceCounts.outerCubicTessVertexCount |
-      m_resourceCounts.midpointFanTessVertexCount);
+      m_resourceCounts.outerCubicTessSpokeCount == 0 ||
+      m_resourceCounts.midpointFanTessSpokeCount == 0);
+  uint32_t tessSpokeCount = math::lossless_numeric_cast<uint32_t>(
+      m_resourceCounts.outerCubicTessSpokeCount |
+      m_resourceCounts.midpointFanTessSpokeCount);
 
   const gpu::DrawContents subpassDrawContents = this->subpassDrawContents(
       signedSubpassIdx);
@@ -2465,11 +2465,11 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
       if (signedSubpassIdx == mainSubpassIdx)
       {
         // Tessellation (midpoint fan or outer cubic).
-        uint32_t tessLocation = allocateTessellationVertices(
+        uint32_t tessLocation = allocateTessellationSpokes(
             flush,
-            tessVertexCount);
-        pushTessellationData(flush, tessVertexCount, tessLocation);
-        return &pushTessellationDraw(flush, tessVertexCount, tessLocation);
+            tessSpokeCount);
+        pushTessellationData(flush, tessSpokeCount, tessLocation);
+        return &pushTessellationDraw(flush, tessSpokeCount, tessLocation);
       }
       else
       {
@@ -2514,13 +2514,10 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
       int passIdx = signedSubpassIdx + m_prepassCount;
       if (passIdx == 0)
       {
-        m_depthStencilTessLocation = allocateTessellationVertices(
+        m_depthStencilTessLocation = allocateTessellationSpokes(
             flush,
-            tessVertexCount);
-        pushTessellationData(
-            flush,
-            tessVertexCount,
-            m_depthStencilTessLocation);
+            tessSpokeCount);
+        pushTessellationData(flush, tessSpokeCount, m_depthStencilTessLocation);
       }
       if (m_hasHairlinePass && passIdx == fillPassCount)
       {
@@ -2532,7 +2529,7 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
             this,
             gpu::DrawType::depthAAStrokes,
             subpassDrawContents,
-            tessVertexCount,
+            tessSpokeCount,
             m_depthStencilTessLocation);
       }
       assert(1 <= fillPassCount && fillPassCount <= 3);
@@ -2578,7 +2575,7 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
             this,
             outerCubicDrawType,
             subpassDrawContents,
-            tessVertexCount,
+            tessSpokeCount,
             m_depthStencilTessLocation);
       }
       else
@@ -2628,7 +2625,7 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
             this,
             depthStencilDrawType,
             subpassDrawContents,
-            tessVertexCount,
+            tessSpokeCount,
             m_depthStencilTessLocation);
       }
     }
@@ -2647,7 +2644,7 @@ gpu::DrawBatch* PathDraw::pushToRenderContext(
 
 gpu::DrawBatch& PathDraw::pushTessellationDraw(
     RenderContext::LogicalFlush* flush,
-    uint32_t tessVertexCount,
+    uint32_t tessSpokeCount,
     uint32_t tessLocation)
 {
   if (m_triangulator != nullptr)
@@ -2657,7 +2654,7 @@ gpu::DrawBatch& PathDraw::pushTessellationDraw(
         this,
         gpu::DrawType::outerCurvePatches,
         m_combinedDrawContents,
-        tessVertexCount,
+        tessSpokeCount,
         tessLocation);
   }
   else
@@ -2667,82 +2664,82 @@ gpu::DrawBatch& PathDraw::pushTessellationDraw(
         isFeatheredFill() ? gpu::DrawType::midpointFanCenterAAPatches
                           : gpu::DrawType::midpointFanPatches,
         m_combinedDrawContents,
-        tessVertexCount,
+        tessSpokeCount,
         tessLocation);
   }
 }
 
 void PathDraw::pushFeatherAtlasTessellation(
     RenderContext::LogicalFlush* flush,
-    uint32_t* tessVertexCount,
-    uint32_t* tessBaseVertex)
+    uint32_t* tessSpokeCount,
+    uint32_t* tessBaseSpoke)
 {
   RIVE_PROF_SCOPE_L(2)
   assert(m_coverageType == CoverageType::featherAtlas);
   assert(!isEmpty());
   assert(
-      m_resourceCounts.outerCubicTessVertexCount == 0 ||
-      m_resourceCounts.midpointFanTessVertexCount == 0);
+      m_resourceCounts.outerCubicTessSpokeCount == 0 ||
+      m_resourceCounts.midpointFanTessSpokeCount == 0);
 
-  *tessVertexCount = math::lossless_numeric_cast<uint32_t>(
-      m_resourceCounts.outerCubicTessVertexCount |
-      m_resourceCounts.midpointFanTessVertexCount);
+  *tessSpokeCount = math::lossless_numeric_cast<uint32_t>(
+      m_resourceCounts.outerCubicTessSpokeCount |
+      m_resourceCounts.midpointFanTessSpokeCount);
 
-  *tessBaseVertex = allocateTessellationVertices(flush, *tessVertexCount);
-  pushTessellationData(flush, *tessVertexCount, *tessBaseVertex);
+  *tessBaseSpoke = allocateTessellationSpokes(flush, *tessSpokeCount);
+  pushTessellationData(flush, *tessSpokeCount, *tessBaseSpoke);
 }
 
 void PathDraw::pushTessellationData(
     RenderContext::LogicalFlush* flush,
-    uint32_t tessVertexCount,
+    uint32_t tessSpokeCount,
     uint32_t tessLocation)
 {
   RIVE_PROF_SCOPE_L(2)
   // Determine where to fill in forward and mirrored tessellations.
-  uint32_t forwardTessVertexCount, forwardTessLocation, mirroredTessVertexCount,
+  uint32_t forwardTessSpokeCount, forwardTessLocation, mirroredTessSpokeCount,
       mirroredTessLocation;
   switch (m_contourDirections)
   {
     case gpu::ContourDirections::forward:
-      forwardTessVertexCount = tessVertexCount;
+      forwardTessSpokeCount = tessSpokeCount;
       forwardTessLocation = tessLocation;
-      mirroredTessLocation = mirroredTessVertexCount = 0;
+      mirroredTessLocation = mirroredTessSpokeCount = 0;
       break;
     case gpu::ContourDirections::reverse:
-      forwardTessVertexCount = forwardTessLocation = 0;
-      mirroredTessVertexCount = tessVertexCount;
-      mirroredTessLocation = tessLocation + tessVertexCount;
+      forwardTessSpokeCount = forwardTessLocation = 0;
+      mirroredTessSpokeCount = tessSpokeCount;
+      mirroredTessLocation = tessLocation + tessSpokeCount;
       break;
     case gpu::ContourDirections::reverseThenForward:
       // The reverse and forward tessellations are allocated contiguously,
-      // with a combined vertex count of "tessVertexCount".
-      // (tessVertexCount/2 vertices each.)
-      assert(tessVertexCount % 2 == 0);
-      forwardTessVertexCount = mirroredTessVertexCount = tessVertexCount / 2;
+      // with a combined spoke count of "tessSpokeCount".
+      // (tessSpokeCount/2 spokes each.)
+      assert(tessSpokeCount % 2 == 0);
+      forwardTessSpokeCount = mirroredTessSpokeCount = tessSpokeCount / 2;
       forwardTessLocation = mirroredTessLocation = tessLocation +
-                                                   tessVertexCount / 2;
+                                                   tessSpokeCount / 2;
       break;
     case gpu::ContourDirections::forwardThenReverse:
       // The reverse and forward tessellations are allocated contiguously,
-      // with a combined vertex count of "tessVertexCount".
-      // (tessVertexCount/2 vertices each.)
-      assert(tessVertexCount % 2 == 0);
-      forwardTessVertexCount = mirroredTessVertexCount = tessVertexCount / 2;
+      // with a combined spoke count of "tessSpokeCount".
+      // (tessSpokeCount/2 spokes each.)
+      assert(tessSpokeCount % 2 == 0);
+      forwardTessSpokeCount = mirroredTessSpokeCount = tessSpokeCount / 2;
       forwardTessLocation = tessLocation;
-      mirroredTessLocation = tessLocation + tessVertexCount;
+      mirroredTessLocation = tessLocation + tessSpokeCount;
       break;
   }
 
-  // Write out the TessVertexSpans and path contours.
+  // Write out the TessSpokeSpans and path contours.
   RenderContext::TessellationWriter tessWriter(
       flush,
       m_pathID,
       m_contourPathParams,
       m_inkbleedComplement,
       m_contourDirections,
-      forwardTessVertexCount,
+      forwardTessSpokeCount,
       forwardTessLocation,
-      mirroredTessVertexCount,
+      mirroredTessSpokeCount,
       mirroredTessLocation,
       math::lossless_numeric_cast<uint32_t>(m_resourceCounts.contourCount()),
       m_triangulator != nullptr,
@@ -2774,7 +2771,7 @@ void PathDraw::pushMidpointFanTessellationData(
   {
     // Push a contour and curve records.
     const MidpointFanContourInfo& contour = m_midpointFanContours[i];
-    if (contour.tessVertexCount == 0)
+    if (contour.tessSpokeCount == 0)
     {
       // The depthStencil vertex shader requires contourIDs to be consecutive in
       // the tessellation texture. A contour that doesn't write spokes (e.g., a
@@ -2854,8 +2851,8 @@ void PathDraw::pushMidpointFanTessellationData(
                                                     midpoint,
                                                     isStroke(),
                                                     contour.closed,
-                                                    contour.paddingVertexCount,
-                                                    contour.tessVertexCount);
+                                                    contour.paddingSpokeCount,
+                                                    contour.tessSpokeCount);
 
     // When we don't have round joins, the number of segments per join is
     // constant. (Round joins have a variable number of segments per join,
@@ -3498,11 +3495,11 @@ void PathDraw::iterateOuterCubics(RenderContext::TessellationWriter* tessWriter)
       m_resourceCounts.outerCubicContourCount = nonEmptyContourCount;
       // maxTessellatedSegmentCount does not get doubled when we emit both
       // forward and mirrored contours because the forward and mirrored
-      // pair both get packed into a single gpu::TessVertexSpan.
+      // pair both get packed into a single gpu::TessSpokeSpan.
       m_resourceCounts.maxTessellatedSegmentCount = patchCount;
       // outerCubic patches emit their tessellated geometry twice: once
       // forward and once mirrored.
-      m_resourceCounts.outerCubicTessVertexCount =
+      m_resourceCounts.outerCubicTessSpokeCount =
           gpu::ContourDirectionsAreDoubleSided(m_contourDirections)
               ? patchCount * OuterCubicPatchSegmentSpanPlusBowtie * 2
               : patchCount * OuterCubicPatchSegmentSpanPlusBowtie;
@@ -3563,9 +3560,9 @@ void PathDraw::iterateOuterCubics(RenderContext::TessellationWriter* tessWriter)
     assert(patchCount == m_resourceCounts.maxTessellatedSegmentCount);
     assert(
         patchCount * OuterCubicPatchSegmentSpanPlusBowtie * 2 ==
-            m_resourceCounts.outerCubicTessVertexCount ||
+            m_resourceCounts.outerCubicTessSpokeCount ||
         patchCount * OuterCubicPatchSegmentSpanPlusBowtie ==
-            m_resourceCounts.outerCubicTessVertexCount);
+            m_resourceCounts.outerCubicTessSpokeCount);
   }
 }
 

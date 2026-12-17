@@ -18,7 +18,7 @@ ATTR(0, packed_float3, @a_triangleVertex);
   #else
 // Unreal compiler breaks if these declarations are multi line.
 // clang-format off
-ATTR(0, float4, @a_patchVertexData); // [localVertexID, outset, fillCoverage, vertexType]
+ATTR(0, float4, @a_patchVertexData); // [localSpokeID, outset, fillCoverage, vertexType]
 // clang-format on
 ATTR(1, float4, @a_mirroredVertexData);
   #endif

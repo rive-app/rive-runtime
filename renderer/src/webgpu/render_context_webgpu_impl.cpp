@@ -514,7 +514,7 @@ public:
                     },
             },
             {
-                .binding = TESS_VERTEX_TEXTURE_IDX,
+                .binding = TESS_SPOKE_TEXTURE_IDX,
                 .visibility = wgpu::ShaderStage::Vertex,
                 .texture =
                     {
@@ -696,7 +696,7 @@ public:
         // where the WebGPU driver doesn't get any shader introspection to know
         // which textures need that state. Assign non-filtering samplers.
         {
-            .binding = TESS_VERTEX_TEXTURE_IDX,
+            .binding = TESS_SPOKE_TEXTURE_IDX,
             .visibility = wgpu::ShaderStage::Vertex,
             .sampler = {.type = wgpu::SamplerBindingType::NonFiltering},
         },
@@ -903,7 +903,7 @@ private:
   wgpu::RenderPipeline m_renderPipeline;
 };
 
-// Renders tessellated vertices to the tessellation texture.
+// Renders tessellated spokes to the tessellation texture.
 class RenderContextWebGPUImpl::TessellatePipeline
 {
 public:
@@ -1018,7 +1018,7 @@ public:
     };
     // arrayStride and stepMode are defined in different orders in webgpu1
     // vs webgpu2, so can't be in the designated initializer.
-    vertexBufferLayout.arrayStride = sizeof(gpu::TessVertexSpan);
+    vertexBufferLayout.arrayStride = sizeof(gpu::TessSpokeSpan);
     vertexBufferLayout.stepMode = wgpu::VertexStepMode::Instance;
 
     wgpu::ColorTargetState colorTargetState = {
@@ -1065,7 +1065,7 @@ private:
   wgpu::RenderPipeline m_renderPipeline;
 };
 
-// Renders tessellated vertices to the tessellation texture.
+// Renders tessellated spokes to the tessellation texture.
 class RenderContextWebGPUImpl::FeatherAtlasPipeline
 {
 public:
@@ -1119,8 +1119,8 @@ public:
         glsl << "#define " GLSL_DISABLE_SHADER_STORAGE_BUFFERS " true\n";
       }
       // WebGPU tessellates with the raster pipeline.
-      glsl << "#define " GLSL_TESS_VERTEX_SOURCE " "
-           << TESS_VERTEX_SOURCE_TEXTURE << '\n';
+      glsl << "#define " GLSL_TESS_SPOKE_SOURCE " " << TESS_SPOKE_SOURCE_TEXTURE
+           << '\n';
       glsl << glsl::glsl << '\n';
       glsl << glsl::constants << '\n';
       glsl << glsl::flush_uniforms << '\n';
@@ -1441,8 +1441,8 @@ public:
         }
         // WebGPU tessellates with the raster pipeline, even when Wagyu runs on
         // Vulkan.
-        glsl << "#define " GLSL_TESS_VERTEX_SOURCE " "
-             << TESS_VERTEX_SOURCE_TEXTURE << '\n';
+        glsl << "#define " GLSL_TESS_SPOKE_SOURCE " "
+             << TESS_SPOKE_SOURCE_TEXTURE << '\n';
         glsl << gpu::glsl::glsl << '\n';
         glsl << gpu::glsl::constants << '\n';
         glsl << glsl::flush_uniforms << '\n';
@@ -2113,7 +2113,7 @@ void RenderContextWebGPUImpl::initGPUObjects()
       // where the WebGPU driver doesn't get any shader introspection to know
       // which textures need that state. Assign non-filtering samplers.
       {
-          .binding = TESS_VERTEX_TEXTURE_IDX,
+          .binding = TESS_SPOKE_TEXTURE_IDX,
           .sampler = m_imageSamplers[nearestClampKey],
       },
       {
@@ -3135,11 +3135,11 @@ void RenderContextWebGPUImpl::resizeGradientTexture(
   m_gradientTextureView = m_gradientTexture.CreateView();
 }
 
-void RenderContextWebGPUImpl::resizeTessellationStorage(uint32_t vertexCount)
+void RenderContextWebGPUImpl::resizeTessellationStorage(uint32_t spokeCount)
 {
-  assert(vertexCount % kTessTextureWidth == 0);
+  assert(spokeCount % kTessTextureWidth == 0);
   uint32_t width = kTessTextureWidth;
-  uint32_t height = vertexCount / kTessTextureWidth;
+  uint32_t height = spokeCount / kTessTextureWidth;
   width = std::max(width, 1u);
   height = std::max(height, 1u);
 
@@ -3150,8 +3150,8 @@ void RenderContextWebGPUImpl::resizeTessellationStorage(uint32_t vertexCount)
       .format = wgpu::TextureFormat::RGBA32Uint,
   };
 
-  m_tessVertexTexture = m_device.CreateTexture(&desc);
-  m_tessVertexTextureView = m_tessVertexTexture.CreateView();
+  m_tessSpokeTexture = m_device.CreateTexture(&desc);
+  m_tessSpokeTextureView = m_tessSpokeTexture.CreateView();
 }
 
 void RenderContextWebGPUImpl::resizeFeatherAtlasTexture(
@@ -4489,8 +4489,8 @@ void RenderContextWebGPUImpl::flush(const FlushDescriptor& desc)
             .textureView = m_gaussianIntegralTextureView,
         },
         {
-            .binding = TESS_VERTEX_TEXTURE_IDX,
-            .textureView = m_tessVertexTextureView,
+            .binding = TESS_SPOKE_TEXTURE_IDX,
+            .textureView = m_tessSpokeTextureView,
         },
         {
             .binding = FEATHER_ATLAS_TEXTURE_IDX,
@@ -4563,8 +4563,8 @@ void RenderContextWebGPUImpl::flush(const FlushDescriptor& desc)
     gradPass.End();
   }
 
-  // Tessellate all curves into vertices in the tessellation texture.
-  if (desc.tessVertexSpanCount > 0)
+  // Tessellate all curves into spokes in the tessellation texture.
+  if (desc.tessSpokeSpanCount > 0)
   {
     wgpu::BindGroupDescriptor tessBindGroupDesc = {
         .layout = m_tessellatePipeline->perFlushBindingsLayout(),
@@ -4573,7 +4573,7 @@ void RenderContextWebGPUImpl::flush(const FlushDescriptor& desc)
     };
 
     wgpu::RenderPassColorAttachment attachment{
-        .view = m_tessVertexTextureView,
+        .view = m_tessSpokeTextureView,
         .loadOp = wgpu::LoadOp::Clear,
         .storeOp = wgpu::StoreOp::Store,
         .clearValue = {},
@@ -4597,7 +4597,7 @@ void RenderContextWebGPUImpl::flush(const FlushDescriptor& desc)
     tessPass.SetVertexBuffer(
         0,
         webgpu_buffer(tessSpanBufferRing()),
-        desc.firstTessVertexSpan * sizeof(gpu::TessVertexSpan));
+        desc.firstTessSpokeSpan * sizeof(gpu::TessSpokeSpan));
     tessPass.SetIndexBuffer(m_tessSpanIndexBuffer, wgpu::IndexFormat::Uint16);
     tessPass.SetBindGroup(
         PER_FLUSH_BINDINGS_SET,
@@ -4605,7 +4605,7 @@ void RenderContextWebGPUImpl::flush(const FlushDescriptor& desc)
     tessPass.SetBindGroup(WEBGPU_SAMPLER_BINDINGS_SET, m_samplerBindings);
     tessPass.DrawIndexed(
         std::size(gpu::kTessSpanIndices),
-        desc.tessVertexSpanCount,
+        desc.tessSpokeSpanCount,
         0,
         0,
         0);
@@ -5068,7 +5068,7 @@ void RenderContextWebGPUImpl::flush(const FlushDescriptor& desc)
       case DrawType::midpointFanCenterAAPatches:
       case DrawType::outerCurvePatches:
       {
-        // Draw PLS patches that connect the tessellation vertices.
+        // Draw PLS patches that connect the tessellation spokes.
         drawEncoder.SetVertexBuffer(0, m_pathPatchVertexBuffer);
         drawEncoder.SetIndexBuffer(
             m_pathPatchIndexBuffer,

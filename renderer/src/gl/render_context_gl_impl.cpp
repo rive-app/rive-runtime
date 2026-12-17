@@ -377,7 +377,7 @@ RenderContextGLImpl::RenderContextGLImpl(
   for (int i = 0; i < 4; ++i)
   {
     glEnableVertexAttribArray(i);
-    // Draw two instances per TessVertexSpan: one normal and one optional
+    // Draw two instances per TessSpokeSpan: one normal and one optional
     // reflection.
     glVertexAttribDivisor(i, 1);
   }
@@ -474,7 +474,7 @@ RenderContextGLImpl::RenderContextGLImpl(
 RenderContextGLImpl::~RenderContextGLImpl()
 {
   glDeleteTextures(1, &m_gradientTexture);
-  glDeleteTextures(1, &m_tessVertexTexture);
+  glDeleteTextures(1, &m_tessSpokeTexture);
 
   // Because glutils wrappers delete GL objects that might affect bindings.
   m_state->invalidate();
@@ -669,8 +669,8 @@ void RenderContextGLImpl::buildFeatherAtlasRenderPipelines()
 
 void RenderContextGLImpl::invalidateGLState()
 {
-  glActiveTexture(GL_TEXTURE0 + TESS_VERTEX_TEXTURE_IDX);
-  glBindTexture(GL_TEXTURE_2D, m_tessVertexTexture);
+  glActiveTexture(GL_TEXTURE0 + TESS_SPOKE_TEXTURE_IDX);
+  glBindTexture(GL_TEXTURE_2D, m_tessSpokeTexture);
 
   glActiveTexture(GL_TEXTURE0 + GRAD_TEXTURE_IDX);
   glBindTexture(GL_TEXTURE_2D, m_gradientTexture);
@@ -1238,21 +1238,21 @@ void RenderContextGLImpl::resizeGradientTexture(uint32_t width, uint32_t height)
       0);
 }
 
-void RenderContextGLImpl::resizeTessellationStorage(uint32_t vertexCount)
+void RenderContextGLImpl::resizeTessellationStorage(uint32_t spokeCount)
 {
-  assert(vertexCount % kTessTextureWidth == 0);
+  assert(spokeCount % kTessTextureWidth == 0);
   uint32_t width = kTessTextureWidth;
-  uint32_t height = vertexCount / kTessTextureWidth;
-  glDeleteTextures(1, &m_tessVertexTexture);
+  uint32_t height = spokeCount / kTessTextureWidth;
+  glDeleteTextures(1, &m_tessSpokeTexture);
   if (width == 0 || height == 0)
   {
-    m_tessVertexTexture = 0;
+    m_tessSpokeTexture = 0;
   }
   else
   {
-    glGenTextures(1, &m_tessVertexTexture);
-    glActiveTexture(GL_TEXTURE0 + TESS_VERTEX_TEXTURE_IDX);
-    glBindTexture(GL_TEXTURE_2D, m_tessVertexTexture);
+    glGenTextures(1, &m_tessSpokeTexture);
+    glActiveTexture(GL_TEXTURE0 + TESS_SPOKE_TEXTURE_IDX);
+    glBindTexture(GL_TEXTURE_2D, m_tessSpokeTexture);
     glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32UI, width, height);
     glutils::SetTexture2DSamplingParams(GL_NEAREST, GL_NEAREST);
   }
@@ -1262,7 +1262,7 @@ void RenderContextGLImpl::resizeTessellationStorage(uint32_t vertexCount)
       GL_FRAMEBUFFER,
       GL_COLOR_ATTACHMENT0,
       GL_TEXTURE_2D,
-      m_tessVertexTexture,
+      m_tessSpokeTexture,
       0);
 }
 
@@ -1292,8 +1292,8 @@ void RenderContextGLImpl::FeatherAtlasProgram::compile(
       FLUSH_UNIFORM_BUFFER_IDX);
   glutils::Uniform1iByName(
       m_program,
-      GLSL_tessVertexTexture,
-      TESS_VERTEX_TEXTURE_IDX);
+      GLSL_tessSpokeTexture,
+      TESS_SPOKE_TEXTURE_IDX);
   glutils::Uniform1iByName(
       m_program,
       GLSL_gaussianIntegralTexture,
@@ -1962,8 +1962,8 @@ bool RenderContextGLImpl::DrawProgram::advanceCreation(
   {
     glutils::Uniform1iByName(
         m_id,
-        GLSL_tessVertexTexture,
-        TESS_VERTEX_TEXTURE_IDX);
+        GLSL_tessSpokeTexture,
+        TESS_SPOKE_TEXTURE_IDX);
   }
   // Since atomic mode emits the color of the *previous* path, it needs the
   // gradient texture bound for every draw.
@@ -2409,8 +2409,8 @@ void RenderContextGLImpl::flush(const FlushDescriptor& desc)
     }
   }
 
-  // Tessellate all curves into vertices in the tessellation texture.
-  if (desc.tessVertexSpanCount > 0)
+  // Tessellate all curves into spokes in the tessellation texture.
+  if (desc.tessSpokeSpanCount > 0)
   {
     m_state->bindProgram(m_tessellateProgram);
     glBindFramebuffer(GL_FRAMEBUFFER, m_tessellateFBO);
@@ -2421,13 +2421,13 @@ void RenderContextGLImpl::flush(const FlushDescriptor& desc)
     GLenum colorAttachment0 = GL_COLOR_ATTACHMENT0;
     glInvalidateFramebuffer(GL_FRAMEBUFFER, 1, &colorAttachment0);
     for (auto [chunkInstanceCount, chunkBaseInstance] : RangeChunker(
-             desc.tessVertexSpanCount,
-             math::lossless_numeric_cast<uint32_t>(desc.firstTessVertexSpan),
+             desc.tessSpokeSpanCount,
+             math::lossless_numeric_cast<uint32_t>(desc.firstTessSpokeSpan),
              m_capabilities.maxSupportedInstancesPerFlush))
 
     {
       size_t tessSpanOffsetInBytes = chunkBaseInstance *
-                                     sizeof(gpu::TessVertexSpan);
+                                     sizeof(gpu::TessSpokeSpan);
       for (GLuint i = 0; i < 3; ++i)
       {
         glVertexAttribPointer(
@@ -2435,17 +2435,17 @@ void RenderContextGLImpl::flush(const FlushDescriptor& desc)
             4,
             GL_FLOAT,
             GL_FALSE,
-            sizeof(TessVertexSpan),
+            sizeof(TessSpokeSpan),
             reinterpret_cast<const void*>(tessSpanOffsetInBytes + i * 4 * 4));
       }
       glVertexAttribIPointer(
           3,
           4,
           GL_UNSIGNED_INT,
-          sizeof(TessVertexSpan),
+          sizeof(TessSpokeSpan),
           reinterpret_cast<const void*>(
               tessSpanOffsetInBytes +
-              offsetof(TessVertexSpan, vertexPlacement.data[2])));
+              offsetof(TessSpokeSpan, spokePlacement.data[2])));
       flushInjector.flushBeforeInstancedDrawIfNeeded(chunkInstanceCount);
       glDrawElementsInstanced(
           GL_TRIANGLES,

@@ -62,7 +62,7 @@ public:
   MAKE_MAP_UNMAP(1, PathBuffer)
   MAKE_MAP_UNMAP(2, ContourBuffer)
   MAKE_MAP_UNMAP(3, GradSpanBuffer)
-  MAKE_MAP_UNMAP(4, TessVertexSpanBuffer)
+  MAKE_MAP_UNMAP(4, TessSpokeSpanBuffer)
   MAKE_MAP_UNMAP(5, TriangleVertexBuffer)
   MAKE_MAP_UNMAP(6, ImageRectInstanceBuffer)
   MAKE_MAP_UNMAP(7, ImageMeshInstanceBuffer)

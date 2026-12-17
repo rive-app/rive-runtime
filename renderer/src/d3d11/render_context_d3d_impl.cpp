@@ -1330,8 +1330,8 @@ std::unique_ptr<BufferRing> RenderContextD3DImpl::makeVertexBufferRing(
 std::unique_ptr<BufferRing> RenderContextD3DImpl::makeTessSpanBufferRing(
     size_t capacityInBytes)
 {
-  // The compute shader reads each TessVertexSpan as 4 uint4s.
-  static_assert(sizeof(gpu::TessVertexSpan) % (sizeof(uint32_t) * 4) == 0);
+  // The compute shader reads each TessSpokeSpan as 4 uint4s.
+  static_assert(sizeof(gpu::TessSpokeSpan) % (sizeof(uint32_t) * 4) == 0);
   return capacityInBytes != 0 ? std::make_unique<StructuredBufferRingD3D>(
                                     this,
                                     capacityInBytes,
@@ -1659,46 +1659,46 @@ void RenderContextD3DImpl::resizeGradientTexture(
   }
 }
 
-void RenderContextD3DImpl::resizeTessellationStorage(uint32_t vertexCount)
+void RenderContextD3DImpl::resizeTessellationStorage(uint32_t spokeCount)
 {
-  if (vertexCount == 0)
+  if (spokeCount == 0)
   {
-    m_tessVertexBuffer = nullptr;
-    m_tessVertexBufferSRV = nullptr;
-    m_tessVertexBufferUAV = nullptr;
+    m_tessSpokeBuffer = nullptr;
+    m_tessSpokeBufferSRV = nullptr;
+    m_tessSpokeBufferUAV = nullptr;
     return;
   }
 
   D3D11_BUFFER_DESC desc{};
-  desc.ByteWidth = vertexCount * gpu::TessVertexSizeInBytes;
+  desc.ByteWidth = spokeCount * gpu::TessSpokeSizeInBytes;
   desc.Usage = D3D11_USAGE_DEFAULT;
   desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-  desc.StructureByteStride = gpu::TessVertexSizeInBytes;
+  desc.StructureByteStride = gpu::TessSpokeSizeInBytes;
   desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
   VERIFY_OK(m_gpu->CreateBuffer(
       &desc,
       nullptr,
-      m_tessVertexBuffer.ReleaseAndGetAddressOf()));
+      m_tessSpokeBuffer.ReleaseAndGetAddressOf()));
 
   D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
   srvDesc.Format = DXGI_FORMAT_UNKNOWN;
   srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
   srvDesc.Buffer.FirstElement = 0;
-  srvDesc.Buffer.NumElements = vertexCount;
+  srvDesc.Buffer.NumElements = spokeCount;
   VERIFY_OK(m_gpu->CreateShaderResourceView(
-      m_tessVertexBuffer.Get(),
+      m_tessSpokeBuffer.Get(),
       &srvDesc,
-      m_tessVertexBufferSRV.ReleaseAndGetAddressOf()));
+      m_tessSpokeBufferSRV.ReleaseAndGetAddressOf()));
 
   D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
   uavDesc.Format = DXGI_FORMAT_UNKNOWN;
   uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
   uavDesc.Buffer.FirstElement = 0;
-  uavDesc.Buffer.NumElements = vertexCount;
+  uavDesc.Buffer.NumElements = spokeCount;
   VERIFY_OK(m_gpu->CreateUnorderedAccessView(
-      m_tessVertexBuffer.Get(),
+      m_tessSpokeBuffer.Get(),
       &uavDesc,
-      m_tessVertexBufferUAV.ReleaseAndGetAddressOf()));
+      m_tessSpokeBufferUAV.ReleaseAndGetAddressOf()));
 }
 
 void RenderContextD3DImpl::resizeFeatherAtlasTexture(
@@ -2014,19 +2014,19 @@ void RenderContextD3DImpl::flush(const FlushDescriptor& desc)
         math::lossless_numeric_cast<UINT>(desc.firstGradSpan));
   }
 
-  // Tessellate all curves into vertices in the tess vertex buffer.
-  if (desc.tessVertexSpanCount > 0)
+  // Tessellate all curves into spokes in the tess spoke buffer.
+  if (desc.tessSpokeSpanCount > 0)
   {
     RIVE_PROF_GPUNAME_L(1, "Tessellate Curves");
 
     // Upload the flush's spans to the start of the GPU buffer, where the shader
     // indexes them from.
     ID3D11ShaderResourceView*
-        tessSpanSRV = flush_structured_buffer<gpu::TessVertexSpan>(
+        tessSpanSRV = flush_structured_buffer<gpu::TessSpokeSpan>(
             m_gpuContext.Get(),
             tessSpanBufferRing(),
-            desc.tessVertexSpanCount,
-            math::lossless_numeric_cast<UINT>(desc.firstTessVertexSpan));
+            desc.tessSpokeSpanCount,
+            math::lossless_numeric_cast<UINT>(desc.firstTessSpokeSpan));
 
     m_pipelineManager.setTessellateComputeState();
     m_gpuContext->CSSetConstantBuffers(
@@ -2047,21 +2047,21 @@ void RenderContextD3DImpl::flush(const FlushDescriptor& desc)
         1,
         &samplers[GAUSSIAN_INTEGRAL_TEXTURE_IDX - GRAD_TEXTURE_IDX]);
     m_gpuContext->CSSetUnorderedAccessViews(
-        TESS_VERTEX_OUTPUT_BUFFER_IDX,
+        TESS_SPOKE_OUTPUT_BUFFER_IDX,
         1,
-        m_tessVertexBufferUAV.GetAddressOf(),
+        m_tessSpokeBufferUAV.GetAddressOf(),
         nullptr);
     // Note: ClearState() already unbound this buffer's SRV, which would
     // otherwise conflict with the UAV.
 
     auto [tessWorkgroupGridX, tessWorkgroupGridY] = gpu::
-        tessComputeWorkgroupGrid(desc.tessVertexSpanCount);
+        tessComputeWorkgroupGrid(desc.tessSpokeSpanCount);
     m_gpuContext->Dispatch(tessWorkgroupGridX, tessWorkgroupGridY, 1);
 
     // Unbind so the draws can read the buffer. D3D11 inserts the barrier.
     ID3D11UnorderedAccessView* nullUAV = nullptr;
     m_gpuContext->CSSetUnorderedAccessViews(
-        TESS_VERTEX_OUTPUT_BUFFER_IDX,
+        TESS_SPOKE_OUTPUT_BUFFER_IDX,
         1,
         &nullUAV,
         nullptr);
@@ -2094,9 +2094,9 @@ void RenderContextD3DImpl::flush(const FlushDescriptor& desc)
   // Unbind the grad texture as a render target before binding it as an image.
   m_gpuContext->OMSetRenderTargets(0, NULL, NULL);
   m_gpuContext->VSSetShaderResources(
-      TESS_VERTEX_BUFFER_IDX,
+      TESS_SPOKE_BUFFER_IDX,
       1,
-      m_tessVertexBufferSRV.GetAddressOf());
+      m_tessSpokeBufferSRV.GetAddressOf());
   m_gpuContext->PSSetShaderResources(
       GRAD_TEXTURE_IDX,
       1,

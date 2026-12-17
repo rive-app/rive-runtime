@@ -402,13 +402,13 @@ public:
   GrInnerFanTriangulator* triangulator() const { return m_triangulator; }
 
   // True if the path has 0 triangles (regardless of triangulation mode).
-  // NOTE: "outerCubicTessVertexCount != 0" is a valid proxy for interior
+  // NOTE: "outerCubicTessSpokeCount != 0" is a valid proxy for interior
   // triangles as well: In non-MSAA, flat edges always get an outerCubic patch
   // for AA, and in MSAA, interior triangles go through outerCubic patches.
   bool isEmpty() const
   {
-    return (m_resourceCounts.midpointFanTessVertexCount |
-            m_resourceCounts.outerCubicTessVertexCount) == 0;
+    return (m_resourceCounts.midpointFanTessSpokeCount |
+            m_resourceCounts.outerCubicTessSpokeCount) == 0;
   }
   // True if we should output the triangulator's triangles in the opposite
   // winding direction because the view matrix is left-handed.
@@ -440,8 +440,8 @@ public:
   // that gets rendered separately to the offscreen atlas.
   void pushFeatherAtlasTessellation(
       RenderContext::LogicalFlush*,
-      uint32_t* tessVertexCount,
-      uint32_t* tessBaseVertex);
+      uint32_t* tessSpokeCount,
+      uint32_t* tessBaseSpoke);
 
   void releaseRefs() override;
 
@@ -464,8 +464,8 @@ protected:
     size_t extraRotationCount; // Rotations from appendChoppedPieces()
     uint32_t strokeCapSegmentCount;
     uint32_t hairlineBisectorSpokeCount; // Extra AA spokes at sharp corners.
-    uint32_t paddingVertexCount;
-    uint32_t tessVertexCount; // Including padding.
+    uint32_t paddingSpokeCount;
+    uint32_t tessSpokeCount; // Including padding.
   };
 
   struct OuterCubicContourInfo
@@ -488,9 +488,9 @@ protected:
       size_t contourCount,
       size_t mainRotationCount);
 
-  // Counts the vertices a stroked or feathered contour adds for its polar
+  // Counts the spokes a stroked or feathered contour adds for its polar
   // segments, joins and caps.
-  uint32_t countStrokeContourVertices(
+  uint32_t countStrokeContourSpokes(
       MidpointFanContourInfo*,
       bool empty,
       size_t* extraRotationIdx,
@@ -501,28 +501,28 @@ protected:
   // the caller.
   void initForInteriorTriangulation(RenderContext*, GrInnerFanTriangulator*);
 
-  uint32_t allocateTessellationVertices(
+  uint32_t allocateTessellationSpokes(
       RenderContext::LogicalFlush* flush,
-      uint32_t tessVertexCount)
+      uint32_t tessSpokeCount)
   {
     if (m_triangulator != nullptr)
-      return flush->allocateOuterCubicTessVertices(tessVertexCount);
+      return flush->allocateOuterCubicTessSpokes(tessSpokeCount);
     else
-      return flush->allocateMidpointFanTessVertices(tessVertexCount);
+      return flush->allocateMidpointFanTessSpokes(tessSpokeCount);
   }
 
   // Calls LogicalFlush::pushOuterCubicsDraw() or
   // LogicalFlush::pushMidpointFanDraw() for this PathDraw.
   gpu::DrawBatch& pushTessellationDraw(
       RenderContext::LogicalFlush*,
-      uint32_t tessVertexCount,
+      uint32_t tessSpokeCount,
       uint32_t tessLocation);
 
-  // Pushes TessVertexSpans that will tessellate this PathDraw at the given
+  // Pushes TessSpokeSpans that will tessellate this PathDraw at the given
   // location.
   void pushTessellationData(
       RenderContext::LogicalFlush*,
-      uint32_t tessVertexCount,
+      uint32_t tessSpokeCount,
       uint32_t tessLocation);
 
   // Pushes the contours and cubics to the renderContext for a

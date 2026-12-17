@@ -256,7 +256,7 @@ private:
       size_t capacityInBytes) override;
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override;
-  void resizeTessellationStorage(uint32_t vertexCount) override;
+  void resizeTessellationStorage(uint32_t spokeCount) override;
   void resizeFeatherAtlasTexture(uint32_t width, uint32_t height) override;
 
   void flush(const FlushDescriptor&) override;
@@ -285,9 +285,9 @@ private:
   ComPtr<ID3D11ShaderResourceView> m_gaussianIntegralTextureSRV;
 
   // Written by the tessellation compute shader and read by the draws.
-  ComPtr<ID3D11Buffer> m_tessVertexBuffer;
-  ComPtr<ID3D11ShaderResourceView> m_tessVertexBufferSRV;
-  ComPtr<ID3D11UnorderedAccessView> m_tessVertexBufferUAV;
+  ComPtr<ID3D11Buffer> m_tessSpokeBuffer;
+  ComPtr<ID3D11ShaderResourceView> m_tessSpokeBufferSRV;
+  ComPtr<ID3D11UnorderedAccessView> m_tessSpokeBufferUAV;
 
   ComPtr<ID3D11Texture2D> m_featherAtlasTexture;
   ComPtr<ID3D11ShaderResourceView> m_featherAtlasTextureSRV;

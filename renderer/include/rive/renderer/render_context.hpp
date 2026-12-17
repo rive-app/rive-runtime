@@ -581,7 +581,7 @@ private:
   WriteOnlyMappedMemory<gpu::ContourData> m_contourData;
   WriteOnlyMappedMemory<gpu::VirtualPatchData> m_virtualPatchData;
   WriteOnlyMappedMemory<gpu::GradientSpan> m_gradSpanData;
-  WriteOnlyMappedMemory<gpu::TessVertexSpan> m_tessSpanData;
+  WriteOnlyMappedMemory<gpu::TessSpokeSpan> m_tessSpanData;
   WriteOnlyMappedMemory<gpu::TriangleVertex> m_triangleVertexData;
   WriteOnlyMappedMemory<gpu::ImageRectInstance> m_imageRectInstanceData;
   WriteOnlyMappedMemory<gpu::ImageMeshInstance> m_imageMeshInstanceData;
@@ -654,9 +654,8 @@ private:
 
     // Access this flush's gpu::FlushDescriptor (which is not valid until
     // layoutResources()). NOTE: Some fields in the FlushDescriptor
-    // (tessVertexSpanCount, hasTriangleVertices, drawList, and
-    // combinedShaderFeatures) do not become valid until after
-    // writeResources().
+    // (tessSpokeSpanCount, hasTriangleVertices, drawList, and
+    // combinedShaderFeatures) do not become valid until after writeResources().
     const gpu::FlushDescriptor& desc()
     {
       assert(m_hasDoneLayout);
@@ -743,8 +742,8 @@ private:
         return midpointFanContourCount + outerCubicContourCount;
       }
 
-      size_t midpointFanTessVertexCount = 0;
-      size_t outerCubicTessVertexCount = 0;
+      size_t midpointFanTessSpokeCount = 0;
+      size_t outerCubicTessSpokeCount = 0;
       size_t pathCount = 0;
       size_t midpointFanContourCount = 0;
       size_t outerCubicContourCount = 0;
@@ -832,27 +831,27 @@ private:
     // buffers.
     void writeResources();
 
-    // Reserves a span of "count" vertices from the "midpointFanPatches"
+    // Reserves a span of "count" spokes from the "midpointFanPatches"
     // section of the tessellation texture.
     //
     // This method must be called for a total count of precisely
-    // "m_resourceCounts.midpointFanTessVertexCount" vertices.
+    // "m_resourceCounts.midpointFanTessSpokeCount" spokes.
     //
-    // The caller must fill these vertices in with TessellationWriter.
+    // The caller must fill these spokes in with TessellationWriter.
     //
-    // Returns the index of the first vertex in the newly allocated span.
-    uint32_t allocateMidpointFanTessVertices(uint32_t count);
+    // Returns the index of the first spoke in the newly allocated span.
+    uint32_t allocateMidpointFanTessSpokes(uint32_t count);
 
-    // Reserves a span of "count" vertices from the "outerCurvePatches"
+    // Reserves a span of "count" spokes from the "outerCurvePatches"
     // section of the tessellation texture.
     //
     // This method must be called for a total count of precisely
-    // "m_resourceCounts.outerCubicTessVertexCount" vertices.
+    // "m_resourceCounts.outerCubicTessSpokeCount" spokes.
     //
-    // The caller must fill these vertices in with TessellationWriter.
+    // The caller must fill these spokes in with TessellationWriter.
     //
-    // Returns the index of the first vertex in the newly allocated span.
-    uint32_t allocateOuterCubicTessVertices(uint32_t count);
+    // Returns the index of the first spoke in the newly allocated span.
+    uint32_t allocateOuterCubicTessSpokes(uint32_t count);
 
     // Allocates and initializes a record on the GPU for the given path.
     //
@@ -865,14 +864,14 @@ private:
 
     // Pushes a contour record to the GPU that references the given path.
     //
-    // "vertexIndex0" indexes the tessellation texture and has a different
+    // "spokeIndex0" indexes the tessellation texture and has a different
     // meaning depending on interlockMode:
     //
-    //   * non-depthStencil: Index of the contour's logical vertex zero. If the
-    //     contour is mirrored, this will be the final vertex in memory rather
+    //   * non-depthStencil: Index of the contour's logical spoke zero. If the
+    //     contour is mirrored, this will be the final spoke in memory rather
     //     than the first.
     //
-    //   * depthStencil: Index of the first vertex in tessellation memory that
+    //   * depthStencil: Index of the first spoke in tessellation memory that
     //     belongs to the contour, regardless of whether the contour is
     //     mirrored.
     //
@@ -886,7 +885,7 @@ private:
         Vec2D midpoint,
         bool isStroke,
         bool closed,
-        uint32_t vertexIndex0);
+        uint32_t spokeIndex0);
 
     // Writes padding spokes to the tessellation texture.
     // Their contour ID must be adjacent to their neighbors so that boundary
@@ -909,7 +908,7 @@ private:
         const PathDraw*,
         gpu::DrawType,
         gpu::DrawContents,
-        uint32_t tessVertexCount,
+        uint32_t tessSpokeCount,
         uint32_t tessLocation,
         gpu::ShaderMiscFlags = gpu::ShaderMiscFlags::none);
 
@@ -922,7 +921,7 @@ private:
         const PathDraw*,
         gpu::DrawType,
         gpu::DrawContents,
-        uint32_t tessVertexCount,
+        uint32_t tessSpokeCount,
         uint32_t tessLocation,
         gpu::ShaderMiscFlags = gpu::ShaderMiscFlags::none);
 
@@ -1100,8 +1099,8 @@ private:
     uint32_t m_gradSpanPaddingCount;
     uint32_t m_midpointFanTessEndLocation;
     uint32_t m_outerCubicTessEndLocation;
-    uint32_t m_outerCubicTessVertexIdx;
-    uint32_t m_midpointFanTessVertexIdx;
+    uint32_t m_outerCubicTessSpokeIdx;
+    uint32_t m_midpointFanTessSpokeIdx;
     gpu::GradTextureLayout m_gradTextureLayout;
     gpu::ShaderMiscFlags m_baselineShaderMiscFlags;
 
@@ -1145,33 +1144,32 @@ private:
 
   std::vector<std::unique_ptr<LogicalFlush>> m_logicalFlushes;
 
-  // Writes out TessVertexSpans that are used to tessellate the vertices
-  // in a path.
+  // Writes out TessSpokeSpans that are used to tessellate the spokes in a path.
   class TessellationWriter
   {
   public:
     // forwardTessLocation & mirroredTessLocation are allocated by
-    // allocate*TessVertices().
+    // allocate*TessSpokes().
     //
-    // forwardTessLocation starts at the beginning of the vertex span
-    // and advances forward.
+    // forwardTessLocation starts at the beginning of the spoke span and
+    // advances forward.
     //
-    // mirroredTessLocation starts at the end of the vertex span and
-    // advances backward.
+    // mirroredTessLocation starts at the end of the spoke span and advances
+    // backward.
     //
-    // If the ContourDirections are double sided, forwardTessVertexCount
-    // & mirroredTessVertexCount must both be equal, and
-    // forwardTessLocation & mirroredTessLocation must both be valid.
-    // Otherwise, one span or the other may be empty.
+    // If the ContourDirections are double sided, forwardTessSpokeCount &
+    // mirroredTessSpokeCount must both be equal, and forwardTessLocation &
+    // mirroredTessLocation must both be valid. Otherwise, one span or the other
+    // may be empty.
     TessellationWriter(
         LogicalFlush* flush,
         uint32_t pathID,
         const gpu::ContourPathParams&,
         uint8_t inkbleedComplement,
         gpu::ContourDirections,
-        uint32_t forwardTessVertexCount,
+        uint32_t forwardTessSpokeCount,
         uint32_t forwardTessLocation,
-        uint32_t mirroredTessVertexCount = 0,
+        uint32_t mirroredTessSpokeCount = 0,
         uint32_t mirroredTessLocation = 0,
         uint32_t nonEmptyContourCount = 0,
         bool isOuterCubic = false,
@@ -1179,12 +1177,12 @@ private:
 
     ~TessellationWriter();
 
-    // Returns the index of the next vertex to be written.
+    // Returns the index of the next spoke to be written.
     //
-    // In the case of double-sided tessellations the next vertex gets
-    // tessellated twice, and either index will be identical. So we just
-    // return the next *forward* tessellation index when it's double sided.
-    uint32_t nextVertexIndex()
+    // In the case of double-sided tessellations the next spoke gets tessellated
+    // twice, and either index will be identical. So we just return the next
+    // *forward* tessellation index when it's double sided.
+    uint32_t nextSpokeIndex()
     {
       return m_contourDirections != gpu::ContourDirections::reverse
                  ? m_pathTessLocation
@@ -1195,17 +1193,17 @@ private:
     // padding option.
     //
     // The first curve of the contour will be pre-padded with
-    // 'paddingVertexCount' tessellation vertices, colocated at T=0. The
-    // caller must use this argument to align the end of the contour on
-    // a boundary of the patch size. (See gpu::PaddingToAlignUp().)
+    // 'paddingSpokeCount' tessellation spokes, colocated at T=0. The caller
+    // must use this argument to align the end of the contour on a boundary of
+    // the patch size. (See gpu::PaddingToAlignUp().)
     [[nodiscard]] uint32_t pushContour(
         Vec2D midpoint,
         bool isStroke,
         bool closed,
-        uint32_t paddingVertexCount,
-        uint32_t totalTessVertexCount); // Including padding.
+        uint32_t paddingSpokeCount,
+        uint32_t totalTessSpokeCount); // Including padding.
 
-    // Writes out TessVertexSpan(s) that tessellate a cubic curve & join at the
+    // Writes out TessSpokeSpan(s) that tessellate a cubic curve & join at the
     // current tessellation location(s). Advances the tessellation location(s).
     //
     // The bottom 16 bits of contourIDWithFlags must match the most
@@ -1216,7 +1214,7 @@ private:
     // "parametricSegmentCount + polarSegmentCount" segments, followed
     // by a join with "joinSegmentCount" segments, for a grand total of
     // "parametricSegmentCount + polarSegmentCount + joinSegmentCount -
-    // 1" vertices.
+    // 1" spokes.
     //
     // If a cubic has already been pushed to the current contour, pts[0]
     // must be equal to the former cubic's pts[3].
@@ -1242,7 +1240,7 @@ private:
     RIVE_ALWAYS_INLINE void pushTessellationSpans(
         const Vec2D pts[4],
         Vec2D joinTangent,
-        uint32_t totalVertexCount,
+        uint32_t totalSpokeCount,
         uint32_t parametricSegmentCount,
         uint32_t polarSegmentCount,
         uint32_t joinSegmentCount,
@@ -1252,7 +1250,7 @@ private:
     RIVE_ALWAYS_INLINE void pushMirroredTessellationSpans(
         const Vec2D pts[4],
         Vec2D joinTangent,
-        uint32_t totalVertexCount,
+        uint32_t totalSpokeCount,
         uint32_t parametricSegmentCount,
         uint32_t polarSegmentCount,
         uint32_t joinSegmentCount,
@@ -1260,11 +1258,11 @@ private:
 
     // Functionally equivalent to "pushMirroredTessellationSpans();
     // pushTessellationSpans();", but packs each forward and mirrored
-    // pair into a single gpu::TessVertexSpan.
+    // pair into a single gpu::TessSpokeSpan.
     RIVE_ALWAYS_INLINE void pushDoubleSidedTessellationSpans(
         const Vec2D pts[4],
         Vec2D joinTangent,
-        uint32_t totalVertexCount,
+        uint32_t totalSpokeCount,
         uint32_t parametricSegmentCount,
         uint32_t polarSegmentCount,
         uint32_t joinSegmentCount,
@@ -1272,19 +1270,19 @@ private:
 
   private:
     LogicalFlush* const m_flush;
-    WriteOnlyMappedMemory<gpu::TessVertexSpan>& m_tessSpanData;
+    WriteOnlyMappedMemory<gpu::TessSpokeSpan>& m_tessSpanData;
     const gpu::TessellationTarget m_tessellationTarget;
     const uint32_t m_pathID;
     const gpu::ContourPathParams m_pathParams;
     const uint8_t m_inkbleedComplement;
     const gpu::ContourDirections m_contourDirections;
-    // depthStencil contours record their first vertex in memory, even when
+    // depthStencil contours record their first spoke in memory, even when
     // mirrored. (See pushContour().)
     const bool m_isDepthStencil;
     uint32_t m_pathTessLocation;
     uint32_t m_pathMirroredTessLocation;
     // Padding to add to the next curve.
-    uint32_t m_nextCubicPaddingVertexCount = 0;
+    uint32_t m_nextCubicPaddingSpokeCount = 0;
     // This path's contour IDs, reserved up front. (Mirrored paths step through
     // them in reverse order, which preserves the invariant that depthStencil
     // IDs increase with tessellation spoke address.)
@@ -1292,7 +1290,7 @@ private:
     uint32_t m_contourIDStep;
     RIVE_DEBUG_CODE(uint32_t m_endContourID;)
     bool m_wroteFirstCubicInContour = false;
-    uint32_t m_contourTessVerticesRemaining = 0;
+    uint32_t m_contourTessSpokesRemaining = 0;
     RIVE_DEBUG_CODE(uint32_t m_expectedPathTessEndLocation;)
     RIVE_DEBUG_CODE(uint32_t m_expectedPathMirroredTessEndLocation;)
   };

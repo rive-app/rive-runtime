@@ -61,9 +61,9 @@ DECLARE_UNIFORM_UINT(renderTargetBottomUp)
 DECLARE_UNIFORM_FLOAT(gradTextureYScale)
 DECLARE_UNIFORM_FLOAT(gradTextureYBias)
 // Selects which mode the tessellator should operate in for non-feathers.
-//   0: Legacy -- tessellator outputs vertices and tangents in path space.
+//   0: Legacy -- tessellator outputs spokes and tangents in path space.
 //      Vertex shader transforms and figures out stroke outsets.
-//   1: Modern (depthStencil) -- tessellator transforms vertices by the
+//   1: Modern (depthStencil) -- tessellator transforms spokes by the
 //      viewMatrix and outputs complete stroke outsets, including for joins.
 //   1 | TESS_FLAG_DS_OUT_MSAA_BEVEL: Same as 1, but also inkbleed MSAA
 //                                    bevels by 1/2px to visually match other
@@ -72,12 +72,12 @@ DECLARE_UNIFORM_UINT(tessellationMode)
 // Number of spans in the flush. Compute tessellation can launch more threads
 // than there are spans, so this value is used to skip work on these extra
 // threads.
-DECLARE_UNIFORM_UINT(tessVertexSpanCount)
+DECLARE_UNIFORM_UINT(tessSpokeSpanCount)
 // Number of workgroups in each row of the compute tessellation grid. Used to
 // turn a 2D workgroup ID into a 1D index.
 DECLARE_UNIFORM_UINT(tessWorkgroupGridWidth)
-// Number of tessellation vertices written by this flush, including padding.
-DECLARE_UNIFORM_UINT(tessVertexCount)
+// Number of tessellation spokes written by this flush, including padding.
+DECLARE_UNIFORM_UINT(tessSpokeCount)
 // Number of virtual patches written by this flush.
 DECLARE_UNIFORM_UINT(virtualPatchCount)
 UNIFORM_BLOCK_END(uniforms)

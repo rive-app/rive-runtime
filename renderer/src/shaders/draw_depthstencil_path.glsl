@@ -61,7 +61,7 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
 
   int patchIdx;
   int patchSpokeIdx;
-  int patchTessVertexStride;
+  int patchTessSpokeStride;
   float outset = .0;
   float coverage = 1.;
   bool isFillMidpointVertex = false;
@@ -80,7 +80,7 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
     // (Where the "virtual patch idx" is the draw call's baseVertex
     //  (baseVirtualPatch << 5), plus the index buffer's repetition idx.)
     uint virtualPatchIdx = uint(vertexIdx) >> DS_VIRTUAL_STROKE_PATCH_IDX_SHIFT;
-    // Clamped for the same reason as LOAD_TESS_VERTEX.
+    // Clamped for the same reason as LOAD_TESS_SPOKE.
     virtualPatchIdx = min(virtualPatchIdx, uniforms.virtualPatchCount - 1u);
     int patchLocalVertexIdx = int(
         bitfieldExtract(uint(vertexIdx), 0, DS_VIRTUAL_STROKE_PATCH_IDX_SHIFT));
@@ -115,7 +115,7 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
         uint(vertexIdx),
         DS_STROKE_SPOKE_SHIFT,
         DS_STROKE_BAND_SHIFT - DS_STROKE_SPOKE_SHIFT));
-    patchTessVertexStride = int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
+    patchTessSpokeStride = int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
 
     // AA polar strokes come in with 3 bands: AA (0), solid body (1), AA (2).
     // Hairlines come in with 1 band: AA (0).
@@ -151,14 +151,15 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
         patchIdxShift,
         VERTEX_FLAGS_SHIFT - patchIdxShift));
     patchSpokeIdx = int(bitfieldExtract(uint(vertexIdx), 0, patchIdxShift));
-    patchTessVertexStride =
-        isOuterCubicPatch
-            // outerCubics tessellate a redundant bowtie vertex at the end
-            // of every patch (for AA), which is never referenced by the
-            // depthStencil fill index buffers. But we still need to stride
-            // over it when indexing into the tessellation texture.
-            ? int(OUTER_CUBIC_PATCH_SEGMENT_SPAN_PLUS_BOWTIE)
-            : int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
+    patchTessSpokeStride = isOuterCubicPatch
+                               // outerCubics tessellate a redundant bowtie
+                               // spoke at the end of every patch (for AA),
+                               // which is never referenced by the depthStencil
+                               // fill index buffers. But we still need to
+                               // stride over it when indexing into the
+                               // tessellation texture.
+                               ? int(OUTER_CUBIC_PATCH_SEGMENT_SPAN_PLUS_BOWTIE)
+                               : int(MIDPOINT_FAN_PATCH_SEGMENT_SPAN);
     if (!isOuterCubicPatch && patchSpokeIdx == DS_MIDPOINT_VERTEX_IDX)
     {
       patchSpokeIdx = 0;
@@ -169,16 +170,16 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   // Fetch our tessellation spoke.
   // NOTE: In the case of the contour-closing spoke, this will be the wrong
   // data. It gets patched shortly after.
-  int tessSpokeIdx = patchIdx * patchTessVertexStride + patchSpokeIdx;
-  uint4 tessVertexData = LOAD_TESS_VERTEX(tessSpokeIdx);
-  uint contourIDWithFlags = tessVertexData.w;
+  int tessSpokeIdx = patchIdx * patchTessSpokeStride + patchSpokeIdx;
+  uint4 tessSpokeData = LOAD_TESS_SPOKE(tessSpokeIdx);
+  uint contourIDWithFlags = tessSpokeData.w;
   uint contourID = contourIDWithFlags & CONTOUR_ID_MASK;
   bool isContourClosingSpoke = false;
 
   // The contour-closing spoke reaches into our neighbor's contour. Update
   // contourID to our own before fetching data. (The tessellator guarantees the
   // invariant that "contourID == neighborContourID - 1".)
-  if (patchSpokeIdx == patchTessVertexStride &&
+  if (patchSpokeIdx == patchTessSpokeStride &&
       (contourIDWithFlags & TESS_FLAG_FIRST_IN_MEMORY) != 0u)
   {
     --contourID;
@@ -210,15 +211,15 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   {
     // The contour-closing spoke reached into our neighbor's contour. It needs
     // to either wrap back around to the starting spoke (fills, closed strokes),
-    // or else stay clamped at the final vertex (open strokes).
-    tessVertexData = LOAD_TESS_VERTEX(
+    // or else stay clamped at the final spoke (open strokes).
+    tessSpokeData = LOAD_TESS_SPOKE(
         isContourClosed(contourFlags) ? int(firstSpokeIndexMemory)
                                       : tessSpokeIdx - 1);
-    contourIDWithFlags = tessVertexData.w;
+    contourIDWithFlags = tessSpokeData.w;
   }
 
   // Pre-transformed by the tessellator.
-  float2 screenCoord = uintBitsToFloat(tessVertexData.xy);
+  float2 screenCoord = uintBitsToFloat(tessSpokeData.xy);
 
   // Depth encodes the coverage before any fading for when stroke width < 1px.
   // This way, the solid body band (which gets drawn without a depth prepass)
@@ -268,7 +269,7 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
       {
         // The "shrinkbleed" inset for strokes collapsed this spoke onto the
         // centerline. Fade it instead of insetting further.
-        coverage *= uintBitsToFloat(tessVertexData.z);
+        coverage *= uintBitsToFloat(tessSpokeData.z);
       }
       else
       {
@@ -280,7 +281,7 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
         //
         // (This works because strokeOutset is never wider than the miter
         // limit.)
-        float2 strokeOutset = unpackUnorm2x16(tessVertexData.z) *
+        float2 strokeOutset = unpackUnorm2x16(tessSpokeData.z) *
                                   (2. * RIVE_MITER_LIMIT) +
                               -RIVE_MITER_LIMIT;
         // Strokes repurpose "screenMidpoint" since they don't use the real

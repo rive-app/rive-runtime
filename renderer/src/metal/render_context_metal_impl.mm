@@ -198,7 +198,7 @@ private:
   id<MTLRenderPipelineState> m_pipelineState;
 };
 
-// Renders tessellated vertices to the tessellation texture.
+// Renders tessellated spokes to the tessellation texture.
 class RenderContextMetalImpl::TessellatePipeline
 {
 public:
@@ -1255,14 +1255,14 @@ void RenderContextMetalImpl::resizeGradientTexture(
   m_gradientTexture = [m_gpu newTextureWithDescriptor:desc];
 }
 
-void RenderContextMetalImpl::resizeTessellationStorage(uint32_t vertexCount)
+void RenderContextMetalImpl::resizeTessellationStorage(uint32_t spokeCount)
 {
-  assert(vertexCount % kTessTextureWidth == 0);
+  assert(spokeCount % kTessTextureWidth == 0);
   uint32_t width = kTessTextureWidth;
-  uint32_t height = vertexCount / kTessTextureWidth;
+  uint32_t height = spokeCount / kTessTextureWidth;
   if (width == 0 || height == 0)
   {
-    m_tessVertexTexture = nil;
+    m_tessSpokeTexture = nil;
     return;
   }
   MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
@@ -1273,7 +1273,7 @@ void RenderContextMetalImpl::resizeTessellationStorage(uint32_t vertexCount)
   desc.textureType = MTLTextureType2D;
   desc.mipmapLevelCount = 1;
   desc.storageMode = MTLStorageModePrivate;
-  m_tessVertexTexture = [m_gpu newTextureWithDescriptor:desc];
+  m_tessSpokeTexture = [m_gpu newTextureWithDescriptor:desc];
 }
 
 void RenderContextMetalImpl::resizeFeatherAtlasTexture(
@@ -1622,8 +1622,7 @@ id<MTLRenderCommandEncoder> RenderContextMetalImpl::makeRenderPassForDraws(
   [encoder setFragmentBuffer:mtl_buffer(flushUniformBufferRing())
                       offset:flushDesc.flushUniformDataOffsetInBytes
                      atIndex:METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX)];
-  [encoder setVertexTexture:m_tessVertexTexture
-                    atIndex:TESS_VERTEX_TEXTURE_IDX];
+  [encoder setVertexTexture:m_tessSpokeTexture atIndex:TESS_SPOKE_TEXTURE_IDX];
   [encoder setVertexTexture:m_gaussianIntegralTexture
                     atIndex:GAUSSIAN_INTEGRAL_TEXTURE_IDX];
   [encoder setFragmentTexture:m_gradientTexture atIndex:GRAD_TEXTURE_IDX];
@@ -1903,8 +1902,8 @@ void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
     [gradEncoder endEncoding];
   }
 
-  // Tessellate all curves into vertices in the tessellation texture.
-  if (desc.tessVertexSpanCount > 0)
+  // Tessellate all curves into spokes in the tessellation texture.
+  if (desc.tessSpokeSpanCount > 0)
   {
     // We failed to load the precompiled library and therefore do not have
     // the abililty to draw anything.
@@ -1926,7 +1925,7 @@ void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
     tessPass.renderTargetHeight = desc.tessDataHeight;
     tessPass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
     tessPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    tessPass.colorAttachments[0].texture = m_tessVertexTexture;
+    tessPass.colorAttachments[0].texture = m_tessSpokeTexture;
 
     id<MTLRenderCommandEncoder> tessEncoder = [commandBuffer
         renderCommandEncoderWithDescriptor:tessPass];
@@ -1943,7 +1942,7 @@ void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
                            atIndex:METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX)];
     [tessEncoder
         setVertexBuffer:mtl_buffer(tessSpanBufferRing())
-                 offset:desc.firstTessVertexSpan * sizeof(gpu::TessVertexSpan)
+                 offset:desc.firstTessSpokeSpan * sizeof(gpu::TessSpokeSpan)
                 atIndex:0];
     assert(desc.pathCount > 0);
     [tessEncoder setVertexBuffer:mtl_buffer(pathBufferRing())
@@ -1959,7 +1958,7 @@ void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
                              indexType:MTLIndexTypeUInt16
                            indexBuffer:m_tessSpanIndexBuffer
                      indexBufferOffset:0
-                         instanceCount:desc.tessVertexSpanCount];
+                         instanceCount:desc.tessSpokeSpanCount];
     [tessEncoder endEncoding];
   }
 
@@ -2010,8 +2009,8 @@ void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
     [atlasEncoder setFragmentBuffer:mtl_buffer(flushUniformBufferRing())
                              offset:desc.flushUniformDataOffsetInBytes
                             atIndex:METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX)];
-    [atlasEncoder setVertexTexture:m_tessVertexTexture
-                           atIndex:TESS_VERTEX_TEXTURE_IDX];
+    [atlasEncoder setVertexTexture:m_tessSpokeTexture
+                           atIndex:TESS_SPOKE_TEXTURE_IDX];
     [atlasEncoder setVertexTexture:m_gaussianIntegralTexture
                            atIndex:GAUSSIAN_INTEGRAL_TEXTURE_IDX];
     [atlasEncoder setFragmentTexture:m_gradientTexture
@@ -2425,7 +2424,7 @@ void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
       case DrawType::midpointFanCenterAAPatches:
       case DrawType::outerCurvePatches:
       {
-        // Draw PLS patches that connect the tessellation vertices.
+        // Draw PLS patches that connect the tessellation spokes.
         [encoder setRenderPipelineState:drawPipelineState];
         [encoder setVertexBuffer:m_pathPatchVertexBuffer offset:0 atIndex:0];
         [encoder setCullMode:MTLCullModeBack];
