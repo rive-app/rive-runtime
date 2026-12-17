@@ -20,10 +20,10 @@ _OPTIONS['with_rive_tools'] = ''
 -- reach them with, and set the shared globals once every dofile has run.
 RIVE_RUNTIME_DOFILE_DIR = path.getabsolute('..')
 
-dofile(RIVE_RUNTIME_DOFILE_DIR .. '/premake5_v2.lua')
-dofile(RIVE_RUNTIME_DOFILE_DIR .. '/dependencies/premake5_libpng_v2.lua')
-dofile(RIVE_RUNTIME_DOFILE_DIR .. '/dependencies/premake5_glfw_v2.lua')
-dofile(RIVE_RUNTIME_DOFILE_DIR .. '/decoders/premake5_v2.lua')
+dofile(RIVE_RUNTIME_DOFILE_DIR .. '/premake5.lua')
+dofile(RIVE_RUNTIME_DOFILE_DIR .. '/dependencies/premake5_libpng.lua')
+dofile(RIVE_RUNTIME_DOFILE_DIR .. '/dependencies/premake5_glfw.lua')
+dofile(RIVE_RUNTIME_DOFILE_DIR .. '/decoders/premake5.lua')
 dofile(RIVE_RUNTIME_DOFILE_DIR .. '/renderer/premake5_pls_renderer.lua')
 
 newoption({

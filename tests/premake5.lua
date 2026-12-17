@@ -3,7 +3,7 @@ newoption({
     description = 'instrument for llvm-cov so gms runs count toward coverage',
 })
 if _OPTIONS['with-coverage'] then
-    -- premake5_v2 adds the llvm-cov compile flags when TESTING is set, so the
+    -- The runtime's premake5.lua adds the llvm-cov compile flags when TESTING is set, so the
     -- runtime and renderer inside this workspace get instrumented too.
     TESTING = true
 end

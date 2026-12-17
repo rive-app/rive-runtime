@@ -40,7 +40,7 @@ PACKAGES=$PWD
 popd
 export PREMAKE_PATH="dependencies/export-compile-commands":"$PACKAGES/runtime_unity/native_plugin/platform":"$PACKAGES/runtime/build":"$PREMAKE_PATH"
 
-$PREMAKE gmake2 --file=../premake5_libjpeg_v2.lua --out=out --no-libjpeg-renames
+$PREMAKE gmake2 --file=../premake5_libjpeg.lua --out=out --no-libjpeg-renames
 pushd out
 make -j$(($(sysctl -n hw.physicalcpu) + 1))
 popd
@@ -50,7 +50,7 @@ nm out/liblibjpeg.a --demangle &>libjpeg_names.txt
 dart gen_header.dart
 
 # make with renames just to examine the exported symbols...
-$PREMAKE gmake2 --file=../premake5_libjpeg_v2.lua --out=out_with_renames
+$PREMAKE gmake2 --file=../premake5_libjpeg.lua --out=out_with_renames
 pushd out_with_renames
 make -j$(($(sysctl -n hw.physicalcpu) + 1))
 popd

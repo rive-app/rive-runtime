@@ -1,9 +1,9 @@
 dofile('rive_build_config.lua')
 
 dofile('premake5_pls_renderer.lua')
-dofile(RIVE_RUNTIME_DIR .. '/premake5_v2.lua')
-dofile(RIVE_RUNTIME_DIR .. '/decoders/premake5_v2.lua')
-dofile(RIVE_RUNTIME_DIR .. '/dependencies/premake5_glfw_v2.lua')
+dofile(RIVE_RUNTIME_DIR .. '/premake5.lua')
+dofile(RIVE_RUNTIME_DIR .. '/decoders/premake5.lua')
+dofile(RIVE_RUNTIME_DIR .. '/dependencies/premake5_glfw.lua')
 
 if not _OPTIONS['with-webgpu'] then
     project('path_fiddle')

@@ -42,15 +42,15 @@ newoption({
 })
 
 if not _OPTIONS["no_rive_png"] then
-    dofile(rive .. '/dependencies/premake5_libpng_v2.lua')
+    dofile(rive .. '/dependencies/premake5_libpng.lua')
 end
 
 if not _OPTIONS["no_rive_jpeg"] then
-    dofile(rive .. '/dependencies/premake5_libjpeg_v2.lua')
+    dofile(rive .. '/dependencies/premake5_libjpeg.lua')
 end
 
 if not _OPTIONS["no_rive_webp"] then
-    dofile(rive .. '/dependencies/premake5_libwebp_v2.lua')
+    dofile(rive .. '/dependencies/premake5_libwebp.lua')
 else
     libwebp = ''
 end

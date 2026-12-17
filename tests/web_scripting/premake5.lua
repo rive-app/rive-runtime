@@ -18,8 +18,8 @@ if _OPTIONS['web_threads'] then
 end
 
 local runtime = path.getabsolute('../../')
-dofile(path.join(runtime, 'premake5_v2.lua'))
-dofile(path.join(runtime, 'decoders/premake5_v2.lua'))
+dofile(path.join(runtime, 'premake5.lua'))
+dofile(path.join(runtime, 'decoders/premake5.lua'))
 dofile(path.join(runtime, 'renderer/premake5_pls_renderer.lua'))
 
 -- librive built for the web with the wasm scripting backend, linked into the

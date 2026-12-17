@@ -4,10 +4,6 @@ filter({ 'options:with_rive_tools' })
 do
     defines({ 'WITH_RIVE_TOOLS' })
 end
-filter({ 'options:with_rive_text' })
-do
-    defines({ 'WITH_RIVE_TEXT' })
-end
 filter({ 'options:with_rive_canvas' })
 do
     defines({ 'RIVE_CANVAS' })
@@ -24,19 +20,7 @@ filter({ 'options:with_rive_text_dict_compressed' })
 do
     defines({ 'WITH_RIVE_TEXT_DICT_COMPRESSED' })
 end
-filter({ 'options:with_rive_scripting' })
-do
-    defines({ 'WITH_RIVE_SCRIPTING' })
-end
--- The wasm backend carries no Luau in any capacity; every other backend
--- keeps it, and 'both' runs the two side by side for differential tools.
-if _OPTIONS['scripting_vm'] ~= 'wasm' then
-    filter({ 'options:with_rive_scripting' })
-    do
-        defines({ 'WITH_RIVE_SCRIPTING_LUAU' })
-    end
-    filter({})
-end
+filter({})
 -- WAMR has no emscripten platform layer. On the web script modules run on
 -- the browser's own wasm engine, so the backend stays on and only WAMR is out.
 local wamrBuildable = _OPTIONS['arch'] ~= 'wasm' and _OPTIONS['arch'] ~= 'js'
@@ -65,18 +49,8 @@ wasmHwBounds = wamrBuildable
             and _OPTIONS['arch'] ~= 'x86'
             and _OPTIONS['arch'] ~= 'arm'
     )
--- Workspace scope: gated members change class layout, so every project
--- must agree on the define.
-if _OPTIONS['scripting_vm'] == 'wasm' or _OPTIONS['scripting_vm'] == 'both'
-then
-    filter({ 'options:with_rive_scripting' })
-    do
-        defines({ 'WITH_RIVE_SCRIPTING_WASM' })
-    end
-    filter({})
-    if wasmHwBounds then
-        defines({ 'RIVE_WASM_HW_BOUNDS' })
-    end
+if wasmHwBounds then
+    defines({ 'RIVE_WASM_HW_BOUNDS' })
 end
 filter({ 'options:with_rive_test_signature' })
 do
@@ -91,24 +65,6 @@ filter({ 'options:track_rive_shader_id' })
 do
     -- Stores ShaderAsset::assetId() on each ore::ShaderModule.
     defines({ 'TRACK_RIVE_SHADER_ID' })
-end
-filter({ 'options:with_rive_audio=system' })
-do
-    defines({ 'WITH_RIVE_AUDIO', 'MA_NO_RESOURCE_MANAGER' })
-end
-
-filter({ 'options:with_rive_audio=external' })
-do
-    defines({
-        'WITH_RIVE_AUDIO',
-        'EXTERNAL_RIVE_AUDIO_ENGINE',
-        'MA_NO_DEVICE_IO',
-        'MA_NO_RESOURCE_MANAGER',
-    })
-end
-filter({ 'options:with_rive_layout' })
-do
-    defines({ 'WITH_RIVE_LAYOUT' })
 end
 -- Script networking (fetch). Hosts still choose the transport at runtime;
 -- without one every request is denied.
@@ -155,17 +111,17 @@ end
 filter({})
 
 dependencies = path.getabsolute('dependencies/')
-dofile(path.join(dependencies, 'premake5_harfbuzz_v2.lua'))
-dofile(path.join(dependencies, 'premake5_sheenbidi_v2.lua'))
-dofile(path.join(dependencies, 'premake5_miniaudio_v2.lua'))
-dofile(path.join(dependencies, 'premake5_yoga_v2.lua'))
+dofile(path.join(dependencies, 'premake5_harfbuzz.lua'))
+dofile(path.join(dependencies, 'premake5_sheenbidi.lua'))
+dofile(path.join(dependencies, 'premake5_miniaudio.lua'))
+dofile(path.join(dependencies, 'premake5_yoga.lua'))
 
 if _OPTIONS['with_optick'] then
     dofile(path.join(dependencies, 'premake5_optick.lua'))
 end
 
 if _OPTIONS['with_rive_netcode'] then
-    dofile(path.join(dependencies, 'premake5_netcode_v2.lua'))
+    dofile(path.join(dependencies, 'premake5_netcode.lua'))
 end
 
 if _OPTIONS['with_microprofile'] then
@@ -439,27 +395,10 @@ newoption({
     description = 'Enables tools usually not necessary for runtime.',
 })
 
-newoption({
-    trigger = 'with_rive_scripting',
-    description = 'Enables scripting for the runtime.',
-})
-
 -- Internal capability flag opted into by platform packages.
 newoption({
     trigger = '_nx_platform',
     description = 'internal: Nintendo build (set by platform packages)',
-})
-
-newoption({
-    trigger = 'scripting_vm',
-    value = 'VM',
-    description = 'Scripting execution backend.',
-    allowed = {
-        { 'luau', 'Native Luau VM (default)' },
-        { 'wasm', 'WAMR executing wasm script modules, no Luau in the build' },
-        { 'both', 'Both backends, for differential tools' },
-    },
-    default = 'luau',
 })
 
 newoption({
@@ -486,11 +425,6 @@ newoption({
 })
 
 newoption({
-    trigger = 'with_rive_text',
-    description = 'Compiles in text features.',
-})
-
-newoption({
     trigger = 'with_rive_text_dict_thai',
     description = 'Compiles in the Thai word list (~150 KB) so Thai wraps between words.',
 })
@@ -514,18 +448,6 @@ newoption({
     trigger = 'with_rive_text_dict_compressed',
     description = 'Stores the line break dictionaries as deflated word lists (about 40% '
         .. 'of their size) and builds each one in memory the first time its script is laid out.',
-})
-
-newoption({
-    trigger = 'with_rive_audio',
-    value = 'disabled',
-    description = 'The audio mode to use.',
-    allowed = { { 'disabled' }, { 'system' }, { 'external' } },
-})
-
-newoption({
-    trigger = 'with_rive_layout',
-    description = 'Compiles in layout features.',
 })
 
 newoption({

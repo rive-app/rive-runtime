@@ -1,5 +1,5 @@
 -- WAMR for the wasm scripting backend. Bounds checks are hw where
--- premake5_v2.lua's wasmHwBounds says so, else sw.
+-- the runtime premake5.lua's wasmHwBounds says so, else sw.
 local dependency = require('dependency')
 -- The patch set carries the rive fast-interp fixes (linear_mem_size
 -- refreshes around growth, gated OOB diagnostics); a clone without them is

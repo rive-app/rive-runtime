@@ -159,6 +159,78 @@ if _OPTIONS['with_rive_path_query'] then
     defines({ 'WITH_RIVE_PATH_QUERY' })
 end
 
+-- These defines change class layouts, so a project generated without the
+-- runtime's premake5.lua, like our Apple renderer, still has to get them.
+newoption({
+    trigger = 'with_rive_scripting',
+    description = 'Enables scripting for the runtime.',
+})
+newoption({
+    trigger = 'scripting_vm',
+    value = 'VM',
+    description = 'Scripting execution backend.',
+    allowed = {
+        { 'luau', 'Native Luau VM (default)' },
+        { 'wasm', 'WAMR executing wasm script modules, no Luau in the build' },
+        { 'both', 'Both backends, for differential tools' },
+    },
+    default = 'luau',
+})
+newoption({
+    trigger = 'with_rive_text',
+    description = 'Compiles in text features.',
+})
+newoption({
+    trigger = 'with_rive_audio',
+    value = 'disabled',
+    description = 'The audio mode to use.',
+    allowed = { { 'disabled' }, { 'system' }, { 'external' } },
+})
+newoption({
+    trigger = 'with_rive_layout',
+    description = 'Compiles in layout features.',
+})
+-- Filters rather than _OPTIONS checks, since hosts set these options after
+-- loading this.
+filter({ 'options:with_rive_scripting' })
+do
+    defines({ 'WITH_RIVE_SCRIPTING' })
+end
+-- The wasm backend carries no Luau in any capacity; every other backend
+-- keeps it, and 'both' runs the two side by side for differential tools.
+filter({ 'options:with_rive_scripting', 'options:not scripting_vm=wasm' })
+do
+    defines({ 'WITH_RIVE_SCRIPTING_LUAU' })
+end
+for _, vm in ipairs({ 'wasm', 'both' }) do
+    filter({ 'options:with_rive_scripting', 'options:scripting_vm=' .. vm })
+    do
+        defines({ 'WITH_RIVE_SCRIPTING_WASM' })
+    end
+end
+filter({ 'options:with_rive_text' })
+do
+    defines({ 'WITH_RIVE_TEXT' })
+end
+filter({ 'options:with_rive_audio=system' })
+do
+    defines({ 'WITH_RIVE_AUDIO', 'MA_NO_RESOURCE_MANAGER' })
+end
+filter({ 'options:with_rive_audio=external' })
+do
+    defines({
+        'WITH_RIVE_AUDIO',
+        'EXTERNAL_RIVE_AUDIO_ENGINE',
+        'MA_NO_DEVICE_IO',
+        'MA_NO_RESOURCE_MANAGER',
+    })
+end
+filter({ 'options:with_rive_layout' })
+do
+    defines({ 'WITH_RIVE_LAYOUT' })
+end
+filter({})
+
 newoption({ trigger = 'with_microprofile', description = 'use microprofile profiler' })
 if _OPTIONS['with_microprofile'] then
     defines({ 'RIVE_MICROPROFILE' })

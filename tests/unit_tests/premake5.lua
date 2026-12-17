@@ -59,8 +59,8 @@ if scriptnetCurl then
     _OPTIONS['with_rive_scriptnet_curl'] = ''
     defines({ 'WITH_RIVE_SCRIPTNET_CURL' })
 end
-dofile(path.join(path.getabsolute('../../'), 'premake5_v2.lua'))
-dofile(path.join(path.getabsolute('../../decoders/'), 'premake5_v2.lua'))
+dofile(path.join(path.getabsolute('../../'), 'premake5.lua'))
+dofile(path.join(path.getabsolute('../../decoders/'), 'premake5.lua'))
 
 -- Force "--raw_shaders" so that we can include the generated shader files and
 -- compile them as C++ for unit tests.
