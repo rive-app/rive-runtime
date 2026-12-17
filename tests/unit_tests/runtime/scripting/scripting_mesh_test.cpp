@@ -66,6 +66,10 @@ public:
 class BlendRecorder : public NoOpRenderer
 {
 public:
+  // Windows builds refuse to hide the plain overloads.
+  using NoOpRenderer::drawImage;
+  using NoOpRenderer::drawImageMesh;
+
   struct Draw
   {
     bool mesh;
