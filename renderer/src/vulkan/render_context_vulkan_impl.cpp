@@ -1565,8 +1565,8 @@ void RenderContextVulkanImpl::resizeTessellationStorage(uint32_t vertexCount)
 {
   m_tessVertexBuffer = m_vk->makeBuffer(
       {
-          .size = VkDeviceSize(std::max(vertexCount, 1u)) * sizeof(uint32_t) *
-                  4,
+          .size = VkDeviceSize(std::max(vertexCount, 1u)) *
+                  gpu::TessVertexSizeInBytes,
           .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
       },
       vkutil::Mappability::none);

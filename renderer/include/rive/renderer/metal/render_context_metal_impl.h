@@ -215,6 +215,8 @@ protected:
       size_t capacityInBytes, StorageBufferStructure) override;
   std::unique_ptr<BufferRing> makeVertexBufferRing(
       size_t capacityInBytes) override;
+  std::unique_ptr<BufferRing> makeTessSpanBufferRing(
+      size_t capacityInBytes) override;
 
 private:
   class DrawShader;

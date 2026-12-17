@@ -255,6 +255,8 @@ private:
       gpu::StorageBufferStructure) override;
   std::unique_ptr<BufferRing> makeVertexBufferRing(
       size_t capacityInBytes) override;
+  std::unique_ptr<BufferRing> makeTessSpanBufferRing(
+      size_t capacityInBytes) override;
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override;
   void resizeTessellationStorage(uint32_t vertexCount) override;

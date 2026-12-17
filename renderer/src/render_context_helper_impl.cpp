@@ -47,7 +47,7 @@ void RenderContextHelperImpl::resizeGradSpanBuffer(size_t sizeInBytes)
 
 void RenderContextHelperImpl::resizeTessVertexSpanBuffer(size_t sizeInBytes)
 {
-  m_tessSpanBuffer = makeVertexBufferRing(sizeInBytes);
+  m_tessSpanBuffer = makeTessSpanBufferRing(sizeInBytes);
 }
 
 void RenderContextHelperImpl::resizeTriangleVertexBuffer(size_t sizeInBytes)

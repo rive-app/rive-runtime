@@ -94,6 +94,12 @@ std::unique_ptr<rive::gpu::BufferRing> RenderContextNULL::makeVertexBufferRing(
   return std::make_unique<BufferRingNULL>(capacityInBytes);
 }
 
+std::unique_ptr<rive::gpu::BufferRing> RenderContextNULL::
+    makeTessSpanBufferRing(size_t capacityInBytes)
+{
+  return std::make_unique<BufferRingNULL>(capacityInBytes);
+}
+
 #ifdef RIVE_CANVAS
 void RenderContextNULL::ensureCanvasBacking(rive::gpu::RenderCanvas* canvas)
 {

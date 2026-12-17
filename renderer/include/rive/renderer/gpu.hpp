@@ -424,6 +424,11 @@ struct TessVertexSpan
   uint32_t contourIDWithFlags;
 };
 static_assert(sizeof(TessVertexSpan) == sizeof(float) * 16);
+
+// Each tessellated vertex is one uint4, produced and consumed only by shaders.
+// It occupies one texel of the tessellation texture, or one element of the
+// tessellation buffer.
+constexpr static uint32_t TessVertexSizeInBytes = sizeof(uint32_t) * 4;
 // This buffer alignment requirement is due to:
 // - Metal, which requires vertex buffers to be 256-byte aligned.
 // - Compute on Vulkan, where some devices require storage buffer offsets to be

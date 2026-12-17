@@ -125,11 +125,9 @@ public:
     m_context->PSSetShader(m_colorRampPixelShader.Get(), NULL, 0);
   }
 
-  void setTesselationState() const
+  void setTessellateComputeState() const
   {
-    m_context->IASetInputLayout(m_tessellateLayout.Get());
-    m_context->VSSetShader(m_tessellateVertexShader.Get(), NULL, 0);
-    m_context->PSSetShader(m_tessellatePixelShader.Get(), NULL, 0);
+    m_context->CSSetShader(m_tessellateComputeShader.Get(), NULL, 0);
   }
 
   void setFeatherAtlasVertexState() const
@@ -168,9 +166,7 @@ private:
   ComPtr<ID3D11VertexShader> m_colorRampVertexShader;
   ComPtr<ID3D11PixelShader> m_colorRampPixelShader;
 
-  ComPtr<ID3D11InputLayout> m_tessellateLayout;
-  ComPtr<ID3D11VertexShader> m_tessellateVertexShader;
-  ComPtr<ID3D11PixelShader> m_tessellatePixelShader;
+  ComPtr<ID3D11ComputeShader> m_tessellateComputeShader;
 
   ComPtr<ID3D11InputLayout> m_featherAtlasLayout;
   ComPtr<ID3D11VertexShader> m_featherAtlasVertexShader;
@@ -256,6 +252,8 @@ private:
       gpu::StorageBufferStructure) override;
   std::unique_ptr<BufferRing> makeVertexBufferRing(
       size_t capacityInBytes) override;
+  std::unique_ptr<BufferRing> makeTessSpanBufferRing(
+      size_t capacityInBytes) override;
 
   void resizeGradientTexture(uint32_t width, uint32_t height) override;
   void resizeTessellationStorage(uint32_t vertexCount) override;
@@ -286,10 +284,10 @@ private:
   ComPtr<ID3D11Texture1D> m_gaussianIntegralTexture;
   ComPtr<ID3D11ShaderResourceView> m_gaussianIntegralTextureSRV;
 
-  ComPtr<ID3D11Texture2D> m_tessTexture;
-  ComPtr<ID3D11ShaderResourceView> m_tessTextureSRV;
-  ComPtr<ID3D11RenderTargetView> m_tessTextureRTV;
-  ComPtr<ID3D11Buffer> m_tessSpanIndexBuffer;
+  // Written by the tessellation compute shader and read by the draws.
+  ComPtr<ID3D11Buffer> m_tessVertexBuffer;
+  ComPtr<ID3D11ShaderResourceView> m_tessVertexBufferSRV;
+  ComPtr<ID3D11UnorderedAccessView> m_tessVertexBufferUAV;
 
   ComPtr<ID3D11Texture2D> m_featherAtlasTexture;
   ComPtr<ID3D11ShaderResourceView> m_featherAtlasTextureSRV;

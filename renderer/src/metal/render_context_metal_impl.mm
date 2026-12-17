@@ -1229,6 +1229,13 @@ std::unique_ptr<BufferRing> RenderContextMetalImpl::makeVertexBufferRing(
   return BufferRingMetalImpl::Make(m_gpu, capacityInBytes);
 }
 
+std::unique_ptr<BufferRing> RenderContextMetalImpl::makeTessSpanBufferRing(
+    size_t capacityInBytes)
+{
+  // The raster tessellation pipeline reads spans as vertex attributes.
+  return makeVertexBufferRing(capacityInBytes);
+}
+
 void RenderContextMetalImpl::resizeGradientTexture(
     uint32_t width, uint32_t height)
 {

@@ -477,8 +477,6 @@ $(OUT)/wgsl/%.hpp: $(OUT)/wgsl/%.wgsl wgsl_to_header.py | $(OUT)/wgsl/.
 wgsl: $(WGSL_HEADER_OUTPUTS)
 
 ## d3d compilation.
-.PHONY: $(OUT)/d3d/render_atlas.frag.h
-
 $(OUT)/d3d/.: | $(OUT)/.
 	@mkdir -p $@
 
@@ -487,16 +485,22 @@ FXC_DEBUG_FLAG := $(if $(filter --human-readable,$(FLAGS)),/Zi,)
 
 D3D_OUTPUTS := \
 	 $(OUT)/d3d/root.sig.h \
-	 $(addprefix $(OUT)/, $(patsubst %.hlsl, %.vert.h, $(wildcard d3d/*.hlsl))) \
-	 $(addprefix $(OUT)/, $(patsubst %.hlsl, %.frag.h, $(wildcard d3d/*.hlsl))) \
-	 $(OUT)/d3d/render_atlas_stroke.frag.h\
-	 $(OUT)/d3d/render_atlas_fill.frag.h\
+	 $(OUT)/d3d/tess_compute_root.sig.h \
+	 $(OUT)/d3d/color_ramp.vert.h \
+	 $(OUT)/d3d/color_ramp.frag.h \
+	 $(OUT)/d3d/render_atlas.vert.h \
+	 $(OUT)/d3d/render_atlas_stroke.frag.h \
+	 $(OUT)/d3d/render_atlas_fill.frag.h \
+	 $(OUT)/d3d/tessellate.comp.h
 
 $(OUT)/d3d/%.vert.h: d3d/%.hlsl $(MINIFY_STAMP) | $(OUT)/d3d/.
 	@fxc /D VERTEX /I $(OUT) $(FXC_DEBUG_FLAG) /T vs_5_0 /Fh $@ $<
 
 $(OUT)/d3d/%.frag.h: d3d/%.hlsl $(MINIFY_STAMP) | $(OUT)/d3d/.
 	@fxc /D FRAGMENT /I $(OUT) $(FXC_DEBUG_FLAG) /T ps_5_0 /Fh  $@ $<
+
+$(OUT)/d3d/%.comp.h: d3d/%.hlsl $(MINIFY_STAMP) | $(OUT)/d3d/.
+	@fxc /D COMPUTE /I $(OUT) $(FXC_DEBUG_FLAG) /T cs_5_0 /Fh $@ $<
 
 $(OUT)/d3d/render_atlas_stroke.frag.h: d3d/render_atlas.hlsl $(MINIFY_STAMP) | $(OUT)/d3d/.
 	@fxc /D FRAGMENT /D ATLAS_FEATHERED_STROKE $(FXC_DEBUG_FLAG)  /I $(OUT) /T ps_5_0 /Fh  $@ $<
@@ -506,6 +510,9 @@ $(OUT)/d3d/render_atlas_fill.frag.h: d3d/render_atlas.hlsl $(MINIFY_STAMP) | $(O
 
 $(OUT)/d3d/root.sig.h: d3d/root.sig | $(OUT)/d3d/.
 	@fxc /I $(OUT) /T rootsig_1_1 /E ROOT_SIG /Fh   $@ $<
+
+$(OUT)/d3d/tess_compute_root.sig.h: d3d/root.sig | $(OUT)/d3d/.
+	@fxc /I $(OUT) /T rootsig_1_1 /E TESS_COMPUTE_ROOT_SIG /Fh   $@ $<
 
 d3d: $(D3D_OUTPUTS)
 

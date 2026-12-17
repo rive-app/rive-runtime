@@ -355,6 +355,11 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
     // hasn't explicitly disabled color writes, output a fully transparent
     // solid color.
     v_paint = float4(.0, .0, .0, .0);
+  #ifdef @ENABLE_ADVANCED_BLEND
+    // advanced_blend_coeffs still runs, so make sure we're not feeding it
+    // garbage to avoid NaN edge cases
+    v_blendMode = float(BLEND_SRC_OVER);
+  #endif
   #ifdef @ENABLE_MODULATED_IMAGE
     v_image = float3(0.0, 0.0, 0.0);
   #endif

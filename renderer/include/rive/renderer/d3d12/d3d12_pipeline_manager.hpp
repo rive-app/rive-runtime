@@ -82,7 +82,7 @@ public:
 
   ~D3D12PipelineManager() { shutdownBackgroundThread(); }
 
-  void compileTesselationPipeline();
+  void compileTessellateComputePipeline();
   void compileGradientPipeline();
   void compileFeatherAtlasPipeline();
 
@@ -92,10 +92,12 @@ public:
     cmdList->SetGraphicsRootSignature(m_rootSignature.Get());
   }
 
-  void setTesselationPipeline(ID3D12GraphicsCommandList* cmdList) const
+  void setTessellateComputePipeline(ID3D12GraphicsCommandList* cmdList) const
   {
-    assert(m_tesselationPipeline);
-    cmdList->SetPipelineState(m_tesselationPipeline.Get());
+    assert(m_tessComputeRootSignature);
+    assert(m_tessellateComputePipeline);
+    cmdList->SetComputeRootSignature(m_tessComputeRootSignature.Get());
+    cmdList->SetPipelineState(m_tessellateComputePipeline.Get());
   }
 
   void setFeatherAtlasFillPipeline(ID3D12GraphicsCommandList* cmdList) const
@@ -132,11 +134,12 @@ protected:
 private:
   // maybe these could be moved to D3DPipelineState but to do so
   // required a lot of extra complexity that didnt seem worth it
-  ComPtr<ID3D12PipelineState> m_tesselationPipeline;
+  ComPtr<ID3D12PipelineState> m_tessellateComputePipeline;
   ComPtr<ID3D12PipelineState> m_featherAtlasStrokePipeline;
   ComPtr<ID3D12PipelineState> m_featherAtlasFillPipeline;
   ComPtr<ID3D12PipelineState> m_gradientPipeline;
 
   ComPtr<ID3D12RootSignature> m_rootSignature;
+  ComPtr<ID3D12RootSignature> m_tessComputeRootSignature;
 };
 } // namespace rive::gpu

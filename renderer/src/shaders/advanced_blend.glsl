@@ -158,6 +158,13 @@ half3 advanced_blend_coeffs(half3 src, half4 dstPremul, ushort mode)
   half3 coeffs;
   switch (mode)
   {
+    case BLEND_SRC_OVER:
+      // This can happen when the batch is using advanced blending but the
+      // current pass has color writes disabled. We need to output something
+      // other than garbage (because if that garbage happens to be NaN, then
+      // later we do NaN * 0 and get NaN instead of 0).
+      coeffs = src;
+      break;
     case BLEND_MODE_MULTIPLY:
       coeffs = src.rgb * dst.rgb;
       break;

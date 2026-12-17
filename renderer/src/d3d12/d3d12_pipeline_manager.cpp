@@ -9,13 +9,9 @@
 // offline shaders
 namespace shader
 {
-namespace tess::vert
+namespace tess::comp
 {
-#include "generated/shaders/d3d/tessellate.vert.h"
-}
-namespace tess::frag
-{
-#include "generated/shaders/d3d/tessellate.frag.h"
+#include "generated/shaders/d3d/tessellate.comp.h"
 }
 namespace grad::vert
 {
@@ -42,6 +38,7 @@ namespace atlas::stroke
 namespace sig
 {
 #include "generated/shaders/d3d/root.sig.h"
+#include "generated/shaders/d3d/tess_compute_root.sig.h"
 } // namespace sig
 
 namespace rive::gpu
@@ -66,6 +63,11 @@ D3D12PipelineManager::D3D12PipelineManager(
       sig::g_ROOT_SIG,
       std::size(sig::g_ROOT_SIG),
       IID_PPV_ARGS(&m_rootSignature)));
+  VERIFY_OK(this->device()->CreateRootSignature(
+      0,
+      sig::g_TESS_COMPUTE_ROOT_SIG,
+      std::size(sig::g_TESS_COMPUTE_ROOT_SIG),
+      IID_PPV_ARGS(&m_tessComputeRootSignature)));
 }
 
 inline DXGI_FORMAT getDXGIFormat(VertexElementFormat format)
@@ -459,83 +461,16 @@ std::unique_ptr<D3D12Pipeline> D3D12PipelineManager::linkPipeline(
   return result;
 }
 
-void D3D12PipelineManager::compileTesselationPipeline()
+void D3D12PipelineManager::compileTessellateComputePipeline()
 {
-  D3D12_INPUT_ELEMENT_DESC layoutDesc[] = {
-      {GLSL_a_p0p1_,
-       0,
-       DXGI_FORMAT_R32G32B32A32_FLOAT,
-       0,
-       D3D12_APPEND_ALIGNED_ELEMENT,
-       D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
-       1},
-      {GLSL_a_p2p3_,
-       0,
-       DXGI_FORMAT_R32G32B32A32_FLOAT,
-       0,
-       D3D12_APPEND_ALIGNED_ELEMENT,
-       D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
-       1},
-      {GLSL_a_joinTan_and_ys,
-       0,
-       DXGI_FORMAT_R32G32B32A32_FLOAT,
-       0,
-       D3D12_APPEND_ALIGNED_ELEMENT,
-       D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
-       1},
-      {GLSL_a_args,
-       0,
-       DXGI_FORMAT_R32G32B32A32_UINT,
-       0,
-       D3D12_APPEND_ALIGNED_ELEMENT,
-       D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA,
-       1}};
-
-  D3D12_RASTERIZER_DESC rasterDesc = {};
-  rasterDesc.FillMode = D3D12_FILL_MODE_SOLID;
-  rasterDesc.CullMode = D3D12_CULL_MODE_BACK;
-  rasterDesc.FrontCounterClockwise = FALSE;
-  rasterDesc.DepthBias = 0;
-  rasterDesc.SlopeScaledDepthBias = 0;
-  rasterDesc.DepthBiasClamp = 0;
-  rasterDesc.DepthClipEnable = FALSE;
-  rasterDesc.MultisampleEnable = FALSE;
-  rasterDesc.AntialiasedLineEnable = FALSE;
-
-  D3D12_BLEND_DESC blendDesc{};
-  blendDesc.RenderTarget[0].BlendEnable = FALSE;
-  blendDesc.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE;
-  blendDesc.RenderTarget[0].DestBlend = D3D12_BLEND_ZERO;
-  blendDesc.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD;
-  blendDesc.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE;
-  blendDesc.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ZERO;
-  blendDesc.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD;
-  blendDesc.RenderTarget[0]
-      .RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-
-  D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = {};
-  psoDesc.InputLayout = {layoutDesc, _countof(layoutDesc)};
-  psoDesc.pRootSignature = m_rootSignature.Get();
-  psoDesc.VS = {
-      shader::tess::vert::g_main,
-      std::size(shader::tess::vert::g_main)};
-  psoDesc.PS = {
-      shader::tess::frag::g_main,
-      std::size(shader::tess::frag::g_main)};
-  psoDesc.RasterizerState = rasterDesc;
-  psoDesc.BlendState = blendDesc;
-  psoDesc.DepthStencilState.DepthEnable = FALSE;
-  psoDesc.DepthStencilState.StencilEnable = FALSE;
-  psoDesc.SampleMask = UINT_MAX;
-  psoDesc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-  psoDesc.IBStripCutValue = RivePrimitiveRestartSentinel;
-  psoDesc.NumRenderTargets = 1;
-  psoDesc.RTVFormats[0] = DXGI_FORMAT_R32G32B32A32_UINT;
-  psoDesc.SampleDesc.Count = 1;
-
-  VERIFY_OK(device()->CreateGraphicsPipelineState(
+  D3D12_COMPUTE_PIPELINE_STATE_DESC psoDesc = {};
+  psoDesc.pRootSignature = m_tessComputeRootSignature.Get();
+  psoDesc.CS = {
+      shader::tess::comp::g_main,
+      std::size(shader::tess::comp::g_main)};
+  VERIFY_OK(device()->CreateComputePipelineState(
       &psoDesc,
-      IID_PPV_ARGS(&m_tesselationPipeline)));
+      IID_PPV_ARGS(&m_tessellateComputePipeline)));
 }
 
 void D3D12PipelineManager::compileGradientPipeline()

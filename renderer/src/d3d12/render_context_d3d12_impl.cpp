@@ -20,9 +20,9 @@
 #include <D3DCompiler.h>
 
 // this is defined here instead of root_sig becaise the gpu does not care about
-// the number of rtvs. This is gradient, tess, feather atlas, color, and the
+// the number of rtvs. This is gradient, feather atlas, color, and the
 // offscreen color used when the target can't be bound as a UAV.
-static constexpr UINT NUM_RTV_HEAP_DESCRIPTORS = 5;
+static constexpr UINT NUM_RTV_HEAP_DESCRIPTORS = 4;
 static constexpr UINT NUM_DSV_HEAP_DESCRIPTORS = 1;
 static constexpr UINT TARGET_DSV_HEAP_OFFSET = 0;
 namespace rive::gpu
@@ -712,6 +712,7 @@ RenderContextD3D12Impl::RenderContextD3D12Impl(
 
   m_platformFeatures.supportsPipelineDynamicState = true;
   m_platformFeatures.supportsCompute = true;
+  m_platformFeatures.tessellationTarget = gpu::TessellationTarget::buffer;
   m_platformFeatures.clipSpaceBottomUp = true;
   m_platformFeatures.framebufferBottomUp = false;
   m_platformFeatures
@@ -736,7 +737,7 @@ RenderContextD3D12Impl::RenderContextD3D12Impl(
       D3D12_DESCRIPTOR_HEAP_FLAG_NONE);
 
   m_pipelineManager.compileGradientPipeline();
-  m_pipelineManager.compileTesselationPipeline();
+  m_pipelineManager.compileTessellateComputePipeline();
   m_pipelineManager.compileFeatherAtlasPipeline();
 
   for (int i = 0; i < ImageSampler::MAX_SAMPLER_PERMUTATIONS; ++i)
@@ -775,10 +776,6 @@ RenderContextD3D12Impl::RenderContextD3D12Impl(
       patchIndices.data(),
       patchIndices.size());
   NAME_D3D12_OBJECT(m_pathPatchIndexBuffer);
-  m_tessSpanIndexBuffer = m_resourceManager->makeImmutableBuffer<>(
-      copyCommandList,
-      kTessSpanIndices);
-  NAME_D3D12_OBJECT(m_tessSpanIndexBuffer);
   m_imageRectVertexBuffer = m_resourceManager->makeImmutableBuffer<>(
       copyCommandList,
       kImageRectVertices);
@@ -947,28 +944,16 @@ void rive::gpu::RenderContextD3D12Impl::resizeGradientTexture(
 void rive::gpu::RenderContextD3D12Impl::resizeTessellationStorage(
     uint32_t vertexCount)
 {
-  assert(vertexCount % kTessTextureWidth == 0);
-  uint32_t width = kTessTextureWidth;
-  uint32_t height = vertexCount / kTessTextureWidth;
-  if (width == 0 || height == 0)
+  if (vertexCount == 0)
   {
-    m_tesselationTexture = nullptr;
+    m_tessVertexBuffer = nullptr;
   }
   else
   {
-
-    m_tesselationTexture = m_resourceManager->make2DTexture(
-        width,
-        height,
-        1,
-        DXGI_FORMAT_R32G32B32A32_UINT,
-        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET);
-    // these can be done here since they arent recycled every frame
-    m_rtvHeap->markRtvToIndex(
-        m_device.Get(),
-        m_tesselationTexture.get(),
-        TESS_RTV_HEAP_OFFSET);
-    SNAME_D3D12_OBJECT(m_tesselationTexture, "tesselation");
+    m_tessVertexBuffer = m_resourceManager->makeBuffer(
+        vertexCount * gpu::TessVertexSizeInBytes,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    SNAME_D3D12_OBJECT(m_tessVertexBuffer, "tessVertexBuffer");
   }
 }
 
@@ -1237,19 +1222,22 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
           GRAD_IMAGE_HEAP_OFFSET,
           DXGI_FORMAT_R8G8B8A8_UNORM);
     }
-    if (m_tesselationTexture)
+    if (m_tessVertexBuffer)
     {
       m_cpuSrvUavCbvHeap->markSrvToIndex(
           m_device.Get(),
-          m_tesselationTexture.get(),
-          TESS_IMAGE_HEAP_OFFSET);
+          m_tessVertexBuffer.get(),
+          TESS_VERTEX_BUFFER_HEAP_OFFSET,
+          m_tessVertexBuffer->sizeInBytes() / gpu::TessVertexSizeInBytes,
+          gpu::TessVertexSizeInBytes,
+          0);
     }
     else
     {
-      m_cpuSrvUavCbvHeap->markNullTexture2DSrvToIndex(
+      m_cpuSrvUavCbvHeap->markNullStructuredBufferSrvToIndex(
           m_device.Get(),
-          TESS_IMAGE_HEAP_OFFSET,
-          DXGI_FORMAT_R32G32B32A32_UINT);
+          TESS_VERTEX_BUFFER_HEAP_OFFSET,
+          gpu::TessVertexSizeInBytes);
     }
     if (m_featherAtlasTexture)
     {
@@ -1295,10 +1283,6 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
 
     // setup samplers, these don't change,
     // image sampler will eventually but for now keep it here
-    m_samplerHeap->markSamplerToIndex(
-        m_device.Get(),
-        m_imageSamplers[BilinearClampImageSamplerKey],
-        TESS_SAMPLER_HEAP_OFFSET);
     m_samplerHeap->markSamplerToIndex(
         m_device.Get(),
         m_imageSamplers[BilinearRepeatImageSamplerKey],
@@ -1478,63 +1462,45 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
 
     m_resourceManager->transition(
         cmdList,
-        m_tesselationTexture.get(),
-        D3D12_RESOURCE_STATE_RENDER_TARGET);
+        m_tessVertexBuffer.get(),
+        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
 
-    auto rtvHandle = m_rtvHeap->cpuHandleForIndex(TESS_RTV_HEAP_OFFSET);
+    m_pipelineManager.setTessellateComputePipeline(cmdList);
 
-    cmdList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+    // The shader indexes spans, paths and contours from the start of this
+    // flush's ranges, so offset each root descriptor's address.
+    cmdList->SetComputeRootConstantBufferView(
+        TESS_COMPUTE_FLUSH_UNIFORM_SIG_INDEX,
+        m_flushUniformBuffer->resource()->getGPUVirtualAddress() +
+            desc.flushUniformDataOffsetInBytes);
+    cmdList->SetComputeRootShaderResourceView(
+        TESS_COMPUTE_SPAN_BUFFER_SIG_INDEX,
+        m_tessSpanBuffer->GPUVirtualAddress() +
+            desc.firstTessVertexSpan * sizeof(TessVertexSpan));
+    cmdList->SetComputeRootShaderResourceView(
+        TESS_COMPUTE_PATH_BUFFER_SIG_INDEX,
+        m_pathBuffer->GPUVirtualAddress() + desc.firstPath * sizeof(PathData));
+    cmdList->SetComputeRootShaderResourceView(
+        TESS_COMPUTE_CONTOUR_BUFFER_SIG_INDEX,
+        m_contourBuffer->GPUVirtualAddress() +
+            desc.firstContour * sizeof(ContourData));
+    cmdList->SetComputeRootUnorderedAccessView(
+        TESS_COMPUTE_VERTEX_OUTPUT_SIG_INDEX,
+        m_tessVertexBuffer->getGPUVirtualAddress());
+    cmdList->SetComputeRootDescriptorTable(
+        TESS_COMPUTE_GAUSSIAN_INTEGRAL_SIG_INDEX,
+        m_srvUavCbvHeap->gpuHandleForIndex(
+            GAUSSIAN_INTEGRAL_IMAGE_HEAP_OFFSET));
 
-    CD3DX12_VIEWPORT viewport(
-        0.0f,
-        0.0f,
-        static_cast<float>(kTessTextureWidth),
-        static_cast<float>(desc.tessDataHeight));
-    CD3DX12_RECT scissorRect(
-        0,
-        0,
-        static_cast<LONG>(kTessTextureWidth),
-        static_cast<LONG>(desc.tessDataHeight));
+    auto [tessWorkgroupGridX, tessWorkgroupGridY] = gpu::
+        tessComputeWorkgroupGrid(desc.tessVertexSpanCount);
+    cmdList->Dispatch(tessWorkgroupGridX, tessWorkgroupGridY, 1);
 
-    cmdList->RSSetViewports(1, &viewport);
-    cmdList->RSSetScissorRects(1, &scissorRect);
-
-    cmdList->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    auto VBView = m_tessSpanBuffer->resource()->vertexBufferView(
-        sizeof(TessVertexSpan));
-
-    auto IBView = m_tessSpanIndexBuffer->indexBufferView(
-        0,
-        sizeof(kTessSpanIndices));
-
-    cmdList->IASetVertexBuffers(0, 1, &VBView);
-    cmdList->IASetIndexBuffer(&IBView);
-
-    m_pipelineManager.setTesselationPipeline(cmdList);
-
-    cmdList->DrawIndexedInstanced(
-        std::size(gpu::kTessSpanIndices),
-        desc.tessVertexSpanCount,
-        0,
-        0,
-        math::lossless_numeric_cast<UINT>(desc.firstTessVertexSpan));
-
-    cmdList->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
-
+    // Finish writing the vertices before the draws read them.
     m_resourceManager->transition(
         cmdList,
-        m_tesselationTexture.get(),
-        D3D12_RESOURCE_STATE_GENERIC_READ);
-
-    if (m_capabilities.isIntel)
-    {
-      // workaround similiar to d3d11.
-      // Intel needs this which is basically a
-      // "VK_DEPENDENCY_BY_REGION_BIT" pipeline barrier
-      const auto barrier = CD3DX12_RESOURCE_BARRIER::Aliasing(nullptr, nullptr);
-      cmdList->ResourceBarrier(1, &barrier);
-    }
+        m_tessVertexBuffer.get(),
+        D3D12_RESOURCE_STATE_COMMON);
   }
 
   D3D12_VERTEX_BUFFER_VIEW NULL_VIEW;
@@ -2077,10 +2043,6 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
           // garbage descriptors (validation fires id=654, GPU
           // eventually TDRs). Mirror the initial-flush block that
           // creates these from m_linearSampler directly.
-          m_samplerHeap->markSamplerToIndex(
-              m_device.Get(),
-              m_imageSamplers[BilinearClampImageSamplerKey],
-              TESS_SAMPLER_HEAP_OFFSET);
           m_samplerHeap->markSamplerToIndex(
               m_device.Get(),
               m_imageSamplers[BilinearRepeatImageSamplerKey],

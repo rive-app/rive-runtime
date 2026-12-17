@@ -236,7 +236,7 @@ private:
   const D3DCapabilities m_capabilities;
 
   rcp<D3D12Texture> m_gradientTexture;
-  rcp<D3D12Texture> m_tesselationTexture;
+  rcp<D3D12Buffer> m_tessVertexBuffer;
   rcp<D3D12Texture> m_featherAtlasTexture;
   rcp<D3D12TextureArray> m_gaussianIntegralTexture;
 
@@ -309,7 +309,6 @@ private:
   // these buffers are created once and potentially used every frame
   rcp<D3D12Buffer> m_pathPatchVertexBuffer;
   rcp<D3D12Buffer> m_pathPatchIndexBuffer;
-  rcp<D3D12Buffer> m_tessSpanIndexBuffer;
   rcp<D3D12Buffer> m_imageRectVertexBuffer;
   rcp<D3D12Buffer> m_imageRectIndexBuffer;
 

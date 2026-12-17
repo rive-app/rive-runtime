@@ -24,13 +24,9 @@
 // offline shaders
 namespace shader
 {
-namespace tess::vert
+namespace tess::comp
 {
-#include "generated/shaders/d3d/tessellate.vert.h"
-}
-namespace tess::frag
-{
-#include "generated/shaders/d3d/tessellate.frag.h"
+#include "generated/shaders/d3d/tessellate.comp.h"
 }
 namespace grad::vert
 {
@@ -133,51 +129,11 @@ D3D11PipelineManager::D3D11PipelineManager(
       nullptr,
       &m_colorRampPixelShader));
 
-  D3D11_INPUT_ELEMENT_DESC attribsDesc[] = {
-      {GLSL_a_p0p1_,
-       0,
-       DXGI_FORMAT_R32G32B32A32_FLOAT,
-       0,
-       D3D11_APPEND_ALIGNED_ELEMENT,
-       D3D11_INPUT_PER_INSTANCE_DATA,
-       1},
-      {GLSL_a_p2p3_,
-       0,
-       DXGI_FORMAT_R32G32B32A32_FLOAT,
-       0,
-       D3D11_APPEND_ALIGNED_ELEMENT,
-       D3D11_INPUT_PER_INSTANCE_DATA,
-       1},
-      {GLSL_a_joinTan_and_ys,
-       0,
-       DXGI_FORMAT_R32G32B32A32_FLOAT,
-       0,
-       D3D11_APPEND_ALIGNED_ELEMENT,
-       D3D11_INPUT_PER_INSTANCE_DATA,
-       1},
-      {GLSL_a_args,
-       0,
-       DXGI_FORMAT_R32G32B32A32_UINT,
-       0,
-       D3D11_APPEND_ALIGNED_ELEMENT,
-       D3D11_INPUT_PER_INSTANCE_DATA,
-       1}};
-  VERIFY_OK(this->device()->CreateInputLayout(
-      attribsDesc,
-      std::size(attribsDesc),
-      shader::tess::vert::g_main,
-      std::size(shader::tess::vert::g_main),
-      &m_tessellateLayout));
-  VERIFY_OK(this->device()->CreateVertexShader(
-      shader::tess::vert::g_main,
-      std::size(shader::tess::vert::g_main),
+  VERIFY_OK(this->device()->CreateComputeShader(
+      shader::tess::comp::g_main,
+      std::size(shader::tess::comp::g_main),
       nullptr,
-      &m_tessellateVertexShader));
-  VERIFY_OK(this->device()->CreatePixelShader(
-      shader::tess::frag::g_main,
-      std::size(shader::tess::frag::g_main),
-      nullptr,
-      &m_tessellatePixelShader));
+      &m_tessellateComputeShader));
 
   D3D11_INPUT_ELEMENT_DESC layoutDesc[2];
   layoutDesc[0] = {
@@ -604,6 +560,7 @@ RenderContextD3DImpl::RenderContextD3DImpl(
 {
   m_platformFeatures.supportsPipelineDynamicState = true;
   m_platformFeatures.supportsCompute = true;
+  m_platformFeatures.tessellationTarget = gpu::TessellationTarget::buffer;
   m_platformFeatures.clipSpaceBottomUp = true;
   m_platformFeatures.framebufferBottomUp = false;
   m_platformFeatures
@@ -725,14 +682,6 @@ RenderContextD3DImpl::RenderContextD3DImpl(
       m_gaussianIntegralTexture.Get(),
       NULL,
       m_gaussianIntegralTextureSRV.ReleaseAndGetAddressOf()));
-
-  // Compile the tessellation shaders.
-  {
-    m_tessSpanIndexBuffer = makeSimpleImmutableBuffer(
-        sizeof(gpu::kTessSpanIndices),
-        D3D11_BIND_INDEX_BUFFER,
-        gpu::kTessSpanIndices);
-  }
 
   // Set up the path patch rendering buffers.
   PatchVertex patchVertices[kPatchVertexBufferCount];
@@ -1378,6 +1327,18 @@ std::unique_ptr<BufferRing> RenderContextD3DImpl::makeVertexBufferRing(
                               : nullptr;
 }
 
+std::unique_ptr<BufferRing> RenderContextD3DImpl::makeTessSpanBufferRing(
+    size_t capacityInBytes)
+{
+  // The compute shader reads each TessVertexSpan as 4 uint4s.
+  static_assert(sizeof(gpu::TessVertexSpan) % (sizeof(uint32_t) * 4) == 0);
+  return capacityInBytes != 0 ? std::make_unique<StructuredBufferRingD3D>(
+                                    this,
+                                    capacityInBytes,
+                                    sizeof(uint32_t) * 4)
+                              : nullptr;
+}
+
 RenderTargetD3D::RenderTargetD3D(
     RenderContextD3DImpl* renderContextImpl,
     uint32_t width,
@@ -1700,32 +1661,44 @@ void RenderContextD3DImpl::resizeGradientTexture(
 
 void RenderContextD3DImpl::resizeTessellationStorage(uint32_t vertexCount)
 {
-  assert(vertexCount % kTessTextureWidth == 0);
-  uint32_t width = kTessTextureWidth;
-  uint32_t height = vertexCount / kTessTextureWidth;
-  if (width == 0 || height == 0)
+  if (vertexCount == 0)
   {
-    m_tessTexture = nullptr;
-    m_tessTextureSRV = nullptr;
-    m_tessTextureRTV = nullptr;
+    m_tessVertexBuffer = nullptr;
+    m_tessVertexBufferSRV = nullptr;
+    m_tessVertexBufferUAV = nullptr;
+    return;
   }
-  else
-  {
-    m_tessTexture = makeSimple2DTexture(
-        DXGI_FORMAT_R32G32B32A32_UINT,
-        width,
-        height,
-        1,
-        D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
-    VERIFY_OK(m_gpu->CreateShaderResourceView(
-        m_tessTexture.Get(),
-        NULL,
-        m_tessTextureSRV.ReleaseAndGetAddressOf()));
-    VERIFY_OK(m_gpu->CreateRenderTargetView(
-        m_tessTexture.Get(),
-        NULL,
-        m_tessTextureRTV.ReleaseAndGetAddressOf()));
-  }
+
+  D3D11_BUFFER_DESC desc{};
+  desc.ByteWidth = vertexCount * gpu::TessVertexSizeInBytes;
+  desc.Usage = D3D11_USAGE_DEFAULT;
+  desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+  desc.StructureByteStride = gpu::TessVertexSizeInBytes;
+  desc.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+  VERIFY_OK(m_gpu->CreateBuffer(
+      &desc,
+      nullptr,
+      m_tessVertexBuffer.ReleaseAndGetAddressOf()));
+
+  D3D11_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+  srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+  srvDesc.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+  srvDesc.Buffer.FirstElement = 0;
+  srvDesc.Buffer.NumElements = vertexCount;
+  VERIFY_OK(m_gpu->CreateShaderResourceView(
+      m_tessVertexBuffer.Get(),
+      &srvDesc,
+      m_tessVertexBufferSRV.ReleaseAndGetAddressOf()));
+
+  D3D11_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+  uavDesc.Format = DXGI_FORMAT_UNKNOWN;
+  uavDesc.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+  uavDesc.Buffer.FirstElement = 0;
+  uavDesc.Buffer.NumElements = vertexCount;
+  VERIFY_OK(m_gpu->CreateUnorderedAccessView(
+      m_tessVertexBuffer.Get(),
+      &uavDesc,
+      m_tessVertexBufferUAV.ReleaseAndGetAddressOf()));
 }
 
 void RenderContextD3DImpl::resizeFeatherAtlasTexture(
@@ -2041,58 +2014,57 @@ void RenderContextD3DImpl::flush(const FlushDescriptor& desc)
         math::lossless_numeric_cast<UINT>(desc.firstGradSpan));
   }
 
-  // Tessellate all curves into vertices in the tessellation texture.
+  // Tessellate all curves into vertices in the tess vertex buffer.
   if (desc.tessVertexSpanCount > 0)
   {
     RIVE_PROF_GPUNAME_L(1, "Tessellate Curves");
 
-    ID3D11Buffer* tessSpanBuffer = flush_buffer(
-        m_gpuContext.Get(),
-        tessSpanBufferRing());
-    UINT tessStride = sizeof(TessVertexSpan);
-    UINT tessOffset = 0;
-    m_gpuContext
-        ->IASetVertexBuffers(0, 1, &tessSpanBuffer, &tessStride, &tessOffset);
-    m_gpuContext->IASetIndexBuffer(
-        m_tessSpanIndexBuffer.Get(),
-        DXGI_FORMAT_R16_UINT,
-        0);
+    // Upload the flush's spans to the start of the GPU buffer, where the shader
+    // indexes them from.
+    ID3D11ShaderResourceView*
+        tessSpanSRV = flush_structured_buffer<gpu::TessVertexSpan>(
+            m_gpuContext.Get(),
+            tessSpanBufferRing(),
+            desc.tessVertexSpanCount,
+            math::lossless_numeric_cast<UINT>(desc.firstTessVertexSpan));
 
-    m_pipelineManager.setTesselationState();
-    m_gpuContext->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    setColorOnlyPipelineState();
-
-    // Unbind the tessellation texture before rendering it.
-    ID3D11ShaderResourceView* nullTessTextureView = NULL;
-    m_gpuContext->VSSetShaderResources(
-        TESS_VERTEX_TEXTURE_IDX,
+    m_pipelineManager.setTessellateComputeState();
+    m_gpuContext->CSSetConstantBuffers(
+        FLUSH_UNIFORM_BUFFER_IDX,
         1,
-        &nullTessTextureView);
+        m_flushUniforms.GetAddressOf());
+    m_gpuContext->CSSetShaderResources(TESS_SPAN_BUFFER_IDX, 1, &tessSpanSRV);
+    m_gpuContext->CSSetShaderResources(
+        PATH_BUFFER_IDX,
+        std::size(storageBufferBufferSRVs),
+        storageBufferBufferSRVs);
+    m_gpuContext->CSSetShaderResources(
+        GAUSSIAN_INTEGRAL_TEXTURE_IDX,
+        1,
+        m_gaussianIntegralTextureSRV.GetAddressOf());
+    m_gpuContext->CSSetSamplers(
+        GAUSSIAN_INTEGRAL_TEXTURE_IDX,
+        1,
+        &samplers[GAUSSIAN_INTEGRAL_TEXTURE_IDX - GRAD_TEXTURE_IDX]);
+    m_gpuContext->CSSetUnorderedAccessViews(
+        TESS_VERTEX_OUTPUT_BUFFER_IDX,
+        1,
+        m_tessVertexBufferUAV.GetAddressOf(),
+        nullptr);
+    // Note: ClearState() already unbound this buffer's SRV, which would
+    // otherwise conflict with the UAV.
 
-    D3D11_VIEWPORT viewport = {
-        0,
-        0,
-        static_cast<float>(kTessTextureWidth),
-        static_cast<float>(desc.tessDataHeight),
-        0,
-        1};
-    m_gpuContext->RSSetViewports(1, &viewport);
-    D3D11_RECT scissor = {
-        0,
-        0,
-        static_cast<LONG>(kTessTextureWidth),
-        static_cast<LONG>(desc.tessDataHeight)};
-    m_gpuContext->RSSetScissorRects(1, &scissor);
+    auto [tessWorkgroupGridX, tessWorkgroupGridY] = gpu::
+        tessComputeWorkgroupGrid(desc.tessVertexSpanCount);
+    m_gpuContext->Dispatch(tessWorkgroupGridX, tessWorkgroupGridY, 1);
 
-    m_gpuContext->OMSetRenderTargets(1, m_tessTextureRTV.GetAddressOf(), NULL);
-
-    m_gpuContext->DrawIndexedInstanced(
-        std::size(gpu::kTessSpanIndices),
-        desc.tessVertexSpanCount,
-        0,
-        0,
-        math::lossless_numeric_cast<UINT>(desc.firstTessVertexSpan));
+    // Unbind so the draws can read the buffer. D3D11 inserts the barrier.
+    ID3D11UnorderedAccessView* nullUAV = nullptr;
+    m_gpuContext->CSSetUnorderedAccessViews(
+        TESS_VERTEX_OUTPUT_BUFFER_IDX,
+        1,
+        &nullUAV,
+        nullptr);
 
     if (m_d3dCapabilities.isIntel)
     {
@@ -2119,13 +2091,12 @@ void RenderContextD3DImpl::flush(const FlushDescriptor& desc)
   m_gpuContext
       ->IASetVertexBuffers(0, 3, vertexBuffers, vertexStrides, vertexOffsets);
 
-  // Unbind the tess and grad texture as a render target before binding them
-  // as images.
+  // Unbind the grad texture as a render target before binding it as an image.
   m_gpuContext->OMSetRenderTargets(0, NULL, NULL);
   m_gpuContext->VSSetShaderResources(
-      TESS_VERTEX_TEXTURE_IDX,
+      TESS_VERTEX_BUFFER_IDX,
       1,
-      m_tessTextureSRV.GetAddressOf());
+      m_tessVertexBufferSRV.GetAddressOf());
   m_gpuContext->PSSetShaderResources(
       GRAD_TEXTURE_IDX,
       1,

@@ -11,7 +11,7 @@
 #define CONTOUR_BUFFER_HEAP_OFFSET 1
 #define VIRTUAL_PATCH_BUFFER_HEAP_OFFSET 2
 // these are static
-#define TESS_IMAGE_HEAP_OFFSET 3
+#define TESS_VERTEX_BUFFER_HEAP_OFFSET 3
 #define GRAD_IMAGE_HEAP_OFFSET 4
 #define GAUSSIAN_INTEGRAL_IMAGE_HEAP_OFFSET 5
 #define FEATHER_ATLAS_IMAGE_HEAP_OFFSET 6
@@ -23,7 +23,7 @@
 // images
 #define IMAGE_HEAP_OFFSET_START 11
 
-#define STATIC_SRV_UAV_HEAP_DESCRIPTOPR_START TESS_IMAGE_HEAP_OFFSET
+#define STATIC_SRV_UAV_HEAP_DESCRIPTOPR_START TESS_VERTEX_BUFFER_HEAP_OFFSET
 #define DYNAMIC_SRV_UAV_HEAP_DESCRIPTOPR_START PATH_BUFFER_HEAP_OFFSET
 
 // this is for copies that happen every logical flush
@@ -38,11 +38,10 @@
 #define NUM_SRV_UAV_HEAP_DESCRIPTORS IMAGE_HEAP_OFFSET_START + 1
 
 // all samplers are another heap
-#define TESS_SAMPLER_HEAP_OFFSET 0
-#define GRAD_SAMPLER_HEAP_OFFSET 1
-#define GAUSSIAN_INTEGRAL_SAMPLER_HEAP_OFFSET 2
-#define FEATHER_ATLAS_SAMPLER_HEAP_OFFSET 3
-#define IMAGE_SAMPLER_HEAP_OFFSET 4
+#define GRAD_SAMPLER_HEAP_OFFSET 0
+#define GAUSSIAN_INTEGRAL_SAMPLER_HEAP_OFFSET 1
+#define FEATHER_ATLAS_SAMPLER_HEAP_OFFSET 2
+#define IMAGE_SAMPLER_HEAP_OFFSET 3
 
 #define NUM_SAMPLER_HEAP_DESCRIPTORS IMAGE_SAMPLER_HEAP_OFFSET + 1
 // constant buffers are bound directly to the sig so we can change it out as we
@@ -63,10 +62,17 @@
 
 // rtv offsets
 #define GRAD_RTV_HEAP_OFFSET 0
-#define TESS_RTV_HEAP_OFFSET 1
-#define FEATHER_ATLAS_RTV_HEAP_OFFSET 2
-#define TARGET_RTV_HEAP_OFFSET 3
-#define OFFSCREEN_RTV_HEAP_OFFSET 4
+#define FEATHER_ATLAS_RTV_HEAP_OFFSET 1
+#define TARGET_RTV_HEAP_OFFSET 2
+#define OFFSCREEN_RTV_HEAP_OFFSET 3
+
+// Root parameter indices of TESS_COMPUTE_ROOT_SIG.
+#define TESS_COMPUTE_FLUSH_UNIFORM_SIG_INDEX 0
+#define TESS_COMPUTE_SPAN_BUFFER_SIG_INDEX 1
+#define TESS_COMPUTE_PATH_BUFFER_SIG_INDEX 2
+#define TESS_COMPUTE_CONTOUR_BUFFER_SIG_INDEX 3
+#define TESS_COMPUTE_VERTEX_OUTPUT_SIG_INDEX 4
+#define TESS_COMPUTE_GAUSSIAN_INTEGRAL_SIG_INDEX 5
 
 // ROOT_SIG is only consumed by fxc when compiling the root signature. Guard it
 // (and its constants.glsl include) out of the C++ translation units that pull in
@@ -84,7 +90,7 @@
     "DescriptorTable(SRV(t" RIVE_STR(PATH_BUFFER_IDX) "), "\
                     "SRV(t" RIVE_STR(CONTOUR_BUFFER_IDX) "),"\
                     "SRV(t" RIVE_STR(VIRTUAL_PATCH_BUFFER_IDX) "), visibility=SHADER_VISIBILITY_ALL), "\
-    "DescriptorTable(SRV(t" RIVE_STR(TESS_VERTEX_TEXTURE_IDX) ", flags=DESCRIPTORS_VOLATILE),"\
+    "DescriptorTable(SRV(t" RIVE_STR(TESS_VERTEX_BUFFER_IDX) ", flags=DESCRIPTORS_VOLATILE),"\
                     "SRV(t" RIVE_STR(GRAD_TEXTURE_IDX) ", flags=DESCRIPTORS_VOLATILE), "\
                     "SRV(t" RIVE_STR(GAUSSIAN_INTEGRAL_TEXTURE_IDX) ", flags=DESCRIPTORS_VOLATILE), "\
                     "SRV(t" RIVE_STR(FEATHER_ATLAS_TEXTURE_IDX) ", flags=DESCRIPTORS_VOLATILE), visibility=SHADER_VISIBILITY_ALL), "\
@@ -93,10 +99,26 @@
                     "UAV(u" RIVE_STR(CLIP_PLANE_IDX) ", flags=DATA_VOLATILE),"\
                     "UAV(u" RIVE_STR(SCRATCH_COLOR_PLANE_IDX) ", flags=DESCRIPTORS_VOLATILE | DATA_VOLATILE),"\
                     "UAV(u" RIVE_STR(COVERAGE_PLANE_IDX) ", flags=DATA_VOLATILE), visibility=SHADER_VISIBILITY_PIXEL),"\
-    "DescriptorTable(Sampler(s" RIVE_STR(TESS_VERTEX_TEXTURE_IDX) "),"\
-                    "Sampler(s" RIVE_STR(GRAD_TEXTURE_IDX) "),"\
+    "DescriptorTable(Sampler(s" RIVE_STR(GRAD_TEXTURE_IDX) "),"\
                     "Sampler(s" RIVE_STR(GAUSSIAN_INTEGRAL_TEXTURE_IDX) "),"\
                     "Sampler(s" RIVE_STR(FEATHER_ATLAS_TEXTURE_IDX) "), visibility=SHADER_VISIBILITY_ALL),"\
     "DescriptorTable(Sampler(s" RIVE_STR(IMAGE_TEXTURE_IDX) ", flags=DESCRIPTORS_VOLATILE), visibility=SHADER_VISIBILITY_PIXEL) "
+
+// Compute root arguments are bound separately from graphics ones, so sharing
+// ROOT_SIG wouldn't save binding work and would add the span buffer and output
+// UAV to every draw's signature.
+#define TESS_COMPUTE_ROOT_SIG \
+    "CBV(b" RIVE_STR(FLUSH_UNIFORM_BUFFER_IDX) ", flags=DATA_VOLATILE), "\
+    "SRV(t" RIVE_STR(TESS_SPAN_BUFFER_IDX) ", flags=DATA_VOLATILE), "\
+    "SRV(t" RIVE_STR(PATH_BUFFER_IDX) ", flags=DATA_VOLATILE), "\
+    "SRV(t" RIVE_STR(CONTOUR_BUFFER_IDX) ", flags=DATA_VOLATILE), "\
+    "UAV(u" RIVE_STR(TESS_VERTEX_OUTPUT_BUFFER_IDX) ", flags=DATA_VOLATILE), "\
+    "DescriptorTable(SRV(t" RIVE_STR(GAUSSIAN_INTEGRAL_TEXTURE_IDX) ", flags=DESCRIPTORS_VOLATILE)), "\
+    "StaticSampler(s" RIVE_STR(GAUSSIAN_INTEGRAL_TEXTURE_IDX) ", "\
+                  "filter=FILTER_MIN_MAG_LINEAR_MIP_POINT, "\
+                  "addressU=TEXTURE_ADDRESS_CLAMP, "\
+                  "addressV=TEXTURE_ADDRESS_CLAMP, "\
+                  "addressW=TEXTURE_ADDRESS_CLAMP, "\
+                  "maxLOD=0)"
 
 #endif // __cplusplus

@@ -1202,6 +1202,13 @@ std::unique_ptr<BufferRing> RenderContextGLImpl::makeVertexBufferRing(
   return BufferRingGLImpl::Make(capacityInBytes, GL_ARRAY_BUFFER, m_state);
 }
 
+std::unique_ptr<BufferRing> RenderContextGLImpl::makeTessSpanBufferRing(
+    size_t capacityInBytes)
+{
+  // The raster tessellation pipeline reads spans as vertex attributes.
+  return makeVertexBufferRing(capacityInBytes);
+}
+
 void RenderContextGLImpl::resizeGradientTexture(uint32_t width, uint32_t height)
 {
   glDeleteTextures(1, &m_gradientTexture);

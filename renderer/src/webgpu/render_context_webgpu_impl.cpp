@@ -3103,6 +3103,13 @@ std::unique_ptr<BufferRing> RenderContextWebGPUImpl::makeVertexBufferRing(
       wgpu::BufferUsage::Vertex);
 }
 
+std::unique_ptr<BufferRing> RenderContextWebGPUImpl::makeTessSpanBufferRing(
+    size_t capacityInBytes)
+{
+  // The raster tessellation pipeline reads spans as vertex attributes.
+  return makeVertexBufferRing(capacityInBytes);
+}
+
 void RenderContextWebGPUImpl::resizeGradientTexture(
     uint32_t width,
     uint32_t height)

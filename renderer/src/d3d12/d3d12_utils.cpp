@@ -540,7 +540,7 @@ rcp<D3D12Buffer> D3D12ResourceManager::makeBuffer(
     D3D12_RESOURCE_STATES initialState,
     D3D12_HEAP_FLAGS heapFlags)
 {
-  auto desc = CD3DX12_RESOURCE_DESC::Buffer(size);
+  auto desc = CD3DX12_RESOURCE_DESC::Buffer(size, bindFlags);
   return make_rcp<D3D12Buffer>(
       ref_rcp(this),
       m_device.Get(),

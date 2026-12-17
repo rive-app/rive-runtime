@@ -77,6 +77,11 @@ protected:
       gpu::StorageBufferStructure) = 0;
   virtual std::unique_ptr<BufferRing> makeVertexBufferRing(
       size_t capacityInBytes) = 0;
+  // Holds the TessVertexSpans that the tessellation pass reads. The backend
+  // implementation decides whether this is a vertex buffer or a storage buffer
+  // based on whether tessellation is done via raster or compute.
+  virtual std::unique_ptr<BufferRing> makeTessSpanBufferRing(
+      size_t capacityInBytes) = 0;
 
 private:
   std::unique_ptr<BufferRing> m_flushUniformBuffer;
