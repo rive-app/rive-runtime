@@ -384,7 +384,7 @@ public:
   // shipped runtime binary has none of this — no std::sort, no
   // serialization, no state flag.
   // ----------------------------------------------------------------
-#ifdef WITH_RIVE_TOOLS
+#if defined(WITH_RIVE_TOOLS) || defined(RIVE_ORE_BINDING_MAP_TOOLS)
   // Serialize to the on-disk RSTB sidecar format. Consumed by the
   // RSTB emit path in scripting_workspace; mirrored by fromBlob
   // which is always available at runtime.
@@ -431,7 +431,7 @@ private:
   // on the hot runtime path.
   const Entry* findEntry(uint32_t group, uint32_t binding) const
   {
-#ifdef WITH_RIVE_TOOLS
+#if defined(WITH_RIVE_TOOLS) || defined(RIVE_ORE_BINDING_MAP_TOOLS)
     assert(m_finalized && "BindingMap::lookup before finalize");
 #endif
     auto it = std::lower_bound(
@@ -451,7 +451,7 @@ private:
   std::vector<Entry> m_entries;
   std::vector<GroupLayout> m_groupLayouts;
   std::vector<SizedBinding> m_sizedBindings;
-#ifdef WITH_RIVE_TOOLS
+#if defined(WITH_RIVE_TOOLS) || defined(RIVE_ORE_BINDING_MAP_TOOLS)
   bool m_finalized = false;
 #endif
 };
