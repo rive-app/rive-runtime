@@ -74,6 +74,7 @@ public:
                        : VulkanValidationType::core),
         .wantDebugCallbacks = !m_backendParams.disableValidationLayers,
 #endif
+        .requireValidation = m_backendParams.requireVulkanValidation,
     });
     assert(m_instance != nullptr);
 

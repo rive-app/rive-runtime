@@ -53,6 +53,7 @@ public:
                        : VulkanValidationType::none),
         .wantDebugCallbacks = !options.disableDebugCallbacks,
 #endif
+        .requireValidation = options.requireVulkanValidation,
     });
     assert(m_instance != nullptr);
 

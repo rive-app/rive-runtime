@@ -42,6 +42,7 @@ private:
   std::string m_match;
   bool m_interactive = false;
   int m_pngThreads = 2;
+  bool m_noImages = false;
 
   size_t m_nextGM = 0;
   size_t m_nextParityGM = 0;

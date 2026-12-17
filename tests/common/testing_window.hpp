@@ -120,6 +120,7 @@ public:
     bool disableValidationLayers = false;
     bool disableDebugCallbacks = false;
     bool wantVulkanSynchronizationValidation = false;
+    bool requireVulkanValidation = false;
 
     //  0 => non-depthStencil mode (if supported; else 4x MSAA)
     //  1 => depthStencil w/o MSAA

@@ -168,6 +168,10 @@ parser.add_argument("-n", "--no-install", action='store_true',
 parser.add_argument("-v", "--verbose", action='store_true', help="enable verbose output")
 parser.add_argument("--sync-validation", action='store_true',
                     help="run with Vulkan synchronization validation")
+parser.add_argument("--require-validation", action='store_true',
+                    help="fail if Vulkan validation layers can't be enabled")
+parser.add_argument("--no-images", action='store_true',
+                    help="gms: render without encoding or saving any PNGs")
 parser.add_argument("--unreal-engine", type=str,
                     default=os.getenv("RIVE_UNREAL_ENGINE"),
                     help="Unreal Engine root directory. With an unreal target, "
@@ -686,6 +690,10 @@ def launch_gms(test_harness_server):
         cmd = cmd + ["--verbose"]
     if args.sync_validation:
         cmd = cmd + ["--sync-validation"]
+    if args.require_validation:
+        cmd = cmd + ["--require-validation"]
+    if args.no_images:
+        cmd = cmd + ["--no-images"]
     cmd = update_cmd_to_deploy_on_target(cmd, test_harness_server, env)
 
     procs = [CheckProcess(cmd, env) for i in range(0, args.jobs_per_tool)]
@@ -1243,7 +1251,8 @@ def main():
         register_ctrl_c_handler(keyboard_interrupt_handler)
 
         if "gms" in args.tools:
-            os.makedirs(args.outdir, exist_ok=True)
+            if not args.no_images:
+                os.makedirs(args.outdir, exist_ok=True)
             if serial_deploy:
                 test_harness_server.reset_shutdown_event()
                 procs = launch_gms(test_harness_server)

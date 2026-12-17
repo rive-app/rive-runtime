@@ -42,6 +42,10 @@ public:
         desiredValidationType = RIVE_DEFAULT_VULKAN_VALIDATION_TYPE;
     bool wantDebugCallbacks = RIVE_DEFAULT_VULKAN_DEBUG_PREFERENCE;
 
+    // Fail when the requested valiadtion layers are not present, instead of
+    // creating the instance without them.
+    bool requireValidation = false;
+
     bool logExtendedCreationInfo = false;
   };
 

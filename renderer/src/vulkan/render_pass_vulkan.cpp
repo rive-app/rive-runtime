@@ -252,7 +252,13 @@ RenderPassVulkan::RenderPassVulkan(
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        // This could sometimes be VK_IMAGE_LAYOUT_UNDEFINED, but it would
+        // invalidate the portion outside the renderArea when it isn't the full
+        // renderTarget, and currently we don't have separate render passes for
+        // "full renderTarget bounds" and "partial renderTarget bounds".
+        // Instead, we rely on vkutil::ImageAccessAction::invalidateContents to
+        // invalidate the renderTarget when we can.
+        .initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
     });
     resolveAttachmentRef = {

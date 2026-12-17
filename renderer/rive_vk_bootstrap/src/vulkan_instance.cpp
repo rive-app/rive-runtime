@@ -202,6 +202,9 @@ VulkanInstance::VulkanInstance(const Options& opts, bool* successOut)
       extensions.push_back(VK_EXT_LAYER_SETTINGS_EXTENSION_NAME);
     }
   }
+  CONFIRM_OR_RETURN_MSG(
+      !opts.requireValidation || validationType != VulkanValidationType::none,
+      "Vulkan validation layers were required but are not enabled.");
 
   if (enableDebugCallbacks)
   {

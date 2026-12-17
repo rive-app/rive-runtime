@@ -351,6 +351,8 @@ void GMRunner::dumpGM(GM* gm, const std::string& gmName)
     gm->run(gmName.c_str(), &pixels);
   }
   assert(pixels.size() == height * width * 4);
+  if (m_noImages)
+    return;
   if (TestHarness::Instance().initialized())
   {
     TestHarness::Instance().savePNG({
@@ -570,6 +572,7 @@ bool GMRunner::parseArgs(
   options.visibility = TestingWindow::Visibility::window;
 
   bool wantVulkanSynchronizationValidation = false;
+  bool requireVulkanValidation = false;
   bool onlyUbershaders = false;
 
   for (int i = 1; i < argc; ++i)
@@ -582,6 +585,17 @@ bool GMRunner::parseArgs(
     if (strcmp(argv[i], "--sync-validation") == 0)
     {
       wantVulkanSynchronizationValidation = true;
+      continue;
+    }
+    if (strcmp(argv[i], "--require-validation") == 0)
+    {
+      requireVulkanValidation = true;
+      continue;
+    }
+    if (strcmp(argv[i], "--no-images") == 0)
+    {
+      // Still render and read back; just don't encode or send the PNGs.
+      m_noImages = true;
       continue;
     }
     if (is_arg(argv[i], "--output", "-o"))
@@ -644,6 +658,7 @@ bool GMRunner::parseArgs(
 
   options.backendParams.wantVulkanSynchronizationValidation =
       wantVulkanSynchronizationValidation;
+  options.backendParams.requireVulkanValidation = requireVulkanValidation;
 
   // By default we want the gms to use synchronously compiled
   // shaders/pipleines, in an attempt at determinism.

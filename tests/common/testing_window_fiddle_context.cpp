@@ -368,6 +368,7 @@ public:
         .enableVulkanSynchronizationValidationLayers =
             !backendParams.disableValidationLayers &&
             backendParams.wantVulkanSynchronizationValidation,
+        .requireVulkanValidation = backendParams.requireVulkanValidation,
         .disableDebugCallbacks = backendParams.disableDebugCallbacks,
         .gpuNameFilter = backendParams.gpuNameFilter.c_str(),
     };
