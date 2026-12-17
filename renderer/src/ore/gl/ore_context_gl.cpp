@@ -676,6 +676,14 @@ std::unique_ptr<ContextGL> ContextGL::Make()
     f.float32Filterable = true;
 #endif
 
+#ifdef RIVE_DESKTOP_GL
+#ifndef GL_TEXTURE_CUBE_MAP_SEAMLESS
+#define GL_TEXTURE_CUBE_MAP_SEAMLESS 0x884F
+#endif
+  if (!GLAD_GL_version_es)
+    glEnable(GL_TEXTURE_CUBE_MAP_SEAMLESS);
+#endif
+
   return ctx;
 }
 
