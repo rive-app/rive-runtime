@@ -110,6 +110,14 @@ public:
 
   virtual void update(const void* data, uint32_t size, uint32_t offset = 0) = 0;
 
+  // Start a new ring with discard. Until then, append only to ranges
+  // that no pending draw reads.
+  virtual void writeUnsynchronized(
+      const void* data, uint32_t size, uint32_t offset, bool)
+  {
+    update(data, size, offset);
+  }
+
   virtual ~Buffer() = default;
 
 protected:
