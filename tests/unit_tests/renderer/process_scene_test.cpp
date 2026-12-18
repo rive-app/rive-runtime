@@ -198,7 +198,9 @@ TEST_CASE("a scene's child process", "[.scene-child]")
   _exit(cmd::runSceneChild(cmd::kSceneChildSocket));
 }
 
-// A child with an import of its own, which logs its host's note as an error.
+// A child with an import of its own, which logs its host's note as an error,
+// with " (unsigned)" after it where the host lets the file run unsigned
+// scripts.
 // A note of "flood" has it log without end from its first frame as fast as
 // it can, and one of "flood later" from its third, a line each millisecond.
 TEST_CASE(
@@ -215,7 +217,9 @@ TEST_CASE(
                       const LaneImport& lane) {
     log = lane.log;
     floodFrom = lane.note == "flood" ? 1 : lane.note == "flood later" ? 3 : 0;
-    lane.log(true, lane.note);
+    lane.log(
+        true,
+        lane.requireSignedScripts ? lane.note : lane.note + " (unsigned)");
     return importDecodedFile(bytes, factory, result);
   };
   options.beforeFrame = [](File&) {
@@ -637,11 +641,13 @@ TEST_CASE(
     "[deferred][splice][process][thread][wasm]")
 {
   const bool process = GENERATE(false, true);
+  const bool requireSigned = GENERATE(true, false);
   cmd::DeferredFactory host;
   auto renderer = host.makeRenderer();
   std::vector<std::pair<bool, std::string>> lines;
   ArtboardLane::Options options;
   options.note = "from the host";
+  options.requireSignedScripts = requireSigned;
   options.log = [&](bool error, const std::string& text) {
     lines.push_back({error, text});
   };
@@ -650,14 +656,18 @@ TEST_CASE(
                       Factory* factory,
                       ImportResult* result,
                       const LaneImport& lane) {
-    lane.log(false, lane.note);
+    lane.log(
+        false,
+        lane.requireSignedScripts ? lane.note : lane.note + " (unsigned)");
     return importDecodedFile(bytes, factory, result);
   };
   options.childArguments = {"[scene-child-import]"};
   auto scene = open(host, read(kGame), process, options);
   REQUIRE(lines.size() == 1);
   CHECK(lines[0].first == process);
-  CHECK(lines[0].second == "from the host");
+  CHECK(
+      lines[0].second ==
+      (requireSigned ? "from the host" : "from the host (unsigned)"));
 
   auto game = scene->open(0);
   frame(*scene, game, *renderer);

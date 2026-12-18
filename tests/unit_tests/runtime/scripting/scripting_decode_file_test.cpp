@@ -5,6 +5,7 @@
 #include "rive_file_reader.hpp"
 #include "rive/animation/state_machine_instance.hpp"
 #include "rive/assets/script_asset.hpp"
+#include "rive/assets/shader_asset.hpp"
 #include "rive/async/work_pool.hpp"
 #include "rive/bindable_artboard.hpp"
 #include "rive/data_bind/data_context.hpp"
@@ -15,6 +16,7 @@
 #include "rive/viewmodel/viewmodel_instance_number.hpp"
 #include "utils/serializing_factory.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -680,6 +682,100 @@ TEST_CASE(
     registered = registered || script->generatorFunctionRef() != 0;
   }
   CHECK(registered);
+}
+
+TEST_CASE(
+    "context:decodeFile uses unsigned shaders only where its file does",
+    "[scripting][decode_file]")
+{
+  // A shader with its signature taken out.
+  auto bytes = ReadFile("assets/animascript_shader_signed.riv");
+  const uint8_t key[] = {0x8F, 0x07, 64};
+  auto at = std::search(bytes.begin(), bytes.end(), key, key + 3);
+  REQUIRE(at != bytes.end());
+  bytes.erase(at, at + 3 + 64);
+  auto usedShaders = [&](ScriptHost& script) {
+    REQUIRE(script.decode(bytes) == "ok");
+    lua_State* L = script.state();
+    lua_getglobal(L, "file");
+    auto decoded = lua_torive<ScriptedRiveFile>(L, -1);
+    REQUIRE(decoded != nullptr);
+    REQUIRE(decoded->file != nullptr);
+    int used = 0;
+    for (auto asset : decoded->file->assets())
+    {
+      if (asset->is<ShaderAsset>() && !asset->as<ShaderAsset>()->rstb().empty())
+      {
+        used++;
+      }
+    }
+    lua_pop(L, 1);
+    return used;
+  };
+
+  // A context no file set up, as a downloaded file's bytes might reach.
+  {
+    ScriptHost script(&gNoOpFactory);
+    CHECK(script.test.vm()->context()->requiresSignedScripts());
+    CHECK(usedShaders(script) == 0);
+  }
+  // A context whose file runs unsigned content, as a CLI preview's does;
+  // only tools builds run it at all.
+  {
+    ScriptHost script(&gNoOpFactory);
+    script.test.vm()->context()->requiresSignedScripts(false);
+#ifdef WITH_RIVE_TOOLS
+    CHECK(usedShaders(script) == 1);
+#else
+    CHECK(usedShaders(script) == 0);
+#endif
+  }
+}
+
+TEST_CASE(
+    "a file's scripting context carries its requireSignedScripts",
+    "[scripting][decode_file]")
+{
+  // Signed Luau, so the file has a VM either way.
+  auto bytes = ReadFile("assets/joel_signed.riv");
+  for (bool requireSigned : {false, true})
+  {
+    ImportResult result;
+    auto file = File::import(
+        bytes,
+        &gNoOpFactory,
+        &result,
+        nullptr,
+        nullptr,
+        requireSigned);
+    REQUIRE(file != nullptr);
+    CHECK(file->requiresSignedScripts() == requireSigned);
+    REQUIRE(file->scriptingVM() != nullptr);
+    CHECK(
+        file->scriptingVM()->context()->requiresSignedScripts() ==
+        requireSigned);
+
+    // A VM handed to import, as the editor's is.
+    auto given = make_rcp<ScriptingVM>(
+        std::make_unique<CPPRuntimeScriptingContext>(&gNoOpFactory));
+    given->context()->requiresSignedScripts(!requireSigned);
+    auto withVM = File::import(
+        bytes,
+        &gNoOpFactory,
+        &result,
+        nullptr,
+        given.get(),
+        requireSigned);
+    REQUIRE(withVM != nullptr);
+    CHECK(given->context()->requiresSignedScripts() == requireSigned);
+
+    // A VM that replaces the file's own, as an editor's hot reload does.
+    auto replacement = make_rcp<ScriptingVM>(
+        std::make_unique<CPPRuntimeScriptingContext>(&gNoOpFactory));
+    replacement->context()->requiresSignedScripts(!requireSigned);
+    file->setScriptingVM(replacement);
+    CHECK(replacement->context()->requiresSignedScripts() == requireSigned);
+  }
 }
 
 namespace

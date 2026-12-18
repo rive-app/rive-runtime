@@ -2229,6 +2229,12 @@ public:
   void cloudEndpoint(uint64_t value) { m_cloudEndpoint = value; }
   uint64_t cloudEndpoint() const { return m_cloudEndpoint; }
 
+  // Whether a file these scripts decode runs only Rive-signed scripts and
+  // shaders: its file's requireSignedScripts, or true for a context no file
+  // has set up.
+  void requiresSignedScripts(bool value) { m_requiresSignedScripts = value; }
+  bool requiresSignedScripts() const { return m_requiresSignedScripts; }
+
   // Cancel all pending async tasks for this context. Must be called
   // BEFORE lua_close() to prevent callbacks on a dead Lua state.
   void shutdownAsync();
@@ -2346,6 +2352,7 @@ private:
   ScriptBackend* m_scriptBackend = nullptr;
   uint64_t m_ownerId = 0;
   uint64_t m_cloudEndpoint = 0;
+  bool m_requiresSignedScripts = true;
   bool m_oreFrameOpen = false;
   bool m_gpuCanvasDeferOnly = false;
   std::vector<OpenCanvasFrame> m_openCanvasFrames;

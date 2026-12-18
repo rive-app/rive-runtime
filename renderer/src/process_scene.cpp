@@ -341,6 +341,7 @@ std::unique_ptr<ProcessScene> ProcessScene::start(
   load.pod(capsOf(host));
   load.pod(targetOf(host));
   load.pod(options.displayScale);
+  load.pod(static_cast<uint8_t>(options.requireSignedScripts));
   load.pod(static_cast<uint8_t>(host.decodesLaneImages()));
   load.text(options.note);
 #ifdef WITH_RIVE_SCRIPTNET
@@ -1175,6 +1176,7 @@ void SceneChildRun::load()
     caps = reader.pod<ore::ReplayCaps>();
     target = reader.pod<SceneBody::Target>();
     m_options.displayScale = reader.pod<float>();
+    m_options.requireSignedScripts = reader.pod<uint8_t>() != 0;
     sizesFollow = reader.pod<uint8_t>() != 0;
     m_options.note = reader.text();
 #ifdef WITH_RIVE_SCRIPTNET

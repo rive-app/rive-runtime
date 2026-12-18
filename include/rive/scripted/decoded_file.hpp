@@ -14,19 +14,22 @@ namespace rive
 class BindableArtboard;
 class ViewModelInstance;
 
-/// context:decodeFile's import, shared by the script backends: embedded
-/// assets only (no loader), a VM of its own for any scripts, and only
-/// Rive-signed scripts run, whatever this build allows otherwise.
 // Whether this thread is inside importDecodedFile, so what a file makes as
 // it is read knows a script decoded it, whichever language the script is.
 bool importingDecodedFile();
 
-// `laneRoot` is the file a lane runs: read like one a script decoded, but
-// the host's to grant things to through its lane.
+/// context:decodeFile's import, shared by the script backends: embedded
+/// assets only (no loader) and a VM of its own for any scripts. The backends
+/// pass the decoding file's requireSignedScripts, so the decoded file's Luau
+/// scripts and shaders run as that file's do; the default, for a caller with
+/// no file, runs only Rive-signed ones. `laneRoot` is the file a lane runs:
+/// read like one a script decoded, but the host's to grant things to through
+/// its lane.
 rcp<File> importDecodedFile(
     Span<const uint8_t> bytes,
     Factory* factory,
     ImportResult* result,
+    bool requireSignedScripts = true,
     bool laneRoot = false);
 
 /// A decoded file's artboard with an instance of its own view model, which

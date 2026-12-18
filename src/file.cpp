@@ -1995,6 +1995,8 @@ void File::registerScripts()
       if (vm->context() != nullptr)
       {
         vm->context()->cloudEndpoint(m_cloudEndpoint);
+        // Files its scripts decode run scripts as this file does.
+        vm->context()->requiresSignedScripts(m_requireSignedScripts);
       }
       // Set up the Data global (view model constructors) on the active
       // VM, whether it was created here or supplied externally (e.g. by
@@ -2093,6 +2095,13 @@ void File::setScriptingVM(rcp<ScriptingVM> vm)
     }
   }
 #endif
+  // Files its scripts decode run scripts as this file does, for a VM that
+  // replaces the file's own (an editor's hot reload) as for one given to
+  // import.
+  if (vm != nullptr && vm->context() != nullptr)
+  {
+    vm->context()->requiresSignedScripts(m_requireSignedScripts);
+  }
   m_scriptingVM = std::move(vm);
 }
 

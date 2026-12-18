@@ -258,7 +258,8 @@ int context_decodeFile_impl(lua_State* L)
   riveFile->file = importDecodedFile(
       Span<const uint8_t>(static_cast<const uint8_t*>(data), length),
       factory,
-      &result);
+      &result,
+      context->requiresSignedScripts());
   if (riveFile->file != nullptr)
   {
     // A file a script decoded reaches the cloud as the decoding file does.

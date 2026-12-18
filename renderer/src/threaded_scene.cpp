@@ -73,11 +73,20 @@ static rcp<File> importScene(
   }
   if (options.import)
   {
-    return options.import(bytes, &recorder, &result, {options.note, log});
+    return options.import(
+        bytes,
+        &recorder,
+        &result,
+        {options.note, log, options.requireSignedScripts});
   }
   // A lane's own file sees what its lane was told of the headset, which is
   // nothing unless the host granted the lane.
-  return importDecodedFile(bytes, &recorder, &result, /*laneRoot=*/true);
+  return importDecodedFile(
+      bytes,
+      &recorder,
+      &result,
+      options.requireSignedScripts,
+      /*laneRoot=*/true);
 }
 
 SceneBody::SceneBody(

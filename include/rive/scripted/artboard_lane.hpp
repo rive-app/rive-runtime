@@ -47,6 +47,9 @@ struct LaneImport
   const std::string& note;
   /// Reaches the host's log, from any thread.
   const LaneLog& log;
+  /// Whether the file may run only Rive-signed scripts and shaders, as
+  /// ArtboardLaneOptions says.
+  bool requireSignedScripts;
 };
 
 struct ArtboardLaneOptions
@@ -64,6 +67,10 @@ struct ArtboardLaneOptions
   /// Device pixels per layout point where the host shows it, as the file's
   /// scripts are told.
   float displayScale = 1;
+  /// Runs only Rive-signed Luau scripts and shaders in the file, whatever
+  /// the build allows otherwise (see File::import). A file a script decodes
+  /// takes the decoding file's value.
+  bool requireSignedScripts = true;
   /// Runs on the lane before each of its frames, for tests.
   std::function<void(File&)> beforeFrame;
   /// Imports the file on the lane, for a host that shows content of its own.

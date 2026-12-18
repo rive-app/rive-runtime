@@ -22,6 +22,7 @@ rcp<File> rive::importDecodedFile(
     Span<const uint8_t> bytes,
     Factory* factory,
     ImportResult* result,
+    bool requireSignedScripts,
     bool laneRoot)
 {
   s_importingDecoded += laneRoot ? 0 : 1;
@@ -31,7 +32,7 @@ rcp<File> rive::importDecodedFile(
       result,
       nullptr,
       nullptr,
-      /*requireSignedScripts*/ true);
+      requireSignedScripts);
 #if defined(__EMSCRIPTEN__) && defined(WITH_RIVE_SCRIPTING_WASM)
   // No host awaits a prepare step for a file a script decodes, so its
   // modules instantiate inline here.

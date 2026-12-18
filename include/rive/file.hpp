@@ -242,9 +242,8 @@ public:
   /// created in.
   /// @param requireSignedScripts uses only Rive-signed Luau scripts and
   /// shaders, even in builds that otherwise use unsigned ones
-  /// (WITH_RIVE_TOOLS). Set it for bytes that did not come from the
-  /// embedder, such as a file a script downloaded. Wasm modules are never
-  /// gated.
+  /// (WITH_RIVE_TOOLS). A file this file's scripts decode (decodeFile)
+  /// takes this file's value. Wasm modules are never gated.
   /// @param options chooses how the file is read; by default it's decoded
   /// whole, up front.
   /// @returns a pointer to the file, or null on failure.
@@ -541,6 +540,9 @@ public:
     return acceptsScript(verified, m_requireSignedScripts);
   }
   static bool acceptsScript(bool verified, bool requireSignedScripts);
+  /// What import() was given as requireSignedScripts; files this file's
+  /// scripts decode are imported with it too.
+  bool requiresSignedScripts() const { return m_requireSignedScripts; }
 #endif
 
 #ifdef TESTING

@@ -12364,11 +12364,16 @@ uint32_t fileDecodeImpl(
   ImportResult result = ImportResult::malformed;
   WasmScriptingVM* outer = s_decodingParent;
   s_decodingParent = vm;
-  auto file = byteCount == 0 ? nullptr
-                             : importDecodedFile(
-                                   Span<const uint8_t>(bytes, byteCount),
-                                   vm->factory(),
-                                   &result);
+  // The decoded file runs scripts as the decoding file does; a VM with no
+  // file (a lane's) runs only signed ones.
+  const File* host = vm->file();
+  auto file = byteCount == 0
+                  ? nullptr
+                  : importDecodedFile(
+                        Span<const uint8_t>(bytes, byteCount),
+                        vm->factory(),
+                        &result,
+                        host == nullptr || host->requiresSignedScripts());
   s_decodingParent = outer;
   if (file == nullptr)
   {
@@ -12450,6 +12455,10 @@ uint32_t fileDecodeApartImpl(
     options.process = mode == IsolationWire::process;
     options.processOnly = options.process && s_requireProcess.load();
     options.displayScale = vm->displayScale();
+    // As fileDecodeImpl does: the file runs scripts as the decoding file.
+    const File* host = vm->file();
+    options.requireSignedScripts = host == nullptr ||
+                                   host->requiresSignedScripts();
     limitFrom(stopAfterMs, options.stopAfter);
     // A file on a lane is apart from its host already, and what it decodes
     // runs with it: lanes do not nest.

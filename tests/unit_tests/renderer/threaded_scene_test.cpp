@@ -9,6 +9,7 @@
 
 #include "rive/animation/state_machine_instance.hpp"
 #include "rive/artboard.hpp"
+#include "rive/assets/shader_asset.hpp"
 #include "rive/file.hpp"
 #include "rive/renderer/cmd/threaded_scene.hpp"
 #include "rive/scripted/decoded_file.hpp"
@@ -23,6 +24,7 @@
 #include "common/render_context_null.hpp"
 #include "splice_test_helpers.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <catch.hpp>
 #include <chrono>
@@ -150,6 +152,56 @@ TEST_CASE(
   CHECK(scene.advance(played, kFrame));
   // Its host listens to the scene alone.
   CHECK(opened.load() == 1);
+}
+
+TEST_CASE(
+    "a scene's file uses unsigned shaders only where its options allow",
+    "[deferred][splice][thread]")
+{
+  // The shader's signature taken out, so only a host that runs unsigned
+  // content uses it.
+  auto bytes = read("assets/animascript_shader_signed.riv");
+  const uint8_t key[] = {0x8F, 0x07, 64};
+  auto at = std::search(bytes.begin(), bytes.end(), key, key + 3);
+  REQUIRE(at != bytes.end());
+  bytes.erase(at, at + 3 + 64);
+#ifdef WITH_RIVE_TOOLS
+  constexpr bool kUnsignedRuns = true;
+#else
+  constexpr bool kUnsignedRuns = false;
+#endif
+  for (bool requireSigned : {true, false})
+  {
+    cmd::DeferredFactory host;
+    auto renderer = host.makeRenderer();
+    std::atomic<int> used{-1};
+    ArtboardLane::Options options;
+    options.requireSignedScripts = requireSigned;
+    options.beforeFrame = [&](File& file) {
+      int count = 0;
+      for (auto asset : file.assets())
+      {
+        if (asset->is<ShaderAsset>() &&
+            !asset->as<ShaderAsset>()->rstb().empty())
+        {
+          count++;
+        }
+      }
+      used = count;
+    };
+    cmd::ThreadedScene scene(host, bytes, options);
+    untilLoaded(scene);
+    auto root = scene.open(0);
+    frame(scene, root, *renderer);
+    auto began = Clock::now();
+    while (used.load() < 0)
+    {
+      REQUIRE(Clock::now() - began < kPlenty);
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(used.load() == (kUnsignedRuns && !requireSigned ? 1 : 0));
+    host.resetFrame();
+  }
 }
 
 TEST_CASE(
