@@ -778,6 +778,12 @@ int ScriptedArtboard::instance(lua_State* L, ScriptedViewModel* viewModel)
   if (!artboardInstance)
     luaL_error(L, "Could not instantiate artboard");
   artboardInstance->frameOrigin(false);
+  // A copy of another file's artboard holds that file, as the copy it is
+  // made from does (ScriptingVM::setInputArtboard).
+  if (auto vendingFile = static_cast<ArtboardInstance*>(artboard())->file())
+  {
+    artboardInstance->file(std::move(vendingFile));
+  }
   // Clones share the source's dependency on a cross-lifetime host file.
   lua_newrive<ScriptedArtboard>(
       L,

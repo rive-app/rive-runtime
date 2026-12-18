@@ -1031,6 +1031,13 @@ void ScriptingVM::setInputArtboard(
     return;
   }
   artboardInstance->frameOrigin(false);
+  // An artboard of another file, such as an app's BindableArtboard, keeps
+  // that file alive until the script lets go of its copy (RIVE_NATIVE-1DR).
+  // Clones made with instance() carry it on.
+  if (auto foreignFile = object->foreignArtboardFile(artboard))
+  {
+    artboardInstance->file(std::move(foreignFile));
+  }
   lua_newrive<ScriptedArtboard>(
       L,
       L,

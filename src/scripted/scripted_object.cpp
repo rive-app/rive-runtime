@@ -47,6 +47,25 @@ ScriptedObject* ScriptedObject::from(Core* object)
   return nullptr;
 }
 
+rcp<const File> ScriptedObject::foreignArtboardFile(
+    const Artboard* artboard) const
+{
+  // A source artboard belongs to the script's own file, which is where
+  // inputs resolve one.
+  if (artboard == nullptr || !artboard->isInstance())
+  {
+    return nullptr;
+  }
+  auto vendingFile = artboard->as<ArtboardInstance>()->file();
+  auto* asset = scriptAsset();
+  if (vendingFile == nullptr ||
+      (asset != nullptr && vendingFile.get() == asset->file()))
+  {
+    return nullptr;
+  }
+  return vendingFile;
+}
+
 #ifdef WITH_RIVE_SCRIPTING
 void ScriptedObject::setArtboardInput(std::string name, Artboard* artboard)
 {

@@ -102,6 +102,14 @@ public:
   virtual ~ScriptedObject() { scriptDispose(); }
   ScriptAsset* scriptAsset() const;
   void setArtboardInput(std::string name, Artboard* artboard);
+  /// The file that vended [artboard], an instance, when it is not this
+  /// object's script's file. A script's copy of an Artboard input shares
+  /// that file's state machines and listeners, so the copy holds it: the
+  /// host may let go of the file while the script still holds the copy.
+  /// Null for the script's own file, which owns the script's VM and so
+  /// outlives the copy already; holding it from there would keep both
+  /// alive for good.
+  rcp<const File> foreignArtboardFile(const Artboard* artboard) const;
   void setBooleanInput(std::string name, bool value);
   void setIntegerInput(std::string name, int value);
   void setNumberInput(std::string name, float value);

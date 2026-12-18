@@ -20871,6 +20871,14 @@ void WasmScriptingVM::setInputArtboard(
   }
   auto artboardInstance = artboard->instance();
   artboardInstance->frameOrigin(false);
+  // An artboard of another file, such as the one a rebuilt editor file
+  // replaces or an app's BindableArtboard, keeps that file alive until the
+  // script lets go of its copy (RIVE_NATIVE-1DR). Clones made with
+  // instance() carry it on.
+  if (auto foreignFile = object->foreignArtboardFile(artboard))
+  {
+    artboardInstance->file(std::move(foreignFile));
+  }
   // The module's artboard userdata owns the handle and releases it from
   // its finalizer.
   uint32_t handle = m_handles.mint(
