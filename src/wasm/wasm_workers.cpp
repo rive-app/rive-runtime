@@ -4,6 +4,7 @@
 #include "rive/async/job_pool.hpp"
 #include "rive/wasm/wasm_jobs.hpp"
 #include "rive/wasm/wasm_lane_policy.hpp"
+#include "wasm_ffi_internal.hpp"
 
 #ifndef __EMSCRIPTEN__
 #include "wasm_export.h"
@@ -15,6 +16,7 @@
 #include <algorithm>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -565,6 +567,7 @@ WasmWorker::~WasmWorker()
 void WasmWorker::stop()
 {
   m_stopping.store(true);
+  cancelFfiWaits();
 #if RIVE_POOL_THREADS()
   if (WasmWorkerPool::instance().takeUnstarted(this))
   {
@@ -630,6 +633,91 @@ uint32_t WasmWorker::addWait(
   return m_waits.back().id;
 }
 
+uint32_t WasmWorker::addFfiWait()
+{
+  std::lock_guard<std::mutex> lock(m_ffiMutex);
+  uint32_t token = m_nextWait++;
+  ++m_ffiPendingCount;
+  return token;
+}
+
+void WasmWorker::attachFfiCompletion(uint32_t token, uint64_t completion)
+{
+  if (completion == 0)
+  {
+    return;
+  }
+  bool cancelNow = false;
+  {
+    std::lock_guard<std::mutex> lock(m_ffiMutex);
+    if (m_stopping.load() || m_ended.load())
+    {
+      cancelNow = true;
+      if (m_ffiPendingCount > 0)
+      {
+        --m_ffiPendingCount;
+      }
+    }
+    else
+    {
+      m_ffiActiveCompletions[token] = completion;
+    }
+  }
+  if (cancelNow)
+  {
+    rive::ffiCancelCompletion(completion);
+  }
+}
+
+void WasmWorker::cancelFfiWaits()
+{
+  std::unordered_map<uint32_t, uint64_t> toCancel;
+  {
+    std::lock_guard<std::mutex> lock(m_ffiMutex);
+    toCancel.swap(m_ffiActiveCompletions);
+    m_ffiReady.clear();
+    m_ffiPendingCount = 0;
+  }
+  for (auto& kv : toCancel)
+  {
+    rive::ffiCancelCompletion(kv.second);
+  }
+}
+
+void WasmWorker::settleFfiWait(
+    uint32_t token,
+    double status,
+    std::vector<uint8_t> bytes)
+{
+  bool shouldWake = false;
+  {
+    std::lock_guard<std::mutex> lock(m_ffiMutex);
+    // The completion settled (consuming its id) to deliver this.
+    m_ffiActiveCompletions.erase(token);
+    if (!m_ended.load() && !m_stopping.load())
+    {
+      m_ffiReady.push_back({token, status, std::move(bytes)});
+      shouldWake = true;
+    }
+  }
+  if (shouldWake)
+  {
+    if (WakeWord* word = watchWord())
+    {
+      word->wake();
+    }
+  }
+}
+
+uint32_t WasmWorker::takeFfiWaitBytes(
+    uint32_t token,
+    uint8_t* out,
+    uint32_t outCap)
+{
+  // A short buffer copies nothing and keeps the payload for a retry.
+  return rive::ffiTakeHeldBytes(m_ffiActiveBytes, token, out, outCap);
+}
+
 // A signal already gone keeps no watchers anyone could notify.
 void WasmWorker::unwatch(const SignalWait& wait)
 {
@@ -685,6 +773,13 @@ bool WasmWorker::due(Clock::time_point now, Clock::time_point& earliest) const
   {
     return true;
   }
+  {
+    std::lock_guard<std::mutex> lock(m_ffiMutex);
+    if (!m_ffiReady.empty())
+    {
+      return true;
+    }
+  }
   for (const SignalWait& wait : m_waits)
   {
     double value;
@@ -733,7 +828,20 @@ WasmWorker::Step WasmWorker::step()
     unwatch(*it);
     it = m_waits.erase(it);
   }
-  if (ready.empty())
+  std::vector<FfiSettledWait> ffiReady;
+  {
+    std::lock_guard<std::mutex> lock(m_ffiMutex);
+    ffiReady.swap(m_ffiReady);
+    if (ffiReady.size() <= m_ffiPendingCount)
+    {
+      m_ffiPendingCount -= static_cast<uint32_t>(ffiReady.size());
+    }
+    else
+    {
+      m_ffiPendingCount = 0;
+    }
+  }
+  if (ready.empty() && ffiReady.empty())
   {
     // A stopped worker with nothing parked is stalled on a promise no
     // host wakes; it is done.
@@ -754,6 +862,25 @@ WasmWorker::Step WasmWorker::step()
       break;
     }
   }
+  if (ok)
+  {
+    for (FfiSettledWait& settled : ffiReady)
+    {
+      uint32_t token = settled.token;
+      double status = settled.status;
+      if (!settled.bytes.empty())
+      {
+        m_ffiActiveBytes[token] = std::move(settled.bytes);
+      }
+      bool woke = wake(token, status);
+      m_ffiActiveBytes.erase(token);
+      if (!woke)
+      {
+        ok = false;
+        break;
+      }
+    }
+  }
   ok = ok && collect();
   WasmLane::setCurrent(outerLane);
   return ok && !m_finished ? Step::progressed : Step::done;
@@ -761,6 +888,7 @@ WasmWorker::Step WasmWorker::step()
 
 void WasmWorker::end()
 {
+  cancelFfiWaits();
   dropWaits();
   endInstance();
   // Published after the instance ends, so a stop it prompts finds none.
@@ -928,6 +1056,20 @@ rive_web_worker_stopping(uint32_t worker)
   return ((WasmWorker*)(uintptr_t)worker)->stopping() ? 1 : 0;
 }
 
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t
+rive_web_worker_ffi_mint_wait(uint32_t worker)
+{
+  return ((WasmWorker*)(uintptr_t)worker)->addFfiWait();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_worker_ffi_settle_wait(
+    uint32_t worker,
+    uint32_t token,
+    double status)
+{
+  ((WasmWorker*)(uintptr_t)worker)->settleFfiWait(token, status, {});
+}
+
 // clang-format off
 EM_JS_DEPS(riveWebWorkers, "$stringToNewUTF8");
 
@@ -935,12 +1077,15 @@ EM_JS_DEPS(riveWebWorkers, "$stringToNewUTF8");
 EM_JS(char*, riveWebWorkerStart,
       (uint32_t worker, uint32_t lane, uint32_t moduleId,
        const uint8_t* module, uint32_t moduleSize, uint32_t entry,
-       const uint8_t* input, uint32_t inputSize, void* output,
-       uint32_t* idPtr), {
+       const uint8_t* input, uint32_t inputSize, uint32_t ffiGrants,
+       void* output, uint32_t* idPtr), {
     let finished = false;
     const natives = {
         wait: (signal, after, timeout) =>
             _rive_web_worker_wait(worker, signal, after, timeout),
+        ffiMintWait: () => _rive_web_worker_ffi_mint_wait(worker),
+        ffiSettleWait: (token, status) =>
+            _rive_web_worker_ffi_settle_wait(worker, token, status),
         finished: (ok, result) => {
             // The VM's thread may be reading the first result.
             if (finished) {
@@ -962,7 +1107,8 @@ EM_JS(char*, riveWebWorkerStart,
         () => HEAPU8.slice(module, module + moduleSize),
         entry,
         HEAPU8.slice(input, input + inputSize),
-        natives);
+        natives,
+        ffiGrants >>> 0);
     if (!result.ok) {
         return stringToNewUTF8(result.error);
     }
@@ -1006,6 +1152,7 @@ bool WasmWorker::startInstance()
       m_entry,
       input.data(),
       (uint32_t)input.size(),
+      ffiGrants(),
       &m_result,
       &m_webInstance);
   if (error != nullptr)

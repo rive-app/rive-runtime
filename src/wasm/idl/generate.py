@@ -68,6 +68,9 @@ WEB_WORKLET_PATH = WEB_PATH.parent / 'rive_audio_worklet.mjs'
 WEB_NRDP_WORKLET_PATH = WEB_PATH.parent / 'rive_audio_nrdp_worklet.mjs'
 WEB_NRDP_BUNDLE_PATH = WEB_PATH.parent / 'rive_audio_worklet_nrdp.js'
 WEB_PRE_JS_PATH = WEB_PATH.parent / 'rive_scripting_pre.js'
+# How the runner imports an extension module when the host gives no
+# Module.riveScriptingImport.
+WEB_DEFAULT_IMPORT = '((url) => import(url))'
 WEB_WORKLET_PRE_JS_PATH = WEB_PATH.parent / 'rive_audio_worklet_pre.js'
 # The hand written web modules, whose uses decide which layout constants the
 # generated ones export.
@@ -1486,27 +1489,29 @@ def emit_web_shared_layout():
 
 
 def lane_rules(kinds=LANES):
-    """(module, name or None for all of it, lane kinds, refusal or None),
-    where the first match decides, so an op comes before its namespace. Only
-    kinds count, so a rule for the compiler's own kinds alone is left out of
-    what a runtime reads."""
+    """(module, name or None for all of it, lane kinds, refusal or None,
+    prefix), where the first match decides, so an op comes before its
+    namespace. Only kinds count, so a rule for the compiler's own kinds alone
+    is left out of what a runtime reads."""
     rules = []
     for namespace in NAMESPACES:
         for op in namespace['ops']:
             if op['lanes'] is not None:
                 rules.append((namespace['module'], op['name'], op['lanes'],
-                              op['lane_refusal']))
+                              op['lane_refusal'], False))
         if namespace['lanes']:
-            rules.append((namespace['module'], None, namespace['lanes'], None))
+            rules.append((namespace['module'], None, namespace['lanes'], None,
+                          False))
     for lane_import in LANE_IMPORTS:
         rules.append((lane_import['module'], lane_import['name'],
-                      lane_import['lanes'], None))
+                      lane_import['lanes'], lane_import.get('refusal'),
+                      bool(lane_import.get('prefix', False))))
     kept = []
-    for module, name, lanes, refusal in rules:
+    for module, name, lanes, refusal, prefix in rules:
         assert set(lanes) <= set(ALL_LANES), lanes
         own = tuple(lane for lane in lanes if lane in kinds)
         if own or not lanes:
-            kept.append((module, name, own, refusal))
+            kept.append((module, name, own, refusal, prefix))
     return kept
 
 
@@ -1516,10 +1521,11 @@ def c_string(text):
 
 def emit_lane_imports_header(namespace, consumer, lanes, kinds):
     rule_lines = []
-    for module, name, rule_lanes, refusal in lane_rules(lanes):
+    for module, name, rule_lanes, refusal, prefix in lane_rules(lanes):
         mask = sum(1 << lanes.index(lane) for lane in rule_lanes)
-        rule_lines.append('        {"%s", %s, 0x%x, %s},' % (
-            module, c_string(name), mask, c_string(refusal)))
+        rule_lines.append('        {"%s", %s, 0x%x, %s, %s},' % (
+            module, c_string(name), mask, c_string(refusal),
+            'true' if prefix else 'false'))
     kind_lines = []
     if kinds:
         names = ', '.join('"%s"' % lane for lane in lanes)
@@ -1569,13 +1575,21 @@ def emit_lane_imports_header(namespace, consumer, lanes, kinds):
         '        const char* name;',
         '        uint32_t kinds;',
         '        const char* refusal;',
+        '        // True when module is a non-empty prefix such as "ffi-lane:".',
+        '        bool prefix;',
         '    };',
         '    static constexpr Rule kRules[] = {',
     ] + rule_lines + [
         '    };',
         '    for (const Rule& rule : kRules)',
         '    {',
-        '        if (module == rule.module &&',
+        '        std::string_view ruleModule(rule.module);',
+        '        bool moduleMatches = rule.prefix',
+        '                                 ? (module.size() > ruleModule.size() &&',
+        '                                    module.substr(0, ruleModule.size()) ==',
+        '                                        ruleModule)',
+        '                                 : (module == ruleModule);',
+        '        if (moduleMatches &&',
         '            (rule.name == nullptr || name == rule.name))',
         '        {',
         '            return ((rule.kinds >> kind) & 1) != 0 ? nullptr',
@@ -1593,13 +1607,14 @@ def emit_lane_imports_header(namespace, consumer, lanes, kinds):
 
 def emit_web_lane_imports():
     rules = ',\n'.join(
-        '    [%s, %s, [%s], %s]' % (
+        '    [%s, %s, [%s], %s, %s]' % (
             "'%s'" % module,
             'null' if name is None else "'%s'" % name,
             ', '.join("'%s'" % lane for lane in lanes),
-            'null' if refusal is None else "'%s'" % refusal)
-        for module, name, lanes, refusal in lane_rules())
-    console = ',\n'.join("    '%s'" % name for module, name, lanes, _
+            'null' if refusal is None else "'%s'" % refusal,
+            'true' if prefix else 'false')
+        for module, name, lanes, refusal, prefix in lane_rules())
+    console = ',\n'.join("    '%s'" % name for module, name, lanes, _, _
                          in lane_rules()
                          if module == 'env' and set(lanes) == set(LANES))
     return '\n'.join([
@@ -1614,8 +1629,8 @@ def emit_web_lane_imports():
         console + ',',
         '];',
         '',
-        '// [module, name or null for all of it, kinds, refusal or null], the',
-        '// first match deciding.',
+        '// [module, name or null for all of it, kinds, refusal or null, prefix],',
+        '// the first match deciding.',
         'const kLaneImportRules = [',
         rules + ',',
         '];',
@@ -1624,8 +1639,11 @@ def emit_web_lane_imports():
         '// import module.name: null when it may, else the end of "<kind> code ...",',
         '// empty when no rule says why.',
         'export function laneImportRefusal(kind, module, name) {',
-        '    for (const [ruleModule, ruleName, kinds, refusal] of kLaneImportRules) {',
-        '        if (module === ruleModule && (ruleName === null || name === ruleName)) {',
+        '    for (const [ruleModule, ruleName, kinds, refusal, prefix] of kLaneImportRules) {',
+        '        const moduleMatches = prefix',
+        '            ? module.length > ruleModule.length && module.startsWith(ruleModule)',
+        '            : module === ruleModule;',
+        '        if (moduleMatches && (ruleName === null || name === ruleName)) {',
         "            return kinds.includes(kind) ? null : refusal ?? '';",
         '        }',
         '    }',
@@ -1660,6 +1678,16 @@ def emit_web_pre_js(web_imports):
     body = classic_script(web_imports + lane_sources() +
                           WEB_PARALLEL_PATH.read_text() +
                           WEB_RUNNER_PATH.read_text(), 'pre-js')
+    # Closure, which runtime_wasm runs over this script, cannot parse
+    # import(). emcc's closure externs declare this placeholder, and a
+    # MODULARIZE link turns it back into `await import` after closure.
+    if body.count(WEB_DEFAULT_IMPORT) != 1:
+        raise ValueError('expected one %s in the runner' % WEB_DEFAULT_IMPORT)
+    body = body.replace(WEB_DEFAULT_IMPORT,
+                        '(async (url) => EMSCRIPTEN$AWAIT$IMPORT(url))')
+    if re.search(r'\bimport\(', body):
+        raise ValueError('import() left in the pre-js bundle; closure '
+                         'cannot parse it')
     lines = [
         '// %s' % GENERATED_NOTE,
         '//',

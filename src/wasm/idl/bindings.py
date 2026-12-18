@@ -325,6 +325,7 @@ FEATURES = [
     'packedInputs',
     # Head mounted hosts: rive/xr and Context.xrViews.
     'xr',
+    'ffi',
 ]
 HOST_FEATURES = (1 << len(FEATURES)) - 1
 
@@ -1983,22 +1984,43 @@ NAMESPACES = [
                       mutbuf('uint32_t', 'out', 'outCount', written='whole')],
            ret='u32', guard='WITH_RIVE_TOOLS'),
     ], as_class=False),
+    # Host FFI extensions: capability check, overflow and settled async result
+    # reads, and extension resource release.
+    ns('rive_ffi_v1', 'ffi', [
+        # Whether the extension, or one of its functions, is registered and
+        # granted to this file.
+        op('has', [string('module', 'moduleLength'),
+                   string('field', 'fieldLength')], ret='u32',
+           lanes=('job', 'worker')),
+        # The bytes a call left for its caller: the last sync call's when
+        # token is 0, else that settled token's.
+        op('take', [u32('token'),
+                    mutbuf('uint8_t', 'out', 'outByteCount', written='size')],
+           ret='u32', lanes=('job', 'worker')),
+        # Destroys an extension resource, whichever extension made it.
+        op('release', [u32('handle')]),
+    ], boots=True, as_class=False),
 ]
 
 
-def lane_import(module, lanes, name=None):
-    return {'module': module, 'name': name, 'lanes': lanes}
+def lane_import(module, lanes, name=None, prefix=False, refusal=None):
+    return {'module': module, 'name': name, 'lanes': lanes, 'prefix': prefix,
+            'refusal': refusal}
 
 
 # What lane modules may import besides the namespaces above: the natives the
-# host registers by hand for lanes, and the console. Starting a timer
-# allocates, so the audio thread keeps none. Server code reaches Rive Cloud
-# only through rive_server_v1, which the script host answers.
+# host registers by hand for lanes, FFI lane imports, and the console.
+# Starting a timer allocates, so the audio thread keeps none. Server code
+# reaches Rive Cloud only through rive_server_v1, which the script host
+# answers.
 LANE_IMPORTS = [
     lane_import('rive_lane_v1', ALL_LANES),
     lane_import('rive_job_v1', ('job',)),
     lane_import('rive_worker_v1', ('worker',)),
     lane_import('rive_server_v1', ('backend',)),
+    lane_import('ffi-lane:', ('job', 'worker'), prefix=True,
+                refusal='calls an FFI extension, which an audio processor '
+                'cannot reach'),
 ] + [lane_import('env', ALL_LANES, 'console.' + level)
      for level in ('caller', 'log', 'debug', 'info', 'warn', 'error')] + [
     lane_import('env', ('job', 'worker'), 'console.' + timer)

@@ -1,6 +1,7 @@
 #if defined(WITH_RIVE_SCRIPTING_WASM) && defined(__EMSCRIPTEN__)
 
 #include "rive/wasm/browser_scripting_vm.hpp"
+#include "rive/wasm/wasm_workers.hpp"
 
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
@@ -9,6 +10,12 @@
 
 #include <cassert>
 #include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 using namespace rive;
 
@@ -65,17 +72,37 @@ EM_JS(int, riveWebAttachRunner, (double pageOrigin), {
 #ifdef __EMSCRIPTEN_PTHREADS__
 // The page hands the lane modules it compiles to its idle threads, as a
 // running one never takes a message and would only pin them. Its parallel
-// team are threads it started, whose workers it reaches by thread.
+// team are threads it started, whose workers it reaches by thread. It
+// listens to every thread, those made later too, for the async FFI calls
+// their worker lanes post to it.
 EM_JS(void, riveWebAttachThreads, (), {
     Module['riveScripting'].attachThreads(
         () => PThread.unusedWorkers,
-        (thread) => PThread.pthreads[thread]);
+        (thread) => PThread.pthreads[thread],
+        () => PThread.unusedWorkers.concat(PThread.runningWorkers),
+        (watch) => {
+            const load = PThread.loadWasmModuleToWorker;
+            PThread.loadWasmModuleToWorker = (worker) => {
+                watch(worker);
+                return load(worker);
+            };
+        });
 });
 
 #endif
 
-EM_JS(void, riveWebRegister, (uint32_t vm, const uint8_t* bytes, uint32_t size), {
-    Module['riveScripting'].register(vm, HEAPU8.subarray(bytes, bytes + size));
+EM_JS(void, riveWebRegister,
+      (uint32_t vm, const uint8_t* bytes, uint32_t size, uint32_t ffiGrants), {
+    Module['riveScripting'].register(
+        vm, HEAPU8.subarray(bytes, bytes + size), ffiGrants >>> 0);
+});
+
+EM_JS(void, riveWebFfiCancelWait, (uint32_t vm, uint32_t token), {
+    Module['riveScripting']?.['ffiCancelWait']?.(vm >>> 0, token >>> 0);
+});
+
+EM_JS(void, riveWebFfiFinishWake, (uint32_t vm, uint32_t token), {
+    Module['riveScripting']?.['ffiFinishWake']?.(vm >>> 0, token >>> 0);
 });
 
 EM_JS(void, riveWebRelease, (uint32_t vm), {
@@ -167,6 +194,211 @@ extern "C" EMSCRIPTEN_KEEPALIVE const char* rive_web_vm_frame_boundary(
   return ((BrowserScriptingVM*)(uintptr_t)vm)->frameBoundaryWarnings();
 }
 
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t rive_web_ffi_mint_wait(uint32_t vm)
+{
+  return ((BrowserScriptingVM*)(uintptr_t)vm)->ffiMintWebWait();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_ffi_settle_wait(
+    uint32_t vm,
+    uint32_t token,
+    double status)
+{
+  ((BrowserScriptingVM*)(uintptr_t)vm)->ffiSettleWebWait(token, status);
+}
+
+// A JS extension's synchronous call on the VM's thread, so the VM's own
+// guard sees it: a module call or frame collection it reaches refuses as
+// for a native extension.
+extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_ffi_enter(uint32_t vm)
+{
+  ((BrowserScriptingVM*)(uintptr_t)vm)->enterFfiCall();
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_ffi_leave(uint32_t vm)
+{
+  ((BrowserScriptingVM*)(uintptr_t)vm)->leaveFfiCall();
+}
+
+// --- JS FFI across threads ---------------------------------------------------
+//
+// Each thread runs its own copy of the page runner, so JS extensions and
+// grant sets, which live in the page's, reach pool threads through here: the
+// page puts each grant set (by id) and how pool threads load each extension
+// (key 0) as JSON, and a pool thread reads them as its lanes start.
+
+namespace
+{
+struct FfiStore
+{
+  std::mutex mutex;
+  std::unordered_map<uint32_t, std::string> values;
+};
+
+// Leaked, as pool threads may read it during static destruction.
+FfiStore& ffiStore()
+{
+  static FfiStore* store = new FfiStore();
+  return *store;
+}
+
+// A pool thread worker's async call running on the page. It holds the
+// worker until the page settles it or the worker drops it as it ends.
+struct FfiWorkerCall
+{
+  rcp<WasmWorker> worker;
+  uint32_t token = 0;
+};
+
+struct FfiWorkerCalls
+{
+  std::mutex mutex;
+  std::unordered_map<uint32_t, FfiWorkerCall> live;
+  uint32_t next = 1;
+};
+
+FfiWorkerCalls& ffiWorkerCalls()
+{
+  static FfiWorkerCalls* calls = new FfiWorkerCalls();
+  return *calls;
+}
+
+// The runner names a lane by its WasmLane.
+WasmWorker* ffiWorkerOfLane(uint32_t lane)
+{
+  auto* base = (WasmLane*)(uintptr_t)lane;
+  return base != nullptr && base->kind() == LaneKind::worker
+             ? static_cast<WasmWorker*>(base)
+             : nullptr;
+}
+
+// Removes the call; its worker reference goes with the caller's copy,
+// outside the lock.
+FfiWorkerCall ffiTakeWorkerCall(uint32_t callId)
+{
+  FfiWorkerCalls& calls = ffiWorkerCalls();
+  std::lock_guard<std::mutex> lock(calls.mutex);
+  auto it = calls.live.find(callId);
+  if (it == calls.live.end())
+  {
+    return {};
+  }
+  FfiWorkerCall call = std::move(it->second);
+  calls.live.erase(it);
+  return call;
+}
+} // namespace
+
+extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_ffi_store_put(
+    uint32_t key,
+    const char* json)
+{
+  FfiStore& store = ffiStore();
+  std::lock_guard<std::mutex> lock(store.mutex);
+  store.values[key] = json != nullptr ? json : "";
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_ffi_store_drop(uint32_t key)
+{
+  FfiStore& store = ffiStore();
+  std::lock_guard<std::mutex> lock(store.mutex);
+  store.values.erase(key);
+}
+
+// A malloc'd copy the caller frees, or null.
+extern "C" EMSCRIPTEN_KEEPALIVE char* rive_web_ffi_store_get(uint32_t key)
+{
+  FfiStore& store = ffiStore();
+  std::lock_guard<std::mutex> lock(store.mutex);
+  auto it = store.values.find(key);
+  if (it == store.values.end())
+  {
+    return nullptr;
+  }
+  char* copy = (char*)malloc(it->second.size() + 1);
+  if (copy != nullptr)
+  {
+    memcpy(copy, it->second.c_str(), it->second.size() + 1);
+  }
+  return copy;
+}
+
+// On the worker's thread, inside its call: a call id for the page, or 0 when
+// the worker is ending.
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t
+rive_web_ffi_worker_call_begin(uint32_t lane, uint32_t token)
+{
+  WasmWorker* worker = ffiWorkerOfLane(lane);
+  if (worker == nullptr || worker->over() || worker->stopping())
+  {
+    return 0;
+  }
+  FfiWorkerCalls& calls = ffiWorkerCalls();
+  std::lock_guard<std::mutex> lock(calls.mutex);
+  uint32_t id;
+  do
+  {
+    id = calls.next++;
+  } while (id == 0 || calls.live.count(id) != 0);
+  calls.live.emplace(id, FfiWorkerCall{ref_rcp(worker), token});
+  return id;
+}
+
+// On the page: the call's outcome, which wakes the worker with status and
+// keeps bytes for its take(). A call already settled or dropped is ignored.
+extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_ffi_worker_call_settle(
+    uint32_t callId,
+    double status,
+    const uint8_t* bytes,
+    uint32_t size)
+{
+  FfiWorkerCall call = ffiTakeWorkerCall(callId);
+  if (call.worker == nullptr)
+  {
+    return;
+  }
+  std::vector<uint8_t> payload;
+  if (bytes != nullptr && size > 0)
+  {
+    payload.assign(bytes, bytes + size);
+  }
+  call.worker->settleFfiWait(call.token, status, std::move(payload));
+}
+
+// On the worker's thread as it ends: the page's result, if it comes, goes
+// nowhere, and the worker is not held for it.
+extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_ffi_worker_call_drop(
+    uint32_t callId)
+{
+  ffiTakeWorkerCall(callId);
+}
+
+// On the page: whether the worker still waits for the call, for the call's
+// cancellation signal.
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t
+rive_web_ffi_worker_call_live(uint32_t callId)
+{
+  FfiWorkerCalls& calls = ffiWorkerCalls();
+  std::lock_guard<std::mutex> lock(calls.mutex);
+  auto it = calls.live.find(callId);
+  return it != calls.live.end() && !it->second.worker->over() &&
+                 !it->second.worker->stopping()
+             ? 1
+             : 0;
+}
+
+// On the worker's thread, inside the wake that delivered token: the bytes the
+// page settled it with. Without room it copies nothing and reports the size.
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t rive_web_ffi_worker_take(
+    uint32_t lane,
+    uint32_t token,
+    uint8_t* out,
+    uint32_t outCap)
+{
+  WasmWorker* worker = ffiWorkerOfLane(lane);
+  return worker != nullptr ? worker->takeFfiWaitBytes(token, out, outCap) : 0;
+}
+
 // The runner's outcome when JS unwound librive frames.
 static constexpr int kHostFault = 3;
 
@@ -181,10 +413,12 @@ static uint32_t handleOf(const BrowserScriptingVM* vm)
 
 std::unique_ptr<BrowserScriptingVM> BrowserScriptingVM::make(
     Span<const uint8_t> module,
-    Factory* factory)
+    Factory* factory,
+    uint32_t ffiGrants)
 {
   std::unique_ptr<BrowserScriptingVM> vm(new BrowserScriptingVM());
   vm->m_factory = factory;
+  vm->setFfiGrants(ffiGrants);
 #ifdef __EMSCRIPTEN_PTHREADS__
   vm->m_owner = pthread_self();
 #endif
@@ -199,7 +433,11 @@ std::unique_ptr<BrowserScriptingVM> BrowserScriptingVM::make(
 #ifdef __EMSCRIPTEN_PTHREADS__
   riveWebAttachThreads();
 #endif
-  riveWebRegister(handleOf(vm.get()), module.data(), (uint32_t)module.size());
+  riveWebRegister(
+      handleOf(vm.get()),
+      module.data(),
+      (uint32_t)module.size(),
+      ffiGrants);
 #ifdef WITH_RIVE_TOOLS
   vm->readSites(module);
 #endif
@@ -318,6 +556,12 @@ WasmScriptingVM::CallOutcome BrowserScriptingVM::callF64(
   assertOwnerThread();
   if (m_hostFault || poisoned())
   {
+    return CallOutcome::trapped;
+  }
+  // As natively: a JS extension's call holds views into module memory.
+  if (inFfiCall())
+  {
+    recordTrap(name, "cannot re-enter script module during an FFI call");
     return CallOutcome::trapped;
   }
   // Writes through staged pointers must land before the module runs.

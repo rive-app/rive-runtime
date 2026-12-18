@@ -489,6 +489,1405 @@ export function installRiveScripting(Module) {
     // native lanes share one steady clock.
     let laneNow = monotonicNow;
     const vms = new Map();
+    // JS FFI extensions and per-file grant sets. A grant set is
+    // { refCount, vmRefs, grants: Map(name -> config) }, reference counted
+    // as natively: the host holds one reference from createGrantSet and a
+    // file (librive's File::import) retains its own. A VM registered with it
+    // holds it too (vmRefs), only so the lanes it starts find it, as native
+    // lanes share their VM's snapshot: a VM registered once refCount is gone
+    // is granted nothing.
+    //
+    // Every thread runs its own copy of this runner. The page's registers
+    // extensions and owns the grant sets; it mirrors both into librive's
+    // shared heap (rive_web_ffi_store_*), where a pool thread reads a lane's
+    // grants as the lane starts and finds the module each extension loads
+    // from on threads (its moduleUrl), since JS objects cannot cross.
+    const ffiExtensions = new Map();
+    const ffiGrantSets = new Map();
+    let nextFfiGrantSetId = 1;
+    let nextFfiTypeId = 1;
+    // As natively, registration closes when the first script VM starts:
+    // every VM and lane links the same set of extensions.
+    let ffiRegistrationClosed = false;
+    const kFfiJsBit = 0x800000;
+    const kFfiSlotMask = 0x7fffff;
+    const kFfiMaxSlotIndex = 0x7ffffe;
+    const kFfiRetiredLimit = 65536;
+    // The store key of the extension descriptors; grant sets use their id.
+    const kFfiStoreExtensions = 0;
+    // How long prepare() waits for idle pool threads to load extensions.
+    const kFfiPreloadTimeoutMs = 3000;
+    // Grant snapshots a pool thread read from the store, by grant set id.
+    const kFfiThreadSnapshotCache = 64;
+
+    // Objects extensions minted that a handle or an async call still holds,
+    // shared by every VM on this thread as natively: an object minted twice
+    // is one pin, destroyed once after its last holder. Objects (and
+    // symbols) by identity; other primitives by (type id, value), so equal
+    // numbers from different resource types never meet.
+    const ffiLiveObjects = new Map();
+    const ffiLivePrimitives = new Map();
+
+    const ffiIsIdentityKey = (value) =>
+        (typeof value === 'object' && value !== null) ||
+        typeof value === 'function' ||
+        typeof value === 'symbol';
+
+    // A field's name without its declaration digest.
+    const ffiBaseName = (field) => {
+        const at = field.indexOf('@');
+        return at < 0 ? field : field.slice(0, at);
+    };
+
+    // UTF-16LE helpers without TextDecoder/TextEncoder or BigInt.
+    function ffiDecodeUtf16Le(buffer, ptr, byteLength) {
+        if (byteLength === 0) {
+            return '';
+        }
+        const count = byteLength >>> 1;
+        let units;
+        if ((ptr & 1) === 0) {
+            units = new Uint16Array(buffer, ptr, count);
+        } else {
+            const view = new DataView(buffer, ptr, byteLength);
+            units = new Uint16Array(count);
+            for (let i = 0; i < count; i++) {
+                units[i] = view.getUint16(i * 2, true);
+            }
+        }
+        let out = '';
+        for (let i = 0; i < units.length; i += 4096) {
+            out += String.fromCharCode.apply(null, units.subarray(i, i + 4096));
+        }
+        return out;
+    }
+
+    function ffiEncodeUtf16Le(text) {
+        const len = text.length;
+        const out = new Uint8Array(len * 2);
+        for (let i = 0; i < len; i++) {
+            const code = text.charCodeAt(i);
+            out[i * 2] = code & 0xff;
+            out[i * 2 + 1] = code >>> 8;
+        }
+        return out;
+    }
+
+    function ffiWriteUtf16Le(buffer, outPtr, text) {
+        const len = text.length;
+        if (len === 0) {
+            return;
+        }
+        if ((outPtr & 1) === 0) {
+            const dst = new Uint16Array(buffer, outPtr, len);
+            for (let i = 0; i < len; i++) {
+                dst[i] = text.charCodeAt(i);
+            }
+        } else {
+            const dst = new Uint8Array(buffer, outPtr, len * 2);
+            for (let i = 0; i < len; i++) {
+                const code = text.charCodeAt(i);
+                dst[i * 2] = code & 0xff;
+                dst[i * 2 + 1] = code >>> 8;
+            }
+        }
+    }
+
+    // A rejection's settle status and its UTF-16 message, as natively.
+    function ffiRejection(error) {
+        const bytes = ffiEncodeUtf16Le(errorText(error));
+        return { status: -(bytes.byteLength + 1), bytes };
+    }
+
+    // An extension's destroy never unwinds into the script that released
+    // its object, nor into the frame collector that reaped it.
+    function ffiDestroy(pin) {
+        if (typeof pin.destroy !== 'function') {
+            return;
+        }
+        try {
+            pin.destroy(pin.obj);
+        } catch (error) {
+            console.error(
+                "rive: runtime extension '" + pin.extName + "': " + pin.resName +
+                    '.destroy threw: ' + errorText(error)
+            );
+        }
+    }
+
+    function ffiAcquirePin(obj, typeId, destroy, extName, resName, fnName) {
+        let byType = null;
+        let pin;
+        if (ffiIsIdentityKey(obj)) {
+            pin = ffiLiveObjects.get(obj);
+        } else {
+            byType = ffiLivePrimitives.get(typeId);
+            pin = byType?.get(obj);
+        }
+        if (pin !== undefined) {
+            if (pin.typeId !== typeId) {
+                throw new Error(
+                    fnName + ': extension returned a live resource under a different type'
+                );
+            }
+            pin.refs++;
+            return pin;
+        }
+        pin = { obj, typeId, destroy, extName, resName, refs: 1 };
+        if (byType === null && !ffiIsIdentityKey(obj)) {
+            byType = new Map();
+            ffiLivePrimitives.set(typeId, byType);
+        }
+        (byType ?? ffiLiveObjects).set(obj, pin);
+        return pin;
+    }
+
+    function ffiUnrefPin(pin) {
+        if (pin.refs <= 0 || --pin.refs > 0) {
+            return;
+        }
+        if (ffiIsIdentityKey(pin.obj)) {
+            if (ffiLiveObjects.get(pin.obj) === pin) {
+                ffiLiveObjects.delete(pin.obj);
+            }
+        } else {
+            const byType = ffiLivePrimitives.get(pin.typeId);
+            if (byType?.get(pin.obj) === pin) {
+                byType.delete(pin.obj);
+                if (byType.size === 0) {
+                    ffiLivePrimitives.delete(pin.typeId);
+                }
+            }
+        }
+        ffiDestroy(pin);
+    }
+
+    // A VM's handles: each slot holds one reference to a pin.
+    function ffiCreateResourceTable(retiredLimit = kFfiRetiredLimit) {
+        const slots = [];
+        const freeSlots = [];
+        const retiredSlots = [];
+
+        function invalidHandle(fnName) {
+            throw new Error(fnName + ': invalid or stale resource handle');
+        }
+
+        function resolveSlot(handle, typeId, nullable, fnName) {
+            handle >>>= 0;
+            if (handle === 0) {
+                if (nullable) {
+                    return null;
+                }
+                invalidHandle(fnName);
+            }
+            if ((handle & kFfiJsBit) === 0 || (handle & 0x80000000) !== 0) {
+                invalidHandle(fnName);
+            }
+            const rawIdx = handle & kFfiSlotMask;
+            if (rawIdx === 0) {
+                invalidHandle(fnName);
+            }
+            const slotIndex = rawIdx - 1;
+            if (slotIndex >= slots.length) {
+                invalidHandle(fnName);
+            }
+            const slot = slots[slotIndex];
+            const gen = (handle >>> 24) & 0x7f;
+            if (slot.pin === null || slot.gen !== gen || slot.typeId !== typeId) {
+                invalidHandle(fnName);
+            }
+            return slot;
+        }
+
+        const handleOf = (slot, slotIndex) =>
+            ((((slot.gen & 0x7f) << 24) | kFfiJsBit | (slotIndex + 1)) >>> 0);
+
+        function releaseHandle(handle) {
+            handle >>>= 0;
+            if (handle === 0 || (handle & kFfiJsBit) === 0 || (handle & 0x80000000) !== 0) {
+                return;
+            }
+            const rawIdx = handle & kFfiSlotMask;
+            if (rawIdx === 0 || rawIdx - 1 >= slots.length) {
+                return;
+            }
+            const slotIndex = rawIdx - 1;
+            const slot = slots[slotIndex];
+            const gen = (handle >>> 24) & 0x7f;
+            if (slot.pin === null || slot.gen !== gen) {
+                return;
+            }
+            const pin = slot.pin;
+            slot.pin = null;
+            slot.typeId = 0;
+            const nextGen = (slot.gen + 1) & 0x7f;
+            slot.gen = nextGen;
+            if (nextGen === 0) {
+                retiredSlots.push(slotIndex);
+                if (retiredSlots.length > retiredLimit) {
+                    freeSlots.push(retiredSlots.shift());
+                }
+            } else {
+                freeSlots.push(slotIndex);
+            }
+            ffiUnrefPin(pin);
+        }
+
+        return {
+            mint(obj, typeId, destroy, nullable, fnName, extName, resName) {
+                if (obj === null || obj === undefined) {
+                    if (nullable) {
+                        return 0;
+                    }
+                    throw new Error(fnName + ': expected non-null resource');
+                }
+                // A type mismatch traps before any slot moves.
+                const pin = ffiAcquirePin(obj, typeId, destroy, extName, resName, fnName);
+                let slotIndex;
+                if (freeSlots.length > 0) {
+                    slotIndex = freeSlots.pop();
+                } else if (slots.length <= kFfiMaxSlotIndex) {
+                    slotIndex = slots.length;
+                    slots.push({ pin: null, typeId: 0, gen: 0 });
+                } else if (retiredSlots.length > 0) {
+                    slotIndex = retiredSlots.shift();
+                } else {
+                    ffiUnrefPin(pin);
+                    throw new Error(fnName + ': resource handle table exhausted');
+                }
+                const slot = slots[slotIndex];
+                slot.pin = pin;
+                slot.typeId = typeId;
+                return handleOf(slot, slotIndex);
+            },
+            resolve(handle, typeId, nullable, fnName) {
+                const slot = resolveSlot(handle, typeId, nullable, fnName);
+                return slot === null ? null : slot.pin.obj;
+            },
+            // An async call's own reference, which outlives the handle.
+            pinAsync(handle, typeId, fnName) {
+                const pin = resolveSlot(handle, typeId, false, fnName).pin;
+                pin.refs++;
+                return pin;
+            },
+            unpinAsync(pin) {
+                if (pin !== null) {
+                    ffiUnrefPin(pin);
+                }
+            },
+            release(handle) {
+                releaseHandle(handle);
+            },
+            teardown() {
+                for (let i = 0; i < slots.length; i++) {
+                    if (slots[i].pin !== null) {
+                        releaseHandle(handleOf(slots[i], i));
+                    }
+                }
+            },
+        };
+    }
+
+    // --- grants and the store pool threads read ------------------------------
+
+    // Mirrors a value into librive's shared heap under key, where every
+    // thread's runner can read it; a no-op without threads.
+    function ffiStorePut(key, value) {
+        const put = host?.exports?.['_rive_web_ffi_store_put'];
+        if (typeof put !== 'function') {
+            return;
+        }
+        const text = JSON.stringify(value);
+        const capacity = text.length * 3 + 1;
+        const ptr = host.malloc(capacity);
+        if (!ptr) {
+            return;
+        }
+        try {
+            host.writeUtf8(text, ptr, capacity);
+            put(key >>> 0, ptr);
+        } finally {
+            host.free(ptr);
+        }
+    }
+
+    function ffiStoreDrop(key) {
+        const drop = host?.exports?.['_rive_web_ffi_store_drop'];
+        if (typeof drop === 'function') {
+            drop(key >>> 0);
+        }
+    }
+
+    function ffiStoreGet(key) {
+        const get = host?.exports?.['_rive_web_ffi_store_get'];
+        if (typeof get !== 'function') {
+            return null;
+        }
+        const ptr = get(key >>> 0);
+        if (!ptr) {
+            return null;
+        }
+        try {
+            return JSON.parse(host.utf8(ptr));
+        } catch {
+            return null;
+        } finally {
+            host.free(ptr);
+        }
+    }
+
+    // Drops a host or file reference (refCount) or a VM's (vmRefs); the set
+    // goes, here and in the store, with the last of both.
+    function ffiReleaseGrantRef(id, kind) {
+        id >>>= 0;
+        const set = ffiGrantSets.get(id);
+        if (set === undefined || set[kind] <= 0) {
+            return;
+        }
+        set[kind]--;
+        if (set.refCount <= 0 && set.vmRefs <= 0) {
+            ffiGrantSets.delete(id);
+            ffiStoreDrop(id);
+        }
+    }
+
+    // How a pool thread loads each extension: only those with a moduleUrl.
+    function ffiDescriptors() {
+        const out = [];
+        for (const record of ffiExtensions.values()) {
+            if (record.moduleUrl !== null) {
+                out.push({
+                    'n': record.name,
+                    'u': record.moduleUrl,
+                    'e': record.exportName,
+                    'a': record.moduleArgs,
+                });
+            }
+        }
+        return out;
+    }
+
+    // The page's whole registry and grant sets, once librive is attached.
+    function ffiSyncStore() {
+        if (isWorkerThread || host === null) {
+            return;
+        }
+        ffiStorePut(kFfiStoreExtensions, ffiDescriptors());
+        for (const [id, set] of ffiGrantSets) {
+            ffiStorePut(id, { 'g': [...set.grants] });
+        }
+    }
+
+    // A pool thread's copy of grant set id, read once from the store.
+    const ffiThreadSnapshots = new Map();
+    function ffiThreadGrants(id) {
+        let cached = ffiThreadSnapshots.get(id);
+        if (cached === undefined) {
+            const stored = ffiStoreGet(id);
+            if (stored === null) {
+                return new Map();
+            }
+            cached = new Map();
+            const pairs = Array.isArray(stored['g']) ? stored['g'] : [];
+            for (const pair of pairs) {
+                if (Array.isArray(pair) && typeof pair[0] === 'string') {
+                    cached.set(pair[0], typeof pair[1] === 'string' ? pair[1] : '');
+                }
+            }
+            if (ffiThreadSnapshots.size >= kFfiThreadSnapshotCache) {
+                ffiThreadSnapshots.clear();
+            }
+            ffiThreadSnapshots.set(id, cached);
+        }
+        return new Map(cached);
+    }
+
+    // What a VM or lane may call: its grant set's names and configs, copied
+    // when it registers or starts, so releasing the set afterwards changes
+    // nothing for it. A lane also finds a set only its VM still holds; a
+    // pool thread reads the page's set from the store.
+    function ffiSnapshotGrants(grants, lane) {
+        const id = grants >>> 0;
+        let grantConfigs;
+        const set = id !== 0 ? ffiGrantSets.get(id) : undefined;
+        if (set !== undefined && (set.refCount > 0 || lane)) {
+            grantConfigs = new Map(set.grants);
+        } else if (id !== 0 && isWorkerThread) {
+            grantConfigs = ffiThreadGrants(id);
+        } else {
+            grantConfigs = new Map();
+        }
+        return { grantedNames: new Set(grantConfigs.keys()), grantConfigs };
+    }
+
+    // kind: 'vm', 'job' or 'worker'.
+    function ffiCreateState(grants, kind) {
+        const id = grants >>> 0;
+        return {
+            grants: id,
+            kind,
+            ...ffiSnapshotGrants(id, kind !== 'vm'),
+            resources: kind === 'vm' ? ffiCreateResourceTable() : null,
+            inCallDepth: 0,
+            parallelRunning: false,
+            lastResult: null,
+            settledResults: new Map(),
+            activeWaits: new Map(),
+            nextStandaloneToken: 1,
+            // Extensions this VM or lane linked, and the functions it linked.
+            linked: new Set(),
+            mainFields: new Map(),
+            laneFields: new Map(),
+            ended: false,
+            // A worker's calls running on the page: wait token -> call id.
+            workerCalls: new Map(),
+        };
+    }
+
+    // --- extensions --------------------------------------------------------
+
+    // Why ext is not a valid extension, or null.
+    function ffiRefusal(ext) {
+        if (!ext || typeof ext !== 'object') {
+            return 'an extension is an object';
+        }
+        const name = ext['name'];
+        if (typeof name !== 'string' || name.length === 0) {
+            return 'an extension needs a name';
+        }
+        if (ext['abiVersion'] !== undefined && ext['abiVersion'] !== 1) {
+            return 'unsupported abiVersion';
+        }
+        for (const key of ['createMainImports', 'createLaneImports', 'callAsync', 'encodeAsync']) {
+            if (ext[key] !== undefined && typeof ext[key] !== 'function') {
+                return key + ' must be a function';
+            }
+        }
+        if (ext['resources'] !== undefined && !Array.isArray(ext['resources'])) {
+            return 'resources must be an array';
+        }
+        if (ext['moduleUrl'] !== undefined && typeof ext['moduleUrl'] !== 'string') {
+            return 'moduleUrl must be a string';
+        }
+        if (ext['exportName'] !== undefined && typeof ext['exportName'] !== 'string') {
+            return 'exportName must be a string';
+        }
+        if (ext['moduleArgs'] !== undefined && !Array.isArray(ext['moduleArgs'])) {
+            return 'moduleArgs must be an array';
+        }
+        return null;
+    }
+
+    function ffiRecord(ext) {
+        const name = ext['name'];
+        const resources = (ext['resources'] ?? []).map((desc) => ({
+            name: typeof desc?.['name'] === 'string' ? desc['name'] : '',
+            destroy: typeof desc?.['destroy'] === 'function' ? desc['destroy'] : null,
+        }));
+        const typeIdBase = nextFfiTypeId;
+        nextFfiTypeId += Math.max(1, resources.length);
+        let moduleUrl = typeof ext['moduleUrl'] === 'string' ? ext['moduleUrl'] : null;
+        if (moduleUrl !== null && !isWorkerThread) {
+            // Threads resolve nothing against the page's location.
+            try {
+                moduleUrl = new URL(moduleUrl, globalThis.location?.href).href;
+            } catch {}
+        }
+        let moduleArgs = [];
+        if (Array.isArray(ext['moduleArgs'])) {
+            try {
+                moduleArgs = JSON.parse(JSON.stringify(ext['moduleArgs']));
+            } catch {}
+        }
+        return {
+            ext,
+            name,
+            resources,
+            typeIdBase,
+            moduleUrl,
+            exportName: typeof ext['exportName'] === 'string' ? ext['exportName'] : 'default',
+            moduleArgs,
+            laneAsyncFields:
+                ext['laneAsyncFields'] != null ? new Set(ext['laneAsyncFields']) : null,
+        };
+    }
+
+    // --- pool threads ------------------------------------------------------
+
+    // Test and embedder seam: { post(message), listen(onMessage) } makes this
+    // runner a pool thread's, talking to its page through them.
+    const threadHooks = Module['riveScriptingThread'] ?? null;
+    const nodeThreads = globalThis.process?.getBuiltinModule?.('worker_threads');
+    const isWorkerThread =
+        threadHooks !== null ||
+        nodeThreads?.isMainThread === false ||
+        globalThis.WorkerGlobalScope !== undefined;
+    // A pool thread's messages to its page, which handles them as it idles;
+    // null where there is no channel. The page never answers through one: a
+    // pool thread running C++ takes no messages.
+    const postToPage =
+        threadHooks !== null
+            ? (message) => threadHooks['post'](message)
+            : nodeThreads?.isMainThread === false
+              ? (message) => nodeThreads.parentPort.postMessage(message)
+              : globalThis.WorkerGlobalScope !== undefined &&
+                  typeof globalThis.postMessage === 'function'
+                ? (message) => globalThis.postMessage(message)
+                : null;
+    const importModule = Module['riveScriptingImport'] ?? ((url) => import(url));
+
+    // A pool thread's loads by extension name: { state, error }.
+    const ffiThreadLoads = new Map();
+    // Bumped as a load lands, so a job instance linked before it is dropped.
+    let ffiThreadGeneration = 0;
+    const ffiThreadWarned = new Set();
+
+    // Starts loading every described extension this thread has not, and
+    // reports each outcome to the page. Instances linked before a load
+    // lands keep its functions unlinked.
+    function ffiThreadLoad(descriptors) {
+        if (!Array.isArray(descriptors)) {
+            return;
+        }
+        for (const desc of descriptors) {
+            const name = desc?.['n'];
+            const url = desc?.['u'];
+            if (
+                typeof name !== 'string' ||
+                typeof url !== 'string' ||
+                ffiExtensions.has(name) ||
+                ffiThreadLoads.has(name)
+            ) {
+                continue;
+            }
+            const load = { state: 'loading', error: null };
+            ffiThreadLoads.set(name, load);
+            const exportName = typeof desc['e'] === 'string' ? desc['e'] : 'default';
+            const args = Array.isArray(desc['a']) ? desc['a'] : [];
+            let loading;
+            try {
+                loading = Promise.resolve(importModule(url));
+            } catch (error) {
+                loading = Promise.reject(error);
+            }
+            loading
+                .then((module) => {
+                    const made = module?.[exportName];
+                    return typeof made === 'function' ? made(...args) : made;
+                })
+                .then((ext) => {
+                    const refusal = ffiRefusal(ext);
+                    if (refusal !== null) {
+                        throw new Error(refusal);
+                    }
+                    if (ext['name'] !== name) {
+                        throw new Error("the module made extension '" + ext['name'] + "'");
+                    }
+                    if (!ffiExtensions.has(name)) {
+                        ffiExtensions.set(name, ffiRecord(ext));
+                        ffiThreadGeneration++;
+                    }
+                    load.state = 'loaded';
+                })
+                .catch((error) => {
+                    load.state = 'failed';
+                    load.error = errorText(error);
+                })
+                .then(() => {
+                    try {
+                        postToPage?.({
+                            'riveFfiExtensionLoaded': {
+                                'name': name,
+                                'ok': load.state === 'loaded',
+                                'error': load.error ?? '',
+                            },
+                        });
+                    } catch {}
+                });
+        }
+    }
+
+    // Before a lane links on a pool thread: loads what the page registered
+    // since, and says once why a granted extension stays unlinked here.
+    function ffiThreadEnsure(grantedNames) {
+        let missing = false;
+        for (const name of grantedNames) {
+            if (!ffiExtensions.has(name) && !ffiThreadLoads.has(name)) {
+                missing = true;
+                break;
+            }
+        }
+        if (missing) {
+            ffiThreadLoad(ffiStoreGet(kFfiStoreExtensions));
+        }
+        for (const name of grantedNames) {
+            if (ffiExtensions.has(name) || ffiThreadWarned.has(name)) {
+                continue;
+            }
+            const load = ffiThreadLoads.get(name);
+            if (load?.state === 'loading') {
+                // Warned if it never lands; the page's prepare() waits for
+                // idle threads, so this is a thread that was busy.
+                continue;
+            }
+            ffiThreadWarned.add(name);
+            console.warn(
+                "rive: runtime extension '" + name + "' is not loaded on this worker " +
+                    'thread (' +
+                    (load === undefined
+                        ? 'it has no moduleUrl to load it from'
+                        : 'loading its moduleUrl failed: ' + load.error) +
+                    '), so its lane functions stay unlinked here'
+            );
+        }
+    }
+
+    // The page side: listens to its pool threads for their worker lanes'
+    // async calls, which run here, and their extension loads.
+    // Every thread's worker, on a pthread build.
+    let allThreads = () => [];
+    let ffiWatchingNewThreads = false;
+    const ffiWatchedWorkers = new WeakSet();
+    // Promises prepare() awaits: an idle thread loading an extension.
+    const ffiPreloads = new Map();
+    // Per worker, the extension names it was asked to load.
+    const ffiPreloadsAsked = new WeakMap();
+    // Page side: calls from pool thread workers, by call id.
+    const ffiPageWorkerCalls = new Map();
+
+    function ffiWatchWorker(worker) {
+        if (!worker || ffiWatchedWorkers.has(worker)) {
+            return;
+        }
+        ffiWatchedWorkers.add(worker);
+        const onMessage = (raw) => {
+            const data = raw?.data !== undefined ? raw.data : raw;
+            if (data === null || typeof data !== 'object') {
+                return;
+            }
+            const call = data['riveFfiWorkerCall'];
+            if (call !== undefined) {
+                ffiPageWorkerCall(call);
+                return;
+            }
+            const cancel = data['riveFfiWorkerCancel'];
+            if (cancel !== undefined) {
+                for (const callId of Array.isArray(cancel) ? cancel : []) {
+                    ffiPageWorkerCalls.get(callId >>> 0)?.abort();
+                }
+                return;
+            }
+            const loaded = data['riveFfiExtensionLoaded'];
+            if (loaded !== undefined) {
+                const key = loaded['name'];
+                ffiPreloads.get(worker)?.get(key)?.();
+                if (loaded['ok'] !== true) {
+                    console.warn(
+                        "rive: a worker thread could not load runtime extension '" + key +
+                            "': " + loaded['error']
+                    );
+                }
+            }
+        };
+        if (typeof worker.addEventListener === 'function') {
+            worker.addEventListener('message', onMessage);
+        } else if (typeof worker.on === 'function') {
+            worker.on('message', onMessage);
+        }
+    }
+
+    // Asks idle pool threads to load what they have not been asked to, so
+    // their lanes link it; a thread already running C++ loads at its next
+    // lane instead.
+    function ffiPreloadThreads() {
+        const descriptors = ffiDescriptors();
+        if (isWorkerThread || descriptors.length === 0) {
+            return;
+        }
+        for (const worker of threads()) {
+            ffiWatchWorker(worker);
+            let asked = ffiPreloadsAsked.get(worker);
+            if (asked === undefined) {
+                asked = new Set();
+                ffiPreloadsAsked.set(worker, asked);
+            }
+            const fresh = descriptors.filter((desc) => !asked.has(desc['n']));
+            if (fresh.length === 0) {
+                continue;
+            }
+            let waiting = ffiPreloads.get(worker);
+            if (waiting === undefined) {
+                waiting = new Map();
+                ffiPreloads.set(worker, waiting);
+            }
+            for (const desc of fresh) {
+                asked.add(desc['n']);
+                let done;
+                const settled = new Promise((resolve) => (done = resolve));
+                const timer = setTimeout(done, kFfiPreloadTimeoutMs);
+                timer?.unref?.();
+                const entry = () => {
+                    clearTimeout(timer);
+                    waiting.delete(desc['n']);
+                    done();
+                };
+                entry.settled = settled;
+                waiting.set(desc['n'], entry);
+                settled.then(() => waiting.delete(desc['n']));
+            }
+            try {
+                worker.postMessage({ 'riveFfiExtensions': fresh });
+            } catch {
+                for (const desc of fresh) {
+                    waiting.get(desc['n'])?.();
+                }
+            }
+        }
+    }
+
+    function ffiPreloadsSettled() {
+        const pending = [];
+        for (const waiting of ffiPreloads.values()) {
+            for (const entry of waiting.values()) {
+                pending.push(entry.settled);
+            }
+        }
+        return Promise.all(pending);
+    }
+
+    // Settles a pool thread worker's call in librive, which wakes the
+    // worker with status and keeps bytes for its take(). Safe on a call
+    // whose worker ended: librive drops it.
+    function ffiSettleWorkerCall(callId, status, bytes) {
+        const settle = host?.exports?.['_rive_web_ffi_worker_call_settle'];
+        if (typeof settle !== 'function') {
+            return;
+        }
+        const size = bytes?.byteLength ?? 0;
+        let ptr = 0;
+        if (size > 0) {
+            ptr = host.malloc(size);
+            if (!ptr) {
+                const failed = ffiRejection('out of memory delivering an async result');
+                return ffiSettleWorkerCall(callId, failed.status, null);
+            }
+            host.heapU8().set(
+                bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes),
+                ptr
+            );
+        }
+        try {
+            settle(callId >>> 0, status, ptr, size);
+        } finally {
+            if (ptr) {
+                host.free(ptr);
+            }
+        }
+    }
+
+    // A worker lane's async call from a pool thread, run here as natively on
+    // the VM's thread. Every path settles the call exactly once.
+    function ffiPageWorkerCall(call) {
+        const callId = call?.['callId'] >>> 0;
+        if (!callId) {
+            return;
+        }
+        const extName = String(call['ext']);
+        const field = String(call['field']);
+        const fnName = extName + '.' + ffiBaseName(field);
+        let done = false;
+        const finish = (status, bytes) => {
+            if (done) {
+                return;
+            }
+            done = true;
+            ffiPageWorkerCalls.delete(callId);
+            try {
+                ffiSettleWorkerCall(callId, status, bytes);
+            } catch (error) {
+                console.error('rive: could not settle ' + fnName + ': ' + errorText(error));
+            }
+        };
+        const reject = (error) => {
+            const failed = ffiRejection(error);
+            finish(failed.status, failed.bytes);
+        };
+        const record = ffiExtensions.get(extName);
+        const set = ffiGrantSets.get(call['grants'] >>> 0);
+        if (record === undefined || set === undefined || !set.grants.has(extName)) {
+            reject(fnName + ': extension is not granted to this file');
+            return;
+        }
+        if (record.laneAsyncFields !== null && !record.laneAsyncFields.has(field)) {
+            reject(fnName + ': not an async lane function');
+            return;
+        }
+        const ext = record.ext;
+        if (typeof ext['callAsync'] !== 'function' || typeof ext['encodeAsync'] !== 'function') {
+            reject(
+                fnName + ': the extension has no callAsync and encodeAsync, so its ' +
+                    'async lane functions cannot run for a worker thread'
+            );
+            return;
+        }
+        const live = host?.exports?.['_rive_web_ffi_worker_call_live'];
+        const cancel = ffiCancellation(
+            () => typeof live === 'function' && live(callId) === 0
+        );
+        ffiPageWorkerCalls.set(callId, cancel);
+        let running;
+        try {
+            running = Promise.resolve(
+                ext['callAsync'](field, Array.isArray(call['args']) ? call['args'] : [], cancel.ctx)
+            );
+        } catch (error) {
+            running = Promise.reject(error);
+        }
+        running
+            .then((value) => {
+                if (cancel.cancelled()) {
+                    finish(0, null);
+                    return;
+                }
+                const encoded = ext['encodeAsync'](field, value);
+                finish(encoded['status'], encoded['bytes'] ?? null);
+            })
+            .catch(reject);
+    }
+
+    // What an async implementation gets last: { signal, isCancelled() }.
+    // gone() says the caller went away without abort() being called.
+    function ffiCancellation(gone = () => false) {
+        const controller =
+            typeof AbortController === 'function' ? new AbortController() : null;
+        let aborted = false;
+        const cancelled = () => {
+            if (!aborted && gone()) {
+                abort();
+            }
+            return aborted;
+        };
+        const abort = () => {
+            if (aborted) {
+                return;
+            }
+            aborted = true;
+            try {
+                controller?.abort();
+            } catch {}
+        };
+        return {
+            abort,
+            cancelled,
+            ctx: { 'signal': controller?.signal ?? null, 'isCancelled': cancelled },
+        };
+    }
+
+    // --- calls ---------------------------------------------------------------
+
+    function ffiBuildRuntime(options) {
+        const {
+            getMemory,
+            ffiState,
+            extRecord,
+            checkAlive,
+            isParallel,
+            mintWait,
+            settleWait,
+            startWorkerAsyncImpl,
+            onEnter,
+            onLeave,
+        } = options;
+
+        const trap = (fnName, msg) => {
+            throw new Error(fnName + ': ' + msg);
+        };
+        const mem = () => {
+            const m = getMemory();
+            if (m === null || m === undefined) {
+                throw new Error('script module memory is not ready');
+            }
+            return m;
+        };
+
+        return {
+            // The config the calling file's grant gave this extension ('' for
+            // none), from the VM's or lane's snapshot.
+            'grantConfig': () => ffiState.grantConfigs?.get(extRecord.name) ?? '',
+            'enter': (fnName) => {
+                if (!checkAlive()) {
+                    trap(fnName, 'script VM was released');
+                }
+                if (isParallel()) {
+                    trap(fnName, 'cannot call FFI during a parallel call');
+                }
+                // As natively: entering any FFI call drops a result an
+                // earlier call left for take(0).
+                ffiState.lastResult = null;
+                ffiState.inCallDepth++;
+                onEnter?.();
+            },
+            'leave': () => {
+                if (ffiState.inCallDepth > 0) {
+                    ffiState.inCallDepth--;
+                    onLeave?.();
+                }
+            },
+            'memory': mem,
+            'trap': trap,
+            'readString': (ptr, nullable, fnName) => {
+                ptr >>>= 0;
+                if (ptr === 0) {
+                    if (nullable) {
+                        return null;
+                    }
+                    trap(fnName, 'expected non-null string');
+                }
+                const buffer = mem().buffer;
+                const limit = buffer.byteLength;
+                if (ptr < 4 || ptr > limit) {
+                    trap(fnName, 'out of bounds memory access');
+                }
+                const rtSize = new DataView(buffer).getUint32(ptr - 4, true);
+                if ((rtSize & 1) !== 0) {
+                    trap(fnName, 'invalid UTF-16 string byte length');
+                }
+                if (ptr + rtSize > limit) {
+                    trap(fnName, 'out of bounds memory access');
+                }
+                return ffiDecodeUtf16Le(buffer, ptr, rtSize);
+            },
+            'readManagedBytes': (ptr, align, elemSize, nullable, fnName) => {
+                ptr >>>= 0;
+                align >>>= 0;
+                elemSize >>>= 0;
+                if (ptr === 0) {
+                    if (nullable) {
+                        return null;
+                    }
+                    trap(fnName, 'expected non-null buffer');
+                }
+                const buffer = mem().buffer;
+                const limit = buffer.byteLength;
+                if (ptr < 4 || ptr > limit) {
+                    trap(fnName, 'out of bounds memory access');
+                }
+                if (align > 1 && ptr % align !== 0) {
+                    trap(fnName, 'unaligned pointer');
+                }
+                const rtSize = new DataView(buffer).getUint32(ptr - 4, true);
+                if (elemSize === 0 || rtSize % elemSize !== 0) {
+                    trap(fnName, 'invalid buffer byte length');
+                }
+                if (ptr + rtSize > limit) {
+                    trap(fnName, 'out of bounds memory access');
+                }
+                return { 'buffer': buffer, 'byteOffset': ptr, 'byteLength': rtSize };
+            },
+            'readTypedArray': (viewPtr, align, elemSize, nullable, fnName) => {
+                viewPtr >>>= 0;
+                align >>>= 0;
+                elemSize >>>= 0;
+                if (viewPtr === 0) {
+                    if (nullable) {
+                        return null;
+                    }
+                    trap(fnName, 'expected non-null typed array');
+                }
+                const buffer = mem().buffer;
+                const limit = buffer.byteLength;
+                if (viewPtr < 4 || (viewPtr & 3) !== 0 || viewPtr + 12 > limit) {
+                    trap(fnName, 'out of bounds typed array view');
+                }
+                const view = new DataView(buffer);
+                const rtSize = view.getUint32(viewPtr - 4, true);
+                if (rtSize !== 12) {
+                    trap(fnName, 'invalid typed array view header');
+                }
+                const backingPtr = view.getUint32(viewPtr, true);
+                const dataStart = view.getUint32(viewPtr + 4, true);
+                const byteLength = view.getUint32(viewPtr + 8, true);
+                if (align > 1 && dataStart % align !== 0) {
+                    trap(fnName, 'unaligned typed array data');
+                }
+                if (elemSize === 0 || byteLength % elemSize !== 0) {
+                    trap(fnName, 'invalid typed array byte length');
+                }
+                if (dataStart + byteLength > limit) {
+                    trap(fnName, 'out of bounds memory access');
+                }
+                if (backingPtr !== 0) {
+                    if (backingPtr < 4 || backingPtr > limit) {
+                        trap(fnName, 'out of bounds backing buffer');
+                    }
+                    const backingLen = view.getUint32(backingPtr - 4, true);
+                    if (backingPtr + backingLen > limit) {
+                        trap(fnName, 'out of bounds backing buffer');
+                    }
+                    if (
+                        dataStart < backingPtr ||
+                        dataStart + byteLength > backingPtr + backingLen
+                    ) {
+                        trap(fnName, 'typed array view outside backing buffer');
+                    }
+                }
+                return { 'buffer': buffer, 'byteOffset': dataStart, 'byteLength': byteLength };
+            },
+            'readStruct': (ptr, size, align, fnName) => {
+                ptr >>>= 0;
+                size >>>= 0;
+                align >>>= 0;
+                if (ptr === 0) {
+                    trap(fnName, 'null struct pointer');
+                }
+                if (align > 1 && ptr % align !== 0) {
+                    trap(fnName, 'unaligned struct pointer');
+                }
+                const buffer = mem().buffer;
+                if (ptr + size > buffer.byteLength) {
+                    trap(fnName, 'out of bounds memory access');
+                }
+                return { 'view': new DataView(buffer), 'offset': ptr };
+            },
+            'writeString': (outPtr, outCap, value, nullable, fnName) => {
+                outPtr >>>= 0;
+                // RIVE_FFI_OUT_NO_STASH: an `*Into` caller's own buffer; an
+                // oversized result only reports its length.
+                const noStash = (outCap & 0x80000000) !== 0;
+                outCap = (outCap & 0x7fffffff) >>> 0;
+                ffiState.lastResult = null;
+                if (value === null || value === undefined) {
+                    if (nullable) {
+                        return 0xffffffff;
+                    }
+                    trap(fnName, 'expected non-null string result');
+                }
+                if (typeof value !== 'string') {
+                    trap(fnName, 'expected string result');
+                }
+                const byteLen = value.length * 2;
+                if (byteLen >= 0xffffffff) {
+                    trap(fnName, 'string result too large');
+                }
+                if (byteLen === 0) {
+                    return 0;
+                }
+                if (byteLen <= outCap) {
+                    const buffer = mem().buffer;
+                    if (outPtr === 0 || outPtr + byteLen > buffer.byteLength) {
+                        trap(fnName, 'out of bounds memory access');
+                    }
+                    ffiWriteUtf16Le(buffer, outPtr, value);
+                } else if (!noStash) {
+                    ffiState.lastResult = ffiEncodeUtf16Le(value);
+                }
+                return byteLen;
+            },
+            'writeBytes': (outPtr, outCap, value, nullable, fnName) => {
+                outPtr >>>= 0;
+                // RIVE_FFI_OUT_NO_STASH: an `*Into` caller's own buffer; an
+                // oversized result only reports its length.
+                const noStash = (outCap & 0x80000000) !== 0;
+                outCap = (outCap & 0x7fffffff) >>> 0;
+                ffiState.lastResult = null;
+                if (value === null || value === undefined) {
+                    if (nullable) {
+                        return 0xffffffff;
+                    }
+                    trap(fnName, 'expected non-null bytes result');
+                }
+                let src;
+                if (value instanceof Uint8Array) {
+                    src = value;
+                } else if (ArrayBuffer.isView(value)) {
+                    src = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+                } else if (value instanceof ArrayBuffer) {
+                    src = new Uint8Array(value);
+                } else {
+                    trap(fnName, 'expected Uint8Array, ArrayBuffer, or ArrayBufferView result');
+                }
+                const byteLen = src.byteLength;
+                if (byteLen >= 0xffffffff) {
+                    trap(fnName, 'bytes result too large');
+                }
+                if (byteLen === 0) {
+                    return 0;
+                }
+                if (byteLen <= outCap) {
+                    const buffer = mem().buffer;
+                    if (outPtr === 0 || outPtr + byteLen > buffer.byteLength) {
+                        trap(fnName, 'out of bounds memory access');
+                    }
+                    new Uint8Array(buffer, outPtr, byteLen).set(src);
+                } else if (!noStash) {
+                    ffiState.lastResult = src.slice();
+                }
+                return byteLen;
+            },
+            'resolveResource': (handle, typeIndex, nullable, fnName) => {
+                if (ffiState.resources === null) {
+                    trap(fnName, 'resources are only available on the main lane');
+                }
+                if (
+                    typeIndex < 0 ||
+                    typeIndex >= extRecord.resources.length
+                ) {
+                    trap(fnName, 'unknown resource type index');
+                }
+                return ffiState.resources.resolve(
+                    handle,
+                    extRecord.typeIdBase + typeIndex,
+                    nullable,
+                    fnName
+                );
+            },
+            'mintResource': (obj, typeIndex, nullable, fnName) => {
+                if (ffiState.resources === null) {
+                    trap(fnName, 'resources are only available on the main lane');
+                }
+                const res = extRecord.resources[typeIndex];
+                if (res === undefined) {
+                    trap(fnName, 'unknown resource type index');
+                }
+                return ffiState.resources.mint(
+                    obj,
+                    extRecord.typeIdBase + typeIndex,
+                    res.destroy,
+                    nullable,
+                    fnName,
+                    extRecord.name,
+                    res.name
+                );
+            },
+            // runFn gets { signal, isCancelled() } and may return a promise.
+            'startAsync': (resourceHandle, resourceTypeIndex, fnName, runFn, encodeResult) => {
+                if (!checkAlive()) {
+                    trap(fnName, 'script VM was released');
+                }
+                if (isParallel()) {
+                    trap(fnName, 'cannot call FFI during a parallel call');
+                }
+                if (ffiState.kind !== 'vm') {
+                    trap(fnName, 'main-lane async FFI calls are only available on the script VM');
+                }
+                resourceHandle >>>= 0;
+                let pin = null;
+                if (resourceHandle !== 0) {
+                    if (
+                        resourceTypeIndex < 0 ||
+                        resourceTypeIndex >= extRecord.resources.length
+                    ) {
+                        trap(fnName, 'unknown resource type index');
+                    }
+                    pin = ffiState.resources.pinAsync(
+                        resourceHandle,
+                        extRecord.typeIdBase + resourceTypeIndex,
+                        fnName
+                    );
+                }
+                const token = mintWait() >>> 0;
+                if (token === 0) {
+                    ffiState.resources.unpinAsync(pin);
+                    return 0;
+                }
+                const cancel = ffiCancellation();
+                const wait = {
+                    abort: cancel.abort,
+                    // Drops the call's pin, once: when it settles, or when the
+                    // VM goes though it never does.
+                    unpin: () => {
+                        if (pin !== null) {
+                            const held = pin;
+                            pin = null;
+                            ffiState.resources.unpinAsync(held);
+                        }
+                    },
+                };
+                ffiState.activeWaits.set(token, wait);
+                const settle = (status, bytes) => {
+                    if (cancel.cancelled() || !checkAlive() || ffiState.activeWaits.get(token) !== wait) {
+                        return;
+                    }
+                    if (bytes !== null && bytes !== undefined && bytes.byteLength > 0) {
+                        ffiState.settledResults.set(
+                            token,
+                            bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+                        );
+                    }
+                    settleWait(token, status);
+                };
+                let running;
+                try {
+                    running = Promise.resolve(runFn(cancel.ctx));
+                } catch (error) {
+                    running = Promise.reject(error);
+                }
+                running
+                    .then((value) => {
+                        if (cancel.cancelled() || !checkAlive()) {
+                            return;
+                        }
+                        const encoded = encodeResult(value);
+                        settle(encoded['status'], encoded['bytes'] ?? null);
+                    })
+                    .catch((error) => {
+                        const failed = ffiRejection(error);
+                        settle(failed.status, failed.bytes);
+                    })
+                    .catch((error) => {
+                        console.error('rive: could not settle ' + fnName + ': ' + errorText(error));
+                    })
+                    .finally(wait.unpin);
+                return token;
+            },
+            'startWorkerAsync': (extName, field, copiedArgs, encodeResult, fnName) => {
+                if (startWorkerAsyncImpl === null) {
+                    trap(fnName, 'worker async FFI call requires a worker lane');
+                }
+                return startWorkerAsyncImpl(extName, field, copiedArgs, encodeResult, fnName);
+            },
+        };
+    }
+
+    // has(): a module name, its ffi: or ffi-lane: prefix stripped as
+    // natively, and a field name, both UTF-16.
+    function ffiReadQueryName(buffer, ptr, byteLength, what) {
+        ptr >>>= 0;
+        byteLength >>>= 0;
+        if (byteLength === 0) {
+            return '';
+        }
+        if ((byteLength & 1) !== 0) {
+            throw new Error(
+                'rive_ffi_v1.has: the ' + what + ' name has an odd UTF-16 byte length (' +
+                    byteLength + ')'
+            );
+        }
+        if (ptr + byteLength > buffer.byteLength) {
+            throw new Error('rive_ffi_v1.has: out of bounds memory access');
+        }
+        return ffiDecodeUtf16Le(buffer, ptr, byteLength);
+    }
+
+    function ffiTakeFromState(ffiState, getMemory, token, outPtr, outCap, fallbackTake) {
+        token >>>= 0;
+        outPtr >>>= 0;
+        outCap >>>= 0;
+        // As natively: a buffer smaller than the result copies nothing and
+        // keeps it, so the guest can retry with a larger one; a result that
+        // fits is copied and dropped. Either way the result's size returns.
+        const copyOut = (src) => {
+            const n = src.byteLength;
+            if (n > outCap) {
+                return false;
+            }
+            if (n > 0) {
+                const buffer = getMemory().buffer;
+                if (outPtr + n > buffer.byteLength) {
+                    throw new Error('out of bounds memory access');
+                }
+                new Uint8Array(buffer, outPtr, n).set(src);
+            }
+            return true;
+        };
+        if (token === 0 && ffiState.lastResult !== null) {
+            const src = ffiState.lastResult;
+            if (copyOut(src)) {
+                ffiState.lastResult = null;
+            }
+            return src.byteLength;
+        }
+        if (token !== 0 && ffiState.settledResults.has(token)) {
+            const src = ffiState.settledResults.get(token);
+            if (copyOut(src)) {
+                ffiState.settledResults.delete(token);
+            }
+            return src.byteLength;
+        }
+        return typeof fallbackTake === 'function' ? fallbackTake(token, outPtr, outCap) : 0;
+    }
+
+    // Answers only from what this VM or lane linked, so an extension it
+    // never linked is not there for it.
+    function ffiHasInState(ffiState, getMemory, modPtr, modLen, fieldPtr, fieldLen, laneOnly) {
+        const buffer = getMemory().buffer;
+        let modName = ffiReadQueryName(buffer, modPtr, modLen, 'module');
+        const fieldName = ffiReadQueryName(buffer, fieldPtr, fieldLen, 'field');
+        if (modName.length > 4 && modName.startsWith('ffi:')) {
+            // A lane reaches no main functions.
+            if (laneOnly) {
+                return 0;
+            }
+            modName = modName.slice(4);
+        } else if (modName.length > 9 && modName.startsWith('ffi-lane:')) {
+            modName = modName.slice(9);
+        }
+        if (modName.length === 0 || !ffiState.grantedNames.has(modName)) {
+            return 0;
+        }
+        const linkedMain = ffiState.mainFields.get(modName);
+        const linkedLane = ffiState.laneFields.get(modName);
+        if (fieldName.length === 0) {
+            // A lane reaches only an extension's lane functions.
+            return laneOnly
+                ? linkedLane !== undefined && linkedLane.size > 0 ? 1 : 0
+                : ffiState.linked.has(modName) ? 1 : 0;
+        }
+        if (!laneOnly && linkedMain?.has(fieldName)) {
+            return 1;
+        }
+        return linkedLane?.has(fieldName) ? 1 : 0;
+    }
+
+    // An unlinked import that says why: an extension the file was not
+    // granted traps as natively; one granted but not loaded on this thread
+    // says so.
+    function ffiUnlinkedImport(ffiState) {
+        return (module, name) => {
+            const isMain = module.length > 4 && module.startsWith('ffi:');
+            const isLane = module.length > 9 && module.startsWith('ffi-lane:');
+            if (!isMain && !isLane) {
+                return unlinkedImport(module, name);
+            }
+            const extName = module.slice(isMain ? 4 : 9);
+            const fnName = extName + '.' + ffiBaseName(name);
+            const known = ffiExtensions.has(extName) || ffiThreadLoads.has(extName);
+            if (known && !ffiState.grantedNames.has(extName)) {
+                return () => {
+                    throw new Error(fnName + ': extension is not granted to this file');
+                };
+            }
+            if (ffiState.grantedNames.has(extName) && !ffiExtensions.has(extName)) {
+                return () => {
+                    throw new Error(
+                        'failed to call unlinked import function ' + module + '.' + name +
+                            " (runtime extension '" + extName + "' is not loaded on this thread)"
+                    );
+                };
+            }
+            return unlinkedImport(module, name);
+        };
+    }
+
+    // Links extName's imports from factory into imports under prefix,
+    // recording what it linked in fields.
+    function ffiLink(imports, prefix, extName, factory, rt, fields) {
+        let made;
+        try {
+            made = factory(rt);
+        } catch (error) {
+            console.error(
+                "rive: runtime extension '" + extName + "' failed to make its imports: " +
+                    errorText(error)
+            );
+            return;
+        }
+        if (made && typeof made === 'object') {
+            imports[prefix + extName] = made;
+            fields.set(extName, new Set(Object.keys(made)));
+        }
+    }
+
     // Bridge traffic, tallied only while a page measures it.
     const counters = {
         on: false,
@@ -612,19 +2011,116 @@ export function installRiveScripting(Module) {
             };
             space['run'] = (control) => {
                 entry.budgeted = false;
-                return parallel.run(entry, entry.parallel, control >>> 0, report);
+                entry.ffi.parallelRunning = true;
+                try {
+                    return parallel.run(entry, entry.parallel, control >>> 0, report);
+                } finally {
+                    entry.ffi.parallelRunning = false;
+                }
             };
             space['waiting'] = parallel.waiting;
             entry.parallelSize = space['size'];
         }
+        const getEntryMemory = () => {
+            if (entry.memory === null) {
+                throw new Error(
+                    'script passed memory to the host while its module ' +
+                        'was still starting'
+                );
+            }
+            return entry.memory;
+        };
+        // The first VM to link closes registration, as natively.
+        ffiRegistrationClosed = true;
+        const nativeFfi = imports['rive_ffi_v1'];
+        // librive's guard mirrors the in-call depth, so a frame boundary or a
+        // module call it makes during a JS extension's call refuses as natively.
+        const cEnter = host?.exports?.['_rive_web_ffi_enter'];
+        const cLeave = host?.exports?.['_rive_web_ffi_leave'];
+        const onEnter =
+            typeof cEnter === 'function'
+                ? () => {
+                      if (entry.ctx.vm !== 0) cEnter(entry.ctx.vm);
+                  }
+                : null;
+        const onLeave =
+            typeof cLeave === 'function'
+                ? () => {
+                      if (entry.ctx.vm !== 0) cLeave(entry.ctx.vm);
+                  }
+                : null;
+        const mintWait = host?.exports?.['_rive_web_ffi_mint_wait'];
+        const settleWait = host?.exports?.['_rive_web_ffi_settle_wait'];
+        for (const extName of entry.ffi.grantedNames) {
+            const extRecord = ffiExtensions.get(extName);
+            if (extRecord === undefined) {
+                continue;
+            }
+            entry.ffi.linked.add(extName);
+            const rt = ffiBuildRuntime({
+                getMemory: getEntryMemory,
+                ffiState: entry.ffi,
+                extRecord,
+                checkAlive: () => entry.ctx.vm !== 0,
+                isParallel: () => entry.ffi.parallelRunning,
+                mintWait: () =>
+                    typeof mintWait === 'function' && entry.ctx.vm !== 0
+                        ? mintWait(entry.ctx.vm)
+                        : 0,
+                settleWait: (token, status) => {
+                    if (typeof settleWait === 'function' && entry.ctx.vm !== 0) {
+                        settleWait(entry.ctx.vm, token, status);
+                    }
+                },
+                startWorkerAsyncImpl: null,
+                onEnter,
+                onLeave,
+            });
+            const ext = extRecord.ext;
+            if (typeof ext['createMainImports'] === 'function') {
+                ffiLink(imports, 'ffi:', extName, ext['createMainImports'], rt, entry.ffi.mainFields);
+            }
+            if (typeof ext['createLaneImports'] === 'function') {
+                ffiLink(imports, 'ffi-lane:', extName, ext['createLaneImports'], rt, entry.ffi.laneFields);
+            }
+        }
+        imports['rive_ffi_v1'] = {
+            'has': (modPtr, modLen, fieldPtr, fieldLen) =>
+                ffiHasInState(
+                    entry.ffi,
+                    getEntryMemory,
+                    modPtr,
+                    modLen,
+                    fieldPtr,
+                    fieldLen,
+                    false
+                ),
+            'take': (token, outPtr, outCap) =>
+                ffiTakeFromState(
+                    entry.ffi,
+                    getEntryMemory,
+                    token,
+                    outPtr,
+                    outCap,
+                    nativeFfi ? nativeFfi['take'] : null
+                ),
+            'release': (handle) => {
+                handle >>>= 0;
+                if ((handle & kFfiJsBit) !== 0) {
+                    entry.ffi.resources.release(handle);
+                    return;
+                }
+                if (nativeFfi && typeof nativeFfi['release'] === 'function') {
+                    nativeFfi['release'](handle);
+                }
+            },
+        };
         // The browser refuses a module with an import nothing provides.
+        const unlinked = ffiUnlinkedImport(entry.ffi);
         for (const wanted of WebAssembly.Module.imports(module)) {
             if (wanted['kind'] === 'function') {
                 const space = (imports[wanted['module']] ??= {});
-                space[wanted['name']] ??= unlinkedImport(
-                    wanted['module'],
-                    wanted['name']
-                );
+                space[wanted['name']] ??= unlinked(wanted['module'], wanted['name']);
             }
         }
         return imports;
@@ -778,12 +2274,19 @@ export function installRiveScripting(Module) {
         }
         cacheLane(bytes, module, null);
         for (const worker of threads()) {
+            ffiWatchWorker(worker);
             worker.postMessage({ 'riveLane': { 'bytes': bytes, 'module': module } });
         }
     }
 
+    // What a pool thread takes from its page while it idles.
     const takeLane = (data) => {
         if (parallel.message(data)) {
+            return;
+        }
+        const extensions = data?.['riveFfiExtensions'];
+        if (extensions !== undefined) {
+            ffiThreadLoad(extensions);
             return;
         }
         const lane = data?.['riveLane'];
@@ -791,8 +2294,9 @@ export function installRiveScripting(Module) {
             shareLane(lane['bytes'], lane['module']);
         }
     };
-    const nodeThreads = globalThis.process?.getBuiltinModule?.('worker_threads');
-    if (nodeThreads?.isMainThread === false) {
+    if (threadHooks !== null) {
+        threadHooks['listen']?.(takeLane);
+    } else if (nodeThreads?.isMainThread === false) {
         nodeThreads.parentPort.on('message', takeLane);
     } else if (globalThis.WorkerGlobalScope !== undefined) {
         globalThis.addEventListener('message', (event) => takeLane(event.data));
@@ -887,21 +2391,120 @@ export function installRiveScripting(Module) {
         }
     }
 
+    // A worker lane's take() of a result its page delivered through librive,
+    // copied from librive's heap into the lane's memory.
+    function ffiWorkerTake(lane, getMemory, token, outPtr, outCap) {
+        const take = host?.exports?.['_rive_web_ffi_worker_take'];
+        if (typeof take !== 'function' || token === 0) {
+            return 0;
+        }
+        // Without a buffer librive reports the size and keeps the result.
+        const size = take(lane, token, 0, 0) >>> 0;
+        if (size === 0 || size > outCap) {
+            return size;
+        }
+        const buffer = getMemory().buffer;
+        if (outPtr + size > buffer.byteLength) {
+            throw new Error('out of bounds memory access');
+        }
+        const ptr = host.malloc(size);
+        if (!ptr) {
+            throw new Error('rive_ffi_v1.take: out of memory');
+        }
+        try {
+            take(lane, token, ptr, size);
+            new Uint8Array(buffer, outPtr, size).set(host.heapU8().subarray(ptr, ptr + size));
+        } finally {
+            host.free(ptr);
+        }
+        return size;
+    }
+
+    // A lane's FFI imports: what each granted extension loaded on this
+    // thread makes for lanes, and has() and take() over what it linked.
+    function createLaneFfiImports(laneFfiState, startWorkerAsyncImpl, lane) {
+        return (getMemory) => {
+            const extra = {};
+            if (isWorkerThread) {
+                ffiThreadEnsure(laneFfiState.grantedNames);
+            }
+            for (const extName of laneFfiState.grantedNames) {
+                const extRecord = ffiExtensions.get(extName);
+                if (extRecord === undefined) {
+                    continue;
+                }
+                laneFfiState.linked.add(extName);
+                const factory = extRecord.ext['createLaneImports'];
+                if (typeof factory !== 'function') {
+                    continue;
+                }
+                const rt = ffiBuildRuntime({
+                    getMemory,
+                    ffiState: laneFfiState,
+                    extRecord,
+                    checkAlive: () => !laneFfiState.ended,
+                    isParallel: () => false,
+                    mintWait: () => 0,
+                    settleWait: () => {},
+                    startWorkerAsyncImpl,
+                    onEnter: null,
+                    onLeave: null,
+                });
+                ffiLink(extra, 'ffi-lane:', extName, factory, rt, laneFfiState.laneFields);
+            }
+            extra['rive_ffi_v1'] = {
+                'has': (modPtr, modLen, fieldPtr, fieldLen) =>
+                    ffiHasInState(
+                        laneFfiState,
+                        getMemory,
+                        modPtr,
+                        modLen,
+                        fieldPtr,
+                        fieldLen,
+                        true
+                    ),
+                'take': (token, outPtr, outCap) =>
+                    ffiTakeFromState(
+                        laneFfiState,
+                        getMemory,
+                        token,
+                        outPtr,
+                        outCap,
+                        laneFfiState.kind === 'worker'
+                            ? (t, p, c) => ffiWorkerTake(lane, getMemory, t, p, c)
+                            : null
+                    ),
+            };
+            return extra;
+        };
+    }
+
     // The instance a job left idle on this thread, or a new one, whose imports
-    // reach whichever job it runs.
-    function jobInstance(compiled) {
+    // reach whichever job it runs. One linked before an extension loaded on
+    // this thread is not reused.
+    function jobInstance(compiled, grants) {
         const idle = compiled.job;
-        compiled.job = null;
-        if (idle !== null) {
+        if (
+            idle !== null &&
+            idle.ffiGrants === grants &&
+            idle.ffiGeneration === ffiThreadGeneration
+        ) {
+            compiled.job = null;
             idle.timers.clear();
+            idle.ffiState.lastResult = null;
+            idle.ffiState.settledResults.clear();
             return idle;
         }
+        const ffiState = ffiCreateState(grants, 'job');
         const job = {
             lane: 0,
             cancelled: null,
             reuseMaxPages: 0,
             timers: new Map(),
             reset: false,
+            ffiGrants: grants,
+            ffiGeneration: ffiThreadGeneration,
+            ffiState,
         };
         return Object.assign(
             job,
@@ -912,6 +2515,8 @@ export function installRiveScripting(Module) {
                     'cancelled': () => job.cancelled(),
                     'reuse_pages': () => job.reuseMaxPages,
                 }),
+                extraImports: createLaneFfiImports(ffiState, null, 0),
+                unlinked: ffiUnlinkedImport(ffiState),
                 shared: sharedImports(),
                 log: (line) => host.laneLog(job.lane, line),
                 timers: job.timers,
@@ -923,12 +2528,12 @@ export function installRiveScripting(Module) {
 
     // A stop reaches a running job through its cancelled() and its fuel
     // checks. The output views the job's memory.
-    function runJob(lane, id, bytes, entry, input, cancelled, reuseMaxPages) {
+    function runJob(lane, id, bytes, entry, input, cancelled, reuseMaxPages, ffiGrants = 0) {
         const compiled = laneModule(id, bytes, 'job');
         if (compiled.error !== null) {
             return { ok: false, error: compiled.error };
         }
-        const job = jobInstance(compiled);
+        const job = jobInstance(compiled, ffiGrants >>> 0);
         if (job.error !== undefined) {
             return { ok: false, error: job.error };
         }
@@ -969,12 +2574,133 @@ export function installRiveScripting(Module) {
     const workers = new Map();
     let nextWorker = 1;
 
-    // A worker's natives call back into librive through natives.
-    function workerStart(lane, id, bytes, entry, input, natives) {
+    // A worker's natives call back into librive through natives; lane is
+    // its WasmLane, which librive's worker call bridge takes.
+    function workerStart(lane, id, bytes, entry, input, natives, ffiGrants = 0) {
         const compiled = laneModule(id, bytes, 'worker');
         if (compiled.error !== null) {
             return { ok: false, error: compiled.error };
         }
+        const ffiState = ffiCreateState(ffiGrants, 'worker');
+        // Calls running on this thread, aborted when the worker ends.
+        const inlineCalls = new Set();
+        ffiState.inlineCalls = inlineCalls;
+        let workerId = 0;
+        // librive's wait tokens; a host without them (tests) wakes directly.
+        const hasNativeWaits =
+            typeof natives?.ffiMintWait === 'function' &&
+            typeof natives?.ffiSettleWait === 'function';
+        const mintWorkerWait = () =>
+            hasNativeWaits
+                ? natives.ffiMintWait() >>> 0
+                : (ffiState.nextStandaloneToken++) >>> 0;
+        // Settles a wait this thread holds the result of.
+        const settleHere = (token, status, bytes) => {
+            if (ffiState.ended) {
+                return;
+            }
+            if (bytes !== null && bytes !== undefined && bytes.byteLength > 0) {
+                ffiState.settledResults.set(
+                    token,
+                    bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+                );
+            }
+            if (hasNativeWaits) {
+                natives.ffiSettleWait(token, status);
+            } else if (workerId !== 0 && workers.has(workerId)) {
+                workerWake(workerId, token, status);
+            }
+        };
+        const startWorkerAsyncImpl = (extName, field, copiedArgs, encodeResult, fnName) => {
+            if (ffiState.ended) {
+                throw new Error(fnName + ': worker has ended');
+            }
+            if (!ffiState.grantedNames.has(extName)) {
+                throw new Error(fnName + ': extension is not granted to this file');
+            }
+            const token = mintWorkerWait();
+            if (token === 0) {
+                return 0;
+            }
+            if (isWorkerThread) {
+                return startOnPage(token, extName, field, copiedArgs, fnName);
+            }
+            // On the page's thread the call runs here, as on the VM's.
+            const extRecord = ffiExtensions.get(extName);
+            const cancel = ffiCancellation();
+            inlineCalls.add(cancel);
+            let running;
+            try {
+                let raw;
+                if (typeof copiedArgs === 'function') {
+                    raw = copiedArgs(cancel.ctx);
+                } else if (typeof extRecord?.ext['callAsync'] === 'function') {
+                    raw = extRecord.ext['callAsync'](field, copiedArgs, cancel.ctx);
+                } else {
+                    throw new Error(fnName + ': the extension has no callAsync');
+                }
+                running = Promise.resolve(raw);
+            } catch (error) {
+                running = Promise.reject(error);
+            }
+            running
+                .then((value) => {
+                    if (cancel.cancelled()) {
+                        return;
+                    }
+                    const encoded = encodeResult(value);
+                    settleHere(token, encoded['status'], encoded['bytes'] ?? null);
+                })
+                .catch((error) => {
+                    const failed = ffiRejection(error);
+                    settleHere(token, failed.status, failed.bytes);
+                })
+                .catch((error) => {
+                    console.error('rive: could not settle ' + fnName + ': ' + errorText(error));
+                })
+                .finally(() => inlineCalls.delete(cancel));
+            return token;
+        };
+        // On a pool thread, which takes no messages and runs no promises
+        // while librive steps it, the call runs on the page, as natively on
+        // the VM's thread. librive holds the worker for the call and wakes it
+        // with the page's result; its take() reads the bytes from librive.
+        const startOnPage = (token, extName, field, copiedArgs, fnName) => {
+            const failHere = (message) => {
+                const failed = ffiRejection(fnName + ': ' + message);
+                settleHere(token, failed.status, failed.bytes);
+                return token;
+            };
+            const begin = host?.exports?.['_rive_web_ffi_worker_call_begin'];
+            if (typeof begin !== 'function' || postToPage === null) {
+                return failHere('this thread has no way to reach the page thread');
+            }
+            if (typeof copiedArgs === 'function') {
+                return failHere('a worker thread cannot send a function to the page thread');
+            }
+            const callId = begin(lane, token) >>> 0;
+            if (callId === 0) {
+                return failHere('worker has ended');
+            }
+            ffiState.workerCalls.set(token, callId);
+            try {
+                postToPage({
+                    'riveFfiWorkerCall': {
+                        'callId': callId,
+                        'ext': extName,
+                        'field': field,
+                        'args': copiedArgs,
+                        'grants': ffiState.grants,
+                    },
+                });
+            } catch (error) {
+                // Arguments the page cannot receive.
+                ffiState.workerCalls.delete(token);
+                const failed = ffiRejection(fnName + ': ' + errorText(error));
+                ffiSettleWorkerCall(callId, failed.status, failed.bytes);
+            }
+            return token;
+        };
         const started = startLane({
             module: compiled.module,
             natives: 'rive_worker_v1',
@@ -988,6 +2714,8 @@ export function installRiveScripting(Module) {
                 'wait': natives.wait,
                 'stopping': natives.stopping,
             }),
+            extraImports: createLaneFfiImports(ffiState, startWorkerAsyncImpl, lane),
+            unlinked: ffiUnlinkedImport(ffiState),
             onThrow: (text) => host.laneFail(lane, text),
             shared: sharedImports(),
             log: (line) => host.laneLog(lane, line),
@@ -999,23 +2727,59 @@ export function installRiveScripting(Module) {
             free: true,
         });
         if (started.error !== undefined) {
+            ffiEndWorker(ffiState);
             return { ok: false, error: started.error };
         }
         const worker = nextWorker++;
+        workerId = worker;
         workers.set(worker, {
             wake: started.exports[kWorkerWakeExport],
             collect: started.exports[kFrameMinorExport],
+            ffiState,
         });
         return { ok: true, id: worker };
     }
 
+    // A worker's async calls end with it: those here are aborted, those on
+    // the page are dropped from librive (releasing the worker) and the page
+    // told, so their signals abort.
+    function ffiEndWorker(ffiState) {
+        if (ffiState.ended) {
+            return;
+        }
+        ffiState.ended = true;
+        ffiState.settledResults.clear();
+        ffiState.lastResult = null;
+        for (const cancel of ffiState.inlineCalls ?? []) {
+            cancel.abort();
+        }
+        ffiState.inlineCalls?.clear();
+        if (ffiState.workerCalls.size > 0) {
+            const callIds = [...ffiState.workerCalls.values()];
+            ffiState.workerCalls.clear();
+            const drop = host?.exports?.['_rive_web_ffi_worker_call_drop'];
+            for (const callId of callIds) {
+                if (typeof drop === 'function') {
+                    drop(callId);
+                }
+            }
+            try {
+                postToPage?.({ 'riveFfiWorkerCancel': callIds });
+            } catch {}
+        }
+    }
+
     // Returns null once the worker took the wake, else the error.
     function workerWake(worker, wait, value) {
+        const entry = workers.get(worker);
         try {
-            workers.get(worker).wake(wait, value);
+            entry.wake(wait, value);
             return null;
         } catch (error) {
             return errorText(error);
+        } finally {
+            entry?.ffiState?.settledResults.delete(wait >>> 0);
+            entry?.ffiState?.workerCalls.delete(wait >>> 0);
         }
     }
 
@@ -1031,9 +2795,12 @@ export function installRiveScripting(Module) {
     }
 
     function workerEnd(worker) {
+        const entry = workers.get(worker);
+        if (entry !== undefined) {
+            ffiEndWorker(entry.ffiState);
+        }
         workers.delete(worker);
     }
-
     // A processor rendered offline: librive pulls each block.
     const processors = new Map();
     let nextProcessor = 1;
@@ -2025,15 +3792,143 @@ export function installRiveScripting(Module) {
             // Zero where the engine has no timeOrigin.
             const offset = performance.timeOrigin - host.pageOrigin || 0;
             laneNow = () => performance.now() + offset;
+            // What the page registered before librive reached it, for its
+            // pool threads.
+            ffiSyncStore();
         },
 
-        attachThreads(workers, workerOf) {
+        // workers: the page's idle pool threads; workerOf: a team thread's
+        // worker; every: all its pool threads, idle or running; onNew: calls
+        // its argument with each pool thread made from now on.
+        attachThreads(workers, workerOf, every, onNew) {
             threads = workers;
             teamWorkerOf = workerOf;
+            if (typeof every === 'function') {
+                allThreads = every;
+            }
+            if (typeof onNew === 'function' && !ffiWatchingNewThreads) {
+                ffiWatchingNewThreads = true;
+                onNew((worker) => ffiWatchWorker(worker));
+            }
+            // A pool thread's worker lanes post their async calls here.
+            for (const worker of allThreads()) {
+                ffiWatchWorker(worker);
+            }
+            ffiPreloadThreads();
         },
 
-        register(vm, bytes) {
+        // Registers a JS FFI extension, until the first script VM starts.
+        // Returns false for an invalid extension, a name already taken, or
+        // once registration closed, which it logs.
+        registerExtension(ext) {
+            if (ffiRefusal(ext) !== null) {
+                return false;
+            }
+            const name = ext['name'];
+            if (ffiRegistrationClosed) {
+                console.warn(
+                    "rive: runtime extension '" + name + "' was not registered: " +
+                        'registration closed when the first script VM started; ' +
+                        'register runtime extensions before loading a file with scripts'
+                );
+                return false;
+            }
+            if (ffiExtensions.has(name)) {
+                return false;
+            }
+            ffiExtensions.set(name, ffiRecord(ext));
+            if (host !== null) {
+                ffiStorePut(kFfiStoreExtensions, ffiDescriptors());
+            }
+            ffiPreloadThreads();
+            return true;
+        },
+
+        // Takes extension names, or { name, config } objects whose config
+        // (a string, '' for none) the extension reads during calls with
+        // rt.grantConfig(). Returns a set holding one reference for the
+        // caller, or 0 (grants nothing) when nothing valid was named.
+        createGrantSet(grants) {
+            const set = new Map();
+            if (grants != null) {
+                for (const grant of grants) {
+                    const name = typeof grant === 'string' ? grant : grant?.['name'];
+                    if (typeof name !== 'string' || name.length === 0 || set.has(name)) {
+                        continue;
+                    }
+                    const config = typeof grant === 'string' ? '' : grant?.['config'];
+                    set.set(name, typeof config === 'string' ? config : '');
+                }
+            }
+            if (set.size === 0) {
+                return 0;
+            }
+            let id;
+            do {
+                id = nextFfiGrantSetId >>> 0;
+                nextFfiGrantSetId = (nextFfiGrantSetId + 1) >>> 0;
+            } while (id === 0 || ffiGrantSets.has(id));
+            ffiGrantSets.set(id, { refCount: 1, vmRefs: 0, grants: set });
+            ffiStorePut(id, { 'g': [...set] });
+            return id;
+        },
+
+        retainGrantSet(id) {
+            const set = ffiGrantSets.get(id >>> 0);
+            if (set !== undefined && set.refCount > 0) {
+                set.refCount++;
+            }
+        },
+
+        // Drops a reference; the set goes with its last. VMs and lanes that
+        // started keep their snapshot.
+        releaseGrantSet(id) {
+            ffiReleaseGrantRef(id, 'refCount');
+        },
+
+        // Deprecated: releaseGrantSet.
+        destroyGrantSet(id) {
+            runner.releaseGrantSet(id);
+        },
+
+        // The script stopped waiting: the call's signal aborts and its
+        // result, if it comes, is dropped. Its pin stays until it settles or
+        // the VM goes, as the extension may still be using the object.
+        ffiCancelWait(vm, token) {
+            const entry = vms.get(vm);
+            if (!entry) {
+                return;
+            }
+            token >>>= 0;
+            const wait = entry.ffi.activeWaits.get(token);
+            if (wait !== undefined) {
+                entry.ffi.activeWaits.delete(token);
+                wait.abort();
+            }
+            entry.ffi.settledResults.delete(token);
+        },
+
+        ffiFinishWake(vm, token) {
+            const entry = vms.get(vm);
+            if (!entry) {
+                return;
+            }
+            token >>>= 0;
+            entry.ffi.settledResults.delete(token);
+            entry.ffi.activeWaits.delete(token);
+        },
+
+        // The VM holds its grant set, so the lanes it starts find it however
+        // long the file keeps its own.
+        register(vm, bytes, ffiGrants = 0) {
             const copy = bytes.slice();
+            ffiGrants >>>= 0;
+            const set = ffiGrantSets.get(ffiGrants);
+            if (set !== undefined && set.refCount > 0) {
+                set.vmRefs++;
+            } else {
+                ffiGrants = 0;
+            }
             vms.set(vm, {
                 ctx: { vm, raised: null, hostFault: false, counters },
                 bytes: copy,
@@ -2045,6 +3940,7 @@ export function installRiveScripting(Module) {
                 preparing: null,
                 error: missingSimd(copy),
                 names: new Map(),
+                ffi: ffiCreateState(ffiGrants, 'vm'),
             });
         },
 
@@ -2054,6 +3950,18 @@ export function installRiveScripting(Module) {
                 // A module still instantiating may call imports afterwards.
                 entry.ctx.vm = 0;
                 vms.delete(vm);
+                // Calls that never settle hold their pins no longer than
+                // the VM: their signals abort and the pins go now.
+                const waits = [...entry.ffi.activeWaits.values()];
+                entry.ffi.activeWaits.clear();
+                for (const wait of waits) {
+                    wait.abort();
+                    wait.unpin();
+                }
+                entry.ffi.settledResults.clear();
+                entry.ffi.lastResult = null;
+                entry.ffi.resources.teardown();
+                ffiReleaseGrantRef(entry.ffi.grants, 'vmRefs');
                 if (entry.parallel !== null) {
                     parallel.release(entry.parallel);
                 }
@@ -2065,6 +3973,8 @@ export function installRiveScripting(Module) {
             return parallel.state();
         },
 
+        // Also waits, briefly, for idle pool threads to load extensions, so
+        // their first lanes link them.
         prepare() {
             const pending = [];
             for (const entry of vms.values()) {
@@ -2073,7 +3983,9 @@ export function installRiveScripting(Module) {
                     pending.push(entry.preparing);
                 }
             }
-            return Promise.all(pending);
+            return Promise.all([Promise.all(pending), ffiPreloadsSettled()]).then(
+                ([prepared]) => prepared
+            );
         },
 
         // Returns null when the VM has an instance, else the error.
@@ -2129,6 +4041,14 @@ export function installRiveScripting(Module) {
             const entry = vms.get(vm);
             if (!entry || entry.instance === null) {
                 return kMissing;
+            }
+            if (entry.ffi.inCallDepth > 0) {
+                host.writeUtf8(
+                    'cannot re-enter script module during an FFI call',
+                    trapBuffer,
+                    trapCapacity
+                );
+                return kTrapped;
             }
             // Export names reach librive's call seam as string literals, so
             // the pointer identifies the name.
@@ -2216,7 +4136,10 @@ export function installRiveScripting(Module) {
         // of their files. Returns the warnings they raised.
         frameBoundary() {
             const warnings = [];
-            for (const vm of vms.keys()) {
+            for (const [vm, entry] of vms.entries()) {
+                if (entry.ffi.inCallDepth > 0) {
+                    continue;
+                }
                 const text = host.exports['_rive_web_vm_frame_boundary'](vm);
                 if (text !== 0) {
                     warnings.push(host.utf8(text));
@@ -2305,6 +4228,14 @@ export function installRiveScripting(Module) {
     runner['frameBoundary'] = runner.frameBoundary;
     runner['countHostCalls'] = runner.countHostCalls;
     runner['hostCallCounts'] = runner.hostCallCounts;
+    runner['registerExtension'] = runner.registerExtension;
+    runner['registerRuntimeExtension'] = runner.registerExtension;
+    runner['createGrantSet'] = runner.createGrantSet;
+    runner['retainGrantSet'] = runner.retainGrantSet;
+    runner['releaseGrantSet'] = runner.releaseGrantSet;
+    runner['destroyGrantSet'] = runner.destroyGrantSet;
+    runner['ffiCancelWait'] = runner.ffiCancelWait;
+    runner['ffiFinishWake'] = runner.ffiFinishWake;
     Module['riveScripting'] = runner;
     return runner;
 }

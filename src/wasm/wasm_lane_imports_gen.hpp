@@ -25,29 +25,40 @@ inline const char* laneImportRefusal(uint32_t kind,
         const char* name;
         uint32_t kinds;
         const char* refusal;
+        // True when module is a non-empty prefix such as "ffi-lane:".
+        bool prefix;
     };
     static constexpr Rule kRules[] = {
-        {"rive_rt_v1", "now", 0x3, nullptr},
-        {"rive_lanes_v1", "wait_within", 0x0, "blocks on a signal, which only the main lane may; a worker awaits Signal.next or Port.receive instead"},
-        {"rive_shared_v1", "region_lock", 0x3, "locks a shared region, which the audio thread may not wait on; share through atomics, rings and snapshots instead"},
-        {"rive_shared_v1", "read_done", 0x0, nullptr},
-        {"rive_shared_v1", nullptr, 0x7, nullptr},
-        {"rive_lane_v1", nullptr, 0x7, nullptr},
-        {"rive_job_v1", nullptr, 0x1, nullptr},
-        {"rive_worker_v1", nullptr, 0x2, nullptr},
-        {"env", "console.caller", 0x7, nullptr},
-        {"env", "console.log", 0x7, nullptr},
-        {"env", "console.debug", 0x7, nullptr},
-        {"env", "console.info", 0x7, nullptr},
-        {"env", "console.warn", 0x7, nullptr},
-        {"env", "console.error", 0x7, nullptr},
-        {"env", "console.time", 0x3, nullptr},
-        {"env", "console.timeLog", 0x3, nullptr},
-        {"env", "console.timeEnd", 0x3, nullptr},
+        {"rive_rt_v1", "now", 0x3, nullptr, false},
+        {"rive_lanes_v1", "wait_within", 0x0, "blocks on a signal, which only the main lane may; a worker awaits Signal.next or Port.receive instead", false},
+        {"rive_shared_v1", "region_lock", 0x3, "locks a shared region, which the audio thread may not wait on; share through atomics, rings and snapshots instead", false},
+        {"rive_shared_v1", "read_done", 0x0, nullptr, false},
+        {"rive_shared_v1", nullptr, 0x7, nullptr, false},
+        {"rive_ffi_v1", "has", 0x3, nullptr, false},
+        {"rive_ffi_v1", "take", 0x3, nullptr, false},
+        {"rive_lane_v1", nullptr, 0x7, nullptr, false},
+        {"rive_job_v1", nullptr, 0x1, nullptr, false},
+        {"rive_worker_v1", nullptr, 0x2, nullptr, false},
+        {"ffi-lane:", nullptr, 0x3, "calls an FFI extension, which an audio processor cannot reach", true},
+        {"env", "console.caller", 0x7, nullptr, false},
+        {"env", "console.log", 0x7, nullptr, false},
+        {"env", "console.debug", 0x7, nullptr, false},
+        {"env", "console.info", 0x7, nullptr, false},
+        {"env", "console.warn", 0x7, nullptr, false},
+        {"env", "console.error", 0x7, nullptr, false},
+        {"env", "console.time", 0x3, nullptr, false},
+        {"env", "console.timeLog", 0x3, nullptr, false},
+        {"env", "console.timeEnd", 0x3, nullptr, false},
     };
     for (const Rule& rule : kRules)
     {
-        if (module == rule.module &&
+        std::string_view ruleModule(rule.module);
+        bool moduleMatches = rule.prefix
+                                 ? (module.size() > ruleModule.size() &&
+                                    module.substr(0, ruleModule.size()) ==
+                                        ruleModule)
+                                 : (module == ruleModule);
+        if (moduleMatches &&
             (rule.name == nullptr || name == rule.name))
         {
             return ((rule.kinds >> kind) & 1) != 0 ? nullptr

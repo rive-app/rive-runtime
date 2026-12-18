@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "8d18b98e52a4d865"
+#define RIVE_BINDINGS_V1_CONTRACT "6859af1671a855eb"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -25,6 +25,7 @@
 #define RIVE_HOST_FEATURE_TRANSITION_ARTBOARD (1u << 3)
 #define RIVE_HOST_FEATURE_PACKED_INPUTS (1u << 4)
 #define RIVE_HOST_FEATURE_XR (1u << 5)
+#define RIVE_HOST_FEATURE_FFI (1u << 6)
 
 #define RIVE_BINDING_IMPORT(module, name)                            \
     __attribute__((import_module(module), import_name(name)))
@@ -1343,6 +1344,14 @@ RIVE_BINDING_IMPORT("rive_core_v1", "all_count")
 uint32_t rive_core_all_count(uint32_t typeKey);
 RIVE_BINDING_IMPORT("rive_core_v1", "all_at")
 uint32_t rive_core_all_at(uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount);
+
+// rive_ffi_v1
+RIVE_BINDING_IMPORT("rive_ffi_v1", "has")
+uint32_t rive_ffi_has(const char* module, uint32_t moduleLength, const char* field, uint32_t fieldLength);
+RIVE_BINDING_IMPORT("rive_ffi_v1", "take")
+uint32_t rive_ffi_take(uint32_t token, uint8_t* out, uint32_t outByteCount);
+RIVE_BINDING_IMPORT("rive_ffi_v1", "release")
+void rive_ffi_release(uint32_t handle);
 
 #ifdef __cplusplus
 }

@@ -637,18 +637,24 @@ TEST_CASE(
   };
 
   // Unsigned: a tools build runs these for an embedder, but not for a file
-  // a script decoded.
-  constexpr const char* kUnsignedAsset = "assets/library_scope_edge_test.riv";
+  // a script decoded. The scripts carry Luau bytecode: builds with the wasm
+  // VM too start no Luau VM for scripts without any (an editor wasm preview).
+  constexpr const char* kUnsignedAsset = "assets/scripted_listener_hit.riv";
   auto unsignedBytes = ReadFile(kUnsignedAsset);
   {
     auto embedded = ReadRiveFile(kUnsignedAsset);
     auto scripts = scriptAssets(embedded.get());
     REQUIRE(!scripts.empty());
+    bool embeddedRegistered = false;
     for (auto script : scripts)
     {
       REQUIRE_FALSE(script->verified());
+      REQUIRE(script->moduleBytecode().size() > 0);
+      embeddedRegistered = embeddedRegistered ||
+                           script->generatorFunctionRef() != 0;
     }
     CHECK(embedded->scriptingVM() != nullptr);
+    CHECK(embeddedRegistered);
   }
   ImportResult result;
   auto decoded = File::import(

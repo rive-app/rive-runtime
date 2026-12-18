@@ -14,34 +14,40 @@ export const kLaneConsole = [
     'console.error',
 ];
 
-// [module, name or null for all of it, kinds, refusal or null], the
-// first match deciding.
+// [module, name or null for all of it, kinds, refusal or null, prefix],
+// the first match deciding.
 const kLaneImportRules = [
-    ['rive_rt_v1', 'now', ['job', 'worker'], null],
-    ['rive_lanes_v1', 'wait_within', [], 'blocks on a signal, which only the main lane may; a worker awaits Signal.next or Port.receive instead'],
-    ['rive_shared_v1', 'region_lock', ['job', 'worker'], 'locks a shared region, which the audio thread may not wait on; share through atomics, rings and snapshots instead'],
-    ['rive_shared_v1', 'read_done', [], null],
-    ['rive_shared_v1', null, ['job', 'worker', 'processor'], null],
-    ['rive_lane_v1', null, ['job', 'worker', 'processor'], null],
-    ['rive_job_v1', null, ['job'], null],
-    ['rive_worker_v1', null, ['worker'], null],
-    ['env', 'console.caller', ['job', 'worker', 'processor'], null],
-    ['env', 'console.log', ['job', 'worker', 'processor'], null],
-    ['env', 'console.debug', ['job', 'worker', 'processor'], null],
-    ['env', 'console.info', ['job', 'worker', 'processor'], null],
-    ['env', 'console.warn', ['job', 'worker', 'processor'], null],
-    ['env', 'console.error', ['job', 'worker', 'processor'], null],
-    ['env', 'console.time', ['job', 'worker'], null],
-    ['env', 'console.timeLog', ['job', 'worker'], null],
-    ['env', 'console.timeEnd', ['job', 'worker'], null],
+    ['rive_rt_v1', 'now', ['job', 'worker'], null, false],
+    ['rive_lanes_v1', 'wait_within', [], 'blocks on a signal, which only the main lane may; a worker awaits Signal.next or Port.receive instead', false],
+    ['rive_shared_v1', 'region_lock', ['job', 'worker'], 'locks a shared region, which the audio thread may not wait on; share through atomics, rings and snapshots instead', false],
+    ['rive_shared_v1', 'read_done', [], null, false],
+    ['rive_shared_v1', null, ['job', 'worker', 'processor'], null, false],
+    ['rive_ffi_v1', 'has', ['job', 'worker'], null, false],
+    ['rive_ffi_v1', 'take', ['job', 'worker'], null, false],
+    ['rive_lane_v1', null, ['job', 'worker', 'processor'], null, false],
+    ['rive_job_v1', null, ['job'], null, false],
+    ['rive_worker_v1', null, ['worker'], null, false],
+    ['ffi-lane:', null, ['job', 'worker'], 'calls an FFI extension, which an audio processor cannot reach', true],
+    ['env', 'console.caller', ['job', 'worker', 'processor'], null, false],
+    ['env', 'console.log', ['job', 'worker', 'processor'], null, false],
+    ['env', 'console.debug', ['job', 'worker', 'processor'], null, false],
+    ['env', 'console.info', ['job', 'worker', 'processor'], null, false],
+    ['env', 'console.warn', ['job', 'worker', 'processor'], null, false],
+    ['env', 'console.error', ['job', 'worker', 'processor'], null, false],
+    ['env', 'console.time', ['job', 'worker'], null, false],
+    ['env', 'console.timeLog', ['job', 'worker'], null, false],
+    ['env', 'console.timeEnd', ['job', 'worker'], null, false],
 ];
 
 // Why a lane module of kind ('job', 'worker' or 'processor') may not
 // import module.name: null when it may, else the end of "<kind> code ...",
 // empty when no rule says why.
 export function laneImportRefusal(kind, module, name) {
-    for (const [ruleModule, ruleName, kinds, refusal] of kLaneImportRules) {
-        if (module === ruleModule && (ruleName === null || name === ruleName)) {
+    for (const [ruleModule, ruleName, kinds, refusal, prefix] of kLaneImportRules) {
+        const moduleMatches = prefix
+            ? module.length > ruleModule.length && module.startsWith(ruleModule)
+            : module === ruleModule;
+        if (moduleMatches && (ruleName === null || name === ruleName)) {
             return kinds.includes(kind) ? null : refusal ?? '';
         }
     }

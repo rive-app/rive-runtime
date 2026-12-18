@@ -74,6 +74,15 @@ enum class ImportResult
 /// How File::import reads a file.
 struct FileImportOptions
 {
+  /// The Rive Cloud endpoint this file's scripts reach, from
+  /// scriptnet::addCloudEndpoint; the file releases it when it goes. 0 sends
+  /// them to the host's endpoint (scriptnet::setCloudEndpoint).
+  uint64_t cloudEndpoint = 0;
+  /// The FFI grant set id this file's scripts receive, from
+  /// rive::ffi::createGrantSet; 0 grants no extensions. The file retains the
+  /// set for its life, so the host may release its own reference right
+  /// after import.
+  uint32_t ffiGrants = 0;
   /// Decode parts of the file the first time they're used instead of at
   /// import, keeping a copy of their bytes until then. Off by default: the
   /// whole file is decoded up front.
@@ -99,25 +108,27 @@ struct FileImportOptions
   /// and adds to the referencer lists of the file's assets.
   bool deferDecoding = false;
 #ifdef TESTING
+  /// Which parts deferDecoding defers, for tests that hold one part at a
+  /// time to an eager import. Packed into one byte so FileImportOptions
+  /// stays within the 16 bytes the command queue copies.
+  uint8_t testing_deferAnimations : 1;
+  uint8_t testing_deferArtboards : 1;
+  uint8_t testing_deferViewModelInstances : 1;
+  /// Defers the default artboard too, so that files with a single artboard
+  /// test artboard deferral.
+  uint8_t testing_deferDefaultArtboard : 1;
   /// When 0 or more, the BackboardRuntimeFlags the file loads with, in place
   /// of what its Backboard and version decide: for tests that run one mode
   /// over every asset.
   int16_t testing_runtimeFlags = -1;
-  /// Which parts deferDecoding defers, for tests that hold one part at a
-  /// time to an eager import.
-  bool testing_deferAnimations = true;
-  bool testing_deferArtboards = true;
-  bool testing_deferViewModelInstances = true;
-  /// Defers the default artboard too, so that files with a single artboard
-  /// test artboard deferral.
-  bool testing_deferDefaultArtboard = false;
+
+  FileImportOptions()
+      : testing_deferAnimations(1)
+      , testing_deferArtboards(1)
+      , testing_deferViewModelInstances(1)
+      , testing_deferDefaultArtboard(0)
+  {}
 #endif
-  /// The Rive Cloud endpoint this file's scripts reach, from
-  /// scriptnet::addCloudEndpoint; the file releases it when it goes. 0 sends
-  /// them to the host's endpoint (scriptnet::setCloudEndpoint). After the
-  /// flags, which pack together, so the options stay within the 16 bytes the
-  /// command queue copies.
-  uint64_t cloudEndpoint = 0;
 };
 
 #ifdef WITH_RIVE_TOOLS
@@ -696,6 +707,9 @@ private:
   int16_t m_testingRuntimeFlags = -1;
   // FileImportOptions::cloudEndpoint, owned by this file.
   uint64_t m_cloudEndpoint = 0;
+  // FileImportOptions::ffiGrants, retained by the file for its life and
+  // passed to each WasmScriptingVM before start.
+  uint32_t m_ffiGrants = 0;
   DeferredViewModelInstanceStats m_deferredViewModelInstanceStats;
   /// Skims the values of the file level [instance] just read and defers
   /// them when it can. Returns whether it did.

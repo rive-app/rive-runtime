@@ -21,6 +21,17 @@
 
 namespace rive
 {
+struct FfiGrantSnapshot;
+
+/// A number no other VM, lane or worker of this process has had or will
+/// have. The FFI's per-thread overflow slot is tagged with it rather than an
+/// address, so one built where a freed one stood never reads its leftovers.
+inline uint64_t nextWasmFfiOwnerId()
+{
+  static std::atomic<uint64_t> next{1};
+  return next.fetch_add(1, std::memory_order_relaxed);
+}
+
 /// What a kind of lane runs: the module section it rides in, its entries'
 /// export prefix, and how its messages name its module and a trap.
 struct LaneSpec
@@ -204,6 +215,30 @@ public:
   /// creates.
   uint64_t sharedOwner() const { return m_sharedOwner; }
   void setSharedOwner(uint64_t owner) { m_sharedOwner = owner; }
+  /// Copy of the owning VM's FFI grant set id (the web runner resolves it).
+  uint32_t ffiGrants() const { return m_ffiGrants; }
+  /// The owning VM's grant snapshot, checked by ffi-lane: adapters and
+  /// rive_ffi_v1.has; null grants nothing.
+  const FfiGrantSnapshot* ffiGrantSnapshot() const
+  {
+    return m_ffiSnapshot.get();
+  }
+  void setFfiGrants(
+      uint32_t grants,
+      std::shared_ptr<const FfiGrantSnapshot> snapshot)
+  {
+    m_ffiGrants = grants;
+    m_ffiSnapshot = std::move(snapshot);
+  }
+  bool hasFfiGrant(uint32_t extId) const;
+  /// This lane's nextWasmFfiOwnerId, for its FFI overflow results.
+  uint64_t ffiOwnerId() const { return m_ffiOwnerId; }
+  /// Weak/safe bridge to the owning VM for worker-initiated async FFI calls.
+  const std::shared_ptr<void>& ffiBridge() const { return m_ffiBridge; }
+  void setFfiBridge(std::shared_ptr<void> bridge)
+  {
+    m_ffiBridge = std::move(bridge);
+  }
   /// How long a run of the lane may hold the page's thread, as a call may,
   /// 0 for no limit; only the web runs lanes there.
   uint32_t pageThreadBudgetMs() const { return m_pageThreadBudgetMs; }
@@ -316,7 +351,11 @@ private:
   void writeFailure(const Text& text);
 
   LaneKind m_kind;
+  const uint64_t m_ffiOwnerId = nextWasmFfiOwnerId();
   uint64_t m_sharedOwner = 0;
+  uint32_t m_ffiGrants = 0;
+  std::shared_ptr<const FfiGrantSnapshot> m_ffiSnapshot;
+  std::shared_ptr<void> m_ffiBridge;
   uint32_t m_pageThreadBudgetMs = 0;
   bool holds(uint32_t id) const;
   // Once its set adds the lane, only the thread running it touches these.
@@ -368,6 +407,18 @@ public:
   }
   /// The VM whose shared memory its lanes hold.
   void setSharedOwner(uint64_t owner) { m_sharedOwner = owner; }
+  /// The owning VM's grant set id and snapshot, which each lane copies.
+  void setFfiGrants(
+      uint32_t grants,
+      std::shared_ptr<const FfiGrantSnapshot> snapshot)
+  {
+    m_ffiGrants = grants;
+    m_ffiSnapshot = std::move(snapshot);
+  }
+  void setFfiBridge(std::shared_ptr<void> bridge)
+  {
+    m_ffiBridge = std::move(bridge);
+  }
   uint32_t entryCount() const { return m_module->entryCount; }
 #ifndef __EMSCRIPTEN__
   /// True when its lanes run compiled code rather than the interpreter.
@@ -412,6 +463,8 @@ protected:
   rcp<T> add(rcp<T> lane, Span<const uint32_t> holds)
   {
     lane->setSharedOwner(m_sharedOwner);
+    lane->setFfiGrants(m_ffiGrants, m_ffiSnapshot);
+    lane->setFfiBridge(m_ffiBridge);
     lane->holdShared(holds);
     std::lock_guard<std::mutex> lock(m_lanesMutex);
     m_lanes.push_back(lane);
@@ -422,6 +475,9 @@ protected:
   mutable std::mutex m_lanesMutex;
   std::vector<rcp<T>> m_lanes;
   uint64_t m_sharedOwner = 0;
+  uint32_t m_ffiGrants = 0;
+  std::shared_ptr<const FfiGrantSnapshot> m_ffiSnapshot;
+  std::shared_ptr<void> m_ffiBridge;
 };
 
 #ifdef __EMSCRIPTEN__

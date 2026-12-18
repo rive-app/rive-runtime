@@ -11,6 +11,7 @@
 #include "rive/wasm/wasm_workers.hpp"
 #include "rive/wasm/wasm_processors.hpp"
 #include "editor_module_calls.hpp"
+#include "wasm_ffi_internal.hpp"
 #ifndef __EMSCRIPTEN__
 #include "rive/wasm/aot_artifact.hpp"
 #include "rive/wasm/module_tier_ladder.hpp"
@@ -18,6 +19,8 @@
 #else
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
+extern "C" void riveWebFfiCancelWait(uint32_t vm, uint32_t token);
+extern "C" void riveWebFfiFinishWake(uint32_t vm, uint32_t token);
 #endif
 #include <mutex>
 #include <thread>
@@ -920,6 +923,11 @@ WasmScriptingVM::CallOutcome WasmScriptingVM::callModuleChecked(
   {
     return CallOutcome::trapped;
   }
+  if (m_ffiCallDepth != 0)
+  {
+    recordTrap(name, "cannot re-enter script module during an FFI call");
+    return CallOutcome::trapped;
+  }
   wasm_function_inst_t f = m_state->lookupExport(name);
   if (f == nullptr)
   {
@@ -988,6 +996,11 @@ WasmScriptingVM::CallOutcome WasmScriptingVM::callF64(
 {
   if (m_poisoned)
   {
+    return CallOutcome::trapped;
+  }
+  if (m_ffiCallDepth != 0)
+  {
+    recordTrap(name, "cannot re-enter script module during an FFI call");
     return CallOutcome::trapped;
   }
   wasm_function_inst_t f = m_state->lookupExport(name);
@@ -1610,7 +1623,9 @@ public:
   {
     // Module start calls in before the vm rides on the exec env.
     WasmScriptingVM* owner = vm != nullptr ? vm : s_booting;
-    if (owner == nullptr || !owner->utf16Strings() || bytes == nullptr)
+    bool utf16 = owner != nullptr ? owner->utf16Strings()
+                                  : (WasmLane::current() != nullptr);
+    if (!utf16 || bytes == nullptr)
     {
       return;
     }
@@ -14517,6 +14532,9 @@ bool initRuntime()
   registerLaneNatives();
   registerJobNatives();
   registerWorkerNatives();
+  // An extension WAMR refuses is logged and stays unlinked; scripting
+  // itself never fails for it.
+  registerFfiExtensionsWithWamr();
   return true;
 }
 
@@ -15621,6 +15639,75 @@ uint32_t jobsJoinAnyImpl(
   return indices[found] + 1;
 }
 
+// --- rive_ffi_v1: host FFI extensions ---------------------------------------
+
+uint32_t ffiHasImpl(
+    WasmScriptingVM* vm,
+    const char* module,
+    uint32_t moduleLength,
+    const char* field,
+    uint32_t fieldLength)
+{
+  std::string_view modView(
+      module != nullptr ? module : "",
+      module != nullptr ? moduleLength : 0);
+  std::string_view fieldView(
+      field != nullptr ? field : "",
+      field != nullptr ? fieldLength : 0);
+  // Answered from the caller's grant snapshot, never the live grant set.
+  if (vm != nullptr)
+  {
+    return ffiHasQuery(vm->ffiGrantSnapshot(), modView, fieldView, false);
+  }
+  if (WasmLane* lane = WasmLane::current())
+  {
+    return ffiHasQuery(lane->ffiGrantSnapshot(), modView, fieldView, true);
+  }
+  return 0;
+}
+
+uint32_t ffiTakeImpl(
+    WasmScriptingVM* vm,
+    uint32_t token,
+    uint8_t* out,
+    uint32_t outByteCount)
+{
+  if (token == 0)
+  {
+    // The slot belongs to whichever VM or lane made the call that stashed
+    // it, resolved the same way rive_ffi_enter_* resolved the caller, and
+    // named by an id no later VM or lane can share.
+    uint64_t owner = 0;
+    if (vm != nullptr)
+    {
+      owner = vm->ffiOwnerId();
+    }
+    else if (WasmLane* lane = WasmLane::current())
+    {
+      owner = lane->ffiOwnerId();
+    }
+    else if (WasmWorker* worker = WasmWorker::current())
+    {
+      owner = worker->ffiOwnerId();
+    }
+    return ffiTakeThreadResult(owner, out, outByteCount);
+  }
+  if (vm != nullptr)
+  {
+    return vm->ffiTakeMainSettled(token, out, outByteCount);
+  }
+  if (WasmWorker* worker = WasmWorker::current())
+  {
+    return worker->takeFfiWaitBytes(token, out, outByteCount);
+  }
+  return 0;
+}
+
+void ffiReleaseImpl(WasmScriptingVM* vm, uint32_t handle)
+{
+  ffiReleaseResourceHandle(vm, handle);
+}
+
 void deleteHostObject(
     WasmScriptingVM* vm,
     WasmScriptingVM::HandleTable::Tag tag,
@@ -15743,6 +15830,9 @@ void deleteHostObject(
       delete host;
       break;
     }
+    case Tag::ffiResource:
+      ffiDestroyResourcePin(object);
+      break;
     default:
       break;
   }
@@ -15775,9 +15865,21 @@ uint32_t WasmScriptingVM::HandleTable::mint(Tag tag, void* object)
     return 0;
   }
   slots[slot].tag = tag;
+  slots[slot].ffiTypeId = 0;
   slots[slot].object = object;
   // Handle 0 is never valid; slots bias by one.
   return ((slot + 1) & 0xffffff) | ((uint32_t)slots[slot].generation << 24);
+}
+
+uint32_t WasmScriptingVM::HandleTable::mintFfi(void* object, uint32_t typeId)
+{
+  uint32_t handle = mint(Tag::ffiResource, object);
+  if (handle != 0)
+  {
+    uint32_t slot = (handle & 0xffffff) - 1;
+    slots[slot].ffiTypeId = typeId;
+  }
+  return handle;
 }
 
 void* WasmScriptingVM::HandleTable::resolve(uint32_t handle, Tag tag) const
@@ -15789,6 +15891,23 @@ void* WasmScriptingVM::HandleTable::resolve(uint32_t handle, Tag tag) const
   }
   const Slot& entry = slots[slot - 1];
   if (entry.tag != tag || entry.generation != (uint8_t)(handle >> 24))
+  {
+    return nullptr;
+  }
+  return entry.object;
+}
+
+void* WasmScriptingVM::HandleTable::resolveFfi(uint32_t handle, uint32_t typeId)
+    const
+{
+  uint32_t slot = (handle & 0xffffff);
+  if (slot == 0 || slot > slots.size())
+  {
+    return nullptr;
+  }
+  const Slot& entry = slots[slot - 1];
+  if (entry.tag != Tag::ffiResource || entry.ffiTypeId != typeId ||
+      entry.generation != (uint8_t)(handle >> 24))
   {
     return nullptr;
   }
@@ -15810,6 +15929,7 @@ void WasmScriptingVM::HandleTable::release(uint32_t handle, Tag tag)
     return;
   }
   entry.tag = Tag::empty;
+  entry.ffiTypeId = 0;
   entry.object = nullptr;
   // Seven bits, so no handle sets bit 31, which marks shared ids.
   entry.generation = (entry.generation + 1) & 0x7f;
@@ -15828,7 +15948,8 @@ void WasmScriptingVM::HandleTable::release(uint32_t handle, Tag tag)
 }
 
 WasmScriptingVM::WasmScriptingVM()
-    : m_decodedBy(s_decodingParent)
+    : m_ffiOwnerId(nextWasmFfiOwnerId())
+    , m_decodedBy(s_decodingParent)
     , m_decoded(importingDecodedFile())
 {
   if (m_decodedBy != nullptr)
@@ -15866,15 +15987,27 @@ void WasmScriptingVM::displayScale(float scale)
 }
 
 #ifndef __EMSCRIPTEN__
+WasmScriptingVM* WasmScriptingVM::fromExecEnv(void* execEnv, bool allowBoot)
+{
+  if (execEnv == nullptr)
+  {
+    return nullptr;
+  }
+  auto env = reinterpret_cast<wasm_exec_env_t>(execEnv);
+  return allowBoot ? bootVmFromEnv(env) : vmFromEnv(env);
+}
+
 std::unique_ptr<WasmScriptingVM> WasmScriptingVM::make(
     Span<const uint8_t> module,
     Factory* factory,
     std::string& outError,
-    std::function<void(const char*, size_t)> print)
+    std::function<void(const char*, size_t)> print,
+    uint32_t ffiGrants)
 {
   std::unique_ptr<WasmScriptingVM> vm(new WasmScriptingVM());
   vm->m_factory = factory;
   vm->m_print = std::move(print);
+  vm->m_ffiGrants = ffiGrants;
   if (s_bootHook)
   {
     s_bootHook(*vm, module);
@@ -15999,6 +16132,8 @@ WasmScriptingVM::~WasmScriptingVM()
   {
     abandonWait(wait);
   }
+  ffiAbandonBridge(m_ffiBridge);
+  m_ffiSettledPayloads.clear();
   // Workers and jobs may hold this VM's shared memory; they are stopped
   // first, and one that runs on finds it gone.
   m_processors.reset();
@@ -17195,6 +17330,8 @@ void WasmScriptingVM::attachLanes(Span<const uint8_t> module)
     {
       set.reset(new std::remove_reference_t<decltype(*set)>(std::move(lanes)));
       set->setSharedOwner(sharedOwner());
+      set->setFfiGrants(m_ffiGrants, m_ffiSnapshot);
+      set->setFfiBridge(ffiBridge());
     }
   };
   attach(m_jobs, LaneKind::job);
@@ -17542,6 +17679,18 @@ uint32_t WasmScriptingVM::waitOnMain(
 
 void WasmScriptingVM::abandonWait(const MainWait& wait)
 {
+  if (wait.ffiCompletion != 0)
+  {
+    ffiCancelCompletion(wait.ffiCompletion);
+  }
+#ifdef __EMSCRIPTEN__
+  if (wait.webFfi)
+  {
+    riveWebFfiCancelWait(
+        static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this)),
+        wait.wait.id);
+  }
+#endif
   if (wait.decode != nullptr)
   {
     WasmJobs::pool().cancel(wait.decode.get());
@@ -17641,6 +17790,36 @@ void WasmScriptingVM::settleMainWaits()
       value = stream != nullptr ? it->stream : 0;
     }
 #endif
+    else if (it->ffiCompletion != 0)
+    {
+      // Settled asynchronously via ffiDrainBridgeOnMain ->
+      // ffiDeliverMainSettled.
+      ++it;
+      continue;
+    }
+#ifdef __EMSCRIPTEN__
+    else if (it->webFfi)
+    {
+      if (!it->webFfiReady)
+      {
+        ++it;
+        continue;
+      }
+      uint32_t token = it->wait.id;
+      double status = it->webFfiStatus;
+      it = m_mainWaits.erase(it);
+      holdOutcome([this, token, status] {
+        double args[3] = {(double)m_L, (double)token, status};
+        double unused = 0;
+        callF64("host_lane_wake", args, 3, &unused);
+        riveWebFfiFinishWake(
+            static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this)),
+            token);
+        asyncWorkDelivered();
+      });
+      continue;
+    }
+#endif
     else if (it->apartFile != 0)
     {
       fire = apartFileLoaded(this, it->apartFile, value);
@@ -17694,6 +17873,94 @@ void WasmScriptingVM::wakeMain(uint32_t token, double value)
   });
 }
 
+const std::shared_ptr<FfiVmBridge>& WasmScriptingVM::ffiBridge()
+{
+  if (m_ffiBridge == nullptr)
+  {
+    m_ffiBridge = std::make_shared<FfiVmBridge>();
+    m_ffiBridge->vm = this;
+  }
+  return m_ffiBridge;
+}
+
+uint32_t WasmScriptingVM::ffiRegisterMainAsync(uint64_t completion)
+{
+  watchLanes();
+  uint32_t token = m_nextMainWait++;
+  MainWait entry{SignalWait(token), 0};
+  entry.ffiCompletion = completion;
+  m_mainWaits.push_back(std::move(entry));
+  return token;
+}
+
+void WasmScriptingVM::ffiDeliverMainSettled(
+    uint32_t token,
+    double status,
+    std::vector<uint8_t> bytes)
+{
+  bool found = false;
+  for (auto it = m_mainWaits.begin(); it != m_mainWaits.end(); ++it)
+  {
+    if (it->wait.id == token && it->ffiCompletion != 0)
+    {
+      // The completion settled (which consumed its id) to deliver this.
+      m_mainWaits.erase(it);
+      found = true;
+      break;
+    }
+  }
+  if (!found)
+  {
+    return;
+  }
+  auto payload = std::make_shared<std::vector<uint8_t>>(std::move(bytes));
+  holdOutcome([this, token, status, payload = std::move(payload)] {
+    if (!payload->empty())
+    {
+      m_ffiSettledPayloads[token] = std::move(*payload);
+    }
+    double args[3] = {(double)m_L, (double)token, status};
+    double unused = 0;
+    callF64("host_lane_wake", args, 3, &unused);
+    m_ffiSettledPayloads.erase(token);
+    asyncWorkDelivered();
+  });
+}
+
+uint32_t WasmScriptingVM::ffiTakeMainSettled(
+    uint32_t token,
+    uint8_t* out,
+    uint32_t outCap)
+{
+  // A short buffer copies nothing and keeps the payload for a retry.
+  return ffiTakeHeldBytes(m_ffiSettledPayloads, token, out, outCap);
+}
+
+#ifdef __EMSCRIPTEN__
+uint32_t WasmScriptingVM::ffiMintWebWait()
+{
+  watchLanes();
+  uint32_t token = m_nextMainWait++;
+  MainWait entry{SignalWait(token), 0};
+  entry.webFfi = true;
+  m_mainWaits.push_back(std::move(entry));
+  return token;
+}
+
+void WasmScriptingVM::ffiSettleWebWait(uint32_t token, double status)
+{
+  for (MainWait& wait : m_mainWaits)
+  {
+    if (wait.wait.id == token && wait.webFfi)
+    {
+      wait.webFfiReady = true;
+      wait.webFfiStatus = status;
+      break;
+    }
+  }
+}
+#endif
+
 void WasmScriptingVM::deliverLaneOutput(WasmLane* lane)
 {
   lane->takeLogs(printLaneLine, this);
@@ -17721,6 +17988,7 @@ void WasmScriptingVM::deliverLaneOutput(WasmLane* lane)
 void WasmScriptingVM::deliverLaneOutput()
 {
   m_lastPoll.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
+  ffiDrainBridgeOnMain(this, m_ffiBridge);
   settleMainWaits();
 #if RIVE_AUDIO_STREAMS()
   pumpAudioStreams(this);
@@ -17755,6 +18023,7 @@ bool WasmScriptingVM::hasPendingAsyncWork() const
   // and a worker only while it needs a step, never for being alive.
   return !m_pendingDecodes.empty() || !m_pendingFetches.empty() ||
          !m_heldOutcomes.empty() || !m_mainWaits.empty() ||
+         ffiHasPendingBridgeWork(m_ffiBridge) ||
          (m_gpuLostToken != 0 && gpuDeviceLost()) ||
          (m_jobs != nullptr && m_jobs->hasUnfinished()) ||
          (m_workers != nullptr && m_workers->due()) ||
@@ -18415,6 +18684,9 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
     m_lastError = "module load failed: " + m_lastError;
     return false;
   }
+  // Resolve the grant set once registration is closed: the VM and the lanes
+  // it starts keep this snapshot, whatever happens to the set afterwards.
+  m_ffiSnapshot = ffiSnapshotGrants(m_ffiGrants, this);
   // Unresolved function imports link fine and trap only when first called,
   // with no diagnostic; report them here where the failure is actionable.
   int32_t importCount = wasm_runtime_get_import_count(m_state->module);
@@ -18422,10 +18694,22 @@ bool WasmScriptingVM::init(Span<const uint8_t> module)
   {
     wasm_import_t import;
     wasm_runtime_get_import_type(m_state->module, i, &import);
-    if (import.kind == WASM_IMPORT_EXPORT_KIND_FUNC && !import.linked)
+    if (import.kind == WASM_IMPORT_EXPORT_KIND_FUNC)
     {
-      m_unresolvedImports.push_back(
-          std::string(import.module_name) + "." + import.name);
+      std::string ffiDiag = ffiDiagnoseImport(
+          m_ffiSnapshot.get(),
+          import.module_name,
+          import.name,
+          import.linked);
+      if (!ffiDiag.empty())
+      {
+        m_unresolvedImports.push_back(std::move(ffiDiag));
+      }
+      else if (!import.linked)
+      {
+        m_unresolvedImports.push_back(
+            std::string(import.module_name) + "." + import.name);
+      }
     }
 #ifdef WITH_RIVE_TOOLS
     m_state->importsGlobal |= import.kind == WASM_IMPORT_EXPORT_KIND_GLOBAL;
@@ -18710,7 +18994,7 @@ static constexpr uint32_t kTrimBoundaries = 64;
 
 const char* WasmScriptingVM::collectFrame()
 {
-  if (!valid())
+  if (!valid() || m_ffiCallDepth != 0)
   {
     return nullptr;
   }
@@ -18997,6 +19281,8 @@ static const char* handleTagName(WasmScriptingVM::HandleTable::Tag tag)
       return "artboardLane";
     case Tag::lane:
       return "lane";
+    case Tag::ffiResource:
+      return "ffiResource";
     case Tag::empty:
     case Tag::count:
       break;

@@ -146,7 +146,7 @@ export function createRiveModuleImports(host, moduleMemory, only = null) {
             'now': () => performance.now(),
             'date_now': () => Date.now(),
             'random': () => crypto.getRandomValues(new Uint32Array(1))[0],
-            'features': () => 0x3f,
+            'features': () => 0x7f,
             'debug_enter': calls.rive_rt_debug_enter,
             'debug_line': calls.rive_rt_debug_line,
             'debug_leave': calls.rive_rt_debug_leave,
@@ -2633,6 +2633,36 @@ export function createRiveModuleImports(host, moduleMemory, only = null) {
             'panel_cursor': calls.rive_xr_panel_cursor,
             'panel_place': calls.rive_xr_panel_place,
             'panel_resize': calls.rive_xr_panel_resize,
+        },
+        'rive_ffi_v1': want('rive_ffi_v1') && {
+            'has': (module, moduleLength, field, fieldLength) => {
+                const mark = stackSave();
+                let module_p = 0;
+                let field_p = 0;
+                try {
+                    module_p = stageIn(module, moduleLength);
+                    field_p = stageIn(field, fieldLength);
+                    return calls.rive_ffi_has(module_p, moduleLength, field_p, fieldLength);
+                } finally {
+                    unstage(field_p, fieldLength);
+                    unstage(module_p, moduleLength);
+                    stackRestore(mark);
+                }
+            },
+            'take': (token, out, outByteCount) => {
+                const mark = stackSave();
+                let out_p = 0;
+                try {
+                    out_p = stageOut(out, outByteCount);
+                    const ret = calls.rive_ffi_take(token, out_p, outByteCount);
+                    copyOut(out_p, out, fitted(ret, outByteCount));
+                    return ret;
+                } finally {
+                    unstage(out_p, outByteCount);
+                    stackRestore(mark);
+                }
+            },
+            'release': calls.rive_ffi_release,
         },
     };
     // The ops only an editor's build has (rive_module_tools_imports.mjs).
@@ -6665,20 +6695,45 @@ export function bindRiveHostCalls(hostCall, ctx, only = null, tools = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
         })(hostCall(484)),
+        rive_ffi_has: want('rive_ffi_v1') && ((fn) => (a0, a1, a2, a3) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0, a1, a2, a3); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(503)),
+        rive_ffi_take: want('rive_ffi_v1') && ((fn) => (a0, a1, a2) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            let ret;
+            try { ret = fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+            return ret;
+        })(hostCall(504)),
+        rive_ffi_release: want('rive_ffi_v1') && ((fn) => (a0) => {
+            if (ctx.vm === 0) released();
+            if (counters.on) counters.hostCalls++;
+            try { fn(ctx.vm, a0); } catch (error) { fault(error); }
+            if (ctx.hostFault) nestedFault();
+            if (ctx.raised !== null) raise();
+        })(hostCall(505)),
         rive_console: want('env') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(503)),
+        })(hostCall(506)),
         rive_trace: want('env') && ((fn) => (a0, a1, a2, a3, a4, a5, a6, a7) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm, a0, a1, a2, a3, a4, a5, a6, a7); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(504)),
+        })(hostCall(507)),
     };
     // The same checks around an op the tools bind. A missing one traps
     // when called.

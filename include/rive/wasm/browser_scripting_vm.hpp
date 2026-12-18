@@ -26,7 +26,8 @@ class BrowserScriptingVM : public WasmScriptingVM
 public:
   static std::unique_ptr<BrowserScriptingVM> make(
       Span<const uint8_t> module,
-      Factory* factory);
+      Factory* factory,
+      uint32_t ffiGrants = 0);
   ~BrowserScriptingVM() override;
 
   /// Preparing while the page still instantiates the module, so a later
@@ -94,6 +95,9 @@ private:
 };
 
 } // namespace rive
+
+extern "C" void riveWebFfiCancelWait(uint32_t vm, uint32_t token);
+extern "C" void riveWebFfiFinishWake(uint32_t vm, uint32_t token);
 
 #endif
 #endif

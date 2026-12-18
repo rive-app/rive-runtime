@@ -27,8 +27,22 @@ import {
 } from './rive_shared_layout.mjs';
 import { createSharedLaneImports, managedLength, utf16Text } from './rive_shared_lane.mjs';
 
+// Never throws, whatever was thrown: an object without a prototype, a symbol,
+// a message getter that throws.
 export function errorText(error) {
-    return String(error?.message ?? error);
+    try {
+        const message = error?.message;
+        if (message !== undefined && message !== null) {
+            return String(message);
+        }
+    } catch {}
+    try {
+        return String(error);
+    } catch {}
+    try {
+        return Object.prototype.toString.call(error);
+    } catch {}
+    return 'unknown error';
 }
 
 // Chrome's worklet scope has no performance; Date's milliseconds still catch a
@@ -89,6 +103,20 @@ export function instantiateLane(lane) {
     };
     if (lane.natives !== undefined) {
         imports[lane.natives] = lane.own(() => memory);
+    }
+    if (lane.extraImports !== undefined) {
+        const extra = lane.extraImports(() => memory);
+        for (const modName of Object.keys(extra)) {
+            imports[modName] = extra[modName];
+        }
+    }
+    if (lane.unlinked !== undefined) {
+        for (const wanted of WebAssembly.Module.imports(lane.module)) {
+            if (wanted['kind'] === 'function') {
+                const space = (imports[wanted['module']] ??= {});
+                space[wanted['name']] ??= lane.unlinked(wanted['module'], wanted['name']);
+            }
+        }
     }
     try {
         const exports = new WebAssembly.Instance(lane.module, imports).exports;

@@ -108,6 +108,13 @@ do
     filter({ 'action:not vs*' })
     buildoptions({ '-ffp-contract=off' })
     filter({})
+    -- WAMR finds native stack overflow by comparing a local's address with
+    -- the thread's stack bounds. ASan's use-after-return check, on by default
+    -- with clang on Linux, moves those locals onto a heap fake stack, where
+    -- the check can read as an overflow and modules fail to instantiate.
+    filter({ 'options:with-asan', 'action:not vs*' })
+    buildoptions({ '-fsanitize-address-use-after-return=never' })
+    filter({})
     -- Replicated per-handler dispatch is what makes the fast interpreter
     -- fast; default heuristics tail-merge the computed gotos into a single
     -- indirect branch (+27% on box2d). Guarded by check_dispatch_sites.sh.

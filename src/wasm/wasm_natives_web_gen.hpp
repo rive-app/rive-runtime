@@ -2671,6 +2671,23 @@ uint32_t rive_web_core_all_at(uint32_t vmHandle, uint32_t typeKey, uint32_t inde
     return coreAllAtImpl(vm, typeKey, index, out, outCount);
 }
 #endif
+uint32_t rive_web_ffi_has(uint32_t vmHandle, const char* module, uint32_t moduleLength, const char* field, uint32_t fieldLength)
+{
+    WasmScriptingVM* vm = bootVmFromHandle(vmHandle);
+    WasmStringArg moduleUtf8(vm, module, moduleLength);
+    WasmStringArg fieldUtf8(vm, field, fieldLength);
+    return ffiHasImpl(vm, moduleUtf8.data(), moduleUtf8.size(), fieldUtf8.data(), fieldUtf8.size());
+}
+uint32_t rive_web_ffi_take(uint32_t vmHandle, uint32_t token, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = bootVmFromHandle(vmHandle);
+    return ffiTakeImpl(vm, token, out, outByteCount);
+}
+void rive_web_ffi_release(uint32_t vmHandle, uint32_t handle)
+{
+    WasmScriptingVM* vm = bootVmFromHandle(vmHandle);
+    ffiReleaseImpl(vm, handle);
+}
 
 static void* const kRiveWebCalls[] = {
     (void*)rive_web_rt_log,
@@ -3340,6 +3357,9 @@ static void* const kRiveWebCalls[] = {
 #else
     nullptr,
 #endif
+    (void*)rive_web_ffi_has,
+    (void*)rive_web_ffi_take,
+    (void*)rive_web_ffi_release,
     (void*)rive_web_console,
     (void*)rive_web_trace,
 };

@@ -222,7 +222,7 @@ EM_JS(char*, riveWebJobRun,
       (uint32_t lane, uint32_t moduleId, const uint8_t* module,
        uint32_t moduleSize, uint32_t entry, const uint8_t* input,
        uint32_t inputSize, const int32_t* cancel, uint32_t reuseMaxPages,
-       void* output), {
+       uint32_t ffiGrants, void* output), {
     const result = Module['riveScripting']['runJob'](
         lane,
         moduleId,
@@ -230,7 +230,8 @@ EM_JS(char*, riveWebJobRun,
         entry,
         HEAPU8.slice(input, input + inputSize),
         () => Atomics.load(HEAP32, cancel >> 2),
-        reuseMaxPages);
+        reuseMaxPages,
+        ffiGrants >>> 0);
     if (!result.ok) {
         return stringToNewUTF8(result.error);
     }
@@ -268,6 +269,7 @@ bool WasmJob::execute()
       (uint32_t)input.size(),
       (const int32_t*)&m_cancelWord,
       m_module->reuseMaxPages,
+      ffiGrants(),
       &m_output);
   if (error != nullptr)
   {

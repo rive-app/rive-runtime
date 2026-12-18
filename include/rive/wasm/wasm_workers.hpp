@@ -42,6 +42,18 @@ public:
 
   // The worker's natives, on the thread stepping it.
   uint32_t addWait(uint32_t signal, double after, double timeoutSeconds);
+  /// Reserves a wait token for a worker-initiated async FFI call.
+  uint32_t addFfiWait();
+  /// Records the completion (a rive_ffi_completion id) behind [token] so
+  /// stop() and end() can cancel in-flight native work, which then drops its
+  /// worker reference immediately.
+  void attachFfiCompletion(uint32_t token, uint64_t completion);
+  /// Cancels all active FFI async waits on this worker.
+  void cancelFfiWaits();
+  /// Delivers a settled async FFI outcome from any thread and wakes the worker.
+  void settleFfiWait(uint32_t token, double status, std::vector<uint8_t> bytes);
+  /// Reads bytes for the currently waking FFI token (called inside wake()).
+  uint32_t takeFfiWaitBytes(uint32_t token, uint8_t* out, uint32_t outCap);
   bool stopping() const { return m_stopping.load(); }
   void finished(bool ok, const uint8_t* result, uint32_t size);
   static WasmWorker* current();
@@ -86,6 +98,17 @@ private:
   // under its lock.
   std::vector<SignalWait> m_waits;
   uint32_t m_nextWait = 1;
+  struct FfiSettledWait
+  {
+    uint32_t token = 0;
+    double status = 0;
+    std::vector<uint8_t> bytes;
+  };
+  mutable std::mutex m_ffiMutex;
+  std::vector<FfiSettledWait> m_ffiReady;
+  uint32_t m_ffiPendingCount = 0;
+  std::unordered_map<uint32_t, uint64_t> m_ffiActiveCompletions;
+  std::unordered_map<uint32_t, std::vector<uint8_t>> m_ffiActiveBytes;
   bool m_stopDelivered = false;
   bool m_begun = false;
 #if RIVE_POOL_THREADS()

@@ -94,6 +94,7 @@
 #include "rive/assets/script_asset.hpp"
 #include "rive/assets/script_module_asset.hpp"
 #ifdef WITH_RIVE_SCRIPTING_WASM
+#include "rive/wasm/ffi_abi.h"
 #include "rive/wasm/wasm_scripting_vm.hpp"
 #ifdef __EMSCRIPTEN__
 #include "rive/wasm/browser_scripting_vm.hpp"
@@ -198,7 +199,8 @@ static bool registerWasmScriptOn(
 // The VM a module asset runs on, or null with the reason printed.
 static std::unique_ptr<WasmScriptingVM> startModule(
     ScriptModuleAsset* module,
-    Factory* factory)
+    Factory* factory,
+    uint32_t ffiGrants)
 {
   // Booting a module of Luau compiled to wasm can fault under AOT.
   if (module->language() == (uint32_t)ScriptModuleAsset::Language::luau)
@@ -210,14 +212,19 @@ static std::unique_ptr<WasmScriptingVM> startModule(
     return nullptr;
   }
 #ifdef __EMSCRIPTEN__
-  return BrowserScriptingVM::make(module->module(), factory);
+  return BrowserScriptingVM::make(module->module(), factory, ffiGrants);
 #else
   if (!WasmScriptingVM::startsModules())
   {
     return nullptr;
   }
   std::string error;
-  auto vm = WasmScriptingVM::make(module->module(), factory, error);
+  auto vm = WasmScriptingVM::make(
+      module->module(),
+      factory,
+      error,
+      {},
+      ffiGrants);
   if (vm == nullptr && !error.empty())
   {
     fprintf(
@@ -384,6 +391,9 @@ File::~File()
   m_deferredScripts.clear();
 #endif
   m_wasmVMs.clear();
+  // Each VM snapshotted its grants at start, so none still reads the set.
+  rive_ffi_release_grant_set(m_ffiGrants);
+  m_ffiGrants = 0;
 #endif
   // Shared text style instances reference the artboards and view models
   // below (and are gone with their last user, before this).
@@ -489,6 +499,12 @@ rcp<File> File::import(
     return nullptr;
   }
   auto file = make_rcp<File>(factory, std::move(assetLoader));
+#ifdef WITH_RIVE_SCRIPTING_WASM
+  // The file holds its own reference for its life (released in ~File), so
+  // the host may release its own right after import.
+  file->m_ffiGrants = options.ffiGrants;
+  rive_ffi_retain_grant_set(file->m_ffiGrants);
+#endif
 #ifdef WITH_RIVE_SCRIPTNET
   file->m_cloudEndpoint = std::exchange(endpointGuard.id, 0);
 #endif
@@ -1903,7 +1919,10 @@ void File::registerScripts()
   {
     if (asset->is<ScriptModuleAsset>())
     {
-      auto vm = startModule(asset->as<ScriptModuleAsset>(), m_factory);
+      auto vm = startModule(
+          asset->as<ScriptModuleAsset>(),
+          m_factory,
+          m_ffiGrants);
       orphaned = vm == nullptr;
       if (orphaned)
       {

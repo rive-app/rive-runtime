@@ -829,9 +829,12 @@ uint32_t coreAllCountImpl(WasmScriptingVM* vm, uint32_t typeKey);
 #ifdef WITH_RIVE_TOOLS
 uint32_t coreAllAtImpl(WasmScriptingVM* vm, uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount);
 #endif
+uint32_t ffiHasImpl(WasmScriptingVM* vm, const char* module, uint32_t moduleLength, const char* field, uint32_t fieldLength);
+uint32_t ffiTakeImpl(WasmScriptingVM* vm, uint32_t token, uint8_t* out, uint32_t outByteCount);
+void ffiReleaseImpl(WasmScriptingVM* vm, uint32_t handle);
 
 // What rt.features answers, and what a booting module is told.
-constexpr uint32_t kHostFeatures = 0x3fu;
+constexpr uint32_t kHostFeatures = 0x7fu;
 
 #ifndef __EMSCRIPTEN__
 void rtLog(wasm_exec_env_t env, int32_t level, const char* message, uint32_t length)
@@ -3802,6 +3805,23 @@ uint32_t coreAllAt(wasm_exec_env_t env, uint32_t typeKey, uint32_t index, uint32
     return coreAllAtImpl(vm, typeKey, index, out, outCount);
 }
 #endif
+uint32_t ffiHas(wasm_exec_env_t env, const char* module, uint32_t moduleLength, const char* field, uint32_t fieldLength)
+{
+    WasmScriptingVM* vm = bootVmFromEnv(env);
+    WasmStringArg moduleUtf8(vm, module, moduleLength);
+    WasmStringArg fieldUtf8(vm, field, fieldLength);
+    return ffiHasImpl(vm, moduleUtf8.data(), moduleUtf8.size(), fieldUtf8.data(), fieldUtf8.size());
+}
+uint32_t ffiTake(wasm_exec_env_t env, uint32_t token, uint8_t* out, uint32_t outByteCount)
+{
+    WasmScriptingVM* vm = bootVmFromEnv(env);
+    return ffiTakeImpl(vm, token, out, outByteCount);
+}
+void ffiRelease(wasm_exec_env_t env, uint32_t handle)
+{
+    WasmScriptingVM* vm = bootVmFromEnv(env);
+    ffiReleaseImpl(vm, handle);
+}
 
 NativeSymbol kRtNatives[] = {
     {"log", (void*)rtLog, "(i*~)", nullptr},
@@ -4487,6 +4507,12 @@ NativeSymbol kCoreNatives[] = {
 #endif
 };
 
+NativeSymbol kFfiNatives[] = {
+    {"has", (void*)ffiHas, "(*~*~)i", nullptr},
+    {"take", (void*)ffiTake, "(i*~)i", nullptr},
+    {"release", (void*)ffiRelease, "(i)", nullptr},
+};
+
 inline bool registerRiveBindingNatives()
 {
     return wasm_runtime_register_natives(
@@ -4612,6 +4638,10 @@ inline bool registerRiveBindingNatives()
            wasm_runtime_register_natives(
                "rive_core_v1",
                kCoreNatives,
-               sizeof(kCoreNatives) / sizeof(NativeSymbol));
+               sizeof(kCoreNatives) / sizeof(NativeSymbol)) &&
+           wasm_runtime_register_natives(
+               "rive_ffi_v1",
+               kFfiNatives,
+               sizeof(kFfiNatives) / sizeof(NativeSymbol));
 }
 #endif

@@ -25,6 +25,9 @@ guarded() {
 guarded node shared_lane_test.mjs
 # The page side of the lanes and of real time audio, without librive.
 guarded node web_host_test.mjs
+# JS FFI extension runner and shared AnimaScript FFI conformance module.
+guarded node ffi_runner_test.mjs
+guarded node ../ffi_conformance/conformance_js_test.mjs
 # The browser audio runner when a browser exits early or cannot start.
 node browser_audio_test.mjs
 

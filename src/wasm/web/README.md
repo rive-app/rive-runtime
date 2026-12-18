@@ -160,6 +160,40 @@ in any build.
 - **Names shared with wasm are quoted** in the generated code, because the
   JS runtime's release build uses the closure compiler.
 
+## JS runtime extensions
+
+JS FFI extensions and grant sets live in the page's runner. Registration
+closes when the first script VM starts, as natively, so every file sees the
+same extensions; `registerRuntimeExtension` then returns false and logs why.
+Each VM holds its grant set while it lives, and `has()` answers only from
+what the VM or lane linked.
+
+Every pool thread runs its own copy of the runner, and a thread running C++
+takes no messages and runs no promises, so nothing on a pool thread can wait
+on the page. So:
+
+- The page mirrors each grant set, and how to load each extension, into
+  librive's heap (`rive_web_ffi_store_*` in `browser_scripting_vm.cpp`),
+  where a thread's lanes read them as they start.
+- An extension with a `moduleUrl` is made again on each pool thread, from
+  that module's export. The page asks idle threads to load it as it attaches
+  them and as extensions register, and `prepare()` waits briefly for them; a
+  busy thread loads it at its next lane. Synchronous lane calls run on the
+  thread's own copy. An extension without one, or one whose load failed,
+  stays unlinked on pool threads (`has()` answers false, a call traps), with
+  one warning per thread.
+- A worker lane's async calls run on the page, as natively on the VM's
+  thread. The thread decodes the arguments, registers the call with librive
+  (`rive_web_ffi_worker_call_begin`, which holds the worker) and posts it to
+  the page. The page checks the grant, runs the extension's `callAsync`, and
+  settles through `rive_web_ffi_worker_call_settle`, which wakes the worker
+  as a native completion does; the worker's `take()` reads the bytes from
+  librive. A worker that ends drops its calls in librive and tells the page,
+  whose signal for them aborts. Jobs make no async calls, as natively.
+- While a JS extension's synchronous call runs, the runner mirrors it into
+  the VM's guard (`rive_web_ffi_enter`/`leave`), so a module call or frame
+  collection it reaches refuses as for a native extension.
+
 ## Limits
 
 The host sets the main call budget and the audio hard limit through

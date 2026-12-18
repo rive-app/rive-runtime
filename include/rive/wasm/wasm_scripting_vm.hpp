@@ -23,6 +23,7 @@
 #include <string_view>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace rive
@@ -40,6 +41,8 @@ class WasmAudioDecode;
 struct HostAudioStream;
 class AudioSource;
 struct VMPollList;
+struct FfiVmBridge;
+struct FfiGrantSnapshot;
 class SharedRegion;
 
 /// Executes a .riv's self contained wasm script module (runtime + bindings +
@@ -233,7 +236,11 @@ public:
       Span<const uint8_t> module,
       Factory* factory,
       std::string& outError,
-      std::function<void(const char*, size_t)> print = {});
+      std::function<void(const char*, size_t)> print = {},
+      uint32_t ffiGrants = 0);
+  /// Resolves the VM owning execEnv (falling back to the booting VM if
+  /// allowBoot is true).
+  static WasmScriptingVM* fromExecEnv(void* execEnv, bool allowBoot = true);
 #endif
   ~WasmScriptingVM();
 
@@ -284,12 +291,15 @@ public:
       artboardLane,
       // rive_lanes_v1's jobs, workers and audio processors.
       lane,
+      // Host FFI extension resources (rive_ffi_v1).
+      ffiResource,
       count,
     };
     struct Slot
     {
       Tag tag = Tag::empty;
       uint8_t generation = 0;
+      uint32_t ffiTypeId = 0;
       void* object = nullptr;
     };
     std::vector<Slot> slots;
@@ -298,11 +308,14 @@ public:
     /// retiredLimit more wrap, so its old handles stay stale that long.
     std::deque<uint32_t> retiredSlots;
     size_t retiredLimit = (size_t)1 << 16;
-    /// The most slots a handle's 24 slot bits address.
-    size_t slotLimit = 0xffffff;
+    /// Lower half of the 24 slot bits (bit 23 is reserved for web JS FFI
+    /// resource handles so rive_ffi_v1.release tells them apart).
+    size_t slotLimit = 0x7fffff;
 
     uint32_t mint(Tag tag, void* object);
+    uint32_t mintFfi(void* object, uint32_t typeId);
     void* resolve(uint32_t handle, Tag tag) const;
+    void* resolveFfi(uint32_t handle, uint32_t typeId) const;
     /// Bumps the generation so outstanding copies of the handle go stale.
     void release(uint32_t handle, Tag tag);
     size_t live() const
@@ -462,6 +475,44 @@ public:
   uint32_t adoptArtboard(
       File* file,
       std::unique_ptr<ArtboardInstance> artboard);
+
+  /// FFI grant set id attached before module start (0 grants nothing).
+  uint32_t ffiGrants() const { return m_ffiGrants; }
+  void setFfiGrants(uint32_t grants) { m_ffiGrants = grants; }
+  /// The grants resolved when the module started; null grants nothing.
+  const FfiGrantSnapshot* ffiGrantSnapshot() const
+  {
+    return m_ffiSnapshot.get();
+  }
+  bool hasFfiGrant(uint32_t extId) const;
+  /// This VM's nextWasmFfiOwnerId (wasm_lane.hpp), for its FFI overflow
+  /// results.
+  uint64_t ffiOwnerId() const { return m_ffiOwnerId; }
+
+  /// Per-VM in-call FFI guard: refuses module re-entry and collection while
+  /// an extension function holds views into linear memory.
+  void enterFfiCall() { ++m_ffiCallDepth; }
+  void leaveFfiCall()
+  {
+    if (m_ffiCallDepth > 0)
+    {
+      --m_ffiCallDepth;
+    }
+  }
+  bool inFfiCall() const { return m_ffiCallDepth != 0; }
+
+  /// Thread-safe bridge for off-thread FFI completions and worker async calls.
+  const std::shared_ptr<FfiVmBridge>& ffiBridge();
+  uint32_t ffiRegisterMainAsync(uint64_t completion);
+  void ffiDeliverMainSettled(
+      uint32_t token,
+      double status,
+      std::vector<uint8_t> bytes);
+  uint32_t ffiTakeMainSettled(uint32_t token, uint8_t* out, uint32_t outCap);
+#ifdef __EMSCRIPTEN__
+  uint32_t ffiMintWebWait();
+  void ffiSettleWebWait(uint32_t token, double status);
+#endif
 
   /// Loads and runs a module registered in the embedded registry; returns
   /// false with the error in lastError(). outResultRef, when set, receives
@@ -1535,6 +1586,13 @@ private:
     uint32_t apartFile = 0;
     // Asked at each poll in place of the others when set.
     std::function<bool(double&)> settled;
+    // Active C++ FFI completion id (rive_ffi_completion) for cancellation
+    // and teardown, 0 for none.
+    uint64_t ffiCompletion = 0;
+    // Web JS FFI async wait state.
+    bool webFfi = false;
+    bool webFfiReady = false;
+    double webFfiStatus = 0;
   };
   void flushArtboardLanes();
   /// Stops what a wait no one will settle still runs or holds.
@@ -1569,6 +1627,12 @@ private:
   std::shared_ptr<VMPollList> m_socketList;
 #endif
   uint64_t m_sharedOwner = 0;
+  uint64_t m_ffiOwnerId = 0;
+  uint32_t m_ffiGrants = 0;
+  std::shared_ptr<const FfiGrantSnapshot> m_ffiSnapshot;
+  uint32_t m_ffiCallDepth = 0;
+  std::shared_ptr<FfiVmBridge> m_ffiBridge;
+  std::unordered_map<uint32_t, std::vector<uint8_t>> m_ffiSettledPayloads;
   std::vector<uint32_t> m_readHolds;
   /// Fuel bounds the module's calls and its top level.
   bool boundsCalls() const;
