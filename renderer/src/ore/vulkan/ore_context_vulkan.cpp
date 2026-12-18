@@ -415,9 +415,11 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
   f.anisotropicFiltering = enabled.samplerAnisotropy;
   f.texture3D = true;
   // A slice is a 2D view of a 3D image, which the portability subset may lack.
-  // PowerVR loads a slice's pixels from other slices.
+  // PowerVR loads a slice's pixels from other slices before this driver build.
+  constexpr uint32_t kPowerVRSliceLoadBuild = 6794074;
   f.depthSlice = !enabled.VK_KHR_portability_subset &&
-                 props.vendorID != gpu::vkutil::vendors::Imagination;
+                 (props.vendorID != gpu::vkutil::vendors::Imagination ||
+                  props.driverVersion >= kPowerVRSliceLoadBuild);
   f.textureArrays = true;
   f.multiview = enabled.multiview;
   f.multisampledArrays = true;
