@@ -216,6 +216,10 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   std::chrono::steady_clock::time_point frameStarted;
   double frameMsTotal = 0;
   double frameMsWorst = 0;
+  // How long the runtime held us in xrWaitFrame, and since the last report.
+  double waitMsTotal = 0;
+  std::chrono::steady_clock::time_point
+      reported = std::chrono::steady_clock::now();
   uint32_t framesTimed = 0;
   uint32_t latches = 0;
 
@@ -1764,7 +1768,11 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       return false;
     }
     frame = {XR_TYPE_FRAME_STATE};
+    const auto asked = std::chrono::steady_clock::now();
     const XrResult waited = xrWaitFrame(session, nullptr, &frame);
+    waitMsTotal += std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - asked)
+                       .count();
     if (waited == XR_ERROR_SESSION_LOST)
     {
       running = false;
@@ -1795,21 +1803,31 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   {
     frameOpen = false;
     // How long the app takes over a frame, from the runtime letting it start
-    // to it handing the frame back: said every few seconds.
+    // to it handing the frame back, beside how long the runtime made it wait
+    // and the rate that came to: said every few seconds. A low rate with
+    // short frames and long waits is the runtime holding us back, as it does
+    // when the GPU has not finished the frame before.
+    const auto now = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(
-                          std::chrono::steady_clock::now() - frameStarted)
+                          now - frameStarted)
                           .count();
     frameMsTotal += ms;
     frameMsWorst = std::max(frameMsWorst, ms);
-    if (++framesTimed == 720)
+    const double sinceReport = std::chrono::duration<double>(now - reported)
+                                   .count();
+    if (++framesTimed == 720 || sinceReport > 10)
     {
       XR_LOG(
-          "frame time mean %.2f ms, worst %.2f ms, of %.2f ms",
+          "frame time mean %.2f ms, worst %.2f ms, of %.2f ms; "
+          "waited %.2f ms; %.1f fps",
           frameMsTotal / framesTimed,
           frameMsWorst,
-          (double)frame.predictedDisplayPeriod * 1e-6);
+          (double)frame.predictedDisplayPeriod * 1e-6,
+          waitMsTotal / framesTimed,
+          framesTimed / sinceReport);
       framesTimed = 0;
-      frameMsTotal = frameMsWorst = 0;
+      frameMsTotal = frameMsWorst = waitMsTotal = 0;
+      reported = now;
     }
     for (EyeSwapchain* chain : {&eyes[0], &eyes[1], &stereo, &panel})
     {
