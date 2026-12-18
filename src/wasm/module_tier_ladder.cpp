@@ -892,9 +892,15 @@ static const char* const* crossTargetArgs(const std::string& target)
   // guarantees.
   static const char* const androidX64[] =
       {"--target=x86_64", "--target-abi=gnu", "--cpu=x86-64-v2", nullptr};
+  static const char* const linuxAarch64[] =
+      {"--target=aarch64v8", "--target-abi=gnu", "--cpu=generic", nullptr};
   if (target == kAotTargetAndroidAarch64)
   {
     return androidAarch64;
+  }
+  if (target == kAotTargetLinuxAarch64)
+  {
+    return linuxAarch64;
   }
   if (target == kAotTargetAndroidArm)
   {
