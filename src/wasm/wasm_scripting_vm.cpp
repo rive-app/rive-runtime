@@ -693,12 +693,25 @@ static double callSecondsLeft()
       std::chrono::duration<double>(ends - Clock::now()).count());
 }
 
+#if defined(WITH_RIVE_TOOLS) || defined(TESTING)
+static std::atomic<uint32_t> s_reserveMoreMs{0};
+
+void WasmScriptingVM::WaitScope::reserveMore(uint32_t ms)
+{
+  s_reserveMoreMs = ms;
+}
+#endif
+
 // What a wait may spend of its call's budget, keeping a little for the
 // script to act once the wait ends.
 static double joinableSeconds()
 {
   constexpr double kJoinerReserveSeconds = 0.02;
-  return callSecondsLeft() - kJoinerReserveSeconds;
+  double reserve = kJoinerReserveSeconds;
+#if defined(WITH_RIVE_TOOLS) || defined(TESTING)
+  reserve += s_reserveMoreMs / 1000.0;
+#endif
+  return callSecondsLeft() - reserve;
 }
 
 WasmScriptingVM::WaitScope::WaitScope(WasmScriptingVM* vm)

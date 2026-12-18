@@ -420,6 +420,11 @@ public:
     /// The seconds of the call's budget the wait may spend, infinity
     /// when the call has none.
     double usable() const { return m_usable; }
+#if defined(WITH_RIVE_TOOLS) || defined(TESTING)
+    /// For tests a loaded machine could time out: every wait of any call
+    /// keeps this much more of the budget for the script.
+    static void reserveMore(uint32_t ms);
+#endif
 
   private:
     WasmScriptingVM* m_vm;
