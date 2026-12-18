@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <optional>
 #include <cstdio>
 #include <cstring>
 #include <unistd.h>
@@ -203,6 +204,10 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   // them all, put up again on a frame that draws nothing.
   XrView located[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
   bool everLocated = false;
+  // When this session's views were first valid, and what the runtime last
+  // said of them, to say it again only on a change.
+  std::optional<std::chrono::steady_clock::time_point> validSince;
+  XrViewStateFlags saidFlags = 0;
   float latchedNearZ = 0.1f;
   float latchedFarZ = 1000;
   XrView shown[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
@@ -408,6 +413,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     if (!running)
     {
       everLocated = false;
+      validSince.reset();
       return;
     }
     decideMode();
@@ -431,12 +437,44 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
         fresh);
     const XrViewStateFlags valid = XR_VIEW_STATE_POSITION_VALID_BIT |
                                    XR_VIEW_STATE_ORIENTATION_VALID_BIT;
-    if (XR_SUCCEEDED(result) && count == 2 &&
-        (viewState.viewStateFlags & valid) == valid)
+    const XrViewStateFlags tracked = XR_VIEW_STATE_POSITION_TRACKED_BIT |
+                                     XR_VIEW_STATE_ORIENTATION_TRACKED_BIT;
+    const XrViewStateFlags flags = XR_SUCCEEDED(result) && count == 2
+                                       ? viewState.viewStateFlags
+                                       : 0;
+    if (flags != saidFlags)
     {
-      located[0] = fresh[0];
-      located[1] = fresh[1];
-      everLocated = true;
+      saidFlags = flags;
+      XR_LOG(
+          "views valid %d tracked %d, head at %.2f %.2f %.2f",
+          (int)((flags & valid) == valid),
+          (int)((flags & tracked) == tracked),
+          fresh[0].pose.position.x,
+          fresh[0].pose.position.y,
+          fresh[0].pose.position.z);
+    }
+    if ((flags & valid) == valid)
+    {
+      const auto now = std::chrono::steady_clock::now();
+      if (!validSince)
+      {
+        validSince = now;
+      }
+      // A valid pose may only be a guess until the headset is tracking, and
+      // what a script places by one lands in the wrong spot. Not waited on
+      // forever: some devices never track position.
+      if (everLocated || (flags & tracked) == tracked ||
+          now - *validSince > std::chrono::seconds(2))
+      {
+        located[0] = fresh[0];
+        located[1] = fresh[1];
+        everLocated = true;
+      }
+    }
+    else if (!everLocated)
+    {
+      // The wait is for poses that stay valid.
+      validSince.reset();
     }
     latchInputs();
   }
@@ -1727,6 +1765,13 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
           // A session begun again may have gone back to its own rate.
           askedRate = 0;
           rateDecidedFor = 0;
+          // Its views are held back afresh.
+          everLocated = false;
+          validSince.reset();
+          // The time before it is not part of its frame rate.
+          framesTimed = 0;
+          frameMsTotal = frameMsWorst = waitMsTotal = 0;
+          reported = std::chrono::steady_clock::now();
         }
         else if (state == XR_SESSION_STATE_STOPPING)
         {
@@ -1741,6 +1786,18 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
           running = false;
           closeApp();
         }
+      }
+      else if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING)
+      {
+        // We do nothing for it yet: what scripts placed moves with it.
+        const auto*
+            change = (const XrEventDataReferenceSpaceChangePending*)&event;
+        XR_LOG(
+            "reference space %d moves, its old origin at %.2f %.2f %.2f",
+            (int)change->referenceSpaceType,
+            change->poseInPreviousSpace.position.x,
+            change->poseInPreviousSpace.position.y,
+            change->poseInPreviousSpace.position.z);
       }
       event = {XR_TYPE_EVENT_DATA_BUFFER};
     }
