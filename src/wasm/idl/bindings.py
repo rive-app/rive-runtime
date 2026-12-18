@@ -1922,6 +1922,67 @@ NAMESPACES = [
         ]),
         op('panel_resize', [f32('width'), f32('height')]),
     ], as_class=False),
+    # The core objects of the file an editor has open, as a plugin reads
+    # them (rive/core). An object is named by the two halves of its id, a
+    # type and a property by their keys. Every op answers 0 or nothing for
+    # what the file has not, and for an editor that answers none of this.
+    ns('rive_core_v1', 'core', [
+        # The type key of the object, 0 for none.
+        op('type_of', [u32('client'), u32('object')], ret='u32',
+           guard='WITH_RIVE_TOOLS'),
+        op('type_extends', [u32('typeKey'), u32('base')], ret='u32',
+           guard='WITH_RIVE_TOOLS'),
+        op('type_name', [u32('typeKey'),
+                         mutbuf('char', 'out', 'outCount', written='size')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+        op('type_key', [string('name', 'nameLength')], ret='u32',
+           guard='WITH_RIVE_TOOLS'),
+        op('property_name', [u32('key'),
+                             mutbuf('char', 'out', 'outCount',
+                                    written='size')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+        op('property_key', [u32('typeKey'), string('name', 'nameLength')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+        # A CoreKind, and CoreFlag bits.
+        op('property_kind', [u32('key')], ret='u32',
+           guard='WITH_RIVE_TOOLS'),
+        op('property_flags', [u32('key')], ret='u32',
+           guard='WITH_RIVE_TOOLS'),
+        # A type's properties, inherited ones included.
+        op('property_count', [u32('typeKey')], ret='u32',
+           guard='WITH_RIVE_TOOLS'),
+        op('property_at', [u32('typeKey'), u32('index')], ret='u32',
+           guard='WITH_RIVE_TOOLS'),
+        op('has', [u32('client'), u32('object'), u32('key')], ret='u32',
+           guard='WITH_RIVE_TOOLS'),
+        # A double, integer, bool or color property.
+        op('get_number', [u32('client'), u32('object'), u32('key')],
+           ret='f64', guard='WITH_RIVE_TOOLS'),
+        op('get_text', [u32('client'), u32('object'), u32('key'),
+                        mutbuf('char', 'out', 'outCount', written='size')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+        # The id an id property holds, as its two halves. Answers 0 with
+        # nothing written for none.
+        op('get_id', [u32('client'), u32('object'), u32('key'),
+                      mutbuf('uint32_t', 'out', 'outCount', written='whole')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+        # The objects of typeKey, or a type derived from it, whose id
+        # property `link` names the owner, in the editor's order.
+        op('owned_count', [u32('client'), u32('object'), u32('link'),
+                           u32('typeKey')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+        op('owned_at', [u32('client'), u32('object'), u32('link'),
+                        u32('typeKey'), u32('index'),
+                        mutbuf('uint32_t', 'out', 'outCount',
+                               written='whole')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+        # Every object of typeKey or a type derived from it.
+        op('all_count', [u32('typeKey')], ret='u32',
+           guard='WITH_RIVE_TOOLS'),
+        op('all_at', [u32('typeKey'), u32('index'),
+                      mutbuf('uint32_t', 'out', 'outCount', written='whole')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+    ], as_class=False),
 ]
 
 

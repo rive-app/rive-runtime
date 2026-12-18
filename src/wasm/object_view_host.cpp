@@ -143,6 +143,33 @@ bool ObjectViewHost::openCommand(
   return hasView();
 }
 
+bool ObjectViewHost::openPanel(
+    const std::string& panelScriptId,
+    const std::vector<std::string>& artboards)
+{
+  close();
+  m_status.clear();
+  m_objects.clear();
+  if (m_vm == nullptr)
+  {
+    m_status = "no editor module";
+    return false;
+  }
+  const int index = findContribution("panel", panelScriptId);
+  if (index < 0)
+  {
+    m_status = "the editor module registers no panel " + panelScriptId;
+    return false;
+  }
+  handArtboards(artboards);
+  sendSurfaces();
+  uint32_t args[2] = {(uint32_t)index, 0u};
+  adoptView(
+      (int)m_vm->callModule("host_panel_view_create", 2, args),
+      "the panel shows nothing");
+  return hasView();
+}
+
 void ObjectViewHost::runCommand()
 {
   if (m_vm != nullptr && hasView())
@@ -512,7 +539,7 @@ bool ObjectViewHost::takeEdit(Edit& out)
     const size_t nameEnd = idEnd == std::string::npos
                                ? std::string::npos
                                : op.text.find('\n', idEnd + 1);
-    if (nameEnd == std::string::npos || op.kind < 0 || op.kind > 19)
+    if (nameEnd == std::string::npos || op.kind < 0 || op.kind > 20)
     {
       out.valid = false;
       break;
@@ -548,7 +575,8 @@ bool ObjectViewHost::takeEdit(Edit& out)
                     : op.kind == 16 ? ChangeKind::inputKey
                     : op.kind == 17 ? ChangeKind::inputUnkey
                     : op.kind == 18 ? ChangeKind::inputBind
-                                    : ChangeKind::inputUnbind;
+                    : op.kind == 19 ? ChangeKind::inputUnbind
+                                    : ChangeKind::copy;
     }
     if (change.property.isText)
     {

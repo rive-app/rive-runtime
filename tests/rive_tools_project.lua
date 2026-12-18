@@ -432,6 +432,9 @@ function rive_tools_project(name, project_kind)
                 '--pre-js '
                     .. RIVE_RUNTIME_DIR
                     .. '/src/wasm/web/rive_scripting_pre.js',
+                '--pre-js '
+                    .. RIVE_RUNTIME_DIR
+                    .. '/src/wasm/web/rive_scripting_tools_pre.js',
             })
         end
     end

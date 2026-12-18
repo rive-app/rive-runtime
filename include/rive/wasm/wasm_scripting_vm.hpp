@@ -148,6 +148,75 @@ public:
       uint8_t* out,
       uint32_t outCount) = 0;
 };
+
+/// The core objects of the file an editor has open, as its plugin modules
+/// read them (rive_core_v1). Called during the module call that asks, on
+/// the thread running it. Every answer is 0 or empty for what the file has
+/// not.
+class WasmCoreSource
+{
+public:
+  /// An object's id. Both halves 0 is none.
+  struct Id
+  {
+    uint32_t client = 0;
+    uint32_t object = 0;
+  };
+  /// One object added, removed or one of its properties changed, as
+  /// WasmScriptingVM::coreChanged reports it.
+  struct Change
+  {
+    enum class Kind : uint8_t
+    {
+      added = 0,
+      removed = 1,
+      property = 2,
+    };
+    Id id;
+    /// 0 for an add or a remove.
+    uint16_t propertyKey = 0;
+    Kind kind = Kind::property;
+  };
+  /// Where a batch of changes came from (rive/core's CoreOrigin).
+  enum class Origin : uint32_t
+  {
+    local = 0,
+    undo = 1,
+    redo = 2,
+    remote = 3,
+    reloaded = 4,
+  };
+
+  virtual ~WasmCoreSource() = default;
+  virtual uint32_t typeOf(Id object) = 0;
+  virtual bool typeExtends(uint32_t typeKey, uint32_t base) = 0;
+  virtual std::string typeName(uint32_t typeKey) = 0;
+  virtual uint32_t typeKey(const std::string& name) = 0;
+  virtual std::string propertyName(uint32_t key) = 0;
+  virtual uint32_t propertyKey(uint32_t typeKey, const std::string& name) = 0;
+  /// A rive/core CoreKind, and CoreFlag bits.
+  virtual uint32_t propertyKind(uint32_t key) = 0;
+  virtual uint32_t propertyFlags(uint32_t key) = 0;
+  /// A type's properties, inherited ones included.
+  virtual uint32_t propertyCount(uint32_t typeKey) = 0;
+  virtual uint32_t propertyAt(uint32_t typeKey, uint32_t index) = 0;
+  virtual bool has(Id object, uint32_t key) = 0;
+  /// A double, integer, bool or color property.
+  virtual double number(Id object, uint32_t key) = 0;
+  virtual std::string text(Id object, uint32_t key) = 0;
+  virtual Id id(Id object, uint32_t key) = 0;
+  /// The objects of typeKey, or a type derived from it, whose id property
+  /// `link` names the owner, in the editor's order.
+  virtual uint32_t ownedCount(Id owner, uint32_t link, uint32_t typeKey) = 0;
+  virtual Id ownedAt(
+      Id owner,
+      uint32_t link,
+      uint32_t typeKey,
+      uint32_t index) = 0;
+  /// Every object of typeKey or a type derived from it.
+  virtual uint32_t allCount(uint32_t typeKey) = 0;
+  virtual Id allAt(uint32_t typeKey, uint32_t index) = 0;
+};
 #endif
 
 class WasmScriptingVM : public ScriptBackend
@@ -273,6 +342,18 @@ public:
     m_inputBytesSource = source;
   }
   WasmInputBytesSource* inputBytesSource() const { return m_inputBytesSource; }
+  /// Where the module's rive_core_v1 reads, for a VM running an editor's
+  /// plugins; none answers nothing.
+  void coreSource(WasmCoreSource* source) { m_coreSource = source; }
+  WasmCoreSource* coreSource() const { return m_coreSource; }
+  /// Tells the module of a batch of changes to those objects, for what it
+  /// has listening (rive/core's CoreFile.listen).
+  void coreChanged(
+      WasmCoreSource::Origin origin,
+      const std::vector<WasmCoreSource::Change>& changes);
+  /// Tells the module its source holds other objects now, under ids that
+  /// may be the same: what it held of the ones before stands for nothing.
+  void coreReloaded();
   /// How many times a Vector input pushed into the module, for a test that
   /// checks an animation's components arrive as one push.
   uint32_t vectorInputPushes() const { return m_vectorInputPushes; }
@@ -1321,6 +1402,7 @@ private:
 #ifdef WITH_RIVE_TOOLS
   WasmNodeSource* m_nodeRefSource = nullptr;
   WasmInputBytesSource* m_inputBytesSource = nullptr;
+  WasmCoreSource* m_coreSource = nullptr;
   uint32_t m_vectorInputPushes = 0;
 #endif
   /// Canvas frames begun and not ended, as handles with a monotonic token

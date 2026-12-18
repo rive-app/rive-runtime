@@ -775,6 +775,60 @@ void xrPanelFollowHeadImpl(WasmScriptingVM* vm, uint32_t follows);
 void xrPanelCursorImpl(WasmScriptingVM* vm, uint32_t shown);
 void xrPanelPlaceImpl(WasmScriptingVM* vm, float x, float y, float z, float qx, float qy, float qz, float qw);
 void xrPanelResizeImpl(WasmScriptingVM* vm, float width, float height);
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreTypeOfImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreTypeExtendsImpl(WasmScriptingVM* vm, uint32_t typeKey, uint32_t base);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreTypeNameImpl(WasmScriptingVM* vm, uint32_t typeKey, char* out, uint32_t outCount);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreTypeKeyImpl(WasmScriptingVM* vm, const char* name, uint32_t nameLength);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyNameImpl(WasmScriptingVM* vm, uint32_t key, char* out, uint32_t outCount);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyKeyImpl(WasmScriptingVM* vm, uint32_t typeKey, const char* name, uint32_t nameLength);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyKindImpl(WasmScriptingVM* vm, uint32_t key);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyFlagsImpl(WasmScriptingVM* vm, uint32_t key);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyCountImpl(WasmScriptingVM* vm, uint32_t typeKey);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyAtImpl(WasmScriptingVM* vm, uint32_t typeKey, uint32_t index);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreHasImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object, uint32_t key);
+#endif
+#ifdef WITH_RIVE_TOOLS
+double coreGetNumberImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object, uint32_t key);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreGetTextImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object, uint32_t key, char* out, uint32_t outCount);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreGetIdImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object, uint32_t key, uint32_t* out, uint32_t outCount);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreOwnedCountImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object, uint32_t link, uint32_t typeKey);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreOwnedAtImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object, uint32_t link, uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreAllCountImpl(WasmScriptingVM* vm, uint32_t typeKey);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreAllAtImpl(WasmScriptingVM* vm, uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount);
+#endif
 
 // What rt.features answers, and what a booting module is told.
 constexpr uint32_t kHostFeatures = 0x3fu;
@@ -3608,6 +3662,146 @@ void xrPanelResize(wasm_exec_env_t env, float width, float height)
     WasmScriptingVM* vm = vmFromEnv(env);
     xrPanelResizeImpl(vm, width, height);
 }
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreTypeOf(wasm_exec_env_t env, uint32_t client, uint32_t object)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return coreTypeOfImpl(vm, client, object);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreTypeExtends(wasm_exec_env_t env, uint32_t typeKey, uint32_t base)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return coreTypeExtendsImpl(vm, typeKey, base);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreTypeName(wasm_exec_env_t env, uint32_t typeKey, char* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return coreTypeNameImpl(vm, typeKey, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreTypeKey(wasm_exec_env_t env, const char* name, uint32_t nameLength)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg nameUtf8(vm, name, nameLength);
+    return coreTypeKeyImpl(vm, nameUtf8.data(), nameUtf8.size());
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyName(wasm_exec_env_t env, uint32_t key, char* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return corePropertyNameImpl(vm, key, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyKey(wasm_exec_env_t env, uint32_t typeKey, const char* name, uint32_t nameLength)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    WasmStringArg nameUtf8(vm, name, nameLength);
+    return corePropertyKeyImpl(vm, typeKey, nameUtf8.data(), nameUtf8.size());
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyKind(wasm_exec_env_t env, uint32_t key)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return corePropertyKindImpl(vm, key);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyFlags(wasm_exec_env_t env, uint32_t key)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return corePropertyFlagsImpl(vm, key);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyCount(wasm_exec_env_t env, uint32_t typeKey)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return corePropertyCountImpl(vm, typeKey);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t corePropertyAt(wasm_exec_env_t env, uint32_t typeKey, uint32_t index)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return corePropertyAtImpl(vm, typeKey, index);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreHas(wasm_exec_env_t env, uint32_t client, uint32_t object, uint32_t key)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return coreHasImpl(vm, client, object, key);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+double coreGetNumber(wasm_exec_env_t env, uint32_t client, uint32_t object, uint32_t key)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return coreGetNumberImpl(vm, client, object, key);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreGetText(wasm_exec_env_t env, uint32_t client, uint32_t object, uint32_t key, char* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return coreGetTextImpl(vm, client, object, key, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreGetId(wasm_exec_env_t env, uint32_t client, uint32_t object, uint32_t key, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return coreGetIdImpl(vm, client, object, key, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreOwnedCount(wasm_exec_env_t env, uint32_t client, uint32_t object, uint32_t link, uint32_t typeKey)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return coreOwnedCountImpl(vm, client, object, link, typeKey);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreOwnedAt(wasm_exec_env_t env, uint32_t client, uint32_t object, uint32_t link, uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return coreOwnedAtImpl(vm, client, object, link, typeKey, index, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreAllCount(wasm_exec_env_t env, uint32_t typeKey)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return coreAllCountImpl(vm, typeKey);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreAllAt(wasm_exec_env_t env, uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return coreAllAtImpl(vm, typeKey, index, out, outCount);
+}
+#endif
 
 NativeSymbol kRtNatives[] = {
     {"log", (void*)rtLog, "(i*~)", nullptr},
@@ -4236,6 +4430,63 @@ NativeSymbol kXrNatives[] = {
     {"panel_resize", (void*)xrPanelResize, "(ff)", nullptr},
 };
 
+NativeSymbol kCoreNatives[] = {
+#ifdef WITH_RIVE_TOOLS
+    {"type_of", (void*)coreTypeOf, "(ii)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"type_extends", (void*)coreTypeExtends, "(ii)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"type_name", (void*)coreTypeName, "(i*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"type_key", (void*)coreTypeKey, "(*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"property_name", (void*)corePropertyName, "(i*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"property_key", (void*)corePropertyKey, "(i*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"property_kind", (void*)corePropertyKind, "(i)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"property_flags", (void*)corePropertyFlags, "(i)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"property_count", (void*)corePropertyCount, "(i)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"property_at", (void*)corePropertyAt, "(ii)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"has", (void*)coreHas, "(iii)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"get_number", (void*)coreGetNumber, "(iii)F", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"get_text", (void*)coreGetText, "(iii*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"get_id", (void*)coreGetId, "(iii*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"owned_count", (void*)coreOwnedCount, "(iiii)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"owned_at", (void*)coreOwnedAt, "(iiiii*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"all_count", (void*)coreAllCount, "(i)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"all_at", (void*)coreAllAt, "(ii*~)i", nullptr},
+#endif
+};
+
 inline bool registerRiveBindingNatives()
 {
     return wasm_runtime_register_natives(
@@ -4357,6 +4608,10 @@ inline bool registerRiveBindingNatives()
            wasm_runtime_register_natives(
                "rive_xr_v1",
                kXrNatives,
-               sizeof(kXrNatives) / sizeof(NativeSymbol));
+               sizeof(kXrNatives) / sizeof(NativeSymbol)) &&
+           wasm_runtime_register_natives(
+               "rive_core_v1",
+               kCoreNatives,
+               sizeof(kCoreNatives) / sizeof(NativeSymbol));
 }
 #endif

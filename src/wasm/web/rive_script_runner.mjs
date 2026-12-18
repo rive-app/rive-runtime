@@ -502,8 +502,11 @@ export function installRiveScripting(Module) {
     // What the generated imports need from librive, for calls under ctx,
     // binding only that namespace when only names one.
     function librive(ctx, only = null) {
+        // The editor's ops, where the build has them.
+        const tools = Module['riveScriptingTools'];
         return {
-            calls: bindRiveHostCalls(host.hostCall, ctx, only),
+            tools,
+            calls: bindRiveHostCalls(host.hostCall, ctx, only, tools),
             heapU8: host.heapU8,
             stackSave: host.stackSave,
             stackAlloc: host.stackAlloc,

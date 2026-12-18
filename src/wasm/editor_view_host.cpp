@@ -96,6 +96,26 @@ void EditorModule::hostFile(rcp<File> file)
   }
 }
 
+std::string EditorModule::takeAux()
+{
+  if (m_vm == nullptr || !m_vm->hasExport("host_aux_take"))
+  {
+    return {};
+  }
+  return guestString(*m_vm, m_vm->callModule("host_aux_take", 0, nullptr));
+}
+
+void EditorModule::restoreAux(const std::string& state)
+{
+  if (state.empty() || m_vm == nullptr || !m_vm->hasExport("host_aux_restore"))
+  {
+    return;
+  }
+  GuestBytes bytes(*m_vm, moduleText(*m_vm, state));
+  uint32_t args[2] = {bytes.ptr, bytes.size};
+  m_vm->callModule("host_aux_restore", 2, args);
+}
+
 EditorViewHost::EditorViewHost(rcp<EditorModule> module)
     : m_module(std::move(module))
 {
@@ -613,6 +633,29 @@ void EditorViewHost::pasted(const std::string& text)
   GuestBytes bytes(*m_vm, moduleText(*m_vm, text));
   uint32_t args[3] = {(uint32_t)m_viewRef, bytes.ptr, bytes.size};
   m_vm->callModule("host_view_pasted", 3, args);
+}
+
+std::string EditorViewHost::keep()
+{
+  if (m_vm == nullptr || m_viewRef == 0 || !m_vm->hasExport("host_view_keep"))
+  {
+    return "";
+  }
+  uint32_t args[1] = {(uint32_t)m_viewRef};
+  const uint32_t ptr = m_vm->callModule("host_view_keep", 1, args);
+  return ptr == 0 ? "" : guestString(*m_vm, ptr);
+}
+
+void EditorViewHost::kept(const std::string& state)
+{
+  if (state.empty() || m_vm == nullptr || m_viewRef == 0 ||
+      !m_vm->hasExport("host_view_kept"))
+  {
+    return;
+  }
+  GuestBytes bytes(*m_vm, moduleText(*m_vm, state));
+  uint32_t args[3] = {(uint32_t)m_viewRef, bytes.ptr, bytes.size};
+  m_vm->callModule("host_view_kept", 3, args);
 }
 
 bool EditorViewHost::Field::hasHint(const std::string& key) const

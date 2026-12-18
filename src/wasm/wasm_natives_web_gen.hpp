@@ -2543,6 +2543,134 @@ void rive_web_xr_panel_resize(uint32_t vmHandle, float width, float height)
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     xrPanelResizeImpl(vm, width, height);
 }
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_type_of(uint32_t vmHandle, uint32_t client, uint32_t object)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreTypeOfImpl(vm, client, object);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_type_extends(uint32_t vmHandle, uint32_t typeKey, uint32_t base)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreTypeExtendsImpl(vm, typeKey, base);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_type_name(uint32_t vmHandle, uint32_t typeKey, char* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreTypeNameImpl(vm, typeKey, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_type_key(uint32_t vmHandle, const char* name, uint32_t nameLength)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg nameUtf8(vm, name, nameLength);
+    return coreTypeKeyImpl(vm, nameUtf8.data(), nameUtf8.size());
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_property_name(uint32_t vmHandle, uint32_t key, char* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return corePropertyNameImpl(vm, key, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_property_key(uint32_t vmHandle, uint32_t typeKey, const char* name, uint32_t nameLength)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    WasmStringArg nameUtf8(vm, name, nameLength);
+    return corePropertyKeyImpl(vm, typeKey, nameUtf8.data(), nameUtf8.size());
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_property_kind(uint32_t vmHandle, uint32_t key)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return corePropertyKindImpl(vm, key);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_property_flags(uint32_t vmHandle, uint32_t key)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return corePropertyFlagsImpl(vm, key);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_property_count(uint32_t vmHandle, uint32_t typeKey)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return corePropertyCountImpl(vm, typeKey);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_property_at(uint32_t vmHandle, uint32_t typeKey, uint32_t index)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return corePropertyAtImpl(vm, typeKey, index);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_has(uint32_t vmHandle, uint32_t client, uint32_t object, uint32_t key)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreHasImpl(vm, client, object, key);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+double rive_web_core_get_number(uint32_t vmHandle, uint32_t client, uint32_t object, uint32_t key)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreGetNumberImpl(vm, client, object, key);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_get_text(uint32_t vmHandle, uint32_t client, uint32_t object, uint32_t key, char* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreGetTextImpl(vm, client, object, key, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_get_id(uint32_t vmHandle, uint32_t client, uint32_t object, uint32_t key, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreGetIdImpl(vm, client, object, key, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_owned_count(uint32_t vmHandle, uint32_t client, uint32_t object, uint32_t link, uint32_t typeKey)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreOwnedCountImpl(vm, client, object, link, typeKey);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_owned_at(uint32_t vmHandle, uint32_t client, uint32_t object, uint32_t link, uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreOwnedAtImpl(vm, client, object, link, typeKey, index, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_all_count(uint32_t vmHandle, uint32_t typeKey)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreAllCountImpl(vm, typeKey);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_all_at(uint32_t vmHandle, uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreAllAtImpl(vm, typeKey, index, out, outCount);
+}
+#endif
 
 static void* const kRiveWebCalls[] = {
     (void*)rive_web_rt_log,
@@ -3122,6 +3250,96 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_xr_panel_cursor,
     (void*)rive_web_xr_panel_place,
     (void*)rive_web_xr_panel_resize,
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_type_of,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_type_extends,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_type_name,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_type_key,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_property_name,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_property_key,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_property_kind,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_property_flags,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_property_count,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_property_at,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_has,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_get_number,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_get_text,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_get_id,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_owned_count,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_owned_at,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_all_count,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_all_at,
+#else
+    nullptr,
+#endif
     (void*)rive_web_console,
     (void*)rive_web_trace,
 };

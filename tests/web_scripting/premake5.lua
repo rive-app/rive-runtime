@@ -50,6 +50,7 @@ local function harness(name, environment)
         linkoptions({
             '--no-entry',
             '--pre-js ' .. path.join(runtime, 'src/wasm/web/rive_scripting_pre.js'),
+            '--pre-js ' .. path.join(runtime, 'src/wasm/web/rive_scripting_tools_pre.js'),
             '-sMODULARIZE=1',
             '-sEXPORT_ES6=1',
             '-sENVIRONMENT=' .. environment,

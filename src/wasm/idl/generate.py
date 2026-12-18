@@ -36,6 +36,11 @@ AS_PATH = PACKAGES / 'rasc/animascript/std/rive/bindings.as'
 AS_NATIVES_PATH = PACKAGES / 'rasc/animascript/std/rive/natives.as'
 WEB_PATH = PACKAGES / 'runtime/src/wasm/web/rive_module_imports.mjs'
 WEB_RUNNER_PATH = WEB_PATH.parent / 'rive_script_runner.mjs'
+WEB_TOOLS_PATH = WEB_PATH.parent / 'rive_module_tools_imports.mjs'
+WEB_TOOLS_PRE_JS_PATH = WEB_PATH.parent / 'rive_scripting_tools_pre.js'
+# What the generated import object hands the tools' ops to stage with.
+WEB_STAGE = ('calls, stackSave, stackRestore, stageIn, stageOut, unstage, '
+             'copyOut, fitted')
 LANE_IMPORTS_HEADER_PATH = \
     PACKAGES / 'runtime/src/wasm/wasm_lane_imports_gen.hpp'
 RASC_LANE_IMPORTS_PATH = \
@@ -465,6 +470,12 @@ def emit_host():
 def web_host_ops():
     return [(namespace, op) for namespace in NAMESPACES
             for op in namespace['ops'] if op['web_js'] is None]
+
+
+def tools_only(namespace):
+    """Whether only an editor's build of the host has the namespace, so the
+    page's glue for it stays out of a runtime's."""
+    return all(op['guard'] == 'WITH_RIVE_TOOLS' for op in namespace['ops'])
 
 
 def emit_web_host():
@@ -975,7 +986,7 @@ def emit_web_imports():
         '        stageManaged(text, (text_p, length) =>',
         '            calls.rive_console(method, text_p, length)',
         '        );',
-        '    return {',
+        '    const imports = {',
         '        // Imported only by scripts that call Math.random, trace or console.',
         "        'env': {",
         "            'seed': () => Date.now() * Math.random(),",
@@ -998,13 +1009,12 @@ def emit_web_imports():
         "            'console.timeEnd': consoleCall(3),",
         '        },',
     ]
-    for namespace in NAMESPACES:
-        lines.append("        '%s': want('%s') && {" % ((namespace['module'],) * 2))
-        for op in namespace['ops']:
-            lines.append(web_op(namespace, op))
-        lines.append('        },')
+    lines += web_namespaces(False)
     lines += [
         '    };',
+        '    // The ops only an editor\'s build has (rive_module_tools_imports.mjs).',
+        '    host.tools?.imports(imports, want, { %s });' % WEB_STAGE,
+        '    return imports;',
         '}',
         '',
         '// host.calls for one VM. hostCall(index) is the librive function at',
@@ -1018,7 +1028,8 @@ def emit_web_imports():
         '// ctx.counters, when given, tallies the calls into librive.',
         '// A fault in a nested script call unwinds the outer module frames too.',
         '// only binds just that namespace\'s calls, as in createRiveModuleImports.',
-        'export function bindRiveHostCalls(hostCall, ctx, only = null) {',
+        '// tools is host.tools, which binds its own ops.',
+        'export function bindRiveHostCalls(hostCall, ctx, only = null, tools = null) {',
         '    const want = (module) => only === null || only === module;',
         '    const counters = ctx.counters ?? { on: false };',
         '    const raise = () => {',
@@ -1036,7 +1047,7 @@ def emit_web_imports():
         '    const released = () => {',
         "        throw new Error('script VM was released');",
         '    };',
-        '    return {',
+        '    const calls = {',
     ]
 
     def host_call(module, name, argc, returns, index, unlinked=''):
@@ -1058,6 +1069,8 @@ def emit_web_imports():
 
     ops = web_host_ops()
     for index, (namespace, op) in enumerate(ops):
+        if tools_only(namespace):
+            continue
         # Missing outright, so a call traps rather than faulting.
         unlinked = ("fn === undefined ? unlinkedImport('%s', '%s') : " %
                     (namespace['module'], op['name'])
@@ -1069,6 +1082,22 @@ def emit_web_imports():
     host_call('env', 'rive_trace', 8, False, len(ops) + 1)
     lines += [
         '    };',
+        '    // The same checks around an op the tools bind. A missing one traps',
+        '    // when called.',
+        '    const guard = (fn, module, name) =>',
+        '        fn === undefined',
+        '            ? unlinkedImport(module, name)',
+        '            : (...args) => {',
+        '                  if (ctx.vm === 0) released();',
+        '                  if (counters.on) counters.hostCalls++;',
+        '                  let ret;',
+        '                  try { ret = fn(ctx.vm, ...args); } catch (error) { fault(error); }',
+        '                  if (ctx.hostFault) nestedFault();',
+        '                  if (ctx.raised !== null) raise();',
+        '                  return ret;',
+        '              };',
+        '    tools?.calls(calls, want, hostCall, guard);',
+        '    return calls;',
         '}',
         '',
         '// Stands in for an import the host lacks, so the module still links',
@@ -1080,6 +1109,56 @@ def emit_web_imports():
         '        );',
         '    };',
         '}',
+        '',
+    ]
+    return '\n'.join(lines)
+
+
+def web_namespaces(tools):
+    """The import object's entries for the namespaces a runtime has, or for
+    those only an editor's build has."""
+    lines = []
+    for namespace in NAMESPACES:
+        if tools_only(namespace) != tools:
+            continue
+        lines.append("        '%s': want('%s') && {" % ((namespace['module'],) * 2))
+        for op in namespace['ops']:
+            lines.append(web_op(namespace, op))
+        lines.append('        },')
+    return lines
+
+
+def emit_web_tools_imports():
+    lines = [
+        '// %s' % GENERATED_NOTE,
+        '',
+        '// The page side of the ops only an editor\'s build of librive has,',
+        '// kept out of rive_module_imports.mjs so a runtime never carries it.',
+        '// A host that has them hands this to the script runner as',
+        '// Module.riveScriptingTools.',
+        'export const riveScriptingTools = {',
+        '    // Adds the namespaces to createRiveModuleImports\' object.',
+        '    imports(imports, want, stage) {',
+        '        const { %s } = stage;' % WEB_STAGE,
+        '        Object.assign(imports, {',
+    ]
+    lines += ['    ' + line for text in web_namespaces(True)
+              for line in text.split('\n')]
+    lines += [
+        '        });',
+        '    },',
+        '    // Adds their host calls to bindRiveHostCalls\' table.',
+        '    calls(calls, want, hostCall, guard) {',
+    ]
+    for index, (namespace, op) in enumerate(web_host_ops()):
+        if tools_only(namespace):
+            lines.append(
+                "        calls.%s = want('%s') && guard(hostCall(%d), '%s', '%s');" %
+                (c_symbol(namespace, op), namespace['module'], index,
+                 namespace['module'], op['name']))
+    lines += [
+        '    },',
+        '};',
         '',
     ]
     return '\n'.join(lines)
@@ -1597,6 +1676,23 @@ def emit_web_pre_js(web_imports):
     return '\n'.join(lines)
 
 
+def emit_web_tools_pre_js(web_tools_imports):
+    body = classic_script(web_tools_imports, 'tools pre-js')
+    lines = [
+        '// %s' % GENERATED_NOTE,
+        '//',
+        '// rive_module_tools_imports.mjs as one script. Link it with --pre-js',
+        '// beside rive_scripting_pre.js into a build of librive that has the',
+        '// editor\'s ops (WITH_RIVE_TOOLS).',
+        '(function () {',
+        body,
+        "Module['riveScriptingTools'] = riveScriptingTools;",
+        '})();',
+        '',
+    ]
+    return '\n'.join(lines)
+
+
 def emit_web_nrdp_worklet():
     """NRDP's worklet thread runs a plain script, so the worklet glue and
     the lane modules it imports go in one."""
@@ -1663,6 +1759,7 @@ def main():
     check_lane_exports()
     check_features()
     web_imports = emit_web_imports()
+    web_tools_imports = emit_web_tools_imports()
     outputs = {
         HEADER_PATH: emit_header(),
         HOST_PATH: emit_host(),
@@ -1670,6 +1767,8 @@ def main():
         WEB_HOST_PATH: emit_web_host(),
         WEB_PATH: web_imports,
         WEB_PRE_JS_PATH: emit_web_pre_js(web_imports),
+        WEB_TOOLS_PATH: web_tools_imports,
+        WEB_TOOLS_PRE_JS_PATH: emit_web_tools_pre_js(web_tools_imports),
         WEB_NRDP_BUNDLE_PATH: emit_web_nrdp_worklet(),
         WEB_WORKLET_PRE_JS_PATH: emit_web_worklet_pre_js(),
         AS_PATH: emit_as(),

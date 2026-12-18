@@ -130,6 +130,9 @@ public:
     inputUnkey = 15,
     inputBind = 16,
     inputUnbind = 17,
+    // A copy of the object `property.name` and what is under it, put under
+    // the parent `property.text`, which `objectId` stands for as a create's.
+    copy = 18,
   };
 
   /// One change of an edit to the object named by `objectId`.
@@ -188,6 +191,14 @@ public:
   /// none. Open it on this view with a PopoutViewHost, which keeps the
   /// command open with it.
   bool takeWindowRequest(std::string& request);
+
+  /// Makes the view of the panel registered under `panelScriptId` (or
+  /// `id#Class`), handing it `artboards` first. It draws itself and its edits
+  /// wait in `takeEdit`. False with `status()` set when the module has no
+  /// such panel or it shows nothing.
+  bool openPanel(
+      const std::string& panelScriptId,
+      const std::vector<std::string>& artboards);
 
   /// Activates the tool registered under `toolScriptId` (or `id#Class`) on
   /// `objects`, handing it `artboards` first, `artboard` when one is being

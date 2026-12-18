@@ -60,6 +60,12 @@ public:
   /// How many views are open on this module.
   size_t viewCount() const { return m_views.size(); }
 
+  /// The state the module's scripts keep with the file's undo steps
+  /// (rive/editor's Aux): take it either side of a step, and restore what
+  /// was taken as the step is undone or redone. Empty with none kept.
+  std::string takeAux();
+  void restoreAux(const std::string& state);
+
 private:
   friend class EditorViewHost;
   void say(const std::string& line);
@@ -171,6 +177,11 @@ public:
   bool takeCursor(std::string& name);
   /// The clipboard's text, answering a paste request.
   void pasted(const std::string& text);
+  /// What the view wants back when it is made again (EditorView.keep), for a
+  /// host that remakes views as their script is rebuilt. Hand it to the next
+  /// view with `kept`, before its first frame.
+  std::string keep();
+  void kept(const std::string& state);
 
   /// The fields of an inspector section: a view opened on the "fields"
   /// surface is a section, which the host draws as rows of the design

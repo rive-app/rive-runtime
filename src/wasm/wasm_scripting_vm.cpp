@@ -10,6 +10,7 @@
 #include "rive/wasm/wasm_shared.hpp"
 #include "rive/wasm/wasm_workers.hpp"
 #include "rive/wasm/wasm_processors.hpp"
+#include "editor_module_calls.hpp"
 #ifndef __EMSCRIPTEN__
 #include "rive/wasm/aot_artifact.hpp"
 #include "rive/wasm/module_tier_ladder.hpp"
@@ -12282,6 +12283,216 @@ uint32_t editorInputBytesImpl(
       out,
       outByteCount);
 }
+
+static WasmCoreSource* coreSource(WasmScriptingVM* vm)
+{
+  return vm == nullptr ? nullptr : vm->coreSource();
+}
+
+static uint32_t fillCoreId(
+    WasmCoreSource::Id id,
+    uint32_t* out,
+    uint32_t outCount)
+{
+  if ((id.client == 0 && id.object == 0) || outCount < 2)
+  {
+    return 0;
+  }
+  out[0] = id.client;
+  out[1] = id.object;
+  // A caller copies back all it asked for.
+  std::fill(out + 2, out + outCount, 0u);
+  return 1;
+}
+
+uint32_t coreTypeOfImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr ? 0 : source->typeOf({client, object});
+}
+
+uint32_t coreTypeExtendsImpl(
+    WasmScriptingVM* vm,
+    uint32_t typeKey,
+    uint32_t base)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source != nullptr && source->typeExtends(typeKey, base) ? 1 : 0;
+}
+
+uint32_t coreTypeNameImpl(
+    WasmScriptingVM* vm,
+    uint32_t typeKey,
+    char* out,
+    uint32_t outCount)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr
+             ? 0
+             : fillModuleString(vm, source->typeName(typeKey), out, outCount);
+}
+
+uint32_t coreTypeKeyImpl(
+    WasmScriptingVM* vm,
+    const char* name,
+    uint32_t nameLength)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr ? 0 : source->typeKey(std::string(name, nameLength));
+}
+
+uint32_t corePropertyNameImpl(
+    WasmScriptingVM* vm,
+    uint32_t key,
+    char* out,
+    uint32_t outCount)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr
+             ? 0
+             : fillModuleString(vm, source->propertyName(key), out, outCount);
+}
+
+uint32_t corePropertyKeyImpl(
+    WasmScriptingVM* vm,
+    uint32_t typeKey,
+    const char* name,
+    uint32_t nameLength)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr
+             ? 0
+             : source->propertyKey(typeKey, std::string(name, nameLength));
+}
+
+uint32_t corePropertyKindImpl(WasmScriptingVM* vm, uint32_t key)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr ? 0 : source->propertyKind(key);
+}
+
+uint32_t corePropertyFlagsImpl(WasmScriptingVM* vm, uint32_t key)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr ? 0 : source->propertyFlags(key);
+}
+
+uint32_t corePropertyCountImpl(WasmScriptingVM* vm, uint32_t typeKey)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr ? 0 : source->propertyCount(typeKey);
+}
+
+uint32_t corePropertyAtImpl(
+    WasmScriptingVM* vm,
+    uint32_t typeKey,
+    uint32_t index)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr ? 0 : source->propertyAt(typeKey, index);
+}
+
+uint32_t coreHasImpl(
+    WasmScriptingVM* vm,
+    uint32_t client,
+    uint32_t object,
+    uint32_t key)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source != nullptr && source->has({client, object}, key) ? 1 : 0;
+}
+
+double coreGetNumberImpl(
+    WasmScriptingVM* vm,
+    uint32_t client,
+    uint32_t object,
+    uint32_t key)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr ? 0 : source->number({client, object}, key);
+}
+
+uint32_t coreGetTextImpl(
+    WasmScriptingVM* vm,
+    uint32_t client,
+    uint32_t object,
+    uint32_t key,
+    char* out,
+    uint32_t outCount)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr ? 0
+                           : fillModuleString(
+                                 vm,
+                                 source->text({client, object}, key),
+                                 out,
+                                 outCount);
+}
+
+uint32_t coreGetIdImpl(
+    WasmScriptingVM* vm,
+    uint32_t client,
+    uint32_t object,
+    uint32_t key,
+    uint32_t* out,
+    uint32_t outCount)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr
+             ? 0
+             : fillCoreId(source->id({client, object}, key), out, outCount);
+}
+
+uint32_t coreOwnedCountImpl(
+    WasmScriptingVM* vm,
+    uint32_t client,
+    uint32_t object,
+    uint32_t link,
+    uint32_t typeKey)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr
+             ? 0
+             : source->ownedCount({client, object}, link, typeKey);
+}
+
+uint32_t coreOwnedAtImpl(
+    WasmScriptingVM* vm,
+    uint32_t client,
+    uint32_t object,
+    uint32_t link,
+    uint32_t typeKey,
+    uint32_t index,
+    uint32_t* out,
+    uint32_t outCount)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr
+             ? 0
+             : fillCoreId(
+                   source->ownedAt({client, object}, link, typeKey, index),
+                   out,
+                   outCount);
+}
+
+uint32_t coreAllCountImpl(WasmScriptingVM* vm, uint32_t typeKey)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr ? 0 : source->allCount(typeKey);
+}
+
+uint32_t coreAllAtImpl(
+    WasmScriptingVM* vm,
+    uint32_t typeKey,
+    uint32_t index,
+    uint32_t* out,
+    uint32_t outCount)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source == nullptr
+             ? 0
+             : fillCoreId(source->allAt(typeKey, index), out, outCount);
+}
 #endif
 
 uint32_t blobAssetVersionImpl(
@@ -15898,6 +16109,47 @@ bool WasmScriptingVM::notifyDrawVisit(uint32_t drawable)
   uint32_t args[2] = {m_L, drawable};
   return valid() && callModule("host_draw_visit", 2, args) != 0;
 }
+
+#ifdef WITH_RIVE_TOOLS
+void WasmScriptingVM::coreChanged(
+    WasmCoreSource::Origin origin,
+    const std::vector<WasmCoreSource::Change>& changes)
+{
+  if (changes.empty() || !hasExport("host_core_changed"))
+  {
+    return;
+  }
+  // 16 bytes a record: the id with its client in the high half, the
+  // property key, the kind.
+  std::string records(changes.size() * 16, '\0');
+  for (size_t i = 0; i < changes.size(); i++)
+  {
+    const WasmCoreSource::Change& change = changes[i];
+    char* record = &records[i * 16];
+    memcpy(record, &change.id.object, 4);
+    memcpy(record + 4, &change.id.client, 4);
+    memcpy(record + 8, &change.propertyKey, 2);
+    record[10] = (char)change.kind;
+  }
+  editor_calls::GuestBytes bytes(*this, records);
+  if (bytes.ptr == 0)
+  {
+    return;
+  }
+  uint32_t args[3] = {(uint32_t)origin, bytes.ptr, (uint32_t)changes.size()};
+  callModule("host_core_changed", 3, args);
+}
+
+void WasmScriptingVM::coreReloaded()
+{
+  if (!hasExport("host_core_changed"))
+  {
+    return;
+  }
+  uint32_t args[3] = {(uint32_t)WasmCoreSource::Origin::reloaded, 0, 0};
+  callModule("host_core_changed", 3, args);
+}
+#endif
 
 void WasmScriptingVM::notifyDataValueChanged(uint32_t token)
 {

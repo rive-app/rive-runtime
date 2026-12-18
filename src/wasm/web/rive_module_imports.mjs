@@ -96,7 +96,7 @@ export function createRiveModuleImports(host, moduleMemory, only = null) {
         stageManaged(text, (text_p, length) =>
             calls.rive_console(method, text_p, length)
         );
-    return {
+    const imports = {
         // Imported only by scripts that call Math.random, trace or console.
         'env': {
             'seed': () => Date.now() * Math.random(),
@@ -2430,27 +2430,6 @@ export function createRiveModuleImports(host, moduleMemory, only = null) {
             'retain': calls.rive_shared_retain,
             'release': calls.rive_shared_release,
         },
-        'rive_editor_v1': want('rive_editor_v1') && {
-            'input_bytes': (objectId, objectIdLength, path, pathLength, offset, out, outByteCount) => {
-                const mark = stackSave();
-                let objectId_p = 0;
-                let path_p = 0;
-                let out_p = 0;
-                try {
-                    objectId_p = stageIn(objectId, objectIdLength);
-                    path_p = stageIn(path, pathLength);
-                    out_p = stageOut(out, outByteCount);
-                    const ret = calls.rive_editor_input_bytes(objectId_p, objectIdLength, path_p, pathLength, offset, out_p, outByteCount);
-                    copyOut(out_p, out, fitted(ret, outByteCount));
-                    return ret;
-                } finally {
-                    unstage(out_p, outByteCount);
-                    unstage(path_p, pathLength);
-                    unstage(objectId_p, objectIdLength);
-                    stackRestore(mark);
-                }
-            },
-        },
         'rive_xr_v1': want('rive_xr_v1') && {
             'views': (props, propCount) => {
                 const mark = stackSave();
@@ -2656,6 +2635,9 @@ export function createRiveModuleImports(host, moduleMemory, only = null) {
             'panel_resize': calls.rive_xr_panel_resize,
         },
     };
+    // The ops only an editor's build has (rive_module_tools_imports.mjs).
+    host.tools?.imports(imports, want, { calls, stackSave, stackRestore, stageIn, stageOut, unstage, copyOut, fitted });
+    return imports;
 }
 
 // host.calls for one VM. hostCall(index) is the librive function at
@@ -2669,7 +2651,8 @@ export function createRiveModuleImports(host, moduleMemory, only = null) {
 // ctx.counters, when given, tallies the calls into librive.
 // A fault in a nested script call unwinds the outer module frames too.
 // only binds just that namespace's calls, as in createRiveModuleImports.
-export function bindRiveHostCalls(hostCall, ctx, only = null) {
+// tools is host.tools, which binds its own ops.
+export function bindRiveHostCalls(hostCall, ctx, only = null, tools = null) {
     const want = (module) => only === null || only === module;
     const counters = ctx.counters ?? { on: false };
     const raise = () => {
@@ -2687,7 +2670,7 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
     const released = () => {
         throw new Error('script VM was released');
     };
-    return {
+    const calls = {
         rive_rt_log: want('rive_rt_v1') && ((fn) => (a0, a1, a2) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -6413,15 +6396,6 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
         })(hostCall(450)),
-        rive_editor_input_bytes: want('rive_editor_v1') && ((fn) => fn === undefined ? unlinkedImport('rive_editor_v1', 'input_bytes') : (a0, a1, a2, a3, a4, a5, a6) => {
-            if (ctx.vm === 0) released();
-            if (counters.on) counters.hostCalls++;
-            let ret;
-            try { ret = fn(ctx.vm, a0, a1, a2, a3, a4, a5, a6); } catch (error) { fault(error); }
-            if (ctx.hostFault) nestedFault();
-            if (ctx.raised !== null) raise();
-            return ret;
-        })(hostCall(451)),
         rive_xr_views: want('rive_xr_v1') && ((fn) => (a0, a1) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
@@ -6697,15 +6671,31 @@ export function bindRiveHostCalls(hostCall, ctx, only = null) {
             try { fn(ctx.vm, a0, a1, a2); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(485)),
+        })(hostCall(503)),
         rive_trace: want('env') && ((fn) => (a0, a1, a2, a3, a4, a5, a6, a7) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             try { fn(ctx.vm, a0, a1, a2, a3, a4, a5, a6, a7); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
-        })(hostCall(486)),
+        })(hostCall(504)),
     };
+    // The same checks around an op the tools bind. A missing one traps
+    // when called.
+    const guard = (fn, module, name) =>
+        fn === undefined
+            ? unlinkedImport(module, name)
+            : (...args) => {
+                  if (ctx.vm === 0) released();
+                  if (counters.on) counters.hostCalls++;
+                  let ret;
+                  try { ret = fn(ctx.vm, ...args); } catch (error) { fault(error); }
+                  if (ctx.hostFault) nestedFault();
+                  if (ctx.raised !== null) raise();
+                  return ret;
+              };
+    tools?.calls(calls, want, hostCall, guard);
+    return calls;
 }
 
 // Stands in for an import the host lacks, so the module still links

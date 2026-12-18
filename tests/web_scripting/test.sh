@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 
 # The link does not track its --pre-js input, so a changed bundle would
 # otherwise be silently left out.
-for BUNDLE in ../../src/wasm/web/rive_{scripting,audio_worklet,threads,scene}_pre.js \
+for BUNDLE in ../../src/wasm/web/rive_{scripting,scripting_tools,audio_worklet,threads,scene}_pre.js \
     ../../src/wasm/web/rive_scene_extern.js scene_factory_extern.js; do
     for LINKED in out/wasm{,_threads}_debug/web_scripting_{harness,page}; do
         if [[ $BUNDLE -nt $LINKED.mjs ]]; then

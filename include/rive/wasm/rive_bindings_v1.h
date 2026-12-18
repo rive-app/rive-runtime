@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "b4881aefca3ef4c0"
+#define RIVE_BINDINGS_V1_CONTRACT "8d18b98e52a4d865"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -1305,6 +1305,44 @@ RIVE_BINDING_IMPORT("rive_xr_v1", "panel_place")
 void rive_xr_panel_place(float x, float y, float z, float qx, float qy, float qz, float qw);
 RIVE_BINDING_IMPORT("rive_xr_v1", "panel_resize")
 void rive_xr_panel_resize(float width, float height);
+
+// rive_core_v1
+RIVE_BINDING_IMPORT("rive_core_v1", "type_of")
+uint32_t rive_core_type_of(uint32_t client, uint32_t object);
+RIVE_BINDING_IMPORT("rive_core_v1", "type_extends")
+uint32_t rive_core_type_extends(uint32_t typeKey, uint32_t base);
+RIVE_BINDING_IMPORT("rive_core_v1", "type_name")
+uint32_t rive_core_type_name(uint32_t typeKey, char* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_core_v1", "type_key")
+uint32_t rive_core_type_key(const char* name, uint32_t nameLength);
+RIVE_BINDING_IMPORT("rive_core_v1", "property_name")
+uint32_t rive_core_property_name(uint32_t key, char* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_core_v1", "property_key")
+uint32_t rive_core_property_key(uint32_t typeKey, const char* name, uint32_t nameLength);
+RIVE_BINDING_IMPORT("rive_core_v1", "property_kind")
+uint32_t rive_core_property_kind(uint32_t key);
+RIVE_BINDING_IMPORT("rive_core_v1", "property_flags")
+uint32_t rive_core_property_flags(uint32_t key);
+RIVE_BINDING_IMPORT("rive_core_v1", "property_count")
+uint32_t rive_core_property_count(uint32_t typeKey);
+RIVE_BINDING_IMPORT("rive_core_v1", "property_at")
+uint32_t rive_core_property_at(uint32_t typeKey, uint32_t index);
+RIVE_BINDING_IMPORT("rive_core_v1", "has")
+uint32_t rive_core_has(uint32_t client, uint32_t object, uint32_t key);
+RIVE_BINDING_IMPORT("rive_core_v1", "get_number")
+double rive_core_get_number(uint32_t client, uint32_t object, uint32_t key);
+RIVE_BINDING_IMPORT("rive_core_v1", "get_text")
+uint32_t rive_core_get_text(uint32_t client, uint32_t object, uint32_t key, char* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_core_v1", "get_id")
+uint32_t rive_core_get_id(uint32_t client, uint32_t object, uint32_t key, uint32_t* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_core_v1", "owned_count")
+uint32_t rive_core_owned_count(uint32_t client, uint32_t object, uint32_t link, uint32_t typeKey);
+RIVE_BINDING_IMPORT("rive_core_v1", "owned_at")
+uint32_t rive_core_owned_at(uint32_t client, uint32_t object, uint32_t link, uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_core_v1", "all_count")
+uint32_t rive_core_all_count(uint32_t typeKey);
+RIVE_BINDING_IMPORT("rive_core_v1", "all_at")
+uint32_t rive_core_all_at(uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount);
 
 #ifdef __cplusplus
 }

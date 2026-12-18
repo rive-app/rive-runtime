@@ -64,6 +64,11 @@ returns their leak warnings for `console.warn`.
 - `rive_scripting_pre.js`, generated from the files above. One plain
   script for emscripten's `--pre-js`. It installs itself as
   `Module.riveScripting`. This is what hosts link.
+- `rive_module_tools_imports.mjs` and `rive_scripting_tools_pre.js`,
+  generated. The same two for the ops only an editor's build of librive has
+  (`WITH_RIVE_TOOLS`), kept apart so a runtime never carries them. A build
+  with tools links the second beside the bundle above, and the runner finds
+  it as `Module.riveScriptingTools`.
 - `rive_audio_worklet_pre.js`, generated. The browser audio worklet and the
   lane modules it imports as one script's source, for builds with threads to
   link beside the bundle above.

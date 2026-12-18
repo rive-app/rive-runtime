@@ -5,6 +5,7 @@ import {
     bindRiveHostCalls,
     createRiveModuleImports,
 } from '../../src/wasm/web/rive_module_imports.mjs';
+import { riveScriptingTools } from '../../src/wasm/web/rive_module_tools_imports.mjs';
 import {
     createProcessorMixer,
     enterLane,
@@ -101,6 +102,46 @@ const custom = (name, payload) => section(0, [...named(name), ...payload]);
     const imports = createRiveModuleImports({ calls }, () => null, 'rive_shared_v1');
     assert.equal(typeof imports['rive_shared_v1']['atomic_load'], 'function');
     assert.equal(imports['rive_rt_v1'], false);
+}
+
+// The editor's ops live in a file of their own, so a runtime's glue has none
+// of them, and a build with tools runs them through the same staging.
+{
+    const heap = new Uint8Array(1024);
+    const memory = { buffer: new ArrayBuffer(65536) };
+    const ctx = { vm: 7, raised: null };
+    // librive answers an id as its two halves, where it is pointed.
+    const hostCall = () => (vm, client, object, key, out) => {
+        new Uint32Array(heap.buffer, out, 2).set([vm, object]);
+        return 1;
+    };
+    const host = (calls, tools) => ({
+        calls,
+        tools,
+        heapU8: () => heap,
+        stackSave: () => 0,
+        stackAlloc: () => 16,
+        stackRestore: () => {},
+    });
+    const plain = createRiveModuleImports(
+        host(bindRiveHostCalls(hostCall, ctx)), () => memory);
+    assert.equal(plain['rive_core_v1'], undefined);
+    assert.equal(plain['rive_editor_v1'], undefined);
+
+    const calls = bindRiveHostCalls(hostCall, ctx, null, riveScriptingTools);
+    const imports = createRiveModuleImports(
+        host(calls, riveScriptingTools), () => memory);
+    assert.equal(typeof imports['rive_editor_v1']['input_bytes'], 'function');
+    assert.equal(imports['rive_core_v1']['get_id'](0, 9, 5, 128, 2), 1);
+    assert.deepEqual([...new Uint32Array(memory.buffer, 128, 2)], [7, 9]);
+
+    // A lane binds none of them, and a host built without them traps when
+    // one is called.
+    const lane = bindRiveHostCalls(hostCall, ctx, 'rive_shared_v1', riveScriptingTools);
+    assert.equal(lane.rive_core_type_of, false);
+    const lacking = bindRiveHostCalls(() => undefined, ctx, null, riveScriptingTools);
+    assert.throws(() => lacking.rive_core_type_of(0, 9),
+        /unlinked import function rive_core_v1.type_of/);
 }
 
 // An engine without relaxed SIMD validates only the main module, so the page
