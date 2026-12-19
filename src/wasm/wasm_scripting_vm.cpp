@@ -1028,8 +1028,8 @@ WasmScriptingVM::CallOutcome WasmScriptingVM::callF64(
   wasm_module_inst_t inst = m_state->instance;
   uint32_t retCount = wasm_func_get_result_count(f, inst);
   // Modules load unsigned, so the export may not match.
-  // host_obj_scroll_event takes the most.
-  constexpr uint32_t kMaxArgs = 10;
+  // host_obj_pointer_event_v4 takes the most.
+  constexpr uint32_t kMaxArgs = 14;
   if (argc > kMaxArgs || wasm_func_get_param_count(f, inst) != argc ||
       retCount > 1)
   {
@@ -8262,18 +8262,40 @@ void rtDebugLeaveImpl(WasmScriptingVM* vm)
   }
 }
 
-void rtMarkNeedsUpdateImpl(WasmScriptingVM* vm, uint32_t objectHandle)
+static ScriptedObject* scriptedObjectAt(
+    WasmScriptingVM* vm,
+    uint32_t objectHandle)
 {
   if (vm == nullptr)
   {
-    return;
+    return nullptr;
   }
-  auto object = static_cast<ScriptedObject*>(vm->handles().resolve(
+  return static_cast<ScriptedObject*>(vm->handles().resolve(
       objectHandle,
       WasmScriptingVM::HandleTable::Tag::object));
-  if (object != nullptr)
+}
+
+void rtMarkNeedsUpdateImpl(WasmScriptingVM* vm, uint32_t objectHandle)
+{
+  if (auto object = scriptedObjectAt(vm, objectHandle))
   {
     object->markNeedsUpdate();
+  }
+}
+
+uint32_t rtRequestPointerLockImpl(WasmScriptingVM* vm, uint32_t objectHandle)
+{
+  auto object = scriptedObjectAt(vm, objectHandle);
+  return object != nullptr && StateMachineInstance::requestPointerLock(object)
+             ? 1
+             : 0;
+}
+
+void rtExitPointerLockImpl(WasmScriptingVM* vm, uint32_t objectHandle)
+{
+  if (auto object = scriptedObjectAt(vm, objectHandle))
+  {
+    vm->exitPointerLock(object);
   }
 }
 
@@ -18925,6 +18947,7 @@ bool WasmScriptingVM::bootModule()
   m_pathEffectV2 = hasExport("host_obj_path_effect_v2");
   m_pointerEventV2 = hasExport("host_obj_pointer_event_v2");
   m_pointerEventV3 = hasExport("host_obj_pointer_event_v3");
+  m_pointerEventV4 = m_pointerEventV3 && hasExport("host_obj_pointer_event_v4");
   m_layoutResizeV2 = hasExport("host_obj_layout_resize_v2");
   m_transitionManagesToExport = hasExport("host_obj_transition_manages_to");
 
@@ -20083,6 +20106,20 @@ bool WasmScriptingVM::callPointerEvent(
     HitResult* outResult)
 {
   CallerScope caller(this, object);
+  if (m_pointerEventV4)
+  {
+    return callPointerEvent(
+        object,
+        selfRef,
+        method,
+        pointerId,
+        localPosition,
+        hitType,
+        timeStamp,
+        0,
+        0,
+        outResult);
+  }
   if (!valid())
   {
     return false;
@@ -20143,7 +20180,14 @@ bool WasmScriptingVM::callPointerEvent(
   {
     return false;
   }
-  double args[10] = {
+  // Modules built before _v4 take no movement, and an editor view has no
+  // object to track a pointer for.
+  PointerMovement movement;
+  if (m_pointerEventV4 && object != nullptr)
+  {
+    movement = trackPointer(object, pointerId, localPosition, hitType);
+  }
+  double args[14] = {
       (double)m_L,
       (double)selfRef,
       (double)methodPtr,
@@ -20153,8 +20197,14 @@ bool WasmScriptingVM::callPointerEvent(
       (double)hitType,
       timeStamp,
       (double)button,
-      (double)modifiers};
-  return callHitExport("host_obj_pointer_event_v3", args, 10, outResult);
+      (double)modifiers,
+      movement.local.x,
+      movement.local.y,
+      movement.device.x,
+      movement.device.y};
+  return m_pointerEventV4
+             ? callHitExport("host_obj_pointer_event_v4", args, 14, outResult)
+             : callHitExport("host_obj_pointer_event_v3", args, 10, outResult);
 }
 
 bool WasmScriptingVM::callScrollEvent(
@@ -20184,6 +20234,16 @@ bool WasmScriptingVM::callScrollEvent(
       timeStamp};
   // Modules built before scroll input lack the export and never scroll.
   return callHitExport("host_obj_scroll_event", args, 10, outResult);
+}
+
+void WasmScriptingVM::callPointerLockChange(
+    ScriptedObject* object,
+    int selfRef,
+    bool locked)
+{
+  CallerScope caller(this, object);
+  uint32_t args[3] = {m_L, (uint32_t)selfRef, locked ? 1u : 0u};
+  callModule("host_obj_pointer_lock_change", 3, args);
 }
 
 bool WasmScriptingVM::callKeyboardEvent(

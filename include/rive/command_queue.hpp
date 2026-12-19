@@ -520,6 +520,14 @@ public:
         bool handled)
     {}
 
+    // A drag or script asks for the pointer lock, or gives it up. Answer an ask
+    // with pointerLockChanged. Sent after canLockPointer(true), not on delete.
+    virtual void onPointerLockWanted(
+        const StateMachineHandle stateMachineHandle,
+        bool wanted,
+        int pointerId)
+    {}
+
     // Delivered when an incremental semantic diff is available for this
     // state machine. Emitted only when drainSemanticsDiff produces a
     // non-empty diff. Bounds inside the diff are reported in view space
@@ -1082,6 +1090,7 @@ public:
     // that button (script nodes don't count), and releases only if their
     // press did. Send both with the same pointerId and flag.
     bool requireButtonListener = false;
+    Vec2D movement; // how far a locked cursor went, for pointerMoveRelative
   };
 
   // All pointer events will automatically convert between artboard and screen
@@ -1093,6 +1102,19 @@ public:
   /// End a press without activating a target, then exit at the last position.
   void pointerCancel(StateMachineHandle, PointerEvent, uint64_t requestId = 0);
   void pointerExit(StateMachineHandle, PointerEvent, uint64_t requestId = 0);
+
+  // Says the host can lock the pointer. Until then every ask is refused.
+  void canLockPointer(StateMachineHandle, bool value, uint64_t requestId = 0);
+  // Answers onPointerLockWanted, or says the platform took the lock away.
+  void pointerLockChanged(
+      StateMachineHandle,
+      bool locked,
+      uint64_t requestId = 0);
+  // Moves a locked pointer by the event's movement; its position is unread.
+  void pointerMoveRelative(
+      StateMachineHandle,
+      PointerEvent,
+      uint64_t requestId = 0);
 
   /**
    * Enqueues a key event for the state machine's focused node and ancestors.
@@ -1660,6 +1682,9 @@ private:
     pointerUp,
     pointerCancel,
     pointerExit,
+    canLockPointer,
+    pointerLockChanged,
+    pointerMoveRelative,
     keyInput,
     textInput,
     gamepadConnected,
@@ -1732,6 +1757,7 @@ private:
     stateMachineViewModelInstanceReceived,
     keyInputHandled,
     textInputHandled,
+    pointerLockWanted,
     semanticsDiffReceived,
     fileAssetsListed,
     artboardSizeReceived,

@@ -45,6 +45,13 @@ public:
   {
     return (listenerFlags() & (uint8_t)ListenerFlags::stopPropagation) != 0;
   }
+  // A capture listener hears a locked pointer's moves as exits, so it
+  // could not follow the drag it locked.
+  bool locksPointer() const
+  {
+    return !isCapture() &&
+           (listenerFlags() & (uint8_t)ListenerFlags::lockPointer) != 0;
+  }
   // True if a press of button starts a gesture this listener follows: a
   // down, up, click or any drag type. A capture listener with one claims the
   // gesture from normal handling inside its target when it stops

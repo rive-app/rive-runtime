@@ -717,6 +717,42 @@ void CommandQueue::pointerExit(
   m_pointerEvents << std::move(pointerEvent);
 }
 
+void CommandQueue::canLockPointer(
+    StateMachineHandle stateMachineHandle,
+    bool value,
+    uint64_t requestId)
+{
+  AutoLockAndNotify lock(m_commandMutex, m_commandConditionVariable);
+  m_commandStream << Command::canLockPointer;
+  m_commandStream << stateMachineHandle;
+  m_commandStream << requestId;
+  m_commandStream << value;
+}
+
+void CommandQueue::pointerLockChanged(
+    StateMachineHandle stateMachineHandle,
+    bool locked,
+    uint64_t requestId)
+{
+  AutoLockAndNotify lock(m_commandMutex, m_commandConditionVariable);
+  m_commandStream << Command::pointerLockChanged;
+  m_commandStream << stateMachineHandle;
+  m_commandStream << requestId;
+  m_commandStream << locked;
+}
+
+void CommandQueue::pointerMoveRelative(
+    StateMachineHandle stateMachineHandle,
+    PointerEvent pointerEvent,
+    uint64_t requestId)
+{
+  AutoLockAndNotify lock(m_commandMutex, m_commandConditionVariable);
+  m_commandStream << Command::pointerMoveRelative;
+  m_commandStream << stateMachineHandle;
+  m_commandStream << requestId;
+  m_pointerEvents << std::move(pointerEvent);
+}
+
 void CommandQueue::keyInput(
     StateMachineHandle stateMachineHandle,
     Key key,
@@ -2464,6 +2500,29 @@ void CommandQueue::processMessages()
         if (itr != m_stateMachineListeners.end())
         {
           itr->second->onTextInputHandled(handle, requestId, handled);
+        }
+        break;
+      }
+      case Message::pointerLockWanted:
+      {
+        StateMachineHandle handle;
+        bool wanted;
+        int pointerId;
+        m_messageStream >> handle;
+        m_messageStream >> wanted;
+        m_messageStream >> pointerId;
+        lock.unlock();
+        if (m_globalStateMachineListener)
+        {
+          m_globalStateMachineListener->onPointerLockWanted(
+              handle,
+              wanted,
+              pointerId);
+        }
+        auto itr = m_stateMachineListeners.find(handle);
+        if (itr != m_stateMachineListeners.end())
+        {
+          itr->second->onPointerLockWanted(handle, wanted, pointerId);
         }
         break;
       }

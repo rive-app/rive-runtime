@@ -27,6 +27,7 @@
 #include "rive/listener_type.hpp"
 #include "rive/math/vec2d.hpp"
 #include "rive/pointer_button.hpp"
+#include "rive/pointer_lock.hpp"
 #include "rive/semantic/semantic_manager.hpp"
 
 #include <algorithm>
@@ -380,12 +381,17 @@ struct SMIInputExtras
   /// was computed at (0: never).
   uint32_t captureTreeEpoch = 0;
   bool captureTreeHas = false;
+  /// Set by a host that locks the pointer when asked.
+  bool canLockPointer = false;
   /// A pointer event a host is walking this machine through a pass at a
   /// time, between its first pass and its last.
   std::unique_ptr<ListenerEvent> passEvent;
   /// The dispatch whose event this machine took whole on its first pass
   /// (an exit or a miss) and sits out for the rest of.
   uint32_t passEventTakenWhole = 0;
+  /// On the machine the host drives, the lock a gesture or script under it
+  /// asked for.
+  rcp<PointerLock> pointerLock;
 };
 
 /// Per-instance clones of the state machine's scripted objects. Allocated only

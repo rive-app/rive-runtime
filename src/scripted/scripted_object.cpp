@@ -534,7 +534,24 @@ void ScriptedObject::scriptDispose()
   m_userLuaInitDone = false;
   m_inputsHydrated = false;
 }
+
+bool ScriptedObject::holdPointerLock(rcp<PointerLock> lock)
+{
+  return m_vm != nullptr && m_vm->holdPointerLock(std::move(lock));
+}
+
+void ScriptedObject::pointerLockChanged(bool locked)
+{
+  if (m_vm != nullptr)
+  {
+    m_vm->pointerLockChanged(this, locked);
+  }
+}
 #else
+bool ScriptedObject::holdPointerLock(rcp<PointerLock> lock) { return false; }
+
+void ScriptedObject::pointerLockChanged(bool locked) {}
+
 void ScriptedObject::setArtboardInput(std::string name, Artboard* artboard) {}
 
 void ScriptedObject::setBooleanInput(std::string name, bool value) {}

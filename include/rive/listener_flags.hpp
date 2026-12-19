@@ -15,6 +15,9 @@ enum class ListenerFlags : uint8_t
   // starts dragging, as any drag in the host does: its drag pass turns off
   // the nested machines under the pointer until the drag ends.
   stopPropagation = 1 << 0,
+  // A drag this listener follows asks the host to lock the pointer until
+  // the drag ends. A host that can't leaves it an ordinary drag.
+  lockPointer = 1 << 1,
 };
 } // namespace rive
 #endif

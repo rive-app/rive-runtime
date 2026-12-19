@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "6859af1671a855eb"
+#define RIVE_BINDINGS_V1_CONTRACT "9c2679cdf0f1bcd0"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -270,6 +270,10 @@ RIVE_BINDING_IMPORT("rive_rt_v1", "log")
 void rive_rt_log(int32_t level, const char* message, uint32_t length);
 RIVE_BINDING_IMPORT("rive_rt_v1", "mark_needs_update")
 void rive_rt_mark_needs_update(uint32_t object);
+RIVE_BINDING_IMPORT("rive_rt_v1", "request_pointer_lock")
+uint32_t rive_rt_request_pointer_lock(uint32_t object);
+RIVE_BINDING_IMPORT("rive_rt_v1", "exit_pointer_lock")
+void rive_rt_exit_pointer_lock(uint32_t object);
 RIVE_BINDING_IMPORT("rive_rt_v1", "budget_exceeded")
 void rive_rt_budget_exceeded(uint32_t ms);
 RIVE_BINDING_IMPORT("rive_rt_v1", "error")

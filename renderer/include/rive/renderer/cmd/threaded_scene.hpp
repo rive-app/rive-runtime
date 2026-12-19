@@ -46,6 +46,7 @@ struct SceneFrame
     uint8_t text;
     uint8_t bounded;
     uint8_t expectsKeyboard;
+    uint8_t pointerLockWanted;
   };
   struct Change
   {
@@ -218,6 +219,9 @@ public:
   Answers answers(Instance instance) const override;
   void pointer(Instance instance, Pointer kind, Vec2D position, int id = 0)
       override;
+  void canLockPointer(Instance instance, bool value) override;
+  void pointerLockChanged(Instance instance, bool locked) override;
+  void deviceScale(Instance instance, Vec2D scale) override;
   void scroll(
       Instance instance,
       Vec2D position,
@@ -371,6 +375,9 @@ private:
     Vec2D size;
     bool frameOrigin = false;
     float displayScale = 0;
+    Vec2D deviceScale = Vec2D(0.0f, 0.0f);
+    // The turn that tells it the lock was lost: answers before it still wish.
+    uint64_t lockLost = 0;
     // The transform of its first draw in the host frame it was last drawn in.
     Mat2D placement;
     uint32_t placedFrame = UINT32_MAX;

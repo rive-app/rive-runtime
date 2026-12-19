@@ -240,6 +240,8 @@ typedef struct rive_gpu_pipeline_desc_v1
 
 void rtLogImpl(WasmScriptingVM* vm, int32_t level, const char* message, uint32_t length);
 void rtMarkNeedsUpdateImpl(WasmScriptingVM* vm, uint32_t object);
+uint32_t rtRequestPointerLockImpl(WasmScriptingVM* vm, uint32_t object);
+void rtExitPointerLockImpl(WasmScriptingVM* vm, uint32_t object);
 void rtBudgetExceededImpl(WasmScriptingVM* vm, uint32_t ms);
 void rtErrorImpl(WasmScriptingVM* vm, const char* message, uint32_t length);
 double rtNowImpl(WasmScriptingVM* vm);
@@ -847,6 +849,16 @@ void rtMarkNeedsUpdate(wasm_exec_env_t env, uint32_t object)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
     rtMarkNeedsUpdateImpl(vm, object);
+}
+uint32_t rtRequestPointerLock(wasm_exec_env_t env, uint32_t object)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return rtRequestPointerLockImpl(vm, object);
+}
+void rtExitPointerLock(wasm_exec_env_t env, uint32_t object)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    rtExitPointerLockImpl(vm, object);
 }
 void rtBudgetExceeded(wasm_exec_env_t env, uint32_t ms)
 {
@@ -3826,6 +3838,8 @@ void ffiRelease(wasm_exec_env_t env, uint32_t handle)
 NativeSymbol kRtNatives[] = {
     {"log", (void*)rtLog, "(i*~)", nullptr},
     {"mark_needs_update", (void*)rtMarkNeedsUpdate, "(i)", nullptr},
+    {"request_pointer_lock", (void*)rtRequestPointerLock, "(i)i", nullptr},
+    {"exit_pointer_lock", (void*)rtExitPointerLock, "(i)", nullptr},
     {"budget_exceeded", (void*)rtBudgetExceeded, "(i)", nullptr},
     {"error", (void*)rtError, "(*~)", nullptr},
     {"now", (void*)rtNow, "()F", nullptr},

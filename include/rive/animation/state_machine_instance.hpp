@@ -64,6 +64,8 @@ class DraggableProxy;
 class ListenerViewModel;
 class ScriptedListenerAction;
 class ScriptedDrawable;
+class ScriptedObject;
+struct PointerLock;
 // Cold state clusters, defined in state_machine_instance_clusters.hpp. Each is
 // reached through a Sidecar below and stays unallocated until the feature it
 // covers is actually used by the file. Left as forward declarations here so the
@@ -103,6 +105,16 @@ private:
       int pointerId = 0,
       float timeStamp = 0,
       PointerButton button = PointerButton::primary);
+  // A down or an up, sent to where an engaged pointer lock has the pointer.
+  HitResult pointerPress(
+      Vec2D position,
+      ListenerType hitType,
+      int pointerId,
+      PointerButton button);
+  // The lock for the event under way on the machine the host drives, null
+  // when its host can't lock or another holds it.
+  static rcp<PointerLock> beginPointerLock();
+  void dropPointerLock();
   // updateListeners in its three steps. Walking the drawing passes, the
   // middle one runs once per pass, and a host's machines take one pass of
   // the event per call (see listenerPass).
@@ -326,6 +338,45 @@ public:
       float timeStamp = 0,
       int pointerId = 0,
       PointerButton button = PointerButton::primary);
+  /// Set by a host that locks the pointer when asked. Every ask is refused
+  /// without it.
+  void canLockPointer(bool value);
+  /// Polled by such a host after a pointer or key event and an advance. It
+  /// locks the pointer while wanted and frees it once not.
+  struct PointerLockState
+  {
+    bool wanted = false;
+    int pointerId = 0;
+  };
+  PointerLockState pointerLockState() const;
+  /// The host's answer to a wanted lock: it holds the pointer, or it can't,
+  /// or no longer does.
+  void pointerLockChanged(bool locked);
+  /// Moves the locked pointer by `delta`, in artboard units, past any edge.
+  /// Nothing else is hit, and nothing happens without a lock for `pointerId`.
+  /// A wanted lock is taken as held.
+  HitResult pointerMoveRelative(
+      Vec2D delta,
+      float timeStamp = 0,
+      int pointerId = 0);
+  /// The host's pixels per artboard unit, which scripts need to read a
+  /// pointer's movement on screen. Until set it is the artboard's display
+  /// scale, right for a layout fit alone.
+  void deviceScale(Vec2D scale) { m_deviceScale = scale; }
+  /// The pointer event under way, as the host sent it to the machine it
+  /// drives.
+  struct RootPointer
+  {
+    Vec2D position = Vec2D(0.0f, 0.0f);
+    Vec2D deviceScale = Vec2D(1.0f, 1.0f);
+  };
+  static RootPointer rootPointer();
+  /// Asks for the lock for a drag with `button`, from inside a pointer event.
+  /// The first to ask keeps it, a drag until its press ends.
+  static void requestPointerLock(PointerButton button);
+  /// Asks for the lock for a script, which keeps it until it lets go. False
+  /// when refused outright.
+  static bool requestPointerLock(ScriptedObject* owner);
   HitResult pointerScroll(
       Vec2D position,
       const ScrollEvent& event,
@@ -872,6 +923,8 @@ private:
   // nested state machine. A state machine with only scripted drawables may
   // have no listener groups to track them.
   LazyVector<std::pair<int, PointerButton>> m_pressedButtons;
+  /// Zero until the host says.
+  Vec2D m_deviceScale = Vec2D(0.0f, 0.0f);
   StateMachineInstance* m_parentStateMachineInstance = nullptr;
   NestedArtboard* m_parentNestedArtboard = nullptr;
 

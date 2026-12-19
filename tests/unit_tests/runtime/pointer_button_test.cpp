@@ -6,6 +6,7 @@
 #include <rive/animation/nested_state_machine.hpp>
 #include <rive/animation/state_machine_input_instance.hpp>
 #include <rive/constraints/scrolling/scroll_constraint.hpp>
+#include <rive/listener_phase.hpp>
 #include <rive/nested_artboard.hpp>
 #include <rive/pointer_button.hpp>
 #include <rive/text/text_input.hpp>
@@ -127,6 +128,22 @@ struct DownScene
     stateMachine->pointerUp(position, 0, button);
     advance();
   }
+
+  void lockPointer(bool hostCanLock = true)
+  {
+    auto listener = file->artboard()->stateMachine(0)->listener(0);
+    const_cast<StateMachineListener*>(listener)->listenerFlags(
+        (uint8_t)ListenerFlags::lockPointer);
+    stateMachine->canLockPointer(hostCanLock);
+  }
+
+  void moveRelative(Vec2D delta)
+  {
+    stateMachine->pointerMoveRelative(delta);
+    advance();
+  }
+
+  bool lockWanted() { return stateMachine->pointerLockState().wanted; }
 
   float px()
   {
@@ -321,6 +338,173 @@ TEST_CASE("synthetic drag events carry the dragging button", "[pointer_button]")
     scene.move(dragged);
     scene.up(PointerButton::primary, released);
     CHECK(scene.px() == 0.0f);
+  }
+}
+
+TEST_CASE("a drag listener locks the pointer for its drag", "[pointer_lock]")
+{
+  Vec2D start(100.0f, 100.0f);
+  Vec2D dragged(150.0f, 150.0f);
+
+  SECTION("the lock is wanted from the first drag move to the release")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    CHECK_FALSE(scene.lockWanted());
+    scene.move(dragged);
+    CHECK(scene.lockWanted());
+    CHECK(scene.stateMachine->pointerLockState().pointerId == 0);
+    scene.up(PointerButton::primary, dragged);
+    CHECK_FALSE(scene.lockWanted());
+  }
+
+  SECTION("a drag without the flag wants no lock and ignores relative moves")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    CHECK_FALSE(scene.lockWanted());
+    scene.moveRelative(Vec2D(300.0f, 0.0f));
+    CHECK(scene.px() == 150.0f);
+  }
+
+  SECTION("relative moves carry the drag past the artboard's edges")
+  {
+    DownScene scene(
+        {{ListenerType::drag, PointerButton::primary},
+         {ListenerType::dragEnd, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    scene.moveRelative(Vec2D(300.0f, 0.0f));
+    CHECK(scene.px() == 450.0f);
+    scene.moveRelative(Vec2D(-600.0f, 0.0f));
+    CHECK(scene.px() == -150.0f);
+    // The release arrives at the frozen cursor and ends the drag where the
+    // locked pointer went.
+    scene.up(PointerButton::primary, dragged);
+    CHECK(scene.px() == -150.0f);
+    CHECK_FALSE(scene.lockWanted());
+  }
+
+  SECTION("a locked drag's release is no click on what the cursor froze over")
+  {
+    DownScene scene(
+        {{ListenerType::drag, PointerButton::primary},
+         {ListenerType::click, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    scene.moveRelative(Vec2D(300.0f, 0.0f));
+    scene.up(PointerButton::primary, start);
+    CHECK(scene.px() == 450.0f);
+  }
+
+  SECTION("a capture listener leaves the pointer free")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer();
+    auto listener = scene.file->artboard()->stateMachine(0)->listener(0);
+    const_cast<StateMachineListener*>(listener)->phaseValue(
+        (uint32_t)ListenerPhase::capture);
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    CHECK_FALSE(scene.lockWanted());
+  }
+
+  SECTION("a host that can no longer lock loses the lock it was asked for")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    REQUIRE(scene.lockWanted());
+    scene.stateMachine->canLockPointer(false);
+    CHECK_FALSE(scene.lockWanted());
+  }
+
+  SECTION("a host that never locks gets an ordinary drag")
+  {
+    DownScene scene(
+        {{ListenerType::drag, PointerButton::primary},
+         {ListenerType::dragEnd, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    scene.move(Vec2D(200.0f, 200.0f));
+    CHECK(scene.px() == 200.0f);
+    scene.up(PointerButton::primary, Vec2D(250.0f, 250.0f));
+    CHECK(scene.px() == 250.0f);
+    CHECK_FALSE(scene.lockWanted());
+  }
+
+  SECTION("a host that locks late takes the drag from where it got to")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    scene.move(Vec2D(200.0f, 200.0f));
+    scene.moveRelative(Vec2D(300.0f, 0.0f));
+    CHECK(scene.px() == 500.0f);
+  }
+
+  SECTION("a host that can't lock is never asked")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer(false);
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    CHECK_FALSE(scene.lockWanted());
+  }
+
+  SECTION("a host that refuses the lock leaves an ordinary drag")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    scene.stateMachine->pointerLockChanged(false);
+    CHECK_FALSE(scene.lockWanted());
+    scene.move(Vec2D(200.0f, 200.0f));
+    CHECK(scene.px() == 200.0f);
+  }
+
+  SECTION("a host that loses the lock ends the drag")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    scene.stateMachine->pointerLockChanged(true);
+    scene.moveRelative(Vec2D(300.0f, 0.0f));
+    scene.stateMachine->pointerLockChanged(false);
+    CHECK_FALSE(scene.lockWanted());
+    scene.move(Vec2D(200.0f, 200.0f));
+    CHECK(scene.px() == 450.0f);
+  }
+
+  SECTION("another button's release keeps the lock")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    scene.up(PointerButton::secondary, dragged);
+    CHECK(scene.lockWanted());
+  }
+
+  SECTION("cancelling the pointer drops the lock")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer();
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    scene.stateMachine->pointerCancel(dragged);
+    CHECK_FALSE(scene.lockWanted());
+    scene.moveRelative(Vec2D(300.0f, 0.0f));
+    CHECK(scene.px() == 150.0f);
   }
 }
 

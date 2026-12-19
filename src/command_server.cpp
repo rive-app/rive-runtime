@@ -572,6 +572,7 @@ rive::HitResult CommandServer::pointerDownSynchronized(
         pointerEvent);
     {
       std::unique_lock<std::mutex> lock(stateMachine->m_mutex);
+      applyDeviceScale(*stateMachine, pointerEvent);
       auto hitResult = stateMachine->instance->pointerDown(
           pos,
           pointerEvent.pointerId,
@@ -581,6 +582,7 @@ rive::HitResult CommandServer::pointerDownSynchronized(
       {
         stateMachine->instance->advanceAndApply(0.0f);
       }
+      reportPointerLock(handle, *stateMachine);
       return hitResult;
     }
   }
@@ -603,10 +605,13 @@ rive::HitResult CommandServer::pointerMoveSynchronized(
         pointerEvent);
     {
       std::unique_lock<std::mutex> lock(stateMachine->m_mutex);
-      return stateMachine->instance->pointerMove(
+      applyDeviceScale(*stateMachine, pointerEvent);
+      auto hitResult = stateMachine->instance->pointerMove(
           pos,
           0,
           pointerEvent.pointerId);
+      reportPointerLock(handle, *stateMachine);
+      return hitResult;
     }
   }
 
@@ -628,6 +633,7 @@ rive::HitResult CommandServer::pointerUpSynchronized(
         pointerEvent);
     {
       std::unique_lock<std::mutex> lock(stateMachine->m_mutex);
+      applyDeviceScale(*stateMachine, pointerEvent);
       auto hitResult = stateMachine->instance->pointerUp(
           pos,
           pointerEvent.pointerId,
@@ -638,6 +644,7 @@ rive::HitResult CommandServer::pointerUpSynchronized(
       {
         stateMachine->instance->advanceAndApply(0.0f);
       }
+      reportPointerLock(handle, *stateMachine);
       return hitResult;
     }
   }
@@ -758,7 +765,8 @@ ViewModelInstanceHandle CommandServer::getHandleForInstance(
   return RIVE_NULL_HANDLE;
 }
 
-Vec2D CommandServer::cursorPosForPointerEvent(
+// Artboard space to the cursor's, as the event's fit draws it.
+static Mat2D viewTransformForPointerEvent(
     StateMachineInstance* instance,
     const CommandQueue::PointerEvent& pointerEvent)
 {
@@ -768,19 +776,51 @@ Vec2D CommandServer::cursorPosForPointerEvent(
   if (surfaceBounds == artboardBounds || surfaceBounds.width() == 0.0f ||
       surfaceBounds.height() == 0.0f)
   {
-    return pointerEvent.position;
+    return Mat2D();
   }
 
-  Mat2D forward = rive::computeAlignment(
+  return rive::computeAlignment(
       pointerEvent.fit,
       pointerEvent.alignment,
       surfaceBounds,
       artboardBounds,
       pointerEvent.scaleFactor);
+}
 
-  Mat2D inverse = forward.invertOrIdentity();
+Vec2D CommandServer::cursorPosForPointerEvent(
+    StateMachineInstance* instance,
+    const CommandQueue::PointerEvent& pointerEvent)
+{
+  return viewTransformForPointerEvent(instance, pointerEvent)
+             .invertOrIdentity() *
+         pointerEvent.position;
+}
 
-  return inverse * pointerEvent.position;
+void CommandServer::applyDeviceScale(
+    SynchronizedStateMachine& stateMachine,
+    const CommandQueue::PointerEvent& pointerEvent)
+{
+  Mat2D view = viewTransformForPointerEvent(
+      stateMachine.instance.get(),
+      pointerEvent);
+  stateMachine.instance->deviceScale(Vec2D(view.xx(), view.yy()));
+}
+
+void CommandServer::reportPointerLock(
+    StateMachineHandle handle,
+    SynchronizedStateMachine& stateMachine)
+{
+  auto state = stateMachine.instance->pointerLockState();
+  if (state.wanted == stateMachine.m_pointerLockWanted)
+  {
+    return;
+  }
+  stateMachine.m_pointerLockWanted = state.wanted;
+  std::unique_lock<std::mutex> messageLock(m_commandQueue->m_messageMutex);
+  m_commandQueue->m_messageStream << CommandQueue::Message::pointerLockWanted;
+  m_commandQueue->m_messageStream << handle;
+  m_commandQueue->m_messageStream << state.wanted;
+  m_commandQueue->m_messageStream << state.pointerId;
 }
 
 // Describes why a state machine rejected a gamepad command, for the error
@@ -2696,7 +2736,10 @@ bool CommandServer::processCommands()
         if (auto wrapper = getStateMachineWrapper(handle))
         {
           std::unique_lock<std::mutex> advanceLock(wrapper->m_mutex);
-          if (!wrapper->instance->advanceAndApply(timeToAdvance))
+          const bool settled = !wrapper->instance->advanceAndApply(
+              timeToAdvance);
+          reportPointerLock(handle, *wrapper);
+          if (settled)
           {
             advanceLock.unlock();
             std::unique_lock<std::mutex> messageLock(
@@ -4286,10 +4329,12 @@ bool CommandServer::processCommands()
               pointerEvent);
           std::unique_lock<std::mutex> stateMachineLock(
               stateMachineWrapper->m_mutex);
+          applyDeviceScale(*stateMachineWrapper, pointerEvent);
           stateMachineWrapper->instance->pointerMove(
               position,
               0.0f,
               pointerEvent.pointerId);
+          reportPointerLock(handle, *stateMachineWrapper);
         }
         else
         {
@@ -4320,6 +4365,7 @@ bool CommandServer::processCommands()
               pointerEvent);
           std::unique_lock<std::mutex> stateMachineLock(
               stateMachineWrapper->m_mutex);
+          applyDeviceScale(*stateMachineWrapper, pointerEvent);
           if (stateMachineWrapper->admitPointerDown(position, pointerEvent))
           {
             auto hitResult = stateMachineWrapper->instance->pointerDown(
@@ -4333,6 +4379,7 @@ bool CommandServer::processCommands()
               stateMachineWrapper->instance->advanceAndApply(0.0f);
             }
           }
+          reportPointerLock(handle, *stateMachineWrapper);
         }
         else
         {
@@ -4363,6 +4410,7 @@ bool CommandServer::processCommands()
               pointerEvent);
           std::unique_lock<std::mutex> stateMachineLock(
               stateMachineWrapper->m_mutex);
+          applyDeviceScale(*stateMachineWrapper, pointerEvent);
           if (stateMachineWrapper->admitPointerUp(pointerEvent))
           {
             auto hitResult = stateMachineWrapper->instance->pointerUp(
@@ -4376,6 +4424,7 @@ bool CommandServer::processCommands()
               stateMachineWrapper->instance->advanceAndApply(0.0f);
             }
           }
+          reportPointerLock(handle, *stateMachineWrapper);
         }
         else
         {
@@ -4420,6 +4469,7 @@ bool CommandServer::processCommands()
                 position,
                 pointerEvent.pointerId);
           }
+          reportPointerLock(handle, *stateMachineWrapper);
         }
         else
         {
@@ -4430,6 +4480,83 @@ bool CommandServer::processCommands()
               CommandQueue::Message::stateMachineError)
               << "State machine \"" << handle << "\" not found for "
               << (cancel ? "pointerCancel." : "pointerExit.");
+        }
+        break;
+      }
+
+      case CommandQueue::Command::canLockPointer:
+      case CommandQueue::Command::pointerLockChanged:
+      {
+        StateMachineHandle handle;
+        uint64_t requestId;
+        bool value;
+        commandStream >> handle;
+        commandStream >> requestId;
+        commandStream >> value;
+        lock.unlock();
+        if (auto wrapper = getStateMachineWrapper(handle))
+        {
+          std::unique_lock<std::mutex> stateMachineLock(wrapper->m_mutex);
+          if (command == CommandQueue::Command::canLockPointer)
+          {
+            wrapper->instance->canLockPointer(value);
+          }
+          else
+          {
+            wrapper->instance->pointerLockChanged(value);
+          }
+          reportPointerLock(handle, *wrapper);
+        }
+        else
+        {
+          ErrorReporter<StateMachineHandle>(
+              this,
+              handle,
+              requestId,
+              CommandQueue::Message::stateMachineError)
+              << "State machine \"" << handle
+              << "\" not found for the pointer lock.";
+        }
+        break;
+      }
+
+      case CommandQueue::Command::pointerMoveRelative:
+      {
+        StateMachineHandle handle;
+        uint64_t requestId;
+        CommandQueue::PointerEvent pointerEvent;
+        commandStream >> handle;
+        commandStream >> requestId;
+        m_commandQueue->m_pointerEvents >> pointerEvent;
+        lock.unlock();
+        if (auto wrapper = getStateMachineWrapper(handle))
+        {
+          CommandQueue::PointerEvent origin = pointerEvent;
+          origin.position = Vec2D();
+          pointerEvent.position = pointerEvent.movement;
+          Vec2D delta = cursorPosForPointerEvent(
+                            wrapper->instance.get(),
+                            pointerEvent) -
+                        cursorPosForPointerEvent(
+                            wrapper->instance.get(),
+                            origin);
+          std::unique_lock<std::mutex> stateMachineLock(wrapper->m_mutex);
+          applyDeviceScale(*wrapper, pointerEvent);
+          wrapper->instance->pointerMoveRelative(
+              delta,
+              0.0f,
+              pointerEvent.pointerId);
+          reportPointerLock(handle, *wrapper);
+        }
+        else
+        {
+          ErrorReporter<StateMachineHandle>(
+              this,
+              handle,
+              requestId,
+              CommandQueue::Message::stateMachineError)
+              << "State machine \"" << handle
+              << "\" not found for pointerMoveRelative.";
         }
         break;
       }
@@ -4457,6 +4584,7 @@ bool CommandServer::processCommands()
               modifiers,
               isPressed,
               isRepeat);
+          reportPointerLock(handle, *wrapper);
           stateMachineLock.unlock();
 
           std::unique_lock<std::mutex> messageLock(
@@ -5162,7 +5290,10 @@ bool CommandServer::keyInputSynchronized(
   auto wrapper = it->second;
   accessLock.unlock();
   std::unique_lock<std::mutex> lock(wrapper->m_mutex);
-  return wrapper->instance->keyInput(key, modifiers, isPressed, isRepeat);
+  const bool handled = wrapper->instance
+                           ->keyInput(key, modifiers, isPressed, isRepeat);
+  reportPointerLock(handle, *wrapper);
+  return handled;
 }
 
 bool CommandServer::focusInDirectionSynchronized(

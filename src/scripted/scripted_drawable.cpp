@@ -128,6 +128,10 @@ HitResult HitScriptedDrawable::processEvent(
     hitType = ListenerType::exit;
     canHit = false;
   }
+  // A locked pointer misses everything but the script that holds it.
+  const bool locked = hitType != ListenerType::exit &&
+                      backend->pointerLockedTo(drawable, pointerId);
+  canHit = canHit || locked;
   // Drag passes reach no handler, so they don't put a pointer inside.
   if (canHit &&
       (hitType == ListenerType::dragStart || hitType == ListenerType::dragEnd))
@@ -139,11 +143,19 @@ HitResult HitScriptedDrawable::processEvent(
   // or not), and one exit.
   bool leaving = false;
   auto artboard = drawable->artboard();
-  if (artboard != nullptr && artboard->host() != nullptr)
+  auto isPointer = [pointerId](const HeldPointer& held) {
+    return held.id == pointerId;
+  };
+  if (locked && hitType == ListenerType::up)
   {
-    auto isPointer = [pointerId](const HeldPointer& held) {
-      return held.id == pointerId;
-    };
+    // A release under the lock still ends the press the script held.
+    if (HeldPointer* held = m_pointers.findIf(isPointer))
+    {
+      held->buttons &= static_cast<uint8_t>(~pointerButtonBit(button));
+    }
+  }
+  if (artboard != nullptr && artboard->host() != nullptr && !locked)
+  {
     // Kept only while a button is pressed or the pointer is inside.
     HeldPointer* held = m_pointers.findIf(isPointer);
     const bool pressed = held != nullptr && held->buttons != 0;

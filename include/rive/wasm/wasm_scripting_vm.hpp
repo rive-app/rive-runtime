@@ -846,6 +846,8 @@ public:
       const ScrollEvent& event,
       float timeStamp,
       HitResult* outResult) override;
+  void callPointerLockChange(ScriptedObject* object, int selfRef, bool locked)
+      override;
   void callXRDraw(ScriptedObject* object, int selfRef) override;
   void callXRSessionChanged(ScriptedObject* object, int selfRef) override;
   bool xrSessionRunning() const override;
@@ -1337,6 +1339,7 @@ protected:
   bool m_pathEffectV2 = false;
   bool m_pointerEventV2 = false;
   bool m_pointerEventV3 = false;
+  bool m_pointerEventV4 = false;
   bool m_layoutResizeV2 = false;
   bool m_transitionManagesToExport = false;
   std::function<void(const char*, size_t)> m_print;

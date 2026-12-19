@@ -48,7 +48,7 @@ struct NestedMeshScene
     stateMachine->advanceAndApply(0.0f);
   }
 
-  void capture(const char* listenerName)
+  StateMachineListener* innerListener(const char* listenerName)
   {
     auto inner = file->artboard("Inner");
     REQUIRE(inner != nullptr);
@@ -58,12 +58,16 @@ struct NestedMeshScene
       auto listener = machine->listener(i);
       if (listener->name() == listenerName)
       {
-        const_cast<StateMachineListener*>(listener)->phaseValue(
-            (uint32_t)ListenerPhase::capture);
-        return;
+        return const_cast<StateMachineListener*>(listener);
       }
     }
     FAIL("no listener named " << listenerName);
+    return nullptr;
+  }
+
+  void capture(const char* listenerName)
+  {
+    innerListener(listenerName)->phaseValue((uint32_t)ListenerPhase::capture);
   }
 
   NestedArtboard* nested(const char* name)
@@ -163,6 +167,38 @@ TEST_CASE(
   CHECK(follower->x() == Approx(-30.0f));
   CHECK(follower->y() == Approx(90.0f));
   scene.stateMachine->pointerUp(Vec2D(110.0f, 140.0f));
+}
+
+TEST_CASE(
+    "a nested drag's pointer lock reaches the machine the host drives",
+    "[pointer_lock][mesh]")
+{
+  NestedMeshScene scene;
+  scene.innerListener("LeftDrag")
+      ->listenerFlags((uint8_t)ListenerFlags::lockPointer);
+  scene.stateMachine->canLockPointer(true);
+  auto follower = scene.inner("Card")->artboard()->find<Node>("Follower");
+  REQUIRE(follower != nullptr);
+
+  scene.stateMachine->pointerDown(Vec2D(130.0f, 100.0f));
+  CHECK_FALSE(scene.stateMachine->pointerLockState().wanted);
+  scene.stateMachine->pointerMove(Vec2D(140.0f, 100.0f));
+  CHECK(scene.stateMachine->pointerLockState().wanted);
+  CHECK_FALSE(scene.inner("Card")->pointerLockState().wanted);
+  CHECK(follower->x() == Approx(40.0f));
+
+  // By the host's delta, through the skew, to Inner (-30, 90).
+  Vec2D delta(-30.0f, 40.0f);
+  scene.stateMachine->pointerMoveRelative(delta);
+  scene.stateMachine->advanceAndApply(0.0f);
+  CHECK(follower->x() == Approx(-30.0f));
+  CHECK(follower->y() == Approx(90.0f));
+
+  scene.stateMachine->pointerUp(Vec2D(140.0f, 100.0f));
+  CHECK_FALSE(scene.stateMachine->pointerLockState().wanted);
+  scene.stateMachine->pointerMoveRelative(delta);
+  scene.stateMachine->advanceAndApply(0.0f);
+  CHECK(follower->x() == Approx(-30.0f));
 }
 
 TEST_CASE(

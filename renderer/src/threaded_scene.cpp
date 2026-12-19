@@ -316,12 +316,46 @@ void SceneBody::take(Reader& reader)
           case ArtboardLane::Pointer::exit:
             hit = machine->pointerExit(position, id);
             break;
+          case ArtboardLane::Pointer::moveRelative:
+            hit = machine->pointerMoveRelative(position, 0, id);
+            break;
         }
       }
       root.answers.pointer = static_cast<uint8_t>(hit);
-      root.answers.bounded = machine != nullptr &&
-                             pointer != ArtboardLane::Pointer::exit &&
-                             machine->hitTestBounded(position);
+      // A locked pointer is over what it was over when it locked.
+      if (pointer != ArtboardLane::Pointer::moveRelative)
+      {
+        root.answers.bounded = machine != nullptr &&
+                               pointer != ArtboardLane::Pointer::exit &&
+                               machine->hitTestBounded(position);
+      }
+      break;
+    }
+    case Kind::canLockPointer:
+    {
+      bool value = reader.pod<uint8_t>() != 0;
+      if (machine != nullptr)
+      {
+        machine->canLockPointer(value);
+      }
+      break;
+    }
+    case Kind::pointerLockChanged:
+    {
+      bool locked = reader.pod<uint8_t>() != 0;
+      if (machine != nullptr)
+      {
+        machine->pointerLockChanged(locked);
+      }
+      break;
+    }
+    case Kind::deviceScale:
+    {
+      auto scale = reader.pod<Vec2D>();
+      if (machine != nullptr)
+      {
+        machine->deviceScale(scale);
+      }
       break;
     }
     case Kind::scroll:
@@ -437,8 +471,9 @@ SceneFrame SceneBody::answer()
          static_cast<uint8_t>(root->answers.text),
          static_cast<uint8_t>(root->answers.bounded),
          static_cast<uint8_t>(
-             machine != nullptr &&
-             machine->focusState().expectsKeyboardInput)});
+             machine != nullptr && machine->focusState().expectsKeyboardInput),
+         static_cast<uint8_t>(
+             machine != nullptr && machine->pointerLockState().wanted)});
     if (root->data != nullptr)
     {
       for (LaneData::Change& change : root->data->take(root->unsent))
@@ -907,6 +942,38 @@ void SplicedScene::pointer(
   message.finish();
 }
 
+void SplicedScene::canLockPointer(Instance instance, bool value)
+{
+  Writer message = say(Kind::canLockPointer, instance);
+  message.pod(static_cast<uint8_t>(value));
+  message.finish();
+}
+
+void SplicedScene::pointerLockChanged(Instance instance, bool locked)
+{
+  Hosted* found = hosted(instance);
+  if (found != nullptr && !locked)
+  {
+    found->answers.pointerLockWanted = false;
+    found->lockLost = m_turn + 1;
+  }
+  Writer message = say(Kind::pointerLockChanged, instance);
+  message.pod(static_cast<uint8_t>(locked));
+  message.finish();
+}
+
+void SplicedScene::deviceScale(Instance instance, Vec2D scale)
+{
+  Hosted* found = hosted(instance);
+  if (found != nullptr && found->deviceScale != scale)
+  {
+    found->deviceScale = scale;
+    Writer message = say(Kind::deviceScale, instance);
+    message.pod(scale);
+    message.finish();
+  }
+}
+
 void SplicedScene::scroll(
     Instance instance,
     Vec2D position,
@@ -1189,7 +1256,8 @@ void SplicedScene::take(
           open.key != 0,
           open.text != 0,
           open.bounded != 0,
-          open.expectsKeyboard != 0};
+          open.expectsKeyboard != 0,
+          open.pointerLockWanted != 0 && answer.turn >= found->lockLost};
     }
   }
 }

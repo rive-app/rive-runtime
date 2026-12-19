@@ -334,6 +334,11 @@ NAMESPACES = [
     ns('rive_rt_v1', 'rt', [
         op('log', [i32('level'), string('message', 'length')]),
         op('mark_needs_update', [handle('object')]),
+        # Context.requestPointerLock, from a pointer handler: nonzero when
+        # the host was asked, and host_obj_pointer_lock_change brings its
+        # answer.
+        op('request_pointer_lock', [handle('object')], ret='u32'),
+        op('exit_pointer_lock', [handle('object')]),
         # Raised by the module's fuel checks when the execution budget
         # passes; the host prints the timeout and traps the op.
         op('budget_exceeded', [u32('ms')], boot='execution exceeded timeout'),

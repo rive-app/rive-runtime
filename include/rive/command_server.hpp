@@ -284,6 +284,7 @@ private:
     std::unique_ptr<StateMachineInstance> instance;
     Mat2D m_lastSemanticsTransform;
     bool m_hasLastSemanticsTransform = false;
+    bool m_pointerLockWanted = false;
     // This mutex ensures that a specific state machine instance is not
     // advanced while a synchronized input or focus operation is running.
     std::mutex m_mutex;
@@ -305,6 +306,15 @@ private:
 
   rcp<CommandServer::SynchronizedStateMachine> getStateMachineWrapper(
       StateMachineHandle handle);
+
+  // Tells the host when the machine's wish for the pointer lock changes.
+  // The caller holds the machine's mutex.
+  void reportPointerLock(StateMachineHandle, SynchronizedStateMachine&);
+  // Tells the machine the scale the event's fit shows it at. The caller
+  // holds the machine's mutex.
+  static void applyDeviceScale(
+      SynchronizedStateMachine&,
+      const CommandQueue::PointerEvent&);
 
   bool m_wasDisconnectReceived = false;
   const rcp<CommandQueue> m_commandQueue;

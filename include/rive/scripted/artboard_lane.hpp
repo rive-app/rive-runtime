@@ -240,6 +240,8 @@ public:
     move,
     up,
     exit,
+    /// A locked pointer's move, whose position is how far it went.
+    moveRelative,
   };
   /// One of the file's artboards, in file order; the first is its default.
   struct Artboard
@@ -263,6 +265,8 @@ public:
     bool bounded = false;
     /// Whether what holds its focus expects the keyboard.
     bool expectsKeyboard = false;
+    /// Whether it wants the pointer locked, for pointerLockChanged to answer.
+    bool pointerLockWanted = false;
   };
   using Instance = uint32_t;
   using Options = ArtboardLaneOptions;
@@ -320,6 +324,12 @@ public:
       Pointer kind,
       Vec2D position,
       int id = 0) = 0;
+  /// As StateMachineInstance's: the host opts in, answers what
+  /// Answers::pointerLockWanted asks, and gives device pixels per artboard
+  /// unit.
+  virtual void canLockPointer(Instance instance, bool value) = 0;
+  virtual void pointerLockChanged(Instance instance, bool locked) = 0;
+  virtual void deviceScale(Instance instance, Vec2D scale) = 0;
   virtual void scroll(
       Instance instance,
       Vec2D position,

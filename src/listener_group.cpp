@@ -350,6 +350,10 @@ ProcessEventResult ListenerGroup::processEvent(
       stateMachineInstance
           ->dragStart(position, timeStamp, false, pointerId, pointer->button);
       pointer->hasDragged = true;
+      if (_listener->locksPointer())
+      {
+        StateMachineInstance::requestPointerLock(pointer->button);
+      }
     }
   }
   if (shouldPerformChanges)

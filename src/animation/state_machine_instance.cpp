@@ -1301,6 +1301,59 @@ private:
   HitPass m_previous;
 };
 
+// The machine the host sent the pointer event under way to, and the event. A
+// gesture or script in a machine it hosts asks for the pointer lock there.
+struct InputRoot
+{
+  StateMachineInstance* machine = nullptr;
+  Vec2D position;
+  int pointerId = 0;
+};
+static thread_local InputRoot s_inputRoot;
+
+class InputRootScope
+{
+public:
+  InputRootScope(StateMachineInstance* machine, Vec2D position, int pointerId)
+      : m_owns(s_inputRoot.machine == nullptr)
+  {
+    if (m_owns)
+    {
+      s_inputRoot = {machine, position, pointerId};
+    }
+  }
+  ~InputRootScope()
+  {
+    if (m_owns)
+    {
+      s_inputRoot = {};
+    }
+  }
+
+private:
+  bool m_owns;
+};
+
+static PointerLock* wantedPointerLock(SMIInputExtras* extras)
+{
+  if (extras == nullptr || extras->pointerLock == nullptr)
+  {
+    return nullptr;
+  }
+  // A script that let go, or went away, left this half of the record behind.
+  if (!extras->pointerLock->wanted)
+  {
+    extras->pointerLock = nullptr;
+  }
+  return extras->pointerLock.get();
+}
+
+static PointerLock* wantedPointerLock(SMIInputExtras* extras, int pointerId)
+{
+  auto* lock = wantedPointerLock(extras);
+  return lock != nullptr && lock->pointerId == pointerId ? lock : nullptr;
+}
+
 class CaptureCoveredScope
 {
 public:
@@ -3914,10 +3967,19 @@ HitResult StateMachineInstance::updateListeners(
     PointerButton button)
 {
   const bool cancelling = hitType == ListenerType::cancel;
+  InputRootScope inputRoot(this, position, pointerId);
   // Check once at the input boundary. Hosted machines still need the terminal
   // pass to unwind hover and claims even when a press never reached them.
   if (!m_hostDispatching)
   {
+    // A drag's lock ends with its press, here, so it can't outlive a gesture
+    // whose owner went away mid drag.
+    auto* lock = wantedPointerLock(inputExtras(), pointerId);
+    if (lock != nullptr && !lock->engaged)
+    {
+      // Until the host locks, the pointer goes on moving.
+      lock->position = position;
+    }
     if (hitType == ListenerType::down && !m_inPointerMiss)
     {
       m_pressedButtons.pushUnique({pointerId, button});
@@ -3925,9 +3987,17 @@ HitResult StateMachineInstance::updateListeners(
     else if (hitType == ListenerType::up)
     {
       m_pressedButtons.eraseAll({pointerId, button});
+      if (lock != nullptr && lock->owner == nullptr && lock->button == button)
+      {
+        dropPointerLock();
+      }
     }
     else if (cancelling || (hitType == ListenerType::exit && !m_inHoverExit))
     {
+      if (lock != nullptr)
+      {
+        dropPointerLock();
+      }
       // Retire every button before a callback can cancel the same pointer.
       const auto before = m_pressedButtons.size();
       m_pressedButtons.eraseIf(
@@ -5024,14 +5094,165 @@ HitResult StateMachineInstance::pointerDown(
     int id,
     PointerButton button)
 {
-  return updateListeners(position, ListenerType::down, id, 0, button);
+  return pointerPress(position, ListenerType::down, id, button);
 }
 HitResult StateMachineInstance::pointerUp(
     Vec2D position,
     int id,
     PointerButton button)
 {
-  return updateListeners(position, ListenerType::up, id, 0, button);
+  return pointerPress(position, ListenerType::up, id, button);
+}
+HitResult StateMachineInstance::pointerPress(
+    Vec2D position,
+    ListenerType hitType,
+    int id,
+    PointerButton button)
+{
+  // The cursor is frozen where the lock took it, over targets the locked
+  // pointer has long left.
+  auto* lock = wantedPointerLock(inputExtras(), id);
+  if (lock != nullptr && lock->engaged)
+  {
+    return pointerMiss(lock->position, hitType, 0, id, button);
+  }
+  return updateListeners(position, hitType, id, 0, button);
+}
+StateMachineInstance::PointerLockState StateMachineInstance::pointerLockState()
+    const
+{
+  auto* extras = inputExtras();
+  if (extras == nullptr || extras->pointerLock == nullptr ||
+      !extras->pointerLock->wanted)
+  {
+    return {};
+  }
+  return {true, extras->pointerLock->pointerId};
+}
+void StateMachineInstance::canLockPointer(bool value)
+{
+  if (!value)
+  {
+    // A host that can no longer lock has lost any lock it was asked for.
+    pointerLockChanged(false);
+  }
+  if (value || inputExtras() != nullptr)
+  {
+    ensureInputExtras().canLockPointer = value;
+  }
+}
+void StateMachineInstance::pointerLockChanged(bool locked)
+{
+  auto* lock = wantedPointerLock(inputExtras());
+  if (lock == nullptr)
+  {
+    return;
+  }
+  if (!locked)
+  {
+    // A drag can't go on from a cursor that jumped back to where it froze.
+    if (lock->engaged && lock->owner == nullptr)
+    {
+      pointerCancel(lock->position, lock->pointerId);
+    }
+    dropPointerLock();
+  }
+  else if (!lock->engaged)
+  {
+    lock->engaged = true;
+    if (lock->owner != nullptr)
+    {
+      lock->owner->pointerLockChanged(true);
+    }
+  }
+}
+void StateMachineInstance::dropPointerLock()
+{
+  auto* extras = inputExtras();
+  if (extras == nullptr || extras->pointerLock == nullptr)
+  {
+    return;
+  }
+  rcp<PointerLock> lock = std::move(extras->pointerLock);
+  lock->wanted = false;
+  if (lock->owner != nullptr)
+  {
+    lock->owner->pointerLockChanged(false);
+  }
+}
+StateMachineInstance::RootPointer StateMachineInstance::rootPointer()
+{
+  RootPointer pointer;
+  auto* machine = s_inputRoot.machine;
+  if (machine == nullptr)
+  {
+    return pointer;
+  }
+  pointer.position = s_inputRoot.position;
+  if (machine->m_deviceScale != Vec2D())
+  {
+    pointer.deviceScale = machine->m_deviceScale;
+  }
+  else if (float scale = machine->artboard()->displayScale())
+  {
+    pointer.deviceScale = Vec2D(scale, scale);
+  }
+  return pointer;
+}
+HitResult StateMachineInstance::pointerMoveRelative(
+    Vec2D delta,
+    float timeStamp,
+    int id)
+{
+  if (wantedPointerLock(inputExtras(), id) == nullptr)
+  {
+    return HitResult::none;
+  }
+  pointerLockChanged(true);
+  // The script it told may have let go.
+  rcp<PointerLock> lock = ref_rcp(wantedPointerLock(inputExtras(), id));
+  if (lock == nullptr)
+  {
+    return HitResult::none;
+  }
+  lock->position += delta;
+  return pointerMiss(lock->position, ListenerType::move, timeStamp, id);
+}
+rcp<PointerLock> StateMachineInstance::beginPointerLock()
+{
+  auto* root = s_inputRoot.machine;
+  auto* extras = root != nullptr ? root->inputExtras() : nullptr;
+  if (extras == nullptr || !extras->canLockPointer ||
+      wantedPointerLock(extras) != nullptr)
+  {
+    return nullptr;
+  }
+  extras->pointerLock = make_rcp<PointerLock>();
+  extras->pointerLock->position = s_inputRoot.position;
+  extras->pointerLock->pointerId = s_inputRoot.pointerId;
+  return extras->pointerLock;
+}
+void StateMachineInstance::requestPointerLock(PointerButton button)
+{
+  if (auto lock = beginPointerLock())
+  {
+    lock->button = button;
+  }
+}
+bool StateMachineInstance::requestPointerLock(ScriptedObject* owner)
+{
+  auto lock = beginPointerLock();
+  if (lock == nullptr)
+  {
+    return false;
+  }
+  if (!owner->holdPointerLock(lock))
+  {
+    lock->wanted = false;
+    return false;
+  }
+  lock->owner = owner;
+  return true;
 }
 HitResult StateMachineInstance::pointerExit(Vec2D position, int id)
 {
@@ -6149,6 +6370,8 @@ ScriptedObject* StateMachineInstance::scriptedObject(
 
 StateMachineInstance::~StateMachineInstance()
 {
+  // First, while the script it tells can still call this machine.
+  dropPointerLock();
   m_destroying = true;
 #ifdef WITH_RIVE_TOOLS
   WriteAttribution::expireCauses();
@@ -7036,6 +7259,7 @@ void StateMachineInstance::resetState()
     extras->queuedFocusEvents.clear();
     extras->queuedSemanticEvents.clear();
   }
+  dropPointerLock();
   // So would a gesture still in flight: a press on the previous item would
   // complete as a click on the next one.
   m_pressedButtons.clear();

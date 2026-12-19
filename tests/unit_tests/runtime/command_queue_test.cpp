@@ -4,6 +4,8 @@
 
 #include "rive/animation/state_machine_input_instance.hpp"
 #include "rive/animation/state_machine_instance.hpp"
+#include "rive/animation/listener_types/listener_input_type_pointer_button.hpp"
+#include "rive/animation/state_machine_listener.hpp"
 #include "rive/command_queue.hpp"
 #include "rive/command_server.hpp"
 #include "rive/file.hpp"
@@ -6731,6 +6733,102 @@ TEST_CASE(
   serverThread.join();
 }
 #endif
+
+namespace
+{
+class PointerLockListener : public CommandQueue::StateMachineListener
+{
+public:
+  void onPointerLockWanted(const StateMachineHandle, bool wanted, int pointerId)
+      override
+  {
+    m_wanted.push_back(wanted);
+    m_pointerId = pointerId;
+  }
+
+  std::vector<bool> m_wanted;
+  int m_pointerId = -1;
+};
+} // namespace
+
+TEST_CASE("a locking drag asks the host for the pointer", "[CommandQueue]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/listener_input_values.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  // The file's one listener hears a press; make it a drag that locks.
+  commandQueue->runOnce([fileHandle](CommandServer* server) {
+    auto listener = const_cast<rive::StateMachineListener*>(
+        server->getFile(fileHandle)->artboard()->stateMachine(0)->listener(0));
+    auto drag = std::make_unique<ListenerInputTypePointerButton>();
+    drag->listenerTypeValue((uint32_t)ListenerType::drag);
+    listener->replaceListenerInputTypeForTesting(0, std::move(drag));
+    listener->listenerFlags((uint8_t)ListenerFlags::lockPointer);
+  });
+  ArtboardHandle artboardHandle = commandQueue->instantiateDefaultArtboard(
+      fileHandle);
+  PointerLockListener listener;
+  StateMachineHandle smHandle = commandQueue->instantiateDefaultStateMachine(
+      artboardHandle,
+      &listener);
+  commandQueue->advanceStateMachine(smHandle, 0.0f);
+
+  auto startDrag = [&](int pointerId) {
+    commandQueue->pointerDown(
+        smHandle,
+        {.position = Vec2D(100.0f, 100.0f), .pointerId = pointerId});
+    commandQueue->pointerMove(
+        smHandle,
+        {.position = Vec2D(150.0f, 150.0f), .pointerId = pointerId});
+    wait_for_server(commandQueue.get());
+    commandQueue->processMessages();
+  };
+
+  SECTION("a host that never said it can lock hears nothing")
+  {
+    startDrag(0);
+    CHECK(listener.m_wanted.empty());
+  }
+
+  SECTION("the ask comes with the drag and ends with its release")
+  {
+    commandQueue->canLockPointer(smHandle, true);
+    startDrag(3);
+    CHECK(listener.m_wanted == std::vector<bool>{true});
+    CHECK(listener.m_pointerId == 3);
+
+    commandQueue->pointerLockChanged(smHandle, true);
+    commandQueue->pointerMoveRelative(
+        smHandle,
+        {.pointerId = 3, .movement = Vec2D(900.0f, 0.0f)});
+    wait_for_server(commandQueue.get());
+    commandQueue->processMessages();
+    CHECK(listener.m_wanted == std::vector<bool>{true});
+
+    commandQueue->pointerUp(
+        smHandle,
+        {.position = Vec2D(150.0f, 150.0f), .pointerId = 3});
+    wait_for_server(commandQueue.get());
+    commandQueue->processMessages();
+    CHECK(listener.m_wanted == std::vector<bool>{true, false});
+  }
+
+  SECTION("a host that refuses is told the ask is over")
+  {
+    commandQueue->canLockPointer(smHandle, true);
+    startDrag(0);
+    commandQueue->pointerLockChanged(smHandle, false);
+    wait_for_server(commandQueue.get());
+    commandQueue->processMessages();
+    CHECK(listener.m_wanted == std::vector<bool>{true, false});
+  }
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
 
 // Captures the view model update emitted by rapid_pointer_events.riv when its
 // state machine reaches the down-driven state.

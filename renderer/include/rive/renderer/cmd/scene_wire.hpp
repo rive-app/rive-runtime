@@ -42,6 +42,9 @@ enum class Kind : uint8_t
   placed,
   set,
   advance,
+  canLockPointer,
+  pointerLockChanged,
+  deviceScale,
   // What the host's headset says this turn, for a lane granted it.
   xr,
   // From it: one answer a turn, a frame where one was asked for, else an

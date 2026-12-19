@@ -4,6 +4,7 @@
 #include "rive/assets/script_asset.hpp"
 #include "rive/custom_property.hpp"
 #include "rive/custom_property_container.hpp"
+#include "rive/pointer_lock.hpp"
 #include "rive/refcnt.hpp"
 #include "rive/generated/assets/script_asset_base.hpp"
 #ifdef WITH_RIVE_SCRIPTING
@@ -190,6 +191,11 @@ public:
   bool hydrateScriptInputs() { return true; }
 #endif
   void scriptDispose();
+  /// Shares the pointer lock it asked for with its backend. False when the
+  /// backend keeps another.
+  bool holdPointerLock(rcp<PointerLock> lock);
+  /// The host answered its pointer lock ask, or took the lock back.
+  void pointerLockChanged(bool locked);
   /// See Artboard::xrDraw and Artboard::xrSessionChanged.
   void xrDraw();
   void xrSessionChanged();

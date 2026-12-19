@@ -8,11 +8,13 @@
 #include "rive/listener_type.hpp"
 #include "rive/math/mat2d.hpp"
 #include "rive/math/vec2d.hpp"
+#include "rive/pointer_lock.hpp"
 #include "rive/scroll_event.hpp"
 #include "rive/span.hpp"
 
 #include <string>
 #include <unordered_set>
+#include <vector>
 
 namespace rive
 {
@@ -242,6 +244,37 @@ public:
       const ScrollEvent& event,
       float timeStamp,
       HitResult* outResult) = 0;
+  /// Drawable protocol: self.pointerLockChange(self, locked). A backend
+  /// without pointer lock leaves this a no-op.
+  virtual void callPointerLockChange(
+      ScriptedObject* object,
+      int selfRef,
+      bool locked)
+  {}
+  /// Keeps the lock one of this backend's objects asked for. False while it
+  /// keeps another.
+  bool holdPointerLock(rcp<PointerLock> lock);
+  /// owner gives up the lock it asked for, or dies holding it.
+  void exitPointerLock(ScriptedObject* owner);
+  /// The lock owner asked for on the pointer, null when it has none.
+  PointerLock* ownedPointerLock(const ScriptedObject* owner, int pointerId)
+      const;
+  /// Whether the host holds the pointer for owner.
+  bool pointerLockedTo(const ScriptedObject* owner, int pointerId) const;
+  /// The host answered owner's ask, or took the lock back.
+  void pointerLockChanged(ScriptedObject* owner, bool locked);
+  /// How far a pointer went since object last heard it, in object's space
+  /// and in the host's pixels. Zero for a pointer new to it and for a press.
+  struct PointerMovement
+  {
+    Vec2D local = Vec2D(0.0f, 0.0f);
+    Vec2D device = Vec2D(0.0f, 0.0f);
+  };
+  PointerMovement trackPointer(
+      const ScriptedObject* object,
+      int pointerId,
+      Vec2D localPosition,
+      ListenerType hitType);
   /// Drawable protocol: self.keyboardEvent(self, invocation) -> stop
   /// propagation.
   virtual bool callKeyboardEvent(
@@ -378,7 +411,16 @@ protected:
   void detachScriptedObjects();
 
 private:
+  struct PointerTrack
+  {
+    const ScriptedObject* object;
+    int pointerId;
+    Vec2D local;
+    Vec2D root;
+  };
   std::unordered_set<ScriptedObject*> m_scriptedObjects;
+  rcp<PointerLock> m_pointerLock;
+  std::vector<PointerTrack> m_pointerTracks;
 };
 
 } // namespace rive

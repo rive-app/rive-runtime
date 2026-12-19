@@ -26,6 +26,16 @@ void rive_web_rt_mark_needs_update(uint32_t vmHandle, uint32_t object)
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     rtMarkNeedsUpdateImpl(vm, object);
 }
+uint32_t rive_web_rt_request_pointer_lock(uint32_t vmHandle, uint32_t object)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return rtRequestPointerLockImpl(vm, object);
+}
+void rive_web_rt_exit_pointer_lock(uint32_t vmHandle, uint32_t object)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    rtExitPointerLockImpl(vm, object);
+}
 void rive_web_rt_budget_exceeded(uint32_t vmHandle, uint32_t ms)
 {
     WasmScriptingVM* vm = bootVmFromHandle(vmHandle);
@@ -2692,6 +2702,8 @@ void rive_web_ffi_release(uint32_t vmHandle, uint32_t handle)
 static void* const kRiveWebCalls[] = {
     (void*)rive_web_rt_log,
     (void*)rive_web_rt_mark_needs_update,
+    (void*)rive_web_rt_request_pointer_lock,
+    (void*)rive_web_rt_exit_pointer_lock,
     (void*)rive_web_rt_budget_exceeded,
     (void*)rive_web_rt_error,
     (void*)rive_web_rt_debug_enter,
