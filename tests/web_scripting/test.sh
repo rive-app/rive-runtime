@@ -39,6 +39,8 @@ HARNESS=out/wasm_debug/web_scripting_harness.mjs
 BASIC=(--expect "init ran on the web" --expect "clocks ok" --expect "random ok"
     --expect "drew frame 2")
 node run.mjs $HARNESS fixture/basic.riv "${BASIC[@]}"
+# The FFI conformance module against the C++ extension linked into the harness.
+guarded node ffi_native_test.mjs $HARNESS
 # Without prepare() the module instantiates inline when scripts start.
 node run.mjs $HARNESS fixture/basic.riv --sync "${BASIC[@]}"
 # A host without a list of its files services every script VM through the
@@ -265,6 +267,8 @@ THREADED=out/wasm_threads_debug/web_scripting_harness.mjs
 # A build with threads refuses at once to load where it cannot share memory.
 REFUSED="harness refused: this build runs threads, which need shared memory, and the page is not cross origin isolated; load the build without threads"
 node run.mjs $THREADED fixture/basic.riv --no-isolation --expect "$REFUSED"
+# Jobs and workers call the C++ FFI extension from pool threads.
+guarded node ffi_native_test.mjs $THREADED
 # A parallel call on pthreads runs one part on each of the page's team
 # threads, as many as riveScripting.parallelParts asks with the page's own.
 # The V8 in node 26 races its tier up of a call into JS against other threads

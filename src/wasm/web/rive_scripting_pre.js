@@ -9622,6 +9622,8 @@ function installRiveScripting(Module) {
             inCallDepth: 0,
             parallelRunning: false,
             lastResult: null,
+            // The last call was a C++ extension's: librive holds take(0).
+            nativeResult: false,
             settledResults: new Map(),
             activeWaits: new Map(),
             nextStandaloneToken: 1,
@@ -9803,7 +9805,11 @@ function installRiveScripting(Module) {
     function ffiThreadEnsure(grantedNames) {
         let missing = false;
         for (const name of grantedNames) {
-            if (!ffiExtensions.has(name) && !ffiThreadLoads.has(name)) {
+            if (
+                !ffiExtensions.has(name) &&
+                !ffiThreadLoads.has(name) &&
+                ffiNativeExtension(name) === null
+            ) {
                 missing = true;
                 break;
             }
@@ -9812,7 +9818,11 @@ function installRiveScripting(Module) {
             ffiThreadLoad(ffiStoreGet(kFfiStoreExtensions));
         }
         for (const name of grantedNames) {
-            if (ffiExtensions.has(name) || ffiThreadWarned.has(name)) {
+            if (
+                ffiExtensions.has(name) ||
+                ffiThreadWarned.has(name) ||
+                ffiNativeExtension(name) !== null
+            ) {
                 continue;
             }
             const load = ffiThreadLoads.get(name);
@@ -10115,6 +10125,7 @@ function installRiveScripting(Module) {
                 // As natively: entering any FFI call drops a result an
                 // earlier call left for take(0).
                 ffiState.lastResult = null;
+                ffiState.nativeResult = false;
                 ffiState.inCallDepth++;
                 onEnter?.();
             },
@@ -10542,13 +10553,15 @@ function installRiveScripting(Module) {
             }
             const extName = module.slice(isMain ? 4 : 9);
             const fnName = extName + '.' + ffiBaseName(name);
-            const known = ffiExtensions.has(extName) || ffiThreadLoads.has(extName);
+            const native = ffiNativeExtension(extName) !== null;
+            const known =
+                native || ffiExtensions.has(extName) || ffiThreadLoads.has(extName);
             if (known && !ffiState.grantedNames.has(extName)) {
                 return () => {
                     throw new Error(fnName + ': extension is not granted to this file');
                 };
             }
-            if (ffiState.grantedNames.has(extName) && !ffiExtensions.has(extName)) {
+            if (!native && ffiState.grantedNames.has(extName) && !ffiExtensions.has(extName)) {
                 return () => {
                     throw new Error(
                         'failed to call unlinked import function ' + module + '.' + name +
@@ -10558,6 +10571,133 @@ function installRiveScripting(Module) {
             }
             return unlinkedImport(module, name);
         };
+    }
+
+    // --- C++ extensions ----------------------------------------------------
+    //
+    // An extension linked into librive takes its caller first: the VM on the
+    // main lane, kFfiLaneEnv in a lane. It is linked ahead of a JS namesake.
+    const kFfiLaneEnv = 1;
+    // The scope of the C++ extension call running on this thread.
+    let nativeCall = null;
+    // How many copies of module memory librive holds for this thread's calls.
+    let nativeStaged = 0;
+
+    // librive's rule for a name, checked here as a module picks what it imports.
+    const kFfiNativeName = /^[A-Za-z0-9._-]{1,256}$/;
+    // By name. Kept, as registration closed before any read.
+    const ffiNatives = new Map();
+    function ffiNativeExtension(name) {
+        let found = ffiNatives.get(name);
+        if (found !== undefined) {
+            return found;
+        }
+        if (host === null || !kFfiNativeName.test(name)) {
+            return null;
+        }
+        found = null;
+        const rowsOf = host?.exports?.['_rive_web_ffi_natives'];
+        if (typeof rowsOf === 'function' && typeof host.tableFunction === 'function') {
+            const mark = host.stackSave();
+            try {
+                const out = host.stackAlloc(8);
+                const namePtr = host.stackAlloc(name.length + 1);
+                host.writeUtf8(name, namePtr, name.length + 1);
+                const read = (lane) => {
+                    const fns = new Map();
+                    if (!rowsOf(namePtr, lane, out)) {
+                        return null;
+                    }
+                    const words = new Uint32Array(host.heapU8().buffer);
+                    // Each row: name, function, signature.
+                    const first = words[out >>> 2] >>> 2;
+                    const count = words[(out >>> 2) + 1];
+                    for (let i = 0; i < count; i++) {
+                        fns.set(
+                            host.utf8(words[first + i * 3]),
+                            host.tableFunction(words[first + i * 3 + 1])
+                        );
+                    }
+                    return fns;
+                };
+                const main = read(0);
+                if (main !== null) {
+                    found = { main, lane: read(1) };
+                }
+            } finally {
+                host.stackRestore(mark);
+            }
+        }
+        if (found !== null) {
+            ffiNatives.set(name, found);
+        }
+        return found;
+    }
+
+    // One module's imports of a C++ extension. scope.enter throws where the
+    // module may not call, and scope.fault takes a throw out of the function.
+    function ffiNativeImports(extName, fns, scope) {
+        const imports = {};
+        for (const [field, fn] of fns) {
+            const fnName = extName + '.' + ffiBaseName(field);
+            imports[field] = (...args) => {
+                scope.enter(fnName);
+                const outer = nativeCall;
+                const staged = nativeStaged;
+                nativeCall = scope;
+                let result;
+                try {
+                    result = fn(scope.env, ...args);
+                } catch (error) {
+                    scope.trap = null;
+                    scope.fault(error);
+                    throw error;
+                } finally {
+                    nativeCall = outer;
+                    if (nativeStaged !== staged) {
+                        nativeStaged = staged;
+                        host.exports['_rive_web_ffi_unstage'](staged);
+                    }
+                }
+                if (scope.trap !== null) {
+                    const trap = scope.trap;
+                    scope.trap = null;
+                    throw new Error(trap);
+                }
+                scope.leave();
+                return result;
+            };
+        }
+        return imports;
+    }
+
+    // Links librive's extName, if it has one. A lane gets only ffi-lane:.
+    function ffiLinkNative(imports, extName, ffiState, scope, lane) {
+        const native = ffiNativeExtension(extName);
+        if (native === null) {
+            return false;
+        }
+        ffiState.linked.add(extName);
+        const link = (prefix, fns, fields) =>
+            ffiLink(imports, prefix, extName, () => ffiNativeImports(extName, fns, scope), null, fields);
+        if (!lane) {
+            link('ffi:', native.main, ffiState.mainFields);
+        }
+        link('ffi-lane:', native.lane, ffiState.laneFields);
+        return true;
+    }
+
+    // The calling module's bytes, or null for a range outside its memory.
+    function ffiNativeRange(appAddr, size) {
+        try {
+            const buffer = nativeCall?.getMemory().buffer;
+            return buffer !== undefined && appAddr + size <= buffer.byteLength
+                ? new Uint8Array(buffer, appAddr, size)
+                : null;
+        } catch {
+            // A module still starting has no memory to hand over.
+            return null;
+        }
     }
 
     // Links extName's imports from factory into imports under prefix,
@@ -10742,7 +10882,46 @@ function installRiveScripting(Module) {
                 : null;
         const mintWait = host?.exports?.['_rive_web_ffi_mint_wait'];
         const settleWait = host?.exports?.['_rive_web_ffi_settle_wait'];
+        const nativeScope = {
+            env: entry.ctx.vm,
+            getMemory: getEntryMemory,
+            trap: null,
+            enter: (fnName) => {
+                if (entry.ctx.vm === 0) {
+                    throw new Error(fnName + ': script VM was released');
+                }
+                if (entry.ffi.parallelRunning) {
+                    throw new Error(
+                        fnName + ': FFI calls are not allowed during a parallel call'
+                    );
+                }
+                entry.ffi.lastResult = null;
+                entry.ffi.nativeResult = true;
+            },
+            // The engine refusing an argument's type before the function ran
+            // is the module's own and left librive whole.
+            fault: (error) => {
+                entry.ffi.nativeResult = false;
+                if (
+                    !(error instanceof TypeError) ||
+                    host.exports['_rive_web_ffi_in_call']?.(entry.ctx.vm) !== 0
+                ) {
+                    entry.ctx.hostFault = true;
+                }
+            },
+            // What librive raised on the VM itself, as after a core op.
+            leave: () => {
+                if (entry.ctx.raised !== null) {
+                    const raised = entry.ctx.raised;
+                    entry.ctx.raised = null;
+                    throw new Error(raised);
+                }
+            },
+        };
         for (const extName of entry.ffi.grantedNames) {
+            if (ffiLinkNative(imports, extName, entry.ffi, nativeScope, false)) {
+                continue;
+            }
             const extRecord = ffiExtensions.get(extName);
             if (extRecord === undefined) {
                 continue;
@@ -10793,7 +10972,11 @@ function installRiveScripting(Module) {
                     token,
                     outPtr,
                     outCap,
-                    nativeFfi ? nativeFfi['take'] : null
+                    // take(0) is librive's only after a C++ extension call.
+                    nativeFfi
+                        ? (t, p, c) =>
+                              t !== 0 || entry.ffi.nativeResult ? nativeFfi['take'](t, p, c) : 0
+                        : null
                 ),
             'release': (handle) => {
                 handle >>>= 0;
@@ -10817,20 +11000,24 @@ function installRiveScripting(Module) {
         return imports;
     }
 
+    // A module picks its export names and they go on librive's stack. No flag
+    // librive knows is this long.
+    const kFlagExportLimit = 64;
+
     // Before its lanes compile and a start liftStart left in place runs, as
     // top levels already pass strings and a refused module must do neither.
     function announceExports(entry, module) {
-        const mark = host.stackSave();
         for (const { name } of WebAssembly.Module.exports(module)) {
-            if (!name.startsWith('__rive')) {
+            if (!name.startsWith('__rive') || name.length > kFlagExportLimit) {
                 continue;
             }
+            const mark = host.stackSave();
             const capacity = name.length * 3 + 1;
             const ptr = host.stackAlloc(capacity);
             host.writeUtf8(name, ptr, capacity);
             host.exports['_rive_web_vm_module_export'](entry.ctx.vm, ptr);
+            host.stackRestore(mark);
         }
-        host.stackRestore(mark);
         const refusal =
             host.exports['_rive_web_vm_start_refusal'](entry.ctx.vm);
         if (refusal !== 0) {
@@ -11082,15 +11269,11 @@ function installRiveScripting(Module) {
         }
     }
 
-    // A worker lane's take() of a result its page delivered through librive,
-    // copied from librive's heap into the lane's memory.
-    function ffiWorkerTake(lane, getMemory, token, outPtr, outCap) {
-        const take = host?.exports?.['_rive_web_ffi_worker_take'];
-        if (typeof take !== 'function' || token === 0) {
-            return 0;
-        }
+    // Copies what librive holds for a lane's take() into the lane's memory:
+    // take(out, capacity) copies a result that fits and reports its size.
+    function ffiTakeFromLibrive(take, getMemory, outPtr, outCap) {
         // Without a buffer librive reports the size and keeps the result.
-        const size = take(lane, token, 0, 0) >>> 0;
+        const size = take(0, 0) >>> 0;
         if (size === 0 || size > outCap) {
             return size;
         }
@@ -11103,12 +11286,34 @@ function installRiveScripting(Module) {
             throw new Error('rive_ffi_v1.take: out of memory');
         }
         try {
-            take(lane, token, ptr, size);
+            take(ptr, size);
             new Uint8Array(buffer, outPtr, size).set(host.heapU8().subarray(ptr, ptr + size));
         } finally {
             host.free(ptr);
         }
         return size;
+    }
+
+    // A worker lane's take() of a result its page delivered through librive,
+    // copied from librive's heap into the lane's memory.
+    function ffiWorkerTake(lane, getMemory, token, outPtr, outCap) {
+        const take = host?.exports?.['_rive_web_ffi_worker_take'];
+        return typeof take === 'function'
+            ? ffiTakeFromLibrive(
+                  (out, capacity) => take(lane, token, out, capacity),
+                  getMemory,
+                  outPtr,
+                  outCap
+              )
+            : 0;
+    }
+
+    // A lane's take(0) of the result its last C++ extension call left.
+    function ffiLaneTake(getMemory, outPtr, outCap) {
+        const take = host?.exports?.['_rive_web_ffi_lane_take'];
+        return typeof take === 'function'
+            ? ffiTakeFromLibrive(take, getMemory, outPtr, outCap)
+            : 0;
     }
 
     // A lane's FFI imports: what each granted extension loaded on this
@@ -11119,7 +11324,26 @@ function installRiveScripting(Module) {
             if (isWorkerThread) {
                 ffiThreadEnsure(laneFfiState.grantedNames);
             }
+            const nativeScope = {
+                env: kFfiLaneEnv,
+                getMemory,
+                trap: null,
+                enter: (fnName) => {
+                    if (laneFfiState.ended) {
+                        throw new Error(fnName + ': script VM was released');
+                    }
+                    laneFfiState.lastResult = null;
+                    laneFfiState.nativeResult = true;
+                },
+                fault: () => {
+                    laneFfiState.nativeResult = false;
+                },
+                leave: () => {},
+            };
             for (const extName of laneFfiState.grantedNames) {
+                if (ffiLinkNative(extra, extName, laneFfiState, nativeScope, true)) {
+                    continue;
+                }
                 const extRecord = ffiExtensions.get(extName);
                 if (extRecord === undefined) {
                     continue;
@@ -11161,9 +11385,16 @@ function installRiveScripting(Module) {
                         token,
                         outPtr,
                         outCap,
-                        laneFfiState.kind === 'worker'
-                            ? (t, p, c) => ffiWorkerTake(lane, getMemory, t, p, c)
-                            : null
+                        (t, p, c) => {
+                            if (t === 0) {
+                                return laneFfiState.nativeResult
+                                    ? ffiLaneTake(getMemory, p, c)
+                                    : 0;
+                            }
+                            return laneFfiState.kind === 'worker'
+                                ? ffiWorkerTake(lane, getMemory, t, p, c)
+                                : 0;
+                        }
                     ),
             };
             return extra;
@@ -11183,6 +11414,7 @@ function installRiveScripting(Module) {
             compiled.job = null;
             idle.timers.clear();
             idle.ffiState.lastResult = null;
+            idle.ffiState.nativeResult = false;
             idle.ffiState.settledResults.clear();
             return idle;
         }
@@ -12582,6 +12814,48 @@ function installRiveScripting(Module) {
             runner.releaseGrantSet(id);
         },
 
+        // For librive's own snapshot: a grant set's names and configs.
+        ffiGrantList(id) {
+            return [...ffiSnapshotGrants(id, false).grantConfigs];
+        },
+
+        // Copies the calling module's bytes into librive for a C++
+        // extension, or only checks the range when dst is 0.
+        ffiNativeRead(appAddr, dst, size, staged) {
+            const bytes = ffiNativeRange(appAddr, size);
+            if (bytes === null) {
+                return 0;
+            }
+            if (dst !== 0 && size > 0) {
+                host.heapU8().set(bytes, dst >>> 0);
+                if (counters.on) counters.bytesRead += size;
+            }
+            if (staged) {
+                nativeStaged++;
+            }
+            return 1;
+        },
+
+        ffiNativeWrite(appAddr, src, size) {
+            const bytes = ffiNativeRange(appAddr, size);
+            if (bytes === null) {
+                return 0;
+            }
+            if (src !== 0 && size > 0) {
+                src >>>= 0;
+                bytes.set(host.heapU8().subarray(src, src + size));
+                if (counters.on) counters.bytesWritten += size;
+            }
+            return 1;
+        },
+
+        // A call's first trap, which its import throws once it returns.
+        ffiNativeTrap(text) {
+            if (nativeCall !== null) {
+                nativeCall.trap ??= text;
+            }
+        },
+
         // The script stopped waiting: the call's signal aborts and its
         // result, if it comes, is dropped. Its pin stays until it settles or
         // the VM goes, as the extension may still be using the object.
@@ -12925,6 +13199,10 @@ function installRiveScripting(Module) {
     runner['retainGrantSet'] = runner.retainGrantSet;
     runner['releaseGrantSet'] = runner.releaseGrantSet;
     runner['destroyGrantSet'] = runner.destroyGrantSet;
+    runner['ffiGrantList'] = runner.ffiGrantList;
+    runner['ffiNativeRead'] = runner.ffiNativeRead;
+    runner['ffiNativeWrite'] = runner.ffiNativeWrite;
+    runner['ffiNativeTrap'] = runner.ffiNativeTrap;
     runner['ffiCancelWait'] = runner.ffiCancelWait;
     runner['ffiFinishWake'] = runner.ffiFinishWake;
     Module['riveScripting'] = runner;

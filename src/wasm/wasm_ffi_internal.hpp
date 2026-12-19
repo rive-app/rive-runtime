@@ -124,7 +124,8 @@ struct FfiGrantSnapshot
 };
 
 /// Resolves grantSetId against the registered extensions. Returns null for
-/// grant set 0 or an unknown id (which grant nothing).
+/// grant set 0 or an unknown id (which grant nothing). On the web the
+/// runner holds the grant sets, so this asks it on the calling thread.
 std::shared_ptr<const FfiGrantSnapshot> ffiSnapshotGrants(
     uint32_t grantSetId,
     const void* vmId);
@@ -164,6 +165,10 @@ struct FfiVmBridge
 /// WAMR inside initRuntime(). An extension WAMR refuses is logged and left
 /// unavailable (its imports stay unlinked); the others still register.
 void registerFfiExtensionsWithWamr();
+#else
+/// Closes FFI extension registration as the first script VM is made. The
+/// runner links each module's imports to the extensions registered by then.
+void closeFfiRegistration();
 #endif
 
 /// Answers rive_ffi_v1.has(module, field) for WAMR / C++ extensions from the

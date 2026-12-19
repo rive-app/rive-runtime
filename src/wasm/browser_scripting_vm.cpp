@@ -2,6 +2,7 @@
 
 #include "rive/wasm/browser_scripting_vm.hpp"
 #include "rive/wasm/wasm_workers.hpp"
+#include "wasm_ffi_internal.hpp"
 
 #include <emscripten/em_js.h>
 #include <emscripten/emscripten.h>
@@ -45,6 +46,8 @@ EM_JS(int, riveWebAttachRunner, (double pageOrigin), {
             const fn = HEAPU32[(_rive_web_calls() >> 2) + index];
             return fn === 0 ? undefined : wasmTable.get(fn);
         },
+        // A C++ extension's function, by its pointer.
+        tableFunction: (fn) => wasmTable.get(fn),
         heapU8: () => HEAPU8,
         heapF64: () => HEAPF64,
         stackSave: stackSave,
@@ -218,6 +221,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_ffi_enter(uint32_t vm)
 extern "C" EMSCRIPTEN_KEEPALIVE void rive_web_ffi_leave(uint32_t vm)
 {
   ((BrowserScriptingVM*)(uintptr_t)vm)->leaveFfiCall();
+}
+
+// Whether a throw out of a C++ extension's function unwound it mid call.
+extern "C" EMSCRIPTEN_KEEPALIVE int rive_web_ffi_in_call(uint32_t vm)
+{
+  return ((BrowserScriptingVM*)(uintptr_t)vm)->inFfiCall();
 }
 
 // --- JS FFI across threads ---------------------------------------------------
@@ -433,6 +442,9 @@ std::unique_ptr<BrowserScriptingVM> BrowserScriptingVM::make(
 #ifdef __EMSCRIPTEN_PTHREADS__
   riveWebAttachThreads();
 #endif
+  // Before the lanes attach, which copy the snapshot.
+  closeFfiRegistration();
+  vm->setFfiGrantSnapshot(ffiSnapshotGrants(ffiGrants, vm.get()));
   riveWebRegister(
       handleOf(vm.get()),
       module.data(),
@@ -558,7 +570,7 @@ WasmScriptingVM::CallOutcome BrowserScriptingVM::callF64(
   {
     return CallOutcome::trapped;
   }
-  // As natively: a JS extension's call holds views into module memory.
+  // As natively, and a JS extension's call holds views into module memory.
   if (inFfiCall())
   {
     recordTrap(name, "cannot re-enter script module during an FFI call");

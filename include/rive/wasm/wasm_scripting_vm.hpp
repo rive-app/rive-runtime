@@ -489,6 +489,10 @@ public:
   {
     return m_ffiSnapshot.get();
   }
+  void setFfiGrantSnapshot(std::shared_ptr<const FfiGrantSnapshot> snapshot)
+  {
+    m_ffiSnapshot = std::move(snapshot);
+  }
   bool hasFfiGrant(uint32_t extId) const;
   /// This VM's nextWasmFfiOwnerId (wasm_lane.hpp), for its FFI overflow
   /// results.

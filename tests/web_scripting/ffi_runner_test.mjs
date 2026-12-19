@@ -1748,4 +1748,158 @@ function hasProbe(runner, mock) {
     assert.equal(sim.store.has(g), false);
 }
 
+// ---------------------------------------------------------------------------
+// A module picks the names it imports: librive hears only well formed ones
+// ---------------------------------------------------------------------------
+{
+    const asked = new Set();
+    const runner = installRiveScripting({});
+    const mock = createMockHost({
+        tableFunction: () => null,
+        exports: {
+            _rive_web_ffi_natives: (namePtr) => {
+                asked.add(mock.strings.get(namePtr));
+                return 0;
+            },
+        },
+    });
+    runner.attach(mock.host);
+    const wasm = bridgeModule([
+        { mod: 'ffi:acme.none', name: 'f', params: [], results: [I32] },
+        { mod: 'ffi:' + 'a'.repeat(100000), name: 'g', params: [], results: [I32] },
+        { mod: 'ffi:bad name', name: 'h', params: [], results: [I32] },
+    ]);
+    runner.register(1, wasm, 0);
+    assert.equal(runner.start(1), null);
+    assert.deepEqual([...asked], ['acme.none']);
+}
+
+// ---------------------------------------------------------------------------
+// A module picks its export names: only ones a flag could have reach librive,
+// one at a time
+// ---------------------------------------------------------------------------
+{
+    const announced = [];
+    let top = 0;
+    let peak = 0;
+    const runner = installRiveScripting({});
+    const mock = createMockHost({
+        stackSave: () => top,
+        stackAlloc: (size) => {
+            top += size;
+            peak = Math.max(peak, top);
+            return 256;
+        },
+        stackRestore: (mark) => {
+            top = mark;
+        },
+        exports: {
+            _rive_web_vm_module_export: (vm, ptr) => {
+                announced.push(mock.strings.get(ptr));
+            },
+        },
+    });
+    runner.attach(mock.host);
+    const body = [0x00, 0x41, 0x00, 0x0b];
+    const flags = ['__riveUtf16Strings', '__riveFuelCheck', '__riveFuelShift'];
+    const wasm = bridgeModule(
+        [],
+        [...flags, '__rive' + 'a'.repeat(100000), 'plain'].map((name) => ({
+            name,
+            params: [],
+            results: [I32],
+            body,
+        }))
+    );
+    runner.register(1, wasm, 0);
+    assert.equal(runner.start(1), null);
+    assert.deepEqual(announced, flags);
+    assert.equal(
+        peak,
+        Math.max(...flags.map((name) => name.length * 3 + 1)),
+        'one name on the stack at a time'
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A C++ extension's function called with the wrong type traps the module. Any
+// other throw, or one with the call under way, faults the host
+// ---------------------------------------------------------------------------
+{
+    const I64 = 0x7e;
+    // (env: i32, value: i32) -> i32, as an adapter.
+    const adapterOf = (body) =>
+        new WebAssembly.Instance(
+            new WebAssembly.Module(
+                new Uint8Array(
+                    moduleOf(
+                        section(1, vector([[0x60, 2, I32, I32, 1, I32]])),
+                        section(3, vector([[0]])),
+                        section(7, vector([[...named('f'), 0, 0]])),
+                        section(10, vector([[body.length, ...body]]))
+                    )
+                )
+            )
+        ).exports.f;
+    const returning = adapterOf([0x00, 0x20, 0x01, 0x0b]);
+    const trapping = adapterOf([0x00, 0x00, 0x0b]);
+    const kRows = 2048;
+    const kOut = 2032;
+    const kHostFault = 3;
+    const cases = [
+        { adapter: returning, param: I64, inCall: 0, outcome: kTrapped, trap: /BigInt/ },
+        { adapter: returning, param: I64, inCall: 1, outcome: kHostFault, trap: /BigInt/ },
+        { adapter: trapping, param: I32, inCall: 0, outcome: kHostFault, trap: /unreachable/ },
+    ];
+    for (const { adapter, param, inCall, outcome, trap } of cases) {
+        const runner = installRiveScripting({});
+        const mock = createMockHost({
+            stackAlloc: (size) => (size === 8 ? kOut : 256),
+            tableFunction: () => adapter,
+            exports: {
+                _rive_web_ffi_natives: (namePtr, lane, out) => {
+                    const words = new Uint32Array(mock.heap);
+                    words[out >>> 2] = kRows;
+                    words[(out >>> 2) + 1] = lane ? 0 : 1;
+                    words[kRows >>> 2] = fieldPtr;
+                    return 1;
+                },
+                _rive_web_ffi_in_call: () => inCall,
+            },
+        });
+        const fieldPtr = mock.allocString('f');
+        runner.attach(mock.host);
+        const wasm = bridgeModule(
+            [
+                { mod: 'ffi:acme.native', name: 'f', params: [param], results: [I32] },
+                { mod: 'rive_ffi_v1', name: 'take', params: [I32, I32, I32], results: [I32] },
+            ],
+            [
+                {
+                    name: 'callIt',
+                    params: [],
+                    results: [I32],
+                    body: [0x00, param === I64 ? 0x42 : 0x41, 0x01, 0x10, 0x00, 0x0b],
+                },
+            ]
+        );
+        runner.register(1, wasm, runner['createGrantSet'](['acme.native']));
+        assert.equal(runner.start(1), null);
+        const trapPtr = 1024;
+        assert.equal(
+            runner.call(1, mock.allocString('callIt'), 0, 0, 0, trapPtr, 256),
+            outcome
+        );
+        assert.match(mock.strings.get(trapPtr), trap);
+        if (outcome === kTrapped) {
+            // The call that never ran left no result, so librive is not asked.
+            const asked = mock.hostCalls.length;
+            mock.f64.fill(0, 8, 11);
+            assert.equal(runner.call(1, mock.allocString('take'), 3, 64, 0, trapPtr, 256), kOk);
+            assert.equal(mock.f64[0], 0);
+            assert.equal(mock.hostCalls.length, asked);
+        }
+    }
+}
+
 console.log('ffi runner ok');

@@ -19,8 +19,12 @@
 #else
 #include <emscripten/emscripten.h>
 #include <emscripten/threading.h>
-extern "C" void riveWebFfiCancelWait(uint32_t vm, uint32_t token);
-extern "C" void riveWebFfiFinishWake(uint32_t vm, uint32_t token);
+extern "C" EM_IMPORT(riveWebFfiCancelWait) void riveWebFfiCancelWait(
+    uint32_t vm,
+    uint32_t token);
+extern "C" EM_IMPORT(riveWebFfiFinishWake) void riveWebFfiFinishWake(
+    uint32_t vm,
+    uint32_t token);
 #endif
 #include <mutex>
 #include <thread>

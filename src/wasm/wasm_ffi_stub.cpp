@@ -1,14 +1,5 @@
-// rive_ffi_v1 for builds whose scripts cannot reach runtime extensions, so
-// every function in rive/wasm/ffi_abi.h links in every build and fails closed:
-//
-// - without the AnimaScript (WASM) VM (WITH_RIVE_SCRIPTING_WASM undefined):
-//   registration reports RIVE_FFI_ERR_UNAVAILABLE, grant sets are 0, and
-//   everything else is a no-op;
-// - on the web, where scripts run on the browser's own wasm engine and host
-//   extensions are JS (riveScripting.registerExtension): wasm_ffi.cpp keeps
-//   registration, grant sets and completions, and only the functions a
-//   native adapter calls from inside a script call live here. No script call
-//   ever reaches them, so they enter nothing.
+// rive_ffi_v1 for builds without the AnimaScript (WASM) VM: every function in
+// rive/wasm/ffi_abi.h links and fails closed.
 //
 // rive_ffi_status_message and rive_ffi_utf16_to_utf8 live in
 // wasm_ffi_common.cpp, built everywhere.
@@ -120,14 +111,7 @@ extern "C"
   }
 
   void rive_ffi_async_drop(rive_ffi_completion completion) { (void)completion; }
-} // extern "C"
 
-#endif // !WITH_RIVE_SCRIPTING_WASM
-
-#if !defined(WITH_RIVE_SCRIPTING_WASM) || defined(__EMSCRIPTEN__)
-
-extern "C"
-{
   int rive_ffi_enter_vm(
       void* execEnv,
       uint32_t extId,
@@ -394,4 +378,4 @@ extern "C"
   }
 } // extern "C"
 
-#endif // !WITH_RIVE_SCRIPTING_WASM || __EMSCRIPTEN__
+#endif // !WITH_RIVE_SCRIPTING_WASM

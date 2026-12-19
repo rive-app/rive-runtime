@@ -5,6 +5,7 @@
 
 #include "rive/wasm/wasm_scripting_vm.hpp"
 
+#include <emscripten/em_macros.h>
 #ifdef __EMSCRIPTEN_PTHREADS__
 #include <pthread.h>
 #endif
@@ -96,8 +97,13 @@ private:
 
 } // namespace rive
 
-extern "C" void riveWebFfiCancelWait(uint32_t vm, uint32_t token);
-extern "C" void riveWebFfiFinishWake(uint32_t vm, uint32_t token);
+// Imported by name, or a release link finds no definition from another file.
+extern "C" EM_IMPORT(riveWebFfiCancelWait) void riveWebFfiCancelWait(
+    uint32_t vm,
+    uint32_t token);
+extern "C" EM_IMPORT(riveWebFfiFinishWake) void riveWebFfiFinishWake(
+    uint32_t vm,
+    uint32_t token);
 
 #endif
 #endif

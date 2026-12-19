@@ -194,6 +194,29 @@ on the page. So:
   the VM's guard (`rive_web_ffi_enter`/`leave`), so a module call or frame
   collection it reaches refuses as for a native extension.
 
+## C++ runtime extensions
+
+An extension compiled into librive registers as natively, with
+`rive::ffi::registerExtension` before the first script VM, and runs the same
+generated adapters. The runner binds a granted module's `ffi:` and
+`ffi-lane:` imports to them through librive's function table
+(`rive_web_ffi_natives`) and passes the caller first: the VM on the main
+lane, and in a lane a constant librive resolves to the thread's current lane.
+
+- A script module's memory is not librive's, so an adapter's reads copy the
+  bytes into librive for the length of the call (`ffiNativeRead`) and its
+  results are copied back (`ffiNativeWrite`). No view aliases script memory.
+- A trap is noted (`ffiNativeTrap`) and thrown by the import once the
+  function returns, so it never unwinds C++ frames.
+- An import's types are not checked against the function's at link. A call
+  the engine refuses for an argument's type traps the module, and one it
+  takes converts as JS numbers do.
+- Grant sets are the runner's, shared with JS extensions: librive builds a
+  VM's snapshot from the runner's list as the VM is made.
+- Pool threads load nothing, as the functions are in every thread's table.
+- It is linked ahead of a JS extension registered under the same name, on
+  every thread alike.
+
 ## Limits
 
 The host sets the main call budget and the audio hard limit through

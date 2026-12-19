@@ -10,7 +10,9 @@
 #ifndef __EMSCRIPTEN__
 #include "wasm_export.h"
 #else
+#include "rive/wasm/browser_scripting_vm.hpp"
 #include <emscripten/em_js.h>
+#include <emscripten/emscripten.h>
 #endif
 
 #include <algorithm>
@@ -18,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
@@ -35,7 +38,8 @@ using namespace rive;
 // whose ids FileImportOptions::ffiGrants carries; the C ABI forwards to it so
 // there is one id space.
 // clang-format off
-EM_JS_DEPS(riveWebFfiGrants, "$UTF8ToString");
+EM_JS_DEPS(riveWebFfiGrants,
+           "$UTF8ToString,$lengthBytesUTF8,$stringToUTF8,malloc");
 
 EM_JS(uint32_t, riveWebFfiCreateGrantSet, (const void* grants, uint32_t count), {
     const runner = Module['riveScripting'];
@@ -64,6 +68,43 @@ EM_JS(void, riveWebFfiRetainGrantSet, (uint32_t id), {
 EM_JS(void, riveWebFfiReleaseGrantSet, (uint32_t id), {
     Module['riveScripting']?.['releaseGrantSet']?.(id >>> 0);
 });
+
+// A malloc'd run of name and config pairs, each zero terminated, for the
+// grants a VM made now would hold. Null when it would hold none.
+EM_JS(char*, riveWebFfiGrantList, (uint32_t id, uint32_t* outSize), {
+    const pairs = Module['riveScripting']?.['ffiGrantList']?.(id >>> 0) ?? [];
+    // As a C string ends: at its first zero.
+    const cut = (part) => part.split("\0")[0];
+    let text = "";
+    for (const pair of pairs) {
+        text += cut(pair[0]) + "\0" + cut(pair[1]) + "\0";
+    }
+    const size = lengthBytesUTF8(text);
+    HEAPU32[outSize >>> 2] = size;
+    if (size === 0) {
+        return 0;
+    }
+    const ptr = _malloc(size + 1);
+    if (ptr !== 0) {
+        stringToUTF8(text, ptr, size + 1);
+    }
+    return ptr;
+});
+
+// The memory of the module whose call into an extension runs on this thread,
+// which only its runner reaches. A null dst or src only checks the range.
+EM_JS(int, riveWebFfiRead, (uint32_t appAddr, void* dst, uint32_t size, int staged), {
+    return Module['riveScripting']['ffiNativeRead'](appAddr >>> 0, dst, size >>> 0, staged);
+});
+
+EM_JS(int, riveWebFfiWrite, (uint32_t appAddr, const void* src, uint32_t size), {
+    return Module['riveScripting']['ffiNativeWrite'](appAddr >>> 0, src, size >>> 0);
+});
+
+// Throws message from the import the module called, once the call returns.
+EM_JS(void, riveWebFfiTrap, (const char* message), {
+    Module['riveScripting']['ffiNativeTrap'](UTF8ToString(message));
+});
 // clang-format on
 #endif
 
@@ -74,11 +115,11 @@ namespace
 
 // Entered with rive_ffi_enter_vm, or rive_ffi_enter_lane_or_vm on the main
 // lane: the VM's in-call guard is armed and leave must disarm it.
-[[maybe_unused]] constexpr uint32_t kCtxVmGuard = 1u << 0;
+constexpr uint32_t kCtxVmGuard = 1u << 0;
 // Entered with rive_ffi_enter_worker_async: lane is a WasmWorker.
-[[maybe_unused]] constexpr uint32_t kCtxWorker = 1u << 1;
+constexpr uint32_t kCtxWorker = 1u << 1;
 // Entered with rive_ffi_enter_vm: rive_ffi_async_start may use it.
-[[maybe_unused]] constexpr uint32_t kCtxEnteredVm = 1u << 2;
+constexpr uint32_t kCtxEnteredVm = 1u << 2;
 // A worker-posted call's main thunk: no script is running, so traps reject
 // the call's completion instead.
 constexpr uint32_t kCtxThunk = 1u << 3;
@@ -171,15 +212,31 @@ std::string trapText(const char* fnName, const char* message)
   return msg;
 }
 
+// How an adapter reaches the module that called it: WAMR's instance, or on
+// the web the runner, which copies module memory in and out.
 #ifndef __EMSCRIPTEN__
-void setWamrTrap(void* moduleInst, const char* fnName, const char* message)
+void* moduleInstOf(void* execEnv)
+{
+  return wasm_runtime_get_module_inst(
+      reinterpret_cast<wasm_exec_env_t>(execEnv));
+}
+
+// The VM of a call on the main lane, null in a lane.
+WasmScriptingVM* mainVmOf(void* execEnv)
+{
+  auto env = reinterpret_cast<wasm_exec_env_t>(execEnv);
+  auto* vm = static_cast<WasmScriptingVM*>(wasm_runtime_get_user_data(env));
+  return vm != nullptr ? vm : WasmScriptingVM::fromExecEnv(execEnv, true);
+}
+
+// Traps the script call once the adapter returns. The first trap wins.
+void trapScript(void* moduleInst, const char* fnName, const char* message)
 {
   if (moduleInst == nullptr)
   {
     return;
   }
   auto inst = reinterpret_cast<wasm_module_inst_t>(moduleInst);
-  // The first trap of a call wins.
   if (wasm_runtime_get_exception(inst) != nullptr)
   {
     return;
@@ -187,20 +244,139 @@ void setWamrTrap(void* moduleInst, const char* fnName, const char* message)
   wasm_runtime_set_exception(inst, trapText(fnName, message).c_str());
 }
 
-bool validateAppRange(wasm_module_inst_t inst, uint32_t addr, uint32_t size)
+bool moduleHolds(void* moduleInst, uint32_t addr, uint32_t size)
 {
-  if (inst == nullptr || uint64_t(addr) + uint64_t(size) > 0xffffffffull)
+  return uint64_t(addr) + uint64_t(size) <= 0xffffffffull &&
+         wasm_runtime_validate_app_addr(
+             reinterpret_cast<wasm_module_inst_t>(moduleInst),
+             addr,
+             size);
+}
+
+// The bytes at addr for the length of the call. False out of range.
+bool moduleView(
+    void* moduleInst,
+    uint32_t addr,
+    uint32_t size,
+    const void** out)
+{
+  if (!moduleHolds(moduleInst, addr, size))
   {
     return false;
   }
-  return wasm_runtime_validate_app_addr(inst, addr, size);
+  *out = wasm_runtime_addr_app_to_native(
+      reinterpret_cast<wasm_module_inst_t>(moduleInst),
+      addr);
+  return true;
+}
+
+bool moduleRead(void* moduleInst, uint32_t addr, void* dst, uint32_t size)
+{
+  const void* src = nullptr;
+  if (!moduleView(moduleInst, addr, size, &src))
+  {
+    return false;
+  }
+  memcpy(dst, src, size);
+  return true;
+}
+
+bool moduleWrite(
+    void* moduleInst,
+    uint32_t addr,
+    const void* src,
+    uint32_t size)
+{
+  const void* dst = nullptr;
+  if (!moduleView(moduleInst, addr, size, &dst))
+  {
+    return false;
+  }
+  // The data may be a view of the same module memory.
+  memmove(const_cast<void*>(dst), src, size);
+  return true;
+}
+#else
+// An adapter's execEnv is its VM on the main lane and this in a lane, which
+// its thread knows.
+constexpr uintptr_t kWebLaneEnv = 1;
+// Stands for the module instance where a call has script memory.
+void* const kWebModule = reinterpret_cast<void*>(uintptr_t(1));
+// A script picks a view's size, so a larger one is checked before it is
+// allocated here.
+constexpr uint32_t kStageUnchecked = 64 * 1024;
+// Module memory copied into librive for the calls running on this thread. The
+// runner counts the copies and drops a call's own once its function returns.
+thread_local std::vector<std::unique_ptr<uint8_t[]>> t_staged;
+
+void* moduleInstOf(void*) { return kWebModule; }
+
+WasmScriptingVM* mainVmOf(void* execEnv)
+{
+  return reinterpret_cast<uintptr_t>(execEnv) == kWebLaneEnv
+             ? nullptr
+             : static_cast<BrowserScriptingVM*>(execEnv);
+}
+
+void trapScript(void* moduleInst, const char* fnName, const char* message)
+{
+  if (moduleInst != nullptr)
+  {
+    riveWebFfiTrap(trapText(fnName, message).c_str());
+  }
+}
+
+bool moduleHolds(void*, uint32_t addr, uint32_t size)
+{
+  return riveWebFfiRead(addr, nullptr, size, 0) != 0;
+}
+
+bool moduleView(
+    void* moduleInst,
+    uint32_t addr,
+    uint32_t size,
+    const void** out)
+{
+  if (size == 0 || size > kStageUnchecked)
+  {
+    if (!moduleHolds(moduleInst, addr, size))
+    {
+      return false;
+    }
+    if (size == 0)
+    {
+      static const uint8_t kEmpty = 0;
+      *out = &kEmpty;
+      return true;
+    }
+  }
+  std::unique_ptr<uint8_t[]> bytes(new (std::nothrow) uint8_t[size]);
+  if (bytes == nullptr)
+  {
+    riveWebFfiTrap("FFI call ran out of memory copying script memory");
+    return false;
+  }
+  if (riveWebFfiRead(addr, bytes.get(), size, 1) == 0)
+  {
+    return false;
+  }
+  *out = bytes.get();
+  t_staged.push_back(std::move(bytes));
+  return true;
+}
+
+bool moduleRead(void*, uint32_t addr, void* dst, uint32_t size)
+{
+  return riveWebFfiRead(addr, dst, size, 0) != 0;
+}
+
+bool moduleWrite(void*, uint32_t addr, const void* src, uint32_t size)
+{
+  return riveWebFfiWrite(addr, src, size) != 0;
 }
 #endif
 
-[[maybe_unused]] void trapCtx(
-    const FfiCallCtx* c,
-    const char* fnName,
-    const char* message)
+void trapCtx(const FfiCallCtx* c, const char* fnName, const char* message)
 {
   if (c == nullptr)
   {
@@ -215,9 +391,7 @@ bool validateAppRange(wasm_module_inst_t inst, uint32_t addr, uint32_t size)
     }
     return;
   }
-#ifndef __EMSCRIPTEN__
-  setWamrTrap(c->moduleInst, fnName, message);
-#endif
+  trapScript(c->moduleInst, fnName, message);
 }
 
 // --- Per-thread sync result slot
@@ -242,7 +416,7 @@ void clearThreadResult()
 }
 
 // The VM or lane a call context belongs to, matching ffiTakeImpl's lookup.
-[[maybe_unused]] uint64_t ctxResultOwner(const FfiCallCtx* c)
+uint64_t ctxResultOwner(const FfiCallCtx* c)
 {
   if (c->vm != nullptr)
   {
@@ -253,6 +427,22 @@ void clearThreadResult()
 
 // --- Registry
 // ------------------------------------------------------------------
+
+#ifdef __EMSCRIPTEN__
+using NativeRow = rive_ffi_native_entry;
+
+NativeRow nativeRow(const char* field, void* func, const char* signature)
+{
+  return {field, func, signature};
+}
+#else
+using NativeRow = NativeSymbol;
+
+NativeRow nativeRow(const char* field, void* func, const char* signature)
+{
+  return {field, func, signature, (void*)&wasm_runtime_rive_leaf_native};
+}
+#endif
 
 struct ResourceType
 {
@@ -276,12 +466,10 @@ struct RegisteredExtension
   // Base function names (before @digest) to diagnose digest mismatches.
   std::unordered_set<std::string> mainBaseNames;
   std::unordered_set<std::string> laneBaseNames;
-#ifndef __EMSCRIPTEN__
-  // Immortal writable NativeSymbol tables handed to WAMR (which sorts in
-  // place).
-  std::vector<NativeSymbol> mainSymbols;
-  std::vector<NativeSymbol> laneSymbols;
-#endif
+  // Immortal writable tables: WAMR is handed them and sorts them in place,
+  // and the web's runner links its imports from them.
+  std::vector<NativeRow> mainSymbols;
+  std::vector<NativeRow> laneSymbols;
 };
 
 struct GrantSetRecord
@@ -766,6 +954,40 @@ void rive::registerFfiExtensionsWithWamr()
 }
 #endif
 
+#ifdef __EMSCRIPTEN__
+void rive::closeFfiRegistration()
+{
+  FfiRegistry& reg = registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  reg.closed = true;
+}
+
+namespace
+{
+// The grants the runner holds under id.
+std::vector<std::pair<std::string, std::string>> webGrants(uint32_t id)
+{
+  std::vector<std::pair<std::string, std::string>> grants;
+  uint32_t size = 0;
+  char* list = riveWebFfiGrantList(id, &size);
+  if (list == nullptr)
+  {
+    return grants;
+  }
+  for (const char* at = list; at < list + size;)
+  {
+    std::string name(at);
+    at += name.size() + 1;
+    std::string config(at);
+    at += config.size() + 1;
+    grants.emplace_back(std::move(name), std::move(config));
+  }
+  free(list);
+  return grants;
+}
+} // namespace
+#endif
+
 std::shared_ptr<const FfiGrantSnapshot> rive::ffiSnapshotGrants(
     uint32_t grantSetId,
     const void* vmId)
@@ -775,16 +997,27 @@ std::shared_ptr<const FfiGrantSnapshot> rive::ffiSnapshotGrants(
     return nullptr;
   }
   FfiRegistry& reg = registry();
+#ifdef __EMSCRIPTEN__
+  // Asked before the lock, as the answer comes from JS.
+  auto grants = webGrants(grantSetId);
+  if (grants.empty())
+  {
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(reg.mutex);
+#else
   std::lock_guard<std::mutex> lock(reg.mutex);
   auto setIt = reg.grantSets.find(grantSetId);
   if (setIt == reg.grantSets.end())
   {
     return nullptr;
   }
+  const auto& grants = setIt->second.grants;
+#endif
   auto snapshot = std::make_shared<FfiGrantSnapshot>();
   snapshot->grantSetId = grantSetId;
   snapshot->vmId = vmId;
-  for (const auto& grant : setIt->second.grants)
+  for (const auto& grant : grants)
   {
     auto extIt = reg.extByName.find(grant.first);
     if (extIt == reg.extByName.end() ||
@@ -1146,6 +1379,53 @@ bool WasmLane::hasFfiGrant(uint32_t extId) const
   return m_ffiSnapshot != nullptr && m_ffiSnapshot->has(extId);
 }
 
+#ifdef __EMSCRIPTEN__
+// --- For the web's runner ----------------------------------------------------
+
+// An extension's main or lane rows, for the runner to bind imports to: out
+// takes the first row and the count. 0 when no extension has the name.
+extern "C" EMSCRIPTEN_KEEPALIVE int rive_web_ffi_natives(
+    const char* name,
+    uint32_t lane,
+    uint32_t* out)
+{
+  FfiRegistry& reg = registry();
+  std::lock_guard<std::mutex> lock(reg.mutex);
+  auto it = reg.extByName.find(name);
+  if (it == reg.extByName.end())
+  {
+    return 0;
+  }
+  const RegisteredExtension& ext = reg.extensions[it->second - 1];
+  const std::vector<NativeRow>& rows = lane != 0 ? ext.laneSymbols
+                                                 : ext.mainSymbols;
+  out[0] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(rows.data()));
+  out[1] = static_cast<uint32_t>(rows.size());
+  return 1;
+}
+
+// Drops this thread's staged copies past the first count, and says how many
+// there were.
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t rive_web_ffi_unstage(uint32_t count)
+{
+  uint32_t held = static_cast<uint32_t>(t_staged.size());
+  if (count < held)
+  {
+    t_staged.resize(count);
+  }
+  return held;
+}
+
+// A lane's take(0): the result its last call left on this thread.
+extern "C" EMSCRIPTEN_KEEPALIVE uint32_t
+rive_web_ffi_lane_take(uint8_t* out, uint32_t outCap)
+{
+  WasmLane* lane = WasmLane::current();
+  return lane != nullptr ? ffiTakeThreadResult(lane->ffiOwnerId(), out, outCap)
+                         : 0;
+}
+#endif
+
 // --- Public C Support API (ffi_abi.h) ----------------------------------------
 
 extern "C"
@@ -1204,48 +1484,30 @@ extern "C"
                           const rive_ffi_native_entry* entries,
                           uint32_t count,
                           std::unordered_set<std::string>& fields,
-                          std::unordered_set<std::string>& baseNames
-#ifndef __EMSCRIPTEN__
-                          ,
-                          std::vector<NativeSymbol>& symbols
-#endif
-                      ) {
+                          std::unordered_set<std::string>& baseNames,
+                          std::vector<NativeRow>& symbols) {
       for (uint32_t i = 0; i < count; ++i)
       {
         const rive_ffi_native_entry& e = entries[i];
         const std::string& field = ext.strings.emplace_back(e.name);
         fields.insert(field);
         baseNames.insert(std::string(fieldBaseName(field)));
-#ifndef __EMSCRIPTEN__
         const std::string& signature = ext.strings.emplace_back(e.signature);
-        symbols.push_back(
-            {field.c_str(),
-             e.func,
-             signature.c_str(),
-             (void*)&wasm_runtime_rive_leaf_native});
-#endif
+        symbols.push_back(nativeRow(field.c_str(), e.func, signature.c_str()));
       }
     };
     addEntries(
         desc->mainNatives,
         desc->mainNativeCount,
         ext.mainFields,
-        ext.mainBaseNames
-#ifndef __EMSCRIPTEN__
-        ,
-        ext.mainSymbols
-#endif
-    );
+        ext.mainBaseNames,
+        ext.mainSymbols);
     addEntries(
         desc->laneNatives,
         desc->laneNativeCount,
         ext.laneFields,
-        ext.laneBaseNames
-#ifndef __EMSCRIPTEN__
-        ,
-        ext.laneSymbols
-#endif
-    );
+        ext.laneBaseNames,
+        ext.laneSymbols);
 
     uint32_t typeBase = static_cast<uint32_t>(reg.resourceTypes.size());
     for (uint32_t i = 0; i < desc->resourceCount; ++i)
@@ -1380,8 +1642,6 @@ extern "C"
     return static_cast<uint32_t>(config->size());
   }
 
-#ifndef __EMSCRIPTEN__
-
   int rive_ffi_enter_vm(
       void* execEnv,
       uint32_t extId,
@@ -1392,11 +1652,10 @@ extern "C"
     {
       return 0;
     }
-    auto env = reinterpret_cast<wasm_exec_env_t>(execEnv);
-    wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
+    void* inst = moduleInstOf(execEnv);
     if (ctx == nullptr || ctx->structSize < kCtxV1Size)
     {
-      setWamrTrap(
+      trapScript(
           inst,
           fnName,
           "call context is smaller than this runtime needs "
@@ -1406,26 +1665,22 @@ extern "C"
 #ifdef RIVE_WASM_PARALLEL
     if (WasmParallel::runningParts())
     {
-      setWamrTrap(
+      trapScript(
           inst,
           fnName,
           "FFI calls are not allowed during a parallel call");
       return 0;
     }
 #endif
-    auto* vm = static_cast<WasmScriptingVM*>(wasm_runtime_get_user_data(env));
+    WasmScriptingVM* vm = mainVmOf(execEnv);
     if (vm == nullptr)
     {
-      vm = WasmScriptingVM::fromExecEnv(execEnv, true);
-      if (vm == nullptr)
-      {
-        setWamrTrap(inst, fnName, "FFI call requires the main lane VM");
-        return 0;
-      }
+      trapScript(inst, fnName, "FFI call requires the main lane VM");
+      return 0;
     }
     if (!vm->hasFfiGrant(extId))
     {
-      setWamrTrap(inst, fnName, "extension is not granted to this file");
+      trapScript(inst, fnName, "extension is not granted to this file");
       return 0;
     }
     vm->enterFfiCall();
@@ -1466,11 +1721,10 @@ extern "C"
     {
       return 0;
     }
-    auto env = reinterpret_cast<wasm_exec_env_t>(execEnv);
-    wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
+    void* inst = moduleInstOf(execEnv);
     if (ctx == nullptr || ctx->structSize < kCtxV1Size)
     {
-      setWamrTrap(
+      trapScript(
           inst,
           fnName,
           "call context is smaller than this runtime needs "
@@ -1480,23 +1734,19 @@ extern "C"
 #ifdef RIVE_WASM_PARALLEL
     if (WasmParallel::runningParts())
     {
-      setWamrTrap(
+      trapScript(
           inst,
           fnName,
           "FFI calls are not allowed during a parallel call");
       return 0;
     }
 #endif
-    auto* vm = static_cast<WasmScriptingVM*>(wasm_runtime_get_user_data(env));
-    if (vm == nullptr)
-    {
-      vm = WasmScriptingVM::fromExecEnv(execEnv, true);
-    }
+    WasmScriptingVM* vm = mainVmOf(execEnv);
     if (vm != nullptr)
     {
       if (!vm->hasFfiGrant(extId))
       {
-        setWamrTrap(inst, fnName, "extension is not granted to this file");
+        trapScript(inst, fnName, "extension is not granted to this file");
         return 0;
       }
       vm->enterFfiCall();
@@ -1514,12 +1764,12 @@ extern "C"
     WasmLane* lane = WasmLane::current();
     if (lane == nullptr)
     {
-      setWamrTrap(inst, fnName, "FFI call has no VM or lane context");
+      trapScript(inst, fnName, "FFI call has no VM or lane context");
       return 0;
     }
     if (!lane->hasFfiGrant(extId))
     {
-      setWamrTrap(inst, fnName, "extension is not granted to this file");
+      trapScript(inst, fnName, "extension is not granted to this file");
       return 0;
     }
     clearThreadResult();
@@ -1550,11 +1800,10 @@ extern "C"
     {
       return 0;
     }
-    auto env = reinterpret_cast<wasm_exec_env_t>(execEnv);
-    wasm_module_inst_t inst = wasm_runtime_get_module_inst(env);
+    void* inst = moduleInstOf(execEnv);
     if (ctx == nullptr || ctx->structSize < kCtxV1Size)
     {
-      setWamrTrap(
+      trapScript(
           inst,
           fnName,
           "call context is smaller than this runtime needs "
@@ -1564,17 +1813,17 @@ extern "C"
     WasmWorker* worker = WasmWorker::current();
     if (worker == nullptr)
     {
-      setWamrTrap(inst, fnName, "worker async FFI call requires a worker lane");
+      trapScript(inst, fnName, "worker async FFI call requires a worker lane");
       return 0;
     }
     if (!worker->hasFfiGrant(extId))
     {
-      setWamrTrap(inst, fnName, "extension is not granted to this file");
+      trapScript(inst, fnName, "extension is not granted to this file");
       return 0;
     }
     if (worker->ffiBridge() == nullptr)
     {
-      setWamrTrap(inst, fnName, "worker async FFI call has no owning VM");
+      trapScript(inst, fnName, "worker async FFI call has no owning VM");
       return 0;
     }
     clearThreadResult();
@@ -1600,7 +1849,7 @@ extern "C"
 
   // The module instance of a call that reads or writes script memory, or
   // null after trapping (a thunk has none).
-  static wasm_module_inst_t memoryInst(const FfiCallCtx* c, const char* fnName)
+  static void* memoryInst(const FfiCallCtx* c, const char* fnName)
   {
     if (c == nullptr)
     {
@@ -1609,9 +1858,8 @@ extern "C"
     if (c->moduleInst == nullptr)
     {
       trapCtx(c, fnName, "this call has no script memory");
-      return nullptr;
     }
-    return reinterpret_cast<wasm_module_inst_t>(c->moduleInst);
+    return c->moduleInst;
   }
 
   int rive_ffi_read_managed_bytes(
@@ -1655,30 +1903,28 @@ extern "C"
       trapCtx(c, fnName, "null managed pointer");
       return 0;
     }
-    wasm_module_inst_t inst = memoryInst(c, fnName);
+    void* inst = memoryInst(c, fnName);
     if (inst == nullptr)
     {
       return 0;
     }
+    uint32_t rtSize = 0;
     if (ptr < 4 || (align > 1 && (ptr % align) != 0) ||
-        !validateAppRange(inst, ptr - 4, 4))
+        !moduleRead(inst, ptr - 4, &rtSize, sizeof(rtSize)))
     {
       trapCtx(c, fnName, "invalid or unaligned managed pointer");
       return 0;
     }
-    const void* hdrPtr = wasm_runtime_addr_app_to_native(inst, ptr - 4);
-    uint32_t rtSize = 0;
-    memcpy(&rtSize, hdrPtr, sizeof(rtSize));
+    const void* data = nullptr;
     if ((elemSize > 1 && (rtSize % elemSize) != 0) ||
-        !validateAppRange(inst, ptr, rtSize))
+        !moduleView(inst, ptr, rtSize, &data))
     {
       trapCtx(c, fnName, "managed length out of bounds or misaligned");
       return 0;
     }
     if (outData != nullptr)
     {
-      *outData = rtSize == 0 ? nullptr
-                             : wasm_runtime_addr_app_to_native(inst, ptr);
+      *outData = rtSize == 0 ? nullptr : data;
     }
     if (outByteLen != nullptr)
     {
@@ -1728,19 +1974,18 @@ extern "C"
       trapCtx(c, fnName, "null typed array");
       return 0;
     }
-    wasm_module_inst_t inst = memoryInst(c, fnName);
+    void* inst = memoryInst(c, fnName);
     if (inst == nullptr)
     {
       return 0;
     }
+    uint8_t raw[16];
     if (viewPtr < 4 || (viewPtr % 4) != 0 ||
-        !validateAppRange(inst, viewPtr - 4, 16))
+        !moduleRead(inst, viewPtr - 4, raw, sizeof(raw)))
     {
       trapCtx(c, fnName, "invalid typed array view pointer");
       return 0;
     }
-    const uint8_t* raw = static_cast<const uint8_t*>(
-        wasm_runtime_addr_app_to_native(inst, viewPtr - 4));
     uint32_t headerSize = 0;
     uint32_t bufferPtr = 0;
     uint32_t dataStart = 0;
@@ -1754,23 +1999,24 @@ extern "C"
       trapCtx(c, fnName, "invalid typed array view header");
       return 0;
     }
+    const void* data = nullptr;
     if ((align > 1 && (dataStart % align) != 0) ||
         (elemSize > 1 && (byteLength % elemSize) != 0) ||
-        !validateAppRange(inst, dataStart, byteLength))
+        !moduleView(inst, dataStart, byteLength, &data))
     {
       trapCtx(c, fnName, "typed array range out of bounds or misaligned");
       return 0;
     }
     if (bufferPtr != 0)
     {
-      if (bufferPtr < 4 || !validateAppRange(inst, bufferPtr - 4, 4))
+      uint32_t bufLen = 0;
+      if (bufferPtr < 4 ||
+          !moduleRead(inst, bufferPtr - 4, &bufLen, sizeof(bufLen)))
       {
         trapCtx(c, fnName, "typed array backing buffer out of bounds");
         return 0;
       }
-      uint32_t bufLen = 0;
-      memcpy(&bufLen, wasm_runtime_addr_app_to_native(inst, bufferPtr - 4), 4);
-      if (!validateAppRange(inst, bufferPtr, bufLen) || dataStart < bufferPtr ||
+      if (!moduleHolds(inst, bufferPtr, bufLen) || dataStart < bufferPtr ||
           uint64_t(dataStart) + uint64_t(byteLength) >
               uint64_t(bufferPtr) + uint64_t(bufLen))
       {
@@ -1780,9 +2026,7 @@ extern "C"
     }
     if (outData != nullptr)
     {
-      *outData = byteLength == 0
-                     ? nullptr
-                     : wasm_runtime_addr_app_to_native(inst, dataStart);
+      *outData = byteLength == 0 ? nullptr : data;
     }
     if (outByteLen != nullptr)
     {
@@ -1804,20 +2048,21 @@ extern "C"
       *outData = nullptr;
     }
     const FfiCallCtx* c = ctxOf(ctx);
-    wasm_module_inst_t inst = memoryInst(c, fnName);
+    void* inst = memoryInst(c, fnName);
     if (inst == nullptr)
     {
       return 0;
     }
+    const void* data = nullptr;
     if (ptr == 0 || (align > 1 && (ptr % align) != 0) ||
-        !validateAppRange(inst, ptr, size))
+        !moduleView(inst, ptr, size, &data))
     {
       trapCtx(c, fnName, "invalid or out-of-bounds struct pointer");
       return 0;
     }
     if (outData != nullptr)
     {
-      *outData = wasm_runtime_addr_app_to_native(inst, ptr);
+      *outData = data;
     }
     return 1;
   }
@@ -1953,19 +2198,16 @@ extern "C"
     }
     if (byteLen <= outCap)
     {
-      wasm_module_inst_t inst = memoryInst(c, fnName);
+      void* inst = memoryInst(c, fnName);
       if (inst == nullptr)
       {
         return RIVE_FFI_NULL_SIZE;
       }
-      if (!validateAppRange(inst, outPtr, byteLen))
+      if (!moduleWrite(inst, outPtr, data, byteLen))
       {
         trapCtx(c, fnName, "output buffer out of bounds");
         return RIVE_FFI_NULL_SIZE;
       }
-      void* dst = wasm_runtime_addr_app_to_native(inst, outPtr);
-      // The data may be a view of the same module memory.
-      memmove(dst, data, byteLen);
       return byteLen;
     }
     if (noStash)
@@ -2156,8 +2398,6 @@ extern "C"
     }
     return token;
   }
-
-#endif // !__EMSCRIPTEN__
 
   void rive_ffi_async_resolve_void(rive_ffi_completion completion)
   {

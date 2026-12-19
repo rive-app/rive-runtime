@@ -33,7 +33,11 @@ local function harness(name, environment)
             path.join(runtime, 'include'),
             path.join(runtime, 'renderer/include'),
         })
-        files({ 'harness.cpp', path.join(runtime, 'utils/no_op_factory.cpp') })
+        files({
+            'harness.cpp',
+            'ffi_harness.cpp',
+            path.join(runtime, 'utils/no_op_factory.cpp'),
+        })
         links({
             'rive_pls_renderer',
             'rive_decoders',
