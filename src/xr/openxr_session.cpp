@@ -107,6 +107,8 @@ struct HandInput
   XrSpace grip = XR_NULL_HANDLE;
   XrHandTrackerEXT tracker = XR_NULL_HANDLE;
   bool present = false;
+  // Whether what is in it has a stick and face buttons to ask after.
+  bool hasButtons = true;
   XRInputState state;
   XRJointState joints[kXRJointCount];
 };
@@ -160,6 +162,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     uint32_t foveation = 0;
     // How long the runtime held the wait, and recording then took.
     double waitMs = 0;
+    double latchMs = 0;
     double recordMs = 0;
   };
   // Frames queued for replay, oldest first, and whether one is replaying.
@@ -262,6 +265,11 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   // How long the runtime held us in xrWaitFrame, and since the last report.
   double waitMsTotal = 0;
   double recordMsTotal = 0;
+  double latchMsTotal = 0;
+  // Of a frame's time, how long beginning it and taking its images took:
+  // both are the runtime's, and the rest is our replay and submit.
+  double beginMsTotal = 0;
+  double takeMsTotal = 0;
   // And how long releasing the images and ending the frame took, where a
   // runtime that waits for the GPU there holds us.
   double handMsTotal = 0;
@@ -269,6 +277,16 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       reported = std::chrono::steady_clock::now();
   uint32_t framesTimed = 0;
   uint32_t latches = 0;
+  // The latch at which a file last read an input, and a hand's joints. What
+  // nobody reads is asked of the runtime only now and then: each is several
+  // calls into it a frame, which cost most where the runtime is another
+  // process.
+  static constexpr uint32_t kInputKeepFrames = 8;
+  static constexpr uint32_t kInputProbeFrames = 16;
+  mutable std::atomic<uint32_t> inputsRead{0};
+  mutable std::atomic<uint32_t> jointsRead{0};
+  // How long the last latch took.
+  double latchMs = 0;
 
   // XRHost
   SessionState sessionState() const override
@@ -428,10 +446,12 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
 
   XRInputState input(uint32_t index) const override
   {
+    inputsRead = latches;
     return handAt(index).state;
   }
   bool inputJoints(uint32_t index, XRJointState* out) const override
   {
+    jointsRead = latches;
     const HandInput& hand = handAt(index);
     if (hand.state.hasJoints)
     {
@@ -449,6 +469,15 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   }
 
   void latch() override
+  {
+    const auto began = std::chrono::steady_clock::now();
+    latchNow();
+    latchMs = std::chrono::duration<double, std::milli>(
+                  std::chrono::steady_clock::now() - began)
+                  .count();
+  }
+
+  void latchNow()
   {
     latches++;
     latchedNearZ = nearZ();
@@ -573,6 +602,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     latched.seesRoom = seesRoom;
     latched.foveation = preferredFoveation();
     latched.waitMs = waitMs;
+    latched.latchMs = latchMs;
     latched.recordMs = std::chrono::duration<double, std::milli>(
                            std::chrono::steady_clock::now() - waitedAt)
                            .count();
@@ -607,6 +637,9 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     frameStarted = std::chrono::steady_clock::now();
     frameOpen = current.waited &&
                 !failed(xrBeginFrame(session, nullptr), "xrBeginFrame");
+    beginMsTotal += std::chrono::duration<double, std::milli>(
+                        std::chrono::steady_clock::now() - frameStarted)
+                        .count();
   }
 
   void endReplay() override
@@ -751,6 +784,17 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       hands[0].present = hands[1].present = false;
       return;
     }
+    // Read within the last few frames, each is asked for every frame. Else
+    // only often enough that a file sees a hand arrive or go.
+    const bool probe = latches % kInputProbeFrames == 0;
+    const bool wantInputs = probe ||
+                            latches - inputsRead.load() < kInputKeepFrames;
+    const bool wantJoints = probe ||
+                            latches - jointsRead.load() < kInputKeepFrames;
+    if (!wantInputs && !wantJoints)
+    {
+      return;
+    }
     XrActiveActionSet active = {actionSet, XR_NULL_PATH};
     XrActionsSyncInfo syncInfo = {XR_TYPE_ACTIONS_SYNC_INFO};
     syncInfo.countActiveActionSets = 1;
@@ -762,6 +806,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     {
       HandInput& hand = hands[i];
       XRInputState& input = hand.state;
+      const bool hadJoints = input.hasJoints;
       input = {};
       input.handedness = i == 0 ? XRInputState::Handedness::left
                                 : XRInputState::Handedness::right;
@@ -783,7 +828,8 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       getInfo.subactionPath = hand.path;
       getInfo.action = stickAction;
       XrActionStateVector2f stick = {XR_TYPE_ACTION_STATE_VECTOR2F};
-      const bool hasStick = XR_SUCCEEDED(xrGetActionStateVector2f(
+      const bool hasStick = hand.hasButtons &&
+                            XR_SUCCEEDED(xrGetActionStateVector2f(
                                 session,
                                 &getInfo,
                                 &stick)) &&
@@ -791,7 +837,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       input.stick[0] = hasStick ? stick.currentState.x : 0;
       input.stick[1] = hasStick ? stick.currentState.y : 0;
       input.buttons = 0;
-      for (uint32_t bit = 0; bit < 4; bit++)
+      for (uint32_t bit = 0; hand.hasButtons && bit < 4; bit++)
       {
         getInfo.action = buttonActions[bit];
         XrActionStateBoolean pressed = {XR_TYPE_ACTION_STATE_BOOLEAN};
@@ -803,7 +849,12 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
         }
       }
 
-      if (hand.tracker != XR_NULL_HANDLE && locateHandJoints != nullptr)
+      if (!wantJoints)
+      {
+        // As they last were: a first read is a few frames old.
+        input.hasJoints = hadJoints;
+      }
+      else if (hand.tracker != XR_NULL_HANDLE && locateHandJoints != nullptr)
       {
         XrHandJointLocationEXT located[XR_HAND_JOINT_COUNT_EXT];
         XrHandJointLocationsEXT locations = {XR_TYPE_HAND_JOINT_LOCATIONS_EXT};
@@ -1325,20 +1376,20 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     }
     XrSwapchainImageWaitInfo waitInfo = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     waitInfo.timeout = XR_INFINITE_DURATION;
-    if (failed(
-            xrAcquireSwapchainImage(chain.swapchain, nullptr, &chain.current),
-            "xrAcquireSwapchainImage"))
-    {
-      return false;
-    }
-    if (failed(
-            xrWaitSwapchainImage(chain.swapchain, &waitInfo),
-            "xrWaitSwapchainImage"))
-    {
-      return false;
-    }
-    chain.acquired = true;
-    return true;
+    const auto asked = std::chrono::steady_clock::now();
+    chain.acquired = !failed(
+                         xrAcquireSwapchainImage(
+                             chain.swapchain,
+                             nullptr,
+                             &chain.current),
+                         "xrAcquireSwapchainImage") &&
+                     !failed(
+                         xrWaitSwapchainImage(chain.swapchain, &waitInfo),
+                         "xrWaitSwapchainImage");
+    takeMsTotal += std::chrono::duration<double, std::milli>(
+                       std::chrono::steady_clock::now() - asked)
+                       .count();
+    return chain.acquired;
   }
 
   // Points the swapchain's render target at this frame's image. Null when
@@ -1913,6 +1964,22 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
           closeApp();
         }
       }
+      else if (event.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED)
+      {
+        // A bare hand has no stick or buttons, so none are asked after.
+        const XrPath controller = pathOf(
+            "/interaction_profiles/oculus/touch_controller");
+        for (HandInput& hand : hands)
+        {
+          XrInteractionProfileState profile = {
+              XR_TYPE_INTERACTION_PROFILE_STATE};
+          hand.hasButtons = XR_FAILED(xrGetCurrentInteractionProfile(
+                                session,
+                                hand.path,
+                                &profile)) ||
+                            profile.interactionProfile == controller;
+        }
+      }
       else if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING)
       {
         // We do nothing for it yet: what scripts placed moves with it.
@@ -1996,7 +2063,8 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   {
     framesTimed = 0;
     frameMsTotal = frameMsWorst = 0;
-    waitMsTotal = recordMsTotal = handMsTotal = 0;
+    waitMsTotal = recordMsTotal = latchMsTotal = handMsTotal = 0;
+    beginMsTotal = takeMsTotal = 0;
     reported = now;
   }
 
@@ -2016,6 +2084,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     frameMsWorst = std::max(frameMsWorst, ms);
     waitMsTotal += current.waitMs;
     recordMsTotal += current.recordMs;
+    latchMsTotal += current.latchMs;
     for (EyeSwapchain* chain : {&eyes[0], &eyes[1], &stereo, &panel})
     {
       if (chain->acquired)
@@ -2102,14 +2171,18 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     if (++framesTimed == 720 || sinceReport > 10)
     {
       XR_LOG(
-          "frame time mean %.2f ms, worst %.2f ms, of %.2f ms; "
-          "waited %.2f ms; recorded in %.2f ms; handed back in %.2f ms; "
+          "frame time mean %.2f ms, worst %.2f ms, of %.2f ms, %.2f of it "
+          "beginning and %.2f taking images; waited %.2f ms; recorded in "
+          "%.2f ms, %.2f of it reading poses; handed back in %.2f ms; "
           "%.1f fps",
           frameMsTotal / framesTimed,
           frameMsWorst,
           (double)current.frame.predictedDisplayPeriod * 1e-6,
+          beginMsTotal / framesTimed,
+          takeMsTotal / framesTimed,
           waitMsTotal / framesTimed,
           recordMsTotal / framesTimed,
+          latchMsTotal / framesTimed,
           handMsTotal / framesTimed,
           framesTimed / sinceReport);
       restartTimes(done);

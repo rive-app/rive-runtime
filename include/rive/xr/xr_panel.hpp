@@ -162,7 +162,9 @@ struct XRPanelPointers
 
   void latch(const XRPanelState& panel, const XRHost& host)
   {
-    all.resize(host.inputCount());
+    // Nothing points at a hidden panel, and a host asks its headset for the
+    // inputs that are read.
+    all.resize(panel.visible ? host.inputCount() : 0);
     for (uint32_t i = 0; i < all.size(); i++)
     {
       all[i] = xrPanelPointer(panel, host.input(i));
