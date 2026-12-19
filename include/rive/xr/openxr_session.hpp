@@ -67,12 +67,13 @@ public:
   // over its presenter, or closes the app.
   void begin(const OpenXRGraphics& graphics);
 
-  // Call first each frame. Waits for and opens the runtime's frame. False
-  // when there is none to draw, with nothing opened.
+  // Call first each frame. Waits for the runtime's frame, which the
+  // presenter opens and closes around its replay. False when there is none.
   bool beginFrame();
-  // Whether the open frame will be shown. Not when the headset is off.
+  // Whether the waited frame will be shown. Not when the headset is off.
   bool shouldRender() const;
-  // Closes the frame `beginFrame` opened.
+  // Call last each frame `beginFrame` waited for: closes one that was never
+  // replayed, once every frame queued before it has been.
   void endFrame();
 
   void end();

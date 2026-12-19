@@ -22,8 +22,8 @@ namespace ore
 class TextureView;
 }
 
-// A real headset an app shows a file's views through. Called on the
-// thread that records and replays.
+// A real headset an app shows a file's views through. Called on the thread
+// that records, but for what is marked as called by the one that replays.
 class XRPresenter
 {
 public:
@@ -35,6 +35,13 @@ public:
   // At the top of a frame, before anything is recorded: reads where the
   // wearer's eyes and hands will be when it shows.
   virtual void latch() = 0;
+  // The latched frame goes to another thread to replay. Called before that
+  // thread can see it, and not at all where the recording thread replays.
+  virtual void frameQueued() {}
+  // Around the replay of each frame, in the order they were queued. These
+  // and all below but fileChanged are called by the thread that replays.
+  virtual void beginReplay() {}
+  virtual void endReplay() {}
   // The image a view's passes draw into this frame, and its depth.
   virtual gpu::RenderTarget* viewTarget(uint32_t slot) = 0;
   virtual rcp<ore::TextureView> viewDepth(uint32_t slot) = 0;

@@ -32,13 +32,18 @@
 #include <openxr/openxr_platform.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include <optional>
 #include <cstdio>
 #include <cstring>
 #include <unistd.h>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef __ANDROID__
@@ -121,6 +126,8 @@ struct EyeSwapchain
   // and the level the runtime was last told.
   std::vector<VkImageView> densityMaps;
   uint32_t foveation = 0;
+  // The level last asked of it, so one the runtime refuses is asked once.
+  uint32_t foveationAsked = 0;
   // The image taken for this frame, and whether one was.
   uint32_t current = 0;
   bool acquired = false;
@@ -135,6 +142,34 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   XrSessionState state = XR_SESSION_STATE_UNKNOWN;
   bool running = false;
   XrFrameState frame = {XR_TYPE_FRAME_STATE};
+  // The runtime's frame was waited for and is not yet queued or replayed.
+  bool waited = false;
+  std::chrono::steady_clock::time_point waitedAt;
+  double waitMs = 0;
+
+  // What a frame was recorded with, for whichever thread replays it.
+  struct Latched
+  {
+    // False when no frame of the runtime's goes with it.
+    bool waited = false;
+    XrFrameState frame = {XR_TYPE_FRAME_STATE};
+    XrView located[2] = {{XR_TYPE_VIEW}, {XR_TYPE_VIEW}};
+    XrSpace origin = XR_NULL_HANDLE;
+    XrEnvironmentBlendMode blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+    bool seesRoom = false;
+    uint32_t foveation = 0;
+    // How long the runtime held the wait, and recording then took.
+    double waitMs = 0;
+    double recordMs = 0;
+  };
+  // Frames queued for replay, oldest first, and whether one is replaying.
+  std::mutex laneMutex;
+  std::condition_variable laneChanged;
+  std::deque<Latched> queued;
+  bool replaying = false;
+  // The frame being replayed. It, the swapchains and what is shown of them
+  // belong to the thread that replays until waitForLane returns.
+  Latched current;
   // The two places the world's origin can be, and the one in use.
   XrSpace floorSpace = XR_NULL_HANDLE;
   XrSpace headSpace = XR_NULL_HANDLE;
@@ -186,7 +221,10 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   EyeSwapchain stereo;
   bool stereoFailed = false;
   // Set by a change of file until the new one first uses the image.
-  bool stereoStale = false;
+  std::atomic<bool> stereoStale{false};
+  // Whether it is made, and foveated, for the recording thread to read.
+  std::atomic<bool> stereoMade{false};
+  std::atomic<bool> stereoFoveated{false};
   bool eyesFailed = false;
   bool stereoShown = false;
   // Its image has been drawn, with these poses.
@@ -223,6 +261,10 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   double frameMsWorst = 0;
   // How long the runtime held us in xrWaitFrame, and since the last report.
   double waitMsTotal = 0;
+  double recordMsTotal = 0;
+  // And how long releasing the images and ending the frame took, where a
+  // runtime that waits for the GPU there holds us.
+  double handMsTotal = 0;
   std::chrono::steady_clock::time_point
       reported = std::chrono::steady_clock::now();
   uint32_t framesTimed = 0;
@@ -349,6 +391,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       return;
     }
     askedRate = wanted;
+    waitForLane();
     if (auto request = function<PFN_xrRequestDisplayRefreshRateFB>(
             "xrRequestDisplayRefreshRateFB"))
     {
@@ -481,27 +524,102 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
 
   void fileChanged() override
   {
+    // A frame of the last file still to replay would pass for the new
+    // one's first use of the image.
+    waitForLane();
     modeDecided = false;
     stereoStale = true;
   }
 
   // Lets a new file choose again whether the image of both eyes is
-  // foveated, until its first use of it. Between frames only.
+  // foveated, until its first use of it.
   void refreshStereo()
   {
-    if (!stereoStale || stereo.swapchain == XR_NULL_HANDLE)
+    if (!stereoStale || !stereoMade ||
+        stereoFoveated == (preferredFoveation() != 0 && canFoveate()))
     {
       return;
     }
-    const bool foveated = !stereo.densityMaps.empty() &&
-                          stereo.densityMaps[0] != VK_NULL_HANDLE;
-    if (foveated == (preferredFoveation() != 0 && canFoveate()))
+    waitForLane();
+    // A frame replayed meanwhile may have been that first use.
+    if (!stereoStale)
     {
       return;
     }
     graphics->finishFrames();
     closeSwapchain(stereo);
     stereoFailed = stereoShown = stereoValid = false;
+    stereoMade = stereoFoveated = false;
+  }
+
+  // Every queued frame has been handed back when this returns, so the
+  // caller may change what a replay reads. Never called during a replay.
+  void waitForLane()
+  {
+    std::unique_lock<std::mutex> lock(laneMutex);
+    laneChanged.wait(lock, [this] { return queued.empty() && !replaying; });
+  }
+
+  // The frame being recorded, as its replay needs it. Ends its record time.
+  Latched takeLatched()
+  {
+    Latched latched;
+    latched.waited = std::exchange(waited, false);
+    latched.frame = frame;
+    latched.located[0] = located[0];
+    latched.located[1] = located[1];
+    latched.origin = origin;
+    latched.blend = displayBlend;
+    latched.seesRoom = seesRoom;
+    latched.foveation = preferredFoveation();
+    latched.waitMs = waitMs;
+    latched.recordMs = std::chrono::duration<double, std::milli>(
+                           std::chrono::steady_clock::now() - waitedAt)
+                           .count();
+    return latched;
+  }
+
+  void frameQueued() override
+  {
+    const Latched latched = takeLatched();
+    std::lock_guard<std::mutex> lock(laneMutex);
+    queued.push_back(latched);
+  }
+
+  void beginReplay() override
+  {
+    {
+      std::lock_guard<std::mutex> lock(laneMutex);
+      // None queued is the recording thread replaying its own frame.
+      if (queued.empty())
+      {
+        current = takeLatched();
+      }
+      else
+      {
+        current = queued.front();
+        queued.pop_front();
+      }
+      replaying = true;
+    }
+    finished = false;
+    drewViews = false;
+    frameStarted = std::chrono::steady_clock::now();
+    frameOpen = current.waited &&
+                !failed(xrBeginFrame(session, nullptr), "xrBeginFrame");
+  }
+
+  void endReplay() override
+  {
+    if (std::exchange(frameOpen, false))
+    {
+      handBack();
+    }
+    {
+      std::lock_guard<std::mutex> lock(laneMutex);
+      replaying = false;
+    }
+    laneChanged.notify_all();
   }
 
   void closeSwapchain(EyeSwapchain& chain)
@@ -534,6 +652,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     {
       return;
     }
+    waitForLane();
     modeDecided = true;
     decidedBlend = preferredBlendMode();
     decidedSpace = preferredSpace();
@@ -928,7 +1047,10 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
 
   rcp<ore::TextureView> viewLayers(uint32_t slot) override
   {
-    stereoStale = stereoStale && slot != 2;
+    if (slot == 2)
+    {
+      stereoStale = false;
+    }
     return slot == 2 && ensureStereo() && take(stereo)
                ? stereo.layered[stereo.current]
                : nullptr;
@@ -954,7 +1076,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       // Each view is shown with the pose it was drawn for.
       if ((drawn & (1u << i)) != 0)
       {
-        shown[i] = located[i];
+        shown[i] = current.located[i];
         shownValid[i] = true;
       }
     }
@@ -971,8 +1093,8 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     if ((drawn & 4) != 0)
     {
       stereoShown = stereoValid = true;
-      stereoPoses[0] = located[0];
-      stereoPoses[1] = located[1];
+      stereoPoses[0] = current.located[0];
+      stereoPoses[1] = current.located[1];
     }
     else if ((drawn & 3) != 0)
     {
@@ -1105,11 +1227,12 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   void decideFoveation()
   {
     const uint32_t level = preferredFoveation();
-    if (stereo.swapchain == XR_NULL_HANDLE || stereo.densityMaps.empty() ||
-        stereo.densityMaps[0] == VK_NULL_HANDLE || level == stereo.foveation)
+    if (!stereoFoveated || level == stereo.foveationAsked)
     {
       return;
     }
+    waitForLane();
+    stereo.foveationAsked = level;
     auto createProfile = function<PFN_xrCreateFoveationProfileFB>(
         "xrCreateFoveationProfileFB");
     auto destroyProfile = function<PFN_xrDestroyFoveationProfileFB>(
@@ -1266,11 +1389,14 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
         viewWidth,
         viewHeight,
         2,
-        preferredFoveation() != 0);
+        current.foveation != 0);
     if (stereoFailed)
     {
       return false;
     }
+    stereoFoveated = !stereo.densityMaps.empty() &&
+                     stereo.densityMaps[0] != VK_NULL_HANDLE;
+    stereoMade = true;
     desc.format = ore::TextureFormat::rgba8unorm;
     desc.label = "xr_views";
     for (VkImage image : stereo.images)
@@ -1754,6 +1880,8 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       {
         state = ((XrEventDataSessionStateChanged*)&event)->state;
         XR_LOG("session state %d", (int)state);
+        // The session neither begins nor ends under a frame being replayed.
+        waitForLane();
         if (state == XR_SESSION_STATE_READY)
         {
           XrSessionBeginInfo beginInfo = {XR_TYPE_SESSION_BEGIN_INFO};
@@ -1769,9 +1897,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
           everLocated = false;
           validSince.reset();
           // The time before it is not part of its frame rate.
-          framesTimed = 0;
-          frameMsTotal = frameMsWorst = waitMsTotal = 0;
-          reported = std::chrono::steady_clock::now();
+          restartTimes(std::chrono::steady_clock::now());
         }
         else if (state == XR_SESSION_STATE_STOPPING)
         {
@@ -1815,6 +1941,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
 #endif
   }
 
+  // Waits for the runtime's frame, which whoever replays it then begins.
   bool beginFrame()
   {
     pollEvents();
@@ -1826,16 +1953,15 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     }
     frame = {XR_TYPE_FRAME_STATE};
     const auto asked = std::chrono::steady_clock::now();
-    const XrResult waited = xrWaitFrame(session, nullptr, &frame);
-    waitMsTotal += std::chrono::duration<double, std::milli>(
-                       std::chrono::steady_clock::now() - asked)
-                       .count();
-    if (waited == XR_ERROR_SESSION_LOST)
+    const XrResult result = xrWaitFrame(session, nullptr, &frame);
+    waitedAt = std::chrono::steady_clock::now();
+    waitMs = std::chrono::duration<double, std::milli>(waitedAt - asked)
+                 .count();
+    if (result == XR_ERROR_SESSION_LOST)
     {
       running = false;
     }
-    if (failed(waited, "xrWaitFrame") ||
-        failed(xrBeginFrame(session, nullptr), "xrBeginFrame"))
+    if (failed(result, "xrWaitFrame"))
     {
       return false;
     }
@@ -1849,43 +1975,47 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
           (long long)frame.predictedDisplayPeriod);
     }
     frames++;
-    frameOpen = true;
-    finished = false;
-    drewViews = false;
-    frameStarted = std::chrono::steady_clock::now();
+    waited = true;
     return true;
   }
 
+  // A frame waited for and never replayed is begun and ended here, behind
+  // every frame queued before it.
   void endFrame()
   {
-    frameOpen = false;
-    // How long the app takes over a frame, from the runtime letting it start
-    // to it handing the frame back, beside how long the runtime made it wait
-    // and the rate that came to: said every few seconds. A low rate with
-    // short frames and long waits is the runtime holding us back, as it does
-    // when the GPU has not finished the frame before.
+    if (!waited)
+    {
+      return;
+    }
+    waitForLane();
+    beginReplay();
+    endReplay();
+  }
+
+  void restartTimes(std::chrono::steady_clock::time_point now)
+  {
+    framesTimed = 0;
+    frameMsTotal = frameMsWorst = 0;
+    waitMsTotal = recordMsTotal = handMsTotal = 0;
+    reported = now;
+  }
+
+  // Releases the frame's images and ends it, on the thread that began it.
+  void handBack()
+  {
+    // How long replaying a frame takes, from beginning the runtime's frame
+    // to handing it back, beside how long the runtime made the recording
+    // thread wait, how long recording took, how long handing back took and
+    // the rate that came to: said every few seconds. A long hand back is a
+    // runtime that waits there for the GPU.
     const auto now = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(
                           now - frameStarted)
                           .count();
     frameMsTotal += ms;
     frameMsWorst = std::max(frameMsWorst, ms);
-    const double sinceReport = std::chrono::duration<double>(now - reported)
-                                   .count();
-    if (++framesTimed == 720 || sinceReport > 10)
-    {
-      XR_LOG(
-          "frame time mean %.2f ms, worst %.2f ms, of %.2f ms; "
-          "waited %.2f ms; %.1f fps",
-          frameMsTotal / framesTimed,
-          frameMsWorst,
-          (double)frame.predictedDisplayPeriod * 1e-6,
-          waitMsTotal / framesTimed,
-          framesTimed / sinceReport);
-      framesTimed = 0;
-      frameMsTotal = frameMsWorst = waitMsTotal = 0;
-      reported = now;
-    }
+    waitMsTotal += current.waitMs;
+    recordMsTotal += current.recordMs;
     for (EyeSwapchain* chain : {&eyes[0], &eyes[1], &stereo, &panel})
     {
       if (chain->acquired)
@@ -1900,7 +2030,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     XrCompositionLayerPassthroughFB room = {
         XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
     room.layerHandle = passthroughLayer;
-    if (seesRoom && frame.shouldRender)
+    if (current.seesRoom && current.frame.shouldRender)
     {
       layers[layerCount++] = (XrCompositionLayerBaseHeader*)&room;
     }
@@ -1925,20 +2055,20 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     // alone says.
     XrCompositionLayerProjection layer = {XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-    layer.space = origin;
+    layer.space = current.origin;
     layer.viewCount = 2;
     layer.views = views;
     // A frame that was drawn and put nothing in the views has nothing to
     // show. One that was not drawn at all shows the last again.
     const bool valid = stereoShown ? stereoValid
                                    : shownValid[0] && shownValid[1];
-    if (valid && frame.shouldRender && (drewViews || !finished))
+    if (valid && current.frame.shouldRender && (drewViews || !finished))
     {
       layers[layerCount++] = (XrCompositionLayerBaseHeader*)&layer;
     }
     XrCompositionLayerQuad quad = {XR_TYPE_COMPOSITION_LAYER_QUAD};
     quad.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
-    quad.space = origin;
+    quad.space = current.origin;
     quad.eyeVisibility = XR_EYE_VISIBILITY_BOTH;
     quad.subImage.swapchain = panel.swapchain;
     quad.subImage.imageRect.extent = {
@@ -1954,20 +2084,41 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
         shownPanel.orientation[2],
         shownPanel.orientation[3]};
     quad.size = {shownPanel.width, shownPanel.height};
-    if (panelHasImage && shownPanel.visible && frame.shouldRender)
+    if (panelHasImage && shownPanel.visible && current.frame.shouldRender)
     {
       layers[layerCount++] = (XrCompositionLayerBaseHeader*)&quad;
     }
     XrFrameEndInfo endInfo = {XR_TYPE_FRAME_END_INFO};
-    endInfo.displayTime = frame.predictedDisplayTime;
-    endInfo.environmentBlendMode = displayBlend;
+    endInfo.displayTime = current.frame.predictedDisplayTime;
+    endInfo.environmentBlendMode = current.blend;
     endInfo.layerCount = layerCount;
     endInfo.layers = layers;
     failed(xrEndFrame(session, &endInfo), "xrEndFrame");
+    const auto done = std::chrono::steady_clock::now();
+    handMsTotal += std::chrono::duration<double, std::milli>(done - now)
+                       .count();
+    const double sinceReport = std::chrono::duration<double>(done - reported)
+                                   .count();
+    if (++framesTimed == 720 || sinceReport > 10)
+    {
+      XR_LOG(
+          "frame time mean %.2f ms, worst %.2f ms, of %.2f ms; "
+          "waited %.2f ms; recorded in %.2f ms; handed back in %.2f ms; "
+          "%.1f fps",
+          frameMsTotal / framesTimed,
+          frameMsWorst,
+          (double)current.frame.predictedDisplayPeriod * 1e-6,
+          waitMsTotal / framesTimed,
+          recordMsTotal / framesTimed,
+          handMsTotal / framesTimed,
+          framesTimed / sinceReport);
+      restartTimes(done);
+    }
   }
 
   void end()
   {
+    waitForLane();
     if (graphics)
     {
       graphics->present(nullptr);
@@ -1980,6 +2131,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       }
       panelFailed = panelHasImage = false;
       stereoFailed = stereoShown = stereoValid = eyesFailed = false;
+      stereoMade = stereoFoveated = false;
       graphics.reset();
     }
     // The session takes its spaces and hand trackers with it.
@@ -2031,7 +2183,7 @@ void OpenXRSession::begin(const OpenXRGraphics& graphics)
 bool OpenXRSession::beginFrame() { return m_impl->beginFrame(); }
 bool OpenXRSession::shouldRender() const
 {
-  return m_impl->frameOpen && m_impl->frame.shouldRender;
+  return m_impl->waited && m_impl->frame.shouldRender;
 }
 void OpenXRSession::endFrame() { m_impl->endFrame(); }
 void OpenXRSession::end() { m_impl->end(); }
