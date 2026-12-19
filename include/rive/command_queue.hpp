@@ -906,6 +906,8 @@ public:
       DataType type,
       uint64_t requestId = 0);
 
+  /// Removes all subscriptions for the given handle, path, and type.
+  /// The requestId does not select an individual subscription.
   void unsubscribeToViewModelProperty(
       ViewModelInstanceHandle handle,
       std::string path,
