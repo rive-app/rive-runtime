@@ -33,8 +33,8 @@ export class Main extends Layout {
             this.skinning = null;
             let skinned = skinning.peek()!.value;
             skinning.release();
-            this.vertices!.updateFromBlob(8, skinned, 32, 16);
-            this.mesh = GPUBuffer.fromBlob(BufferUsage.vertex, skinned, true, 8, 24);
+            this.vertices!.updateFromBlob(8, skinned, 16, 32);
+            this.mesh = GPUBuffer.fromBlob(BufferUsage.vertex, skinned, true, 24, 8);
             skinned.release();
             this.context!.log("skin uploaded");
         }

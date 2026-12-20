@@ -231,8 +231,13 @@ TEST_CASE(
 {
   DeferredOreContext ctx(nullptr);
   auto r32 = viewOf(ctx, TextureFormat::r32float);
+  // A device not yet known leaves the filtering to replay.
+  CHECK(textureError(ctx, texture(0), r32).empty());
+  ReplayCaps caps;
+  caps.featuresKnown = true;
+  DeferredOreContext device(caps);
   CHECK(contains(
-      textureError(ctx, texture(0), r32),
+      textureError(device, texture(0), viewOf(device, TextureFormat::r32float)),
       "filters only with the float32Filterable feature"));
   CHECK(textureError(ctx, texture(0, SampleType::floatUnfilterable), r32)
             .empty());
@@ -733,8 +738,8 @@ TEST_CASE(
         contains(attachmentError(pass, &device), "this device cannot render") ==
         !sliced);
   }
-  // A recording that has yet to meet its device refuses too.
-  CHECK(contains(attachmentError(pass, &ctx), "this device cannot render"));
+  // A recording that has yet to meet its device leaves it to replay.
+  CHECK(attachmentError(pass, &ctx).empty());
   first.depthSlice = 4;
   CHECK(contains(attachmentError(pass), "depthSlice 4 exceeds the 4 slices"));
   first.view = smaller.get();

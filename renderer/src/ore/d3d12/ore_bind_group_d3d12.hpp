@@ -22,26 +22,26 @@ public:
 private:
   friend class ContextD3D12;
   friend class RenderPassD3D12;
+  // Registers of one kind across a shader file's groups, one per mask bit.
+  static constexpr uint32_t kSlots = 32;
   // UBO slots. Live buffer back-refs, offsets and sizes indexed by native
   // slot. The GPU-VA is resolved from the buffer at apply time so a post-bind
   // update that orphaned the backing is seen. Buffers kept alive by
   // m_retainedBuffers.
-  BufferD3D12* m_d3dUBOBuffers[8] = {};
-  uint32_t m_d3dUBOOffsets[8] = {};
-  uint32_t m_d3dUBOSizes[8] = {};
-  uint8_t m_d3dUBOSlotMask = 0;
-  uint8_t m_d3dUBODynamicOffsetMask = 0;
-  // SRV texture slots. CPU descriptor handles and texture back-refs. More
-  // than the other kinds' eight, since read only storage buffers take t
-  // registers among them.
-  static constexpr uint32_t kTextureSlots = 32;
-  D3D12_CPU_DESCRIPTOR_HANDLE m_d3dSrvHandles[kTextureSlots] = {};
+  BufferD3D12* m_d3dUBOBuffers[kSlots] = {};
+  uint32_t m_d3dUBOOffsets[kSlots] = {};
+  uint32_t m_d3dUBOSizes[kSlots] = {};
+  uint32_t m_d3dUBOSlotMask = 0;
+  uint32_t m_d3dUBODynamicOffsetMask = 0;
+  // SRV texture slots. CPU descriptor handles and texture back-refs. Read
+  // only storage buffers take t registers among them.
+  D3D12_CPU_DESCRIPTOR_HANDLE m_d3dSrvHandles[kSlots] = {};
   // Weak refs kept alive by m_retainedViews.
-  Texture* m_d3dSrvTextures[kTextureSlots] = {};
+  Texture* m_d3dSrvTextures[kSlots] = {};
   uint32_t m_d3dSrvSlotMask = 0;
   // Sampler slots. CPU descriptor handles.
-  D3D12_CPU_DESCRIPTOR_HANDLE m_d3dSamplerHandles[8] = {};
-  uint8_t m_d3dSamplerSlotMask = 0;
+  D3D12_CPU_DESCRIPTOR_HANDLE m_d3dSamplerHandles[kSlots] = {};
+  uint32_t m_d3dSamplerSlotMask = 0;
 
   // A raw view of a storage buffer's bound range. Read only ones share the
   // t registers with textures, writable ones take u registers, and so does

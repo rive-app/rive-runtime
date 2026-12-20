@@ -476,7 +476,7 @@ static D3D12_PRIMITIVE_TOPOLOGY_TYPE oreTopologyTypeToD3D12(PrimitiveTopology t)
 ContextD3D12::~ContextD3D12()
 {
   for (const D3D12WaitingRead& waiting : m_d3dWaitingReads)
-    waiting.read->fail();
+    waiting.read->failOnDevice();
   m_dispatchBounds = {};
 }
 
@@ -894,7 +894,7 @@ void ContextD3D12::d3d12QueueStorageCopy(
     if (staging == nullptr)
     {
       setLastError(
-          "Buffer.update: no memory to stage a storage buffer's bytes");
+          "GPUBuffer.update: no memory to stage a storage buffer's bytes");
       return;
     }
     m_d3dStorageStaging = std::move(staging);
@@ -919,7 +919,7 @@ void ContextD3D12::d3d12WriteStorageBuffer(
   // As on the other backends, where a copy cannot sit beside an open pass.
   if (m_d3dPassOpen || hasOpenPasses())
   {
-    setLastError("Buffer.update: a storage buffer cannot be updated while a "
+    setLastError("GPUBuffer.update: a storage buffer cannot be updated while a "
                  "pass is open");
     return;
   }
@@ -1612,7 +1612,7 @@ void ContextD3D12::d3d12SettleReads()
     void* mapped = nullptr;
     if (FAILED(from->Map(0, &read, &mapped)))
     {
-      waiting.read->fail();
+      waiting.read->failOnDevice();
       continue;
     }
     waiting.read->finish(
@@ -1959,7 +1959,7 @@ rcp<TextureView> ContextD3D12::d3d12MakeTextureView(const TextureViewDesc& desc)
     if (!d3d12TakeSlot(
             *m_d3dCpuSrvSlots,
             view->m_d3dSrvSlot,
-            "makeTextureView",
+            "GPUTexture.view",
             "shader view"))
     {
       return nullptr;
@@ -2048,7 +2048,7 @@ rcp<TextureView> ContextD3D12::d3d12MakeTextureView(const TextureViewDesc& desc)
     if (!d3d12TakeSlot(
             *m_d3dCpuRtvSlots,
             view->m_d3dRtvSlot,
-            "makeTextureView",
+            "GPUTexture.view",
             "render target view"))
     {
       return nullptr;
@@ -2117,7 +2117,7 @@ rcp<TextureView> ContextD3D12::d3d12MakeTextureView(const TextureViewDesc& desc)
     if (!d3d12TakeSlot(
             *m_d3dCpuDsvSlots,
             view->m_d3dDsvSlot,
-            "makeTextureView",
+            "GPUTexture.view",
             "depth view"))
     {
       return nullptr;
@@ -2184,7 +2184,7 @@ rcp<Sampler> ContextD3D12::d3d12MakeSampler(const SamplerDesc& desc)
   if (!d3d12TakeSlot(
           *m_d3dCpuSamplerSlots,
           sampler->m_d3dSamplerSlot,
-          "makeSampler",
+          "GPUSampler.new",
           "sampler"))
   {
     return nullptr;
@@ -2239,7 +2239,7 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
   source.erase(std::remove(source.begin(), source.end(), '\r'), source.end());
   if (oreD3DDeclaresStorage2D(source))
   {
-    setLastError("makeShaderModule: this shader was baked before Direct3D "
+    setLastError("GPUShaderModule: this shader was baked before Direct3D "
                  "stored to textures; export it again");
     return nullptr;
   }
@@ -2309,7 +2309,7 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
       if (outError)
         *outError = err;
       else
-        setLastError("makePipeline: %s", err.c_str());
+        setLastError("GPUPipeline.new: %s", err.c_str());
       return nullptr;
     }
   }
@@ -2339,7 +2339,7 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
     // surfaces via `setLastError`, not a process abort.
     HRESULT removedReason = m_d3dDevice->GetDeviceRemovedReason();
     setLastError(
-        "makePipeline: D3D12 root signature build failed "
+        "GPUPipeline.new: D3D12 root signature build failed "
         "(label=%s, hr=0x%08lX, msg=%s, "
         "deviceRemovedReason=0x%08lX)",
         desc.label ? desc.label : "(none)",
@@ -2505,15 +2505,12 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
 // d3d12MakeBindGroup
 // ============================================================================
 
-// At namespace scope, since MSVC takes no local as a default argument.
-constexpr uint32_t kD3D12GroupSlots = 8;
-
 rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
 {
 #if defined(ORE_BACKEND_D3D12)
   if (desc.layout == nullptr)
   {
-    setLastError("makeBindGroup: BindGroupDesc::layout is null");
+    setLastError("GPUBindGroup.new: BindGroupDesc::layout is null");
     return nullptr;
   }
   if (std::string err; !validateBindGroupDesc(
@@ -2526,7 +2523,7 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
           m_features.float32Filterable,
           m_features.maxUniformBufferSize))
   {
-    setLastError("makeBindGroup: %s", err.c_str());
+    setLastError("GPUBindGroup.new: %s", err.c_str());
     return nullptr;
   }
   BindGroupLayout* layout = desc.layout;
@@ -2534,7 +2531,7 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
   if (groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroup: layout->groupIndex %u out of range",
+        "GPUBindGroup.new: layout->groupIndex %u out of range",
         groupIndex);
     return nullptr;
   }
@@ -2554,17 +2551,16 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
 
   // Native HLSL register slot per binding comes from the layout's
   // pre-resolved native slots (D3D12 root tables are stage-shared, so
-  // whichever stage reads the resource names it). Uniform buffers and
-  // samplers sit in tables of `kD3D12GroupSlots`.
+  // whichever stage reads the resource names it).
   auto nativeSlot = [&](uint32_t binding,
                         BindingKind expected,
                         uint32_t* outSlot,
-                        uint32_t slotLimit = kD3D12GroupSlots) -> bool {
+                        uint32_t slotLimit) -> bool {
     const BindGroupLayoutEntry* le = layout->findEntry(binding);
     if (le == nullptr)
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) not declared "
+          "GPUBindGroup.new: (group=%u, binding=%u) not declared "
           "in BindGroupLayout",
           groupIndex,
           binding);
@@ -2578,7 +2574,7 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     if (!kindOK)
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) layout kind "
+          "GPUBindGroup.new: (group=%u, binding=%u) layout kind "
           "mismatch",
           groupIndex,
           binding);
@@ -2588,7 +2584,7 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     if (s == BindGroupLayoutEntry::kNativeSlotAbsent)
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) layout has "
+          "GPUBindGroup.new: (group=%u, binding=%u) layout has "
           "no resolved native slot — call "
           "makeLayoutFromShader",
           groupIndex,
@@ -2600,7 +2596,7 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     if (s >= slotLimit)
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) is register %u, past the "
+          "GPUBindGroup.new: (group=%u, binding=%u) is register %u, past the "
           "%u of a kind a shader file can bind on Direct3D 12",
           groupIndex,
           binding,
@@ -2618,9 +2614,15 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     const auto& entry = desc.ubos[i];
     assert(entry.buffer != nullptr);
     uint32_t slot = 0;
-    if (!nativeSlot(entry.slot, BindingKind::uniformBuffer, &slot))
-      continue;
-    assert(slot < 8);
+    // Our own cbuffers take the registers from kHlslDrawBaseRegister up.
+    if (!nativeSlot(
+            entry.slot,
+            BindingKind::uniformBuffer,
+            &slot,
+            kHlslDrawBaseRegister))
+    {
+      return nullptr;
+    }
     auto buffer = lite_rtti_cast<BufferD3D12*>(entry.buffer);
     assert(buffer != nullptr);
     // Store the buffer, not its GPU-VA: the backing can change on a
@@ -2631,9 +2633,9 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
                                   ? entry.size
                                   : static_cast<uint32_t>(
                                         buffer->size() - entry.offset);
-    bg->m_d3dUBOSlotMask |= static_cast<uint8_t>(1u << slot);
+    bg->m_d3dUBOSlotMask |= 1u << slot;
     if (layout->hasDynamicOffset(entry.slot))
-      bg->m_d3dUBODynamicOffsetMask |= static_cast<uint8_t>(1u << slot);
+      bg->m_d3dUBODynamicOffsetMask |= 1u << slot;
     bg->m_retainedBuffers.push_back(ref_rcp(entry.buffer));
   }
 
@@ -2657,7 +2659,7 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
           !d3d12TakeSlot(
               *m_d3dCpuSrvSlots,
               binding.view,
-              "makeBindGroup",
+              "GPUBindGroup.new",
               "storage texture view"))
       {
         return nullptr;
@@ -2727,9 +2729,9 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
             entry.slot,
             BindingKind::sampledTexture,
             &slot,
-            BindGroupD3D12::kTextureSlots))
+            BindGroupD3D12::kSlots))
     {
-      continue;
+      return nullptr;
     }
     bg->m_d3dSrvHandles[slot] = view->m_d3dSrvHandle;
     bg->m_d3dSrvTextures[slot] = view->texture();
@@ -2744,11 +2746,16 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     auto sampler = lite_rtti_cast<SamplerD3D12*>(entry.sampler);
     assert(sampler != nullptr);
     uint32_t slot = 0;
-    if (!nativeSlot(entry.slot, BindingKind::sampler, &slot))
-      continue;
-    assert(slot < 8);
+    if (!nativeSlot(
+            entry.slot,
+            BindingKind::sampler,
+            &slot,
+            BindGroupD3D12::kSlots))
+    {
+      return nullptr;
+    }
     bg->m_d3dSamplerHandles[slot] = sampler->m_d3dSamplerHandle;
-    bg->m_d3dSamplerSlotMask |= static_cast<uint8_t>(1u << slot);
+    bg->m_d3dSamplerSlotMask |= 1u << slot;
     bg->m_retainedSamplers.push_back(ref_rcp(entry.sampler));
   }
 
@@ -2765,7 +2772,7 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
         !d3d12TakeSlot(
             *m_d3dCpuSrvSlots,
             binding.view,
-            "makeBindGroup",
+            "GPUBindGroup.new",
             "storage buffer view"))
     {
       return nullptr;
@@ -2824,7 +2831,7 @@ rcp<BindGroupLayout> ContextD3D12::d3d12MakeBindGroupLayout(
   if (desc.groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroupLayout: groupIndex %u out of range [0, %u)",
+        "GPUBindGroupLayout: groupIndex %u out of range [0, %u)",
         desc.groupIndex,
         kMaxBindGroups);
     return nullptr;
@@ -2878,7 +2885,8 @@ void ContextD3D12::d3d12SetGroupTables(
       uint8_t globalSlot = gp.cbvBaseGlobalSlot + i;
       D3D12_CPU_DESCRIPTOR_HANDLE dst = srvHeap->cpuHandleForUpload(
           srvStart + offset++);
-      if (bg->m_d3dUBOSlotMask & (1u << globalSlot))
+      if (globalSlot < BindGroupD3D12::kSlots &&
+          (bg->m_d3dUBOSlotMask & (1u << globalSlot)))
       {
         // Resolve the live backing now and mark it bound so a later
         // update() orphans instead of racing this draw.
@@ -2912,7 +2920,7 @@ void ContextD3D12::d3d12SetGroupTables(
     for (uint8_t i = 0; i < gp.srvCount; ++i)
     {
       uint8_t globalSlot = gp.srvBaseGlobalSlot + i;
-      if (globalSlot >= BindGroupD3D12::kTextureSlots ||
+      if (globalSlot >= BindGroupD3D12::kSlots ||
           !(bg->m_d3dSrvSlotMask & (1u << globalSlot)))
       {
         continue;
@@ -2935,7 +2943,7 @@ void ContextD3D12::d3d12SetGroupTables(
                                       : gp.srvBaseGlobalSlot + i;
       D3D12_CPU_DESCRIPTOR_HANDLE src = writable ? m_d3dNullUavSlot.handle()
                                                  : m_d3dNullSrvSlot.handle();
-      if (!writable && globalSlot < BindGroupD3D12::kTextureSlots &&
+      if (!writable && globalSlot < BindGroupD3D12::kSlots &&
           (bg->m_d3dSrvSlotMask & (1u << globalSlot)))
       {
         src = bg->m_d3dSrvHandles[globalSlot];
@@ -2992,7 +3000,8 @@ void ContextD3D12::d3d12SetGroupTables(
       D3D12_CPU_DESCRIPTOR_HANDLE dst = samplerHeap->cpuHandleForUpload(
           samplerStart + i);
       D3D12_CPU_DESCRIPTOR_HANDLE
-      src = (bg->m_d3dSamplerSlotMask & (1u << globalSlot))
+      src = globalSlot < BindGroupD3D12::kSlots &&
+                    (bg->m_d3dSamplerSlotMask & (1u << globalSlot))
                 ? bg->m_d3dSamplerHandles[globalSlot]
                 : m_d3dNullSamplerSlot.handle();
       m_d3dDevice->CopyDescriptorsSimple(
@@ -3030,7 +3039,7 @@ rcp<ComputePipeline> ContextD3D12::makeComputePipelineImpl(
           desc.bindGroupLayoutCount,
           &error))
   {
-    refuse("makeComputePipeline", error.c_str(), outError);
+    refuse("GPUComputePipeline.new", error.c_str(), outError);
     return nullptr;
   }
   HRESULT hr = S_OK;
@@ -3062,7 +3071,7 @@ rcp<ComputePipeline> ContextD3D12::makeComputePipelineImpl(
         sizeof(message),
         "Direct3D 12 could not build the pipeline (hr=0x%08lx)",
         static_cast<unsigned long>(hr));
-    refuse("makeComputePipeline", message, outError);
+    refuse("GPUComputePipeline.new", message, outError);
     return nullptr;
   }
   return pipeline;

@@ -133,7 +133,11 @@ inline bool replayPassCommand(
         break; // pass stays null, its commands no-op
       }
       OwnRefusal refusal(ctx);
-      pass = ctx.beginRenderPass(desc);
+      if (desc.multiview != 0 && ctx.featuresKnown() &&
+          !ctx.features().multiview)
+        ctx.setLastError("beginRenderPass: %s", kNoMultiview);
+      else
+        pass = ctx.beginRenderPass(desc);
       if (pass != nullptr && table != nullptr)
       {
         for (uint32_t i = 0; i < c.colorCount && i < 4; ++i)

@@ -296,7 +296,7 @@ rcp<Pipeline> ContextVulkan::makePipeline(
       if (outError)
         *outError = err;
       else
-        setLastError("makePipeline: %s", err.c_str());
+        setLastError("GPUPipeline.new: %s", err.c_str());
       return nullptr;
     }
   }
@@ -315,7 +315,7 @@ rcp<Pipeline> ContextVulkan::makePipeline(
         if (entry.kind == BindingKind::storageBufferRO ||
             entry.kind == BindingKind::storageBufferRW)
         {
-          refuse("makePipeline", kVkNoStorage, outError);
+          refuse("GPUPipeline.new", kVkNoStorage, outError);
           return nullptr;
         }
       }
@@ -329,7 +329,7 @@ rcp<Pipeline> ContextVulkan::makePipeline(
   pipeline->m_vkDestroyPipelineLayout = m_vk->DestroyPipelineLayout;
   if (pipeline->m_vkPipelineLayout == VK_NULL_HANDLE)
   {
-    refuse("makePipeline", "vkCreatePipelineLayout failed", outError);
+    refuse("GPUPipeline.new", "vkCreatePipelineLayout failed", outError);
     return nullptr;
   }
 

@@ -782,3 +782,74 @@ TEST_CASE("make stream reset reuses the buffer", "[ore][cmd]")
   recordMakeTexture(cb, 0, 1, td);
   CHECK_FALSE(cb.empty());
 }
+
+namespace
+{
+class CountingBuffer : public Buffer
+{
+public:
+  CountingBuffer() : Buffer(4, BufferUsage::uniform) {}
+  uint32_t updates = 0;
+  void update(const void*, uint32_t, uint32_t) override { ++updates; }
+};
+
+class CountingTexture : public Texture
+{
+public:
+  explicit CountingTexture(const TextureDesc& desc) : Texture(desc) {}
+  uint32_t uploads = 0;
+  void uploadImpl(const TextureDataDesc&) override { ++uploads; }
+};
+
+void replayAll(OreCommandBuffer& cb, OreResident& table)
+{
+  CapturingContext ctx;
+  OreCommandReader r(cb.commandBytes(), cb.blobBytes());
+  CommandType t;
+  while (r.next(t))
+  {
+    REQUIRE(replayOreLifecycle(
+        ctx,
+        table,
+        t,
+        r,
+        [](ResourceHandle, OreKind) -> rive::gpu::GPUResource* {
+          return nullptr;
+        }));
+  }
+}
+} // namespace
+
+TEST_CASE("a write skips a slot that holds another kind", "[ore][cmd]")
+{
+  TextureDesc td{};
+  td.width = td.height = 1;
+  td.format = TextureFormat::rgba8unorm;
+  auto buffer = rive::make_rcp<CountingBuffer>();
+  auto texture = rive::make_rcp<CountingTexture>(td);
+  const uint8_t pixel[4] = {};
+  TextureDataDesc data{};
+  data.data = pixel;
+  data.dataSize = sizeof(pixel);
+  data.bytesPerRow = sizeof(pixel);
+  data.rowsPerImage = 1;
+  data.width = data.height = data.depth = 1;
+
+  // An id race under churn leaves an object under the other kind's tag.
+  OreResident mistagged;
+  mistagged.set(0, buffer, 0, OreKind::texture);
+  mistagged.set(1, texture, 0, OreKind::buffer);
+  OreCommandBuffer cb;
+  recordBufferUpdate(cb, 0, pixel, sizeof(pixel), 0);
+  recordTextureUpload(cb, 1, data, td.format);
+  replayAll(cb, mistagged);
+  CHECK(buffer->updates == 0);
+  CHECK(texture->uploads == 0);
+
+  OreResident tagged;
+  tagged.set(0, buffer, 0, OreKind::buffer);
+  tagged.set(1, texture, 0, OreKind::texture);
+  replayAll(cb, tagged);
+  CHECK(buffer->updates == 1);
+  CHECK(texture->uploads == 1);
+}

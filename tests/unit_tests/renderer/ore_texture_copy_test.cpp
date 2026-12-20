@@ -1034,10 +1034,26 @@ TEST_CASE(
     "no texture is copied to a buffer where the device reads none back",
     "[ore]")
 {
+  // A device not yet known records the copy, for replay to decide.
   DeferredOreContext unknown(nullptr);
+  auto early = textureOf(
+      unknown,
+      TextureType::texture2D,
+      TextureFormat::rgba8unorm,
+      8);
+  BufferDesc backDesc{};
+  backDesc.usage = BufferUsage::readback;
+  backDesc.size = 32;
+  rcp<Buffer> back = unknown.makeBuffer(backDesc);
+  REQUIRE(back != nullptr);
   std::string error;
-  CHECK_FALSE(unknown.copyTextureToBuffer({}, {1, 1, 1}, nullptr, {}, &error));
-  CHECK(refusedFor(error, "before the device is known"));
+  CHECK(unknown.copyTextureToBuffer(
+      {early.get()},
+      {8, 1, 1},
+      back.get(),
+      {},
+      &error));
+  CHECK(error.empty());
 
   ReadingBack scene(false);
   auto from = textureOf(

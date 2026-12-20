@@ -176,7 +176,7 @@ public:
                          !validateColorTargets(desc, &err) ||
                          !validateTextureLayouts(desc, &err))
     {
-      setLastError("makePipeline: %s", err.c_str());
+      setLastError("GPUPipeline.new: %s", err.c_str());
       if (outError != nullptr)
         *outError = err;
       return nullptr;
@@ -216,7 +216,7 @@ public:
           desc.textures[i].view);
       if (d != nullptr && (d->hostTarget || d->outputSlot >= 0))
       {
-        setLastError("makeBindGroup: the target view cannot be "
+        setLastError("GPUBindGroup.new: the target view cannot be "
                      "sampled");
         return nullptr;
       }
@@ -236,11 +236,11 @@ public:
             &err,
             storageBinding,
             storageTextures,
-            m_caps.featuresKnown && features().float32Filterable,
+            !m_caps.featuresKnown || features().float32Filterable,
             m_caps.featuresKnown ? features().maxUniformBufferSize
                                  : UINT32_MAX))
     {
-      setLastError("makeBindGroup: %s", err.c_str());
+      setLastError("GPUBindGroup.new: %s", err.c_str());
       return nullptr;
     }
     std::vector<ResourceHandle> ubos(desc.uboCount), texs(desc.textureCount),

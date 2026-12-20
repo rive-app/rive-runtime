@@ -785,7 +785,10 @@ static int gpubuffer_construct(lua_State* L)
   if (!buffer)
   {
     if (!ctx->lastError().empty())
-      luaL_error(L, "GPUBuffer.new: %s", ctx->lastError().c_str());
+      luaL_error(
+          L,
+          ctx->lastErrorNamesCall() ? "%s" : "GPUBuffer.new: %s",
+          ctx->lastError().c_str());
     luaL_error(L, "GPUBuffer.new: failed to create buffer");
   }
 
@@ -1027,7 +1030,10 @@ static int gputexture_construct(lua_State* L)
   if (!texture)
   {
     if (!ctx->lastError().empty())
-      luaL_error(L, "GPUTexture.new: %s", ctx->lastError().c_str());
+      luaL_error(
+          L,
+          ctx->lastErrorNamesCall() ? "%s" : "GPUTexture.new: %s",
+          ctx->lastError().c_str());
     luaL_error(L, "GPUTexture.new: failed to create texture");
   }
 
@@ -1102,7 +1108,10 @@ static int gputexture_view(lua_State* L)
   if (!tv)
   {
     if (!ctx->lastError().empty())
-      luaL_error(L, "GPUTexture:view: %s", ctx->lastError().c_str());
+      luaL_error(
+          L,
+          ctx->lastErrorNamesCall() ? "%s" : "GPUTexture:view: %s",
+          ctx->lastError().c_str());
     luaL_error(L, "GPUTexture:view: failed to create texture view");
   }
 
@@ -1306,7 +1315,10 @@ static int gpusampler_construct(lua_State* L)
   if (!sampler)
   {
     if (!ctx->lastError().empty())
-      luaL_error(L, "GPUSampler.new: %s", ctx->lastError().c_str());
+      luaL_error(
+          L,
+          ctx->lastErrorNamesCall() ? "%s" : "GPUSampler.new: %s",
+          ctx->lastError().c_str());
     luaL_error(L, "GPUSampler.new: failed to create sampler");
   }
 
@@ -1414,7 +1426,10 @@ static int gpubindgrouplayout_construct(lua_State* L)
   if (!layout)
   {
     if (!oreCtx->lastError().empty())
-      luaL_error(L, "GPUBindGroupLayout.new: %s", oreCtx->lastError().c_str());
+      luaL_error(
+          L,
+          oreCtx->lastErrorNamesCall() ? "%s" : "GPUBindGroupLayout.new: %s",
+          oreCtx->lastError().c_str());
     luaL_error(L, "GPUBindGroupLayout.new: failed");
   }
 
@@ -1587,7 +1602,10 @@ static int gpubindgroup_construct(lua_State* L)
   if (!bindGroup)
   {
     if (!oreCtx->lastError().empty())
-      luaL_error(L, "GPUBindGroup.new: %s", oreCtx->lastError().c_str());
+      luaL_error(
+          L,
+          oreCtx->lastErrorNamesCall() ? "%s" : "GPUBindGroup.new: %s",
+          oreCtx->lastError().c_str());
     luaL_error(L, "GPUBindGroup.new: failed to create bind group");
   }
 
@@ -2202,7 +2220,10 @@ static int gpurenderpass_setpipeline(lua_State* L)
   }
   if (oreCtx && !oreCtx->lastError().empty())
   {
-    luaL_error(L, "setPipeline: %s", oreCtx->lastError().c_str());
+    luaL_error(
+        L,
+        oreCtx->lastErrorNamesCall() ? "%s" : "setPipeline: %s",
+        oreCtx->lastError().c_str());
   }
   draw_bindings(self).setPipeline(pipeline->pipeline.get());
   self->m_pipelineSet = true;
@@ -2424,7 +2445,10 @@ static int gpurenderpass_setbindgroup(lua_State* L)
       dynamicOffsetCount);
   if (oreCtx && !oreCtx->lastError().empty())
   {
-    luaL_error(L, "setBindGroup: %s", oreCtx->lastError().c_str());
+    luaL_error(
+        L,
+        oreCtx->lastErrorNamesCall() ? "%s" : "setBindGroup: %s",
+        oreCtx->lastError().c_str());
   }
   draw_bindings(self).setBindGroup(groupIndex, bg->bindGroup.get());
   return 0;
@@ -3017,7 +3041,10 @@ static int gputarget_beginrenderpass(
   // A pass refused without an error drops, like one with no target.
   if (pass == nullptr && !oreCtx->lastError().empty())
   {
-    luaL_error(L, "beginRenderPass: %s", oreCtx->lastError().c_str());
+    luaL_error(
+        L,
+        oreCtx->lastErrorNamesCall() ? "%s" : "beginRenderPass: %s",
+        oreCtx->lastError().c_str());
   }
   auto* rp = lua_newrive<ScriptedGPURenderPass>(L);
   rp->pass = std::move(pass);

@@ -204,7 +204,7 @@ static GLenum oreCompareFunctionToGL(CompareFunction fn)
 ContextGL::~ContextGL()
 {
   for (const GLWaitingRead& waiting : m_glWaitingReads)
-    waiting.read->fail();
+    waiting.read->failOnDevice();
   // Every pass this context handed a scratch object to is finished by now:
   // a pass cannot outlive the context it validates against. The caller
   // still owes us a current GL context here, same as every other ore GL
@@ -1264,7 +1264,7 @@ rcp<Pipeline> ContextGL::makePipeline(
       if (outError)
         *outError = err;
       else
-        setLastError("makePipeline: %s", err.c_str());
+        setLastError("GPUPipeline.new: %s", err.c_str());
       return nullptr;
     }
   }
@@ -1283,7 +1283,7 @@ rcp<Pipeline> ContextGL::makePipeline(
       if (outError)
         *outError = error;
       else
-        setLastError("makePipeline: %s", error.c_str());
+        setLastError("GPUPipeline.new: %s", error.c_str());
       return nullptr;
     }
   }
@@ -1438,7 +1438,7 @@ rcp<BindGroup> ContextGL::makeBindGroup(const BindGroupDesc& desc)
 {
   if (desc.layout == nullptr)
   {
-    setLastError("makeBindGroup: BindGroupDesc::layout is null");
+    setLastError("GPUBindGroup.new: BindGroupDesc::layout is null");
     return nullptr;
   }
   if (std::string err; !validateBindGroupDesc(
@@ -1449,7 +1449,7 @@ rcp<BindGroup> ContextGL::makeBindGroup(const BindGroupDesc& desc)
           m_features.float32Filterable,
           m_features.maxUniformBufferSize))
   {
-    setLastError("makeBindGroup: %s", err.c_str());
+    setLastError("GPUBindGroup.new: %s", err.c_str());
     return nullptr;
   }
   BindGroupLayout* layout = desc.layout;
@@ -1457,7 +1457,7 @@ rcp<BindGroup> ContextGL::makeBindGroup(const BindGroupDesc& desc)
   if (groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroup: layout->groupIndex %u out of range",
+        "GPUBindGroup.new: layout->groupIndex %u out of range",
         groupIndex);
     return nullptr;
   }
@@ -1548,7 +1548,7 @@ rcp<BindGroupLayout> ContextGL::makeBindGroupLayout(
   if (desc.groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroupLayout: groupIndex %u out of range [0, %u)",
+        "GPUBindGroupLayout: groupIndex %u out of range [0, %u)",
         desc.groupIndex,
         kMaxBindGroups);
     return nullptr;
@@ -1979,7 +1979,7 @@ void ContextGL::glSettleReads()
       continue;
     }
     if (std::exchange(from->m_glLost, false))
-      waiting.read->fail();
+      waiting.read->failOnDevice();
     else
       waiting.read->finish(
           from->m_glShadow.data() + waiting.offset,

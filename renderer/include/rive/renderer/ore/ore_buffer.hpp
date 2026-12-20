@@ -27,12 +27,15 @@ public:
   {
     pending,
     done,
+    // Its frame never reached the device.
     failed,
+    // Its frame reached the device, which gave no bytes.
+    unread,
   };
 
   State state() const { return m_state.load(std::memory_order_acquire); }
 
-  // The bytes of one that is done, none of one that failed. Its buffer takes
+  // The bytes of one that is done, none of any other. Its buffer takes
   // copies again from here. Not while pending.
   std::vector<uint8_t> take()
   {
@@ -55,16 +58,19 @@ public:
     const uint8_t* first = static_cast<const uint8_t*>(bytes);
     finish(std::vector<uint8_t>(first, first + size));
   }
-  void fail()
-  {
-    if (!m_settling.exchange(true))
-      m_state.store(State::failed, std::memory_order_release);
-  }
+  void fail() { settle(State::failed); }
+  void failOnDevice() { settle(State::unread); }
 
   // True for the first replay to reach it, as a frame can replay twice.
   bool claim() { return !m_claimed.exchange(true); }
 
 private:
+  void settle(State as)
+  {
+    if (!m_settling.exchange(true))
+      m_state.store(as, std::memory_order_release);
+  }
+
   std::vector<uint8_t> m_bytes;
   std::atomic<State> m_state{State::pending};
   std::atomic<bool> m_settling{false};

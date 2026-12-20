@@ -2557,6 +2557,108 @@ void drawFromNineTextures(TestingWindow* window)
   expectCenterPixel(window, canvas.get(), kGreen);
 }
 
+// A draw reads nine uniform buffers and nine samplers over three bind groups,
+// one more of each than Direct3D 12 once bound for a shader file.
+void drawFromNinthRegisters(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 22);
+  constexpr uint32_t kGroups = 3;
+  rcp<BindGroupLayout> layouts[kGroups];
+  rcp<Pipeline> draw = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_registers"),
+      shader.physical("fs_registers"),
+      layouts,
+      kGroups);
+
+  constexpr uint32_t kCount = 9;
+  rcp<Buffer> values[kCount];
+  rcp<Sampler> samplers[kCount];
+  BindGroupDesc::UBOEntry uniforms[kCount];
+  BindGroupDesc::SampEntry sampled[kCount];
+  for (uint32_t i = 0; i < kCount; ++i)
+  {
+    const bool last = i == kCount - 1;
+    const float value[4] = {static_cast<float>(i + 1), 0, 0, 0};
+    values[i] = makeBuffer(ctx, BufferUsage::uniform, value, sizeof(value));
+    SamplerDesc samplerDesc{};
+    samplerDesc.wrapU = last ? WrapMode::repeat : WrapMode::clampToEdge;
+    samplers[i] = ctx.makeSampler(samplerDesc);
+    REQUIRE(samplers[i] != nullptr);
+    uniforms[i] = {last ? 0 : i, values[i].get(), 0, 0};
+    sampled[i] = {last ? 1 : i, samplers[i].get()};
+  }
+  TextureDesc textureDesc{};
+  textureDesc.width = 2;
+  textureDesc.height = 1;
+  textureDesc.format = TextureFormat::rgba8unorm;
+  rcp<ore::Texture> texture = ctx.makeTexture(textureDesc);
+  REQUIRE(texture != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = texture.get();
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  const BindGroupDesc::TexEntry tint = {2, view.get()};
+
+  BindGroupDesc groupDescs[kGroups];
+  groupDescs[0].ubos = uniforms;
+  groupDescs[0].uboCount = kCount - 1;
+  groupDescs[1].samplers = sampled;
+  groupDescs[1].samplerCount = kCount - 1;
+  groupDescs[2].ubos = &uniforms[kCount - 1];
+  groupDescs[2].uboCount = 1;
+  groupDescs[2].samplers = &sampled[kCount - 1];
+  groupDescs[2].samplerCount = 1;
+  groupDescs[2].textures = &tint;
+  groupDescs[2].textureCount = 1;
+  rcp<BindGroup> groups[kGroups];
+  for (uint32_t g = 0; g < kGroups; ++g)
+  {
+    groupDescs[g].layout = layouts[g].get();
+    ctx.clearLastError();
+    groups[g] = ctx.makeBindGroup(groupDescs[g]);
+    INFO("makeBindGroup " << g << ": " << ctx.lastError());
+    REQUIRE(groups[g] != nullptr);
+  }
+
+  beginOreFrame(window, oreGM, renderContext);
+  // Green then red, so only a sampler that repeats reads green past the edge.
+  const uint8_t texels[8] = {0, 255, 0, 255, 255, 0, 0, 255};
+  TextureDataDesc data{};
+  data.data = texels;
+  data.width = 2;
+  data.height = 1;
+  data.bytesPerRow = sizeof(texels);
+  data.rowsPerImage = 1;
+  texture->upload(data);
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(draw.get());
+  for (uint32_t g = 0; g < kGroups; ++g)
+    pass->setBindGroup(g, groups[g].get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  expectCenterPixel(window, canvas.get(), kGreen);
+}
+
 // A draw reads one layer of an array and one face of a cube as plain 2D
 // textures, through 2D views of them.
 void sampleLayersThrough2DViews(TestingWindow* window)
@@ -6563,6 +6665,14 @@ TEST_CASE("ore metal draws from nine textures of one bind group", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE(
+    "ore metal draws from a ninth uniform buffer and a ninth sampler",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, drawFromNinthRegisters) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, sampleLayersThrough2DViews) == 0)
@@ -6789,6 +6899,14 @@ TEST_CASE(
 TEST_CASE("ore vulkan draws from nine textures of one bind group", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawFromNineTextures) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore vulkan draws from a ninth uniform buffer and a ninth sampler",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, drawFromNinthRegisters) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -7024,6 +7142,14 @@ TEST_CASE("ore d3d11 draws from nine textures of one bind group", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE(
+    "ore d3d11 draws from a ninth uniform buffer and a ninth sampler",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, drawFromNinthRegisters) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, sampleLayersThrough2DViews) == 0)
@@ -7249,6 +7375,14 @@ TEST_CASE(
 TEST_CASE("ore d3d12 draws from nine textures of one bind group", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawFromNineTextures) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore d3d12 draws from a ninth uniform buffer and a ninth sampler",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, drawFromNinthRegisters) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 

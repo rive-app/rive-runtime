@@ -426,7 +426,7 @@ static wgpu::ShaderModule compileWGSLShader(
 ContextWGPU::~ContextWGPU()
 {
   for (const WaitingRead& waiting : m_wgpuWaitingReads)
-    waiting.read->fail();
+    waiting.read->failOnDevice();
 }
 
 std::unique_ptr<ContextWGPU> ContextWGPU::Make(
@@ -634,7 +634,7 @@ rcp<Buffer> ContextWGPU::makeBuffer(const BufferDesc& desc)
   if (buffer->backingSize() > m_maxBufferSize ||
       buffer->backingSize() < desc.size)
   {
-    setLastError("makeBuffer: size %u is too large", desc.size);
+    setLastError("GPUBuffer.new: size %u is too large", desc.size);
     return nullptr;
   }
 
@@ -687,15 +687,16 @@ void ContextWGPU::writeStorageBuffer(
     return;
   if ((offset | size) % 4 != 0)
   {
-    setLastError("Buffer.update: a storage buffer is updated in whole 4 byte "
-                 "words");
+    setLastError(
+        "GPUBuffer.update: a storage buffer is updated in whole 4 byte "
+        "words");
     return;
   }
   // The encoder takes no copy beside an open pass, and one here would run
   // ahead of a pass still recording.
   if (m_wgpuPassOpen || hasOpenPasses())
   {
-    setLastError("Buffer.update: a storage buffer cannot be updated while a "
+    setLastError("GPUBuffer.update: a storage buffer cannot be updated while a "
                  "pass is open");
     return;
   }
@@ -714,7 +715,7 @@ void ContextWGPU::writeStorageBuffer(
   void* mapped = staging != nullptr ? staging.GetMappedRange(0, size) : nullptr;
   if (mapped == nullptr)
   {
-    setLastError("Buffer.update: WebGPU could not allocate %u bytes", size);
+    setLastError("GPUBuffer.update: WebGPU could not allocate %u bytes", size);
     return;
   }
   memcpy(mapped, data, size);
@@ -970,7 +971,7 @@ void ContextWGPU::wgpuMapForRead(const WaitingRead& waiting)
       [waiting](wgpu::MapAsyncStatus status, wgpu::StringView) {
         if (status != wgpu::MapAsyncStatus::Success)
         {
-          waiting.read->fail();
+          waiting.read->failOnDevice();
           return;
         }
         const uint8_t* bytes = static_cast<const uint8_t*>(
@@ -984,7 +985,7 @@ void ContextWGPU::wgpuMapForRead(const WaitingRead& waiting)
         if (bytes != nullptr)
           waiting.read->finish(std::move(copy));
         else
-          waiting.read->fail();
+          waiting.read->failOnDevice();
       });
 }
 
@@ -1072,7 +1073,7 @@ rcp<Texture> ContextWGPU::makeTexture(const TextureDesc& desc)
   // A script that recorded before the device was known gets here.
   if (desc.storageBinding && !m_features.storageTextures)
   {
-    setLastError("makeTexture: storage textures are not supported here");
+    setLastError("GPUTexture.new: storage textures are not supported here");
     return nullptr;
   }
   auto texture = rcp<TextureWGPU>(new TextureWGPU(desc));
@@ -1411,7 +1412,7 @@ rcp<Pipeline> ContextWGPU::makePipeline(
       if (outError)
         *outError = err;
       else
-        setLastError("makePipeline: %s", err.c_str());
+        setLastError("GPUPipeline.new: %s", err.c_str());
       return nullptr;
     }
   }
@@ -1459,7 +1460,7 @@ rcp<BindGroupLayout> ContextWGPU::makeBindGroupLayout(
   if (desc.groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroupLayout: groupIndex %u out of range [0, %u)",
+        "GPUBindGroupLayout: groupIndex %u out of range [0, %u)",
         desc.groupIndex,
         kMaxBindGroups);
     return nullptr;
@@ -1467,7 +1468,7 @@ rcp<BindGroupLayout> ContextWGPU::makeBindGroupLayout(
   // The bytes may be a script's own, and a browser throws on no format.
   if (std::string err; !validateStorageTextureEntries(desc, &err))
   {
-    setLastError("makeBindGroupLayout: %s", err.c_str());
+    setLastError("GPUBindGroupLayout: %s", err.c_str());
     return nullptr;
   }
   auto layout = rcp<BindGroupLayoutWGPU>(new BindGroupLayoutWGPU());
@@ -1479,7 +1480,7 @@ rcp<BindGroupLayout> ContextWGPU::makeBindGroupLayout(
   if (!layout->m_wgpuBGL)
   {
     setLastError(
-        "makeBindGroupLayout: CreateBindGroupLayout returned "
+        "GPUBindGroupLayout: CreateBindGroupLayout returned "
         "null (group=%u)",
         desc.groupIndex);
     return nullptr;
@@ -1495,7 +1496,7 @@ rcp<BindGroup> ContextWGPU::makeBindGroup(const BindGroupDesc& desc)
 {
   if (desc.layout == nullptr)
   {
-    setLastError("makeBindGroup: BindGroupDesc::layout is null");
+    setLastError("GPUBindGroup.new: BindGroupDesc::layout is null");
     return nullptr;
   }
   if (std::string err; !validateBindGroupDesc(
@@ -1508,7 +1509,7 @@ rcp<BindGroup> ContextWGPU::makeBindGroup(const BindGroupDesc& desc)
           m_features.float32Filterable,
           m_features.maxUniformBufferSize))
   {
-    setLastError("makeBindGroup: %s", err.c_str());
+    setLastError("GPUBindGroup.new: %s", err.c_str());
     return nullptr;
   }
   auto layout = lite_rtti_cast<BindGroupLayoutWGPU*>(desc.layout);
@@ -1516,7 +1517,7 @@ rcp<BindGroup> ContextWGPU::makeBindGroup(const BindGroupDesc& desc)
   if (layout->groupIndex() >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroup: layout->groupIndex %u out of range [0, "
+        "GPUBindGroup.new: layout->groupIndex %u out of range [0, "
         "%u)",
         layout->groupIndex(),
         kMaxBindGroups);
@@ -1546,7 +1547,7 @@ rcp<BindGroup> ContextWGPU::makeBindGroup(const BindGroupDesc& desc)
     if (le == nullptr)
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) not declared "
+          "GPUBindGroup.new: (group=%u, binding=%u) not declared "
           "in BindGroupLayout",
           layout->groupIndex(),
           binding);
@@ -1563,7 +1564,7 @@ rcp<BindGroup> ContextWGPU::makeBindGroup(const BindGroupDesc& desc)
           expected == BindingKind::sampledTexture))
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) layout kind "
+          "GPUBindGroup.new: (group=%u, binding=%u) layout kind "
           "mismatch",
           layout->groupIndex(),
           binding);
@@ -1682,7 +1683,7 @@ rcp<ComputePipeline> ContextWGPU::makeComputePipelineImpl(
   if (pipeline->m_wgpuPipeline == nullptr)
   {
     refuse(
-        "makeComputePipeline",
+        "GPUComputePipeline.new",
         "CreateComputePipeline returned null",
         outError);
     return nullptr;

@@ -3657,9 +3657,11 @@ uint32_t gpuRejected(
     ore::Context* context,
     const char* what)
 {
-  std::string message = std::string(what) + ": " +
-                        (context->lastError().empty() ? "creation failed"
-                                                      : context->lastError());
+  const std::string& error = context->lastError();
+  std::string message = error.empty() ? std::string(what) + ": creation failed"
+                        : context->lastErrorNamesCall()
+                            ? error
+                            : std::string(what) + ": " + error;
   vm->raiseModuleError(message.c_str());
   return 0;
 }
@@ -5118,7 +5120,7 @@ uint32_t gpuBufferNewImpl(
       &arguments);
   if (buffer == nullptr)
   {
-    return gpuRejected(vm, oreContext, "GPUBuffer");
+    return gpuRejected(vm, oreContext, "GPUBuffer.new");
   }
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::gpuBuffer,
@@ -5151,7 +5153,7 @@ void gpuBufferUpdateImpl(
   if (host->buffer->hasUsage(ore::BufferUsage::readback))
   {
     vm->raiseModuleError(
-        "Buffer.update: only GPUBuffer.copyTo writes a readback buffer");
+        "GPUBuffer.update: only GPUBuffer.copyTo writes a readback buffer");
     return;
   }
   const bool storage = host->buffer->gpuOwned();
@@ -5159,7 +5161,7 @@ void gpuBufferUpdateImpl(
   if (storage && ((dstOffset | dataCount) & 3) != 0)
   {
     vm->raiseModuleError(
-        "Buffer.update: a storage buffer is updated in whole 4 byte words");
+        "GPUBuffer.update: a storage buffer is updated in whole 4 byte words");
     return;
   }
   // Only a storage buffer's update can be refused. The others keep their old
@@ -5176,14 +5178,15 @@ void gpuBufferUpdateImpl(
        host->arguments != nullptr) &&
       !readOnce(&data, dataCount, &once))
   {
-    vm->raiseModuleError("Buffer.update: out of memory");
+    vm->raiseModuleError("GPUBuffer.update: out of memory");
     return;
   }
   if (host->indices != nullptr &&
       !host->indices->write(data, dataCount, dstOffset))
   {
     vm->raiseModuleError(
-        (std::string("Buffer.update: ") + ore::kGuardHeldIndexWrite).c_str());
+        (std::string("GPUBuffer.update: ") + ore::kGuardHeldIndexWrite)
+            .c_str());
     return;
   }
   host->buffer->update(data, dataCount, dstOffset);
@@ -5328,7 +5331,7 @@ uint32_t gpuTextureNewImpl(
   auto texture = oreContext->makeTexture(desc);
   if (texture == nullptr)
   {
-    return gpuRejected(vm, oreContext, "GPUTexture");
+    return gpuRejected(vm, oreContext, "GPUTexture.new");
   }
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::gpuTexture,
@@ -5535,20 +5538,22 @@ void gpuTextureCopyToBufferImpl(
   }
 }
 
-// The blob's id or why not: -1 when the device did not read, -2 when it was
-// lost.
+// The blob's id or why not: -1 when the read's frame never reached the device,
+// -2 when the device was lost, -3 when it was asked and gave no bytes.
 static double settleBufferRead(
     WasmScriptingVM* vm,
     ore::BufferRead& read,
     bool askedOfLostDevice)
 {
   // A backend may finish one asked of a lost device from memory of its own.
-  const bool done = !askedOfLostDevice &&
-                    read.state() == ore::BufferRead::State::done;
+  const ore::BufferRead::State state = read.state();
+  const bool done = !askedOfLostDevice && state == ore::BufferRead::State::done;
   const std::vector<uint8_t> bytes = read.take();
   if (!done)
   {
-    return vm->gpuLostSeen() ? -2 : -1;
+    if (vm->gpuLostSeen())
+      return -2;
+    return state == ore::BufferRead::State::unread ? -3 : -1;
   }
   return sharedBlobCreateImpl(vm, bytes.data(), (uint32_t)bytes.size());
 }
@@ -5666,7 +5671,7 @@ uint32_t gpuSamplerNewImpl(
   auto sampler = oreContext->makeSampler(desc);
   if (sampler == nullptr)
   {
-    return gpuRejected(vm, oreContext, "GPUSampler");
+    return gpuRejected(vm, oreContext, "GPUSampler.new");
   }
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::gpuSampler,
@@ -5721,7 +5726,7 @@ uint32_t gpuTextureViewNewImpl(
   auto view = oreContext->makeTextureView(desc);
   if (view == nullptr)
   {
-    return gpuRejected(vm, oreContext, "GPUTextureView");
+    return gpuRejected(vm, oreContext, "GPUTexture.view");
   }
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::gpuTextureView,
@@ -5848,7 +5853,7 @@ uint32_t mintShaderModule(
   });
   if (shaderModule == nullptr)
   {
-    return gpuRejected(vm, oreContext, "Shader");
+    return gpuRejected(vm, oreContext, "GPUShaderModule");
   }
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::gpuShaderModule,
@@ -6284,7 +6289,7 @@ uint32_t makeHostBindGroup(
   auto bindGroup = oreContext->makeBindGroup(desc);
   if (bindGroup == nullptr)
   {
-    return gpuRejected(vm, oreContext, "GPUBindGroup");
+    return gpuRejected(vm, oreContext, "GPUBindGroup.new");
   }
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::gpuBindGroup,
@@ -6696,7 +6701,7 @@ uint32_t gpuPipelineNewImpl(
   auto pipeline = compiling(vm, [&] { return oreContext->makePipeline(desc); });
   if (pipeline == nullptr)
   {
-    return gpuRejected(vm, oreContext, "GPUPipeline");
+    return gpuRejected(vm, oreContext, "GPUPipeline.new");
   }
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::gpuPipeline,
@@ -6797,7 +6802,7 @@ uint32_t gpuComputePipelineNewImpl(
                       : nullptr;
   if (pipeline == nullptr)
   {
-    vm->raiseModuleError(("GPUComputePipeline: " + error).c_str());
+    vm->raiseModuleError(("GPUComputePipeline.new: " + error).c_str());
     return 0;
   }
   return vm->handles().mint(

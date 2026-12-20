@@ -192,7 +192,7 @@ TEST_CASE(
           bufferOf(BufferUsage::storage, kIndirect | kVertex | kIndex)) !=
       nullptr);
 
-  const char* refused = "makeBuffer: storage usage combines only with "
+  const char* refused = "GPUBuffer.new: storage usage combines only with "
                         "indirect, vertex and index usage";
   CHECK(device.makeBuffer(bufferOf(BufferUsage::vertex, kIndirect)) == nullptr);
   CHECK(contains(device.lastError(), refused));

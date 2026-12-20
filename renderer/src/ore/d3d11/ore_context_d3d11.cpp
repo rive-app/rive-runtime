@@ -468,7 +468,7 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
 {
   if (desc.immutable && desc.data == nullptr)
   {
-    setLastError("makeBuffer: immutable=true requires `data` (the buffer is "
+    setLastError("GPUBuffer.new: immutable=true requires `data` (the buffer is "
                  "GPU-only after creation)");
     return nullptr;
   }
@@ -568,7 +568,7 @@ rcp<Buffer> ContextD3D11::d3d11MakeBuffer(const BufferDesc& desc)
   if (FAILED(hr))
   {
     setLastError(
-        "makeBuffer: CreateBuffer failed (hr=0x%08x, size=%u)",
+        "GPUBuffer.new: CreateBuffer failed (hr=0x%08x, size=%u)",
         static_cast<unsigned>(hr),
         desc.size);
     return nullptr;
@@ -601,7 +601,7 @@ rcp<Texture> ContextD3D11::d3d11MakeTexture(const TextureDesc& desc)
   if (fmtInfo.resource == DXGI_FORMAT_UNKNOWN)
   {
     setLastError(
-        "makeTexture: format %u (etc2*/astc*) has no native "
+        "GPUTexture.new: format %u (etc2*/astc*) has no native "
         "D3D11 mapping; software-decode to rgba8unorm before "
         "upload, or feature-gate via Features::etc2 / ::astc",
         static_cast<unsigned>(desc.format));
@@ -994,7 +994,7 @@ rcp<ShaderModule> ContextD3D11::d3d11MakeShaderModule(
   module->m_hlslSource = std::string(desc.hlslSource, desc.hlslSourceSize);
   if (oreD3DDeclaresStorage2D(module->m_hlslSource))
   {
-    setLastError("makeShaderModule: this shader was baked before Direct3D "
+    setLastError("GPUShaderModule: this shader was baked before Direct3D "
                  "stored to textures; export it again");
     return nullptr;
   }
@@ -1032,7 +1032,7 @@ rcp<Pipeline> ContextD3D11::d3d11MakePipeline(
       if (outError)
         *outError = err;
       else
-        setLastError("makePipeline: %s", err.c_str());
+        setLastError("GPUPipeline.new: %s", err.c_str());
       return nullptr;
     }
   }
@@ -1260,7 +1260,7 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
 {
   if (desc.layout == nullptr)
   {
-    setLastError("makeBindGroup: BindGroupDesc::layout is null");
+    setLastError("GPUBindGroup.new: BindGroupDesc::layout is null");
     return nullptr;
   }
   if (std::string err; !validateBindGroupDesc(
@@ -1273,7 +1273,7 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
           m_features.float32Filterable,
           m_features.maxUniformBufferSize))
   {
-    setLastError("makeBindGroup: %s", err.c_str());
+    setLastError("GPUBindGroup.new: %s", err.c_str());
     return nullptr;
   }
   BindGroupLayout* layout = desc.layout;
@@ -1281,7 +1281,7 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
   if (groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroup: layout->groupIndex %u out of range",
+        "GPUBindGroup.new: layout->groupIndex %u out of range",
         groupIndex);
     return nullptr;
   }
@@ -1388,7 +1388,7 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
       }
       if (FAILED(made))
       {
-        setLastError("makeBindGroup: the device could not make a storage "
+        setLastError("GPUBindGroup.new: the device could not make a storage "
                      "texture's view");
         return nullptr;
       }
@@ -1458,7 +1458,7 @@ rcp<BindGroup> ContextD3D11::d3d11MakeBindGroup(const BindGroupDesc& desc)
     if (FAILED(hr))
     {
       setLastError(
-          "makeBindGroup: a view of the storage buffer at @binding(%u) "
+          "GPUBindGroup.new: a view of the storage buffer at @binding(%u) "
           "failed (hr=0x%08x)",
           entry.slot,
           static_cast<unsigned>(hr));
@@ -1487,7 +1487,7 @@ rcp<ComputePipeline> ContextD3D11::makeComputePipelineImpl(
   if (module->m_d3dComputeShader == nullptr)
   {
     refuse(
-        "makeComputePipeline",
+        "GPUComputePipeline.new",
         compileError.empty() ? "the compute shader did not compile"
                              : compileError.c_str(),
         outError);
@@ -1538,7 +1538,7 @@ void ContextD3D11::d3d11WriteStorageBuffer(
   // and one here would run ahead of a pass still recording.
   if (m_d3d11PassOpen || hasOpenPasses())
   {
-    setLastError("Buffer.update: a storage buffer cannot be updated while a "
+    setLastError("GPUBuffer.update: a storage buffer cannot be updated while a "
                  "pass is open");
     return;
   }
@@ -1941,7 +1941,7 @@ void ContextD3D11::d3d11SettleReads()
       continue;
     }
     if (std::exchange(from->m_d3d11Lost, false))
-      waiting.read->fail();
+      waiting.read->failOnDevice();
     else
       waiting.read->finish(
           from->m_shadow.data() + waiting.offset,
@@ -2047,7 +2047,7 @@ rcp<BindGroupLayout> ContextD3D11::d3d11MakeBindGroupLayout(
   if (desc.groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroupLayout: groupIndex %u out of range [0, %u)",
+        "GPUBindGroupLayout: groupIndex %u out of range [0, %u)",
         desc.groupIndex,
         kMaxBindGroups);
     return nullptr;
@@ -2606,7 +2606,7 @@ rcp<TextureView> ContextD3D11::d3d11WrapRiveTexture(
 ContextD3D11::~ContextD3D11()
 {
   for (const D3D11WaitingRead& waiting : m_d3d11WaitingReads)
-    waiting.read->fail();
+    waiting.read->failOnDevice();
   m_dispatchBounds = {};
   m_d3d11Context.Reset();
   m_d3d11Device.Reset();

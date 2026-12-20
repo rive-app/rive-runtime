@@ -322,7 +322,7 @@ TEST_CASE("a compute pipeline is checked before a backend", "[ore][compute]")
     CHECK(contains(refusal(ctx, desc), "not supported on this device"));
     // Without a place for the text it is the context's last error.
     CHECK(ctx.makeComputePipeline(desc) == nullptr);
-    CHECK(contains(ctx.lastError(), "makeComputePipeline: compute shaders"));
+    CHECK(contains(ctx.lastError(), "GPUComputePipeline.new: compute shaders"));
   }
 
   SECTION("a device not met yet")
@@ -1136,6 +1136,89 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
   recorder.resetFrame();
   CHECK(heard.size() == 1);
 
+  TextureDesc layers{};
+  layers.width = 4;
+  layers.height = 4;
+  layers.depthOrArrayLayers = 2;
+  layers.type = TextureType::array2D;
+  layers.renderTarget = true;
+  layers.sampleCount = 4;
+  RenderPassDesc views{};
+  views.multiview = 2;
+  PipelineDesc viewed{};
+  viewed.multiview = 2;
+
+  SECTION("a device met late refuses the multisampled array it lacks")
+  {
+    REQUIRE(recorder.makeTexture(layers) != nullptr);
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 2);
+    CHECK(contains(heard[1], "requires the multisampledArrays feature"));
+  }
+  SECTION("a device met late refuses the multiview pass it lacks")
+  {
+    recorder.beginRenderPass(views)->finish();
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 2);
+    CHECK(contains(heard[1], "requires the multiview feature"));
+  }
+  SECTION("a device met late refuses the multiview pipeline it lacks")
+  {
+    REQUIRE(recorder.makePipeline(viewed) != nullptr);
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 2);
+    CHECK(contains(heard[1], "requires the multiview feature"));
+  }
+  SECTION("a device met late that has both is asked for them")
+  {
+    device.editableFeatures().multisampledArrays = true;
+    device.editableFeatures().multiview = true;
+    rcp<Texture> made = recorder.makeTexture(layers);
+    rcp<Pipeline> pipeline = recorder.makePipeline(viewed);
+    recorder.beginRenderPass(views)->finish();
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 4);
+    for (size_t i = 1; i < heard.size(); ++i)
+      CHECK(contains(heard[i], "the device refused it"));
+  }
+  SECTION("a recorder in between, its own device unknown, records all on")
+  {
+    rcp<Texture> made = recorder.makeTexture(layers);
+    rcp<Pipeline> pipeline = recorder.makePipeline(viewed);
+    recorder.beginRenderPass(views)->finish();
+    DeferredOreContext between{ReplayCaps()};
+    replayOreStream(between, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    CHECK(heard.size() == 1);
+
+    // The device behind it still refuses each.
+    std::vector<std::string> late;
+    between.onReplayFailure(
+        [&](const std::string& failure) { late.push_back(failure); });
+    OreResident behind;
+    behind.failures = between.replayFailures().get();
+    const OreCommandBuffer& passedOn = between.stream();
+    replayOreStream(
+        device,
+        passedOn.commandBytes(),
+        passedOn.blobBytes(),
+        behind);
+    between.resetFrame();
+    REQUIRE(late.size() == 3);
+    int arrays = 0;
+    int multiview = 0;
+    for (const std::string& failure : late)
+    {
+      arrays += contains(failure, "requires the multisampledArrays feature");
+      multiview += contains(failure, "requires the multiview feature");
+    }
+    CHECK(arrays == 1);
+    CHECK(multiview == 2);
+  }
   SECTION("one that repeats every frame is said again only after a while")
   {
     FailureRepeats repeats;
@@ -2650,11 +2733,10 @@ struct RecordedReadback : RecordedCompute
   rcp<Buffer> spare;
   rcp<Buffer> back;
 
-  RecordedReadback()
+  explicit RecordedReadback(bool known = true)
   {
-    // A device not yet known reads nothing back.
     ReplayCaps caps = ctx.caps();
-    caps.featuresKnown = true;
+    caps.featuresKnown = known;
     caps.features.computeShaders = true;
     caps.features.storageBuffers = true;
     caps.features.indirectDraw = true;
@@ -2790,22 +2872,8 @@ TEST_CASE(
   desc.extraUsage = bufferUsageBit(BufferUsage::storage);
   CHECK(unknown.makeBuffer(desc) == nullptr);
   desc.extraUsage = 0;
-  // Replay could not tell a script that a device not yet known dropped it.
-  CHECK(unknown.makeBuffer(desc) == nullptr);
-  CHECK(contains(unknown.lastError(), "before the device is known"));
-  desc.usage = BufferUsage::storage;
-  rcp<Buffer> early = unknown.makeBuffer(desc);
-  rcp<Buffer> other = unknown.makeBuffer(desc);
-  std::string unknownError;
-  CHECK_FALSE(unknown.copyBufferToBuffer(
-      early.get(),
-      0,
-      other.get(),
-      0,
-      16,
-      &unknownError));
-  CHECK(contains(unknownError, "before the device is known"));
-  desc.usage = BufferUsage::readback;
+  // A device not yet known records it, for replay to decide.
+  CHECK(unknown.makeBuffer(desc) != nullptr);
 
   ReplayCaps caps;
   caps.featuresKnown = true;
@@ -2951,8 +3019,29 @@ TEST_CASE(
   REQUIRE(late.read(late.back.get(), 0, 16, refused).empty());
   ComputeTarget without;
   CHECK(late.replayWithReads(without).empty());
-  CHECK(refused->state() == BufferRead::State::failed);
+  CHECK(refused->state() == BufferRead::State::unread);
   CHECK(contains(without.lastError(), "does not copy or read back buffers"));
+
+  // Asked of a device not yet known, replay answers it all the same.
+  for (bool reads : {false, true})
+  {
+    RecordedReadback early(false);
+    auto unknown = make_rcp<BufferRead>();
+    REQUIRE(early.read(early.back.get(), 0, 16, unknown).empty());
+    if (reads)
+    {
+      ReadbackTarget device;
+      device.answer = 3;
+      early.replayWithReads(device);
+      CHECK(unknown->take() == std::vector<uint8_t>(16, 3));
+    }
+    else
+    {
+      ComputeTarget none;
+      early.replayWithReads(none);
+      CHECK(unknown->state() == BufferRead::State::unread);
+    }
+  }
 }
 
 TEST_CASE(

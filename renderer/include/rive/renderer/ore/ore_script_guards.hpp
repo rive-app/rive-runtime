@@ -65,8 +65,8 @@ bool validateStorageTextureLayouts(
 // WebGPU's rules for a texture whatever the device. A cube has square faces,
 // a 3D texture neither a compressed nor a depth format, a texture from one
 // mip level to as many as its size has, and a render target a format WebGPU
-// renders to. A multisampled texture is 2D, or a 2D array on a device known
-// to have multisampledArrays, a render target, of one mip level and of a
+// renders to. A multisampled texture is 2D, or a 2D array where the device
+// has multisampledArrays, a render target, of one mip level and of a
 // format WebGPU multisamples. No side is zero, and an array has at most
 // WebGPU's default count of layers.
 bool validateTextureDesc(
@@ -113,8 +113,17 @@ bool validateColorTargetFormats(
     const PipelineDesc& desc,
     std::string* outError);
 
-// Multiview needs a device known to have it, and draws kMultiviewViews. A
-// pass's attachments are then array views of that many layers.
+// Replay refuses with these too, for a recording that met its device late.
+inline constexpr char
+    kNoMultiview[] = "multiview requires the multiview feature, which the "
+                     "active backend does not support";
+inline constexpr char
+    kNoMultisampledArrays[] = "GPUTexture.new: a multisampled 2D array "
+                              "requires the multisampledArrays feature, which "
+                              "the active backend does not support";
+
+// Multiview needs a device that has it, and draws kMultiviewViews. A pass's
+// attachments are then array views of that many layers.
 bool validateMultiview(
     const Context* context,
     const PipelineDesc& desc,
@@ -124,7 +133,7 @@ bool validateMultiview(
     const RenderPassDesc& desc,
     std::string* outError);
 
-// unclippedDepth needs a device known to have depthClipControl.
+// unclippedDepth needs a device that has depthClipControl.
 bool validateUnclippedDepth(
     const Context* context,
     const PipelineDesc& desc,

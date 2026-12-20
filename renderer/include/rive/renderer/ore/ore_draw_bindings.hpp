@@ -824,7 +824,7 @@ inline rcp<Buffer> makeScriptBuffer(
   if (kept == nullptr)
   {
     context.setLastError(
-        "makeBuffer: an indirect buffer no shader writes holds at most %u "
+        "GPUBuffer.new: an indirect buffer no shader writes holds at most %u "
         "bytes",
         BufferData::kMaxSize);
     return nullptr;

@@ -138,7 +138,7 @@ export class Main extends Layout {
         }
         vertices.update(0, this.staging.buffer);
         for (let i = 0; i < DRAWS; i++) {
-            this.uniforms[i].update(0, this.uniformStaging.buffer, UNIFORM_BYTES, <u32>i * UNIFORM_BYTES);
+            this.uniforms[i].update(0, this.uniformStaging.buffer, <u32>i * UNIFORM_BYTES, UNIFORM_BYTES);
         }
         let pass = canvas.beginRenderPass(this.pass);
         pass.setPipeline(pipeline);

@@ -384,7 +384,7 @@ bool validateBufferRead(
 
 // Every backend's `makeBindGroup` runs this before touching native objects,
 // so a group Dawn refuses, or a UBO shorter than its block, fails everywhere.
-// `float32Filterable` is the device's feature, false where it is not known.
+// `float32Filterable` is the device's feature, true where replay decides.
 // `maxUniformBinding` is its `maxUniformBufferSize`, left out where not known.
 bool validateBindGroupDesc(
     const BindGroupDesc& desc,

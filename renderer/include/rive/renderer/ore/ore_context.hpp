@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -190,7 +191,7 @@ public:
     std::string error;
     if (!validateComputePipelineDesc(this, desc, &error))
     {
-      refuse("makeComputePipeline", error.c_str(), outError);
+      refuse("GPUComputePipeline.new", error.c_str(), outError);
       return nullptr;
     }
     return makeComputePipelineImpl(desc, outError);
@@ -253,9 +254,9 @@ public:
       std::string* outError = nullptr)
   {
     std::string error;
-    if (!featuresKnown() || !features().textureReadback)
+    if (featuresKnown() && !features().textureReadback)
     {
-      error = featuresKnown() ? kNoTextureReadback : kReadbackUnknown;
+      error = kNoTextureReadback;
     }
     else if (
         !validateTextureToBufferCopy(
@@ -292,9 +293,9 @@ public:
       std::string* outError = nullptr)
   {
     std::string error;
-    if (!readsBuffersBack())
+    if (featuresKnown() && !features().bufferReadback)
     {
-      error = noReadback();
+      error = kNoBufferReadback;
     }
     else if (
         !validateBufferCopy(
@@ -333,9 +334,9 @@ public:
       std::string* outError = nullptr)
   {
     std::string error;
-    if (!readsBuffersBack())
+    if (featuresKnown() && !features().bufferReadback)
     {
-      error = noReadback();
+      error = kNoBufferReadback;
     }
     else if (!validateBufferRead(buffer, offset, size, &error))
     {
@@ -440,7 +441,7 @@ public:
       const ComputePipelineDesc& /*desc*/,
       std::string* outError)
   {
-    refuse("makeComputePipeline", kNoCompute, outError);
+    refuse("GPUComputePipeline.new", kNoCompute, outError);
     return nullptr;
   }
 
@@ -1012,7 +1013,7 @@ public:
     {
       if (open.binds(buffer))
       {
-        setLastError("Buffer.update: a storage buffer cannot be updated "
+        setLastError("GPUBuffer.update: a storage buffer cannot be updated "
                      "while a pass that binds it is open");
         return true;
       }
@@ -1042,17 +1043,6 @@ public:
     return false;
   }
 
-  // A device not yet known reads none back, as replay could not tell the
-  // script of a copy it dropped.
-  bool readsBuffersBack() const
-  {
-    return featuresKnown() && features().bufferReadback;
-  }
-  const char* noReadback() const
-  {
-    return featuresKnown() ? kNoBufferReadback : kReadbackUnknown;
-  }
-
   // True, with the reason in `outError`, while an open pass binds either
   // buffer: the copy runs ahead of the open passes, out of order for one
   // that reads or writes what it copies.
@@ -1078,6 +1068,21 @@ public:
   // reads this after native calls and fires luaL_error() if non-empty.
   const std::string& lastError() const { return m_lastError; }
   void clearLastError() { m_lastError.clear(); }
+
+  // Whether the last error opens with the call it came from, as
+  // "GPUBuffer.new: ", so a caller adds no name of its own.
+  bool lastErrorNamesCall() const
+  {
+    size_t colon = m_lastError.find(": ");
+    if (colon == std::string::npos || colon == 0)
+      return false;
+    for (size_t i = 0; i < colon; i++)
+    {
+      if (!isalpha((unsigned char)m_lastError[i]) && m_lastError[i] != '.')
+        return false;
+    }
+    return true;
+  }
 
   // Shared so a host can note a loss from the thread that finds it.
   const std::shared_ptr<DeviceLoss>& deviceLoss() const { return m_deviceLoss; }
@@ -1188,9 +1193,6 @@ protected:
   static constexpr const char*
       kNoTextureReadback = "GPUTexture.copyToBuffer: this backend does not "
                            "copy textures to buffers";
-  static constexpr const char*
-      kReadbackUnknown = "no buffer is copied or read back before the device "
-                         "is known";
 
   // False, with `error` left as the last error and in `outError`.
   bool reportRefusal(const std::string& error, std::string* outError)
@@ -1225,11 +1227,10 @@ protected:
       problem = "a buffer holds at most 268435456 bytes";
     else if (desc.usage == BufferUsage::readback && desc.data != nullptr)
       problem = "a readback buffer takes no data";
-    else if (desc.usage == BufferUsage::readback && !readsBuffersBack())
-      problem = featuresKnown() ? "this device reads no buffers back"
-                                : kReadbackUnknown;
     else if (!featuresKnown())
       return false; // A recorder's device says so at replay.
+    else if (desc.usage == BufferUsage::readback && !features().bufferReadback)
+      problem = "this device reads no buffers back";
     else if ((usages & storage) != 0 && !features().storageBuffers)
       problem = "this device has no storage buffers";
     else if (
@@ -1238,7 +1239,7 @@ protected:
       problem = "this device has no indirect draws or dispatches";
     if (problem == nullptr)
       return false;
-    setLastError("makeBuffer: %s", problem);
+    setLastError("GPUBuffer.new: %s", problem);
     return true;
   }
 

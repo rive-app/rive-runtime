@@ -246,11 +246,13 @@ ContextVulkan::ContextVulkan(const rcp<rive::gpu::VulkanContext> vk)
 
 ContextVulkan::~ContextVulkan()
 {
+  for (const VkWaitingRead& waiting : m_vkWaitingReads)
+    waiting.read->failOnDevice();
+  for (TextureVulkan* tex : m_vkRiveWrapped)
+    tex->m_vkOreContext = nullptr;
+
   if (m_vk->device == VK_NULL_HANDLE)
     return;
-
-  for (const VkWaitingRead& waiting : m_vkWaitingReads)
-    waiting.read->fail();
 
   // Wait for any in-flight GPU work before tearing down resources. Use
   // QueueWaitIdle to also cover the external-CB path where the host owns
@@ -280,9 +282,6 @@ ContextVulkan::~ContextVulkan()
 
   if (m_vkProfilePool != VK_NULL_HANDLE)
     m_vk->DestroyQueryPool(m_vk->device, m_vkProfilePool, nullptr);
-
-  for (TextureVulkan* tex : m_vkRiveWrapped)
-    tex->m_vkOreContext = nullptr;
 }
 
 // ============================================================================
@@ -1893,7 +1892,7 @@ void ContextVulkan::writeStorageBuffer(
   // recording.
   if (m_vkPassOpen || hasOpenPasses())
   {
-    setLastError("Buffer.update: a storage buffer cannot be updated while a "
+    setLastError("GPUBuffer.update: a storage buffer cannot be updated while a "
                  "pass is open");
     return;
   }
@@ -1904,7 +1903,7 @@ void ContextVulkan::writeStorageBuffer(
   rcp<Buffer> staging = makeBuffer(stagingDesc);
   if (staging == nullptr)
   {
-    setLastError("Buffer.update: Vulkan could not allocate %u bytes", size);
+    setLastError("GPUBuffer.update: Vulkan could not allocate %u bytes", size);
     return;
   }
   m_vkPendingStorageCopies.push_back(
@@ -2052,7 +2051,7 @@ rcp<Texture> ContextVulkan::makeTexture(const TextureDesc& desc)
           &texture->m_vmaAllocation,
           nullptr) != VK_SUCCESS)
   {
-    setLastError("makeTexture: the device could not create the image");
+    setLastError("GPUTexture.new: the device could not create the image");
     return nullptr;
   }
   texture->m_vkLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -2139,7 +2138,7 @@ rcp<TextureView> ContextVulkan::makeTextureViewImpl(const TextureViewDesc& desc)
           nullptr,
           &view->m_vkImageView) != VK_SUCCESS)
   {
-    setLastError("makeTextureView: vkCreateImageView failed");
+    setLastError("GPUTexture.view: vkCreateImageView failed");
     return nullptr;
   }
   view->m_vkDestroyImageView = m_vk->DestroyImageView;
@@ -2299,7 +2298,7 @@ rcp<ShaderModule> ContextVulkan::makeShaderModule(const ShaderModuleDesc& desc)
           &declared) &&
       declared.declares(ResourceKind::StorageTexture))
   {
-    setLastError("makeShaderModule: storage textures are not supported here");
+    setLastError("GPUShaderModule: storage textures are not supported here");
     return nullptr;
   }
 
@@ -2335,7 +2334,7 @@ rcp<BindGroupLayout> ContextVulkan::makeBindGroupLayout(
   if (desc.groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroupLayout: groupIndex %u out of range [0, %u)",
+        "GPUBindGroupLayout: groupIndex %u out of range [0, %u)",
         desc.groupIndex,
         kMaxBindGroups);
     return nullptr;
@@ -2357,7 +2356,7 @@ rcp<BindGroupLayout> ContextVulkan::makeBindGroupLayout(
   if (layout->m_vkDSL == VK_NULL_HANDLE)
   {
     setLastError(
-        "makeBindGroupLayout: vkCreateDescriptorSetLayout failed "
+        "GPUBindGroupLayout: vkCreateDescriptorSetLayout failed "
         "(group=%u)",
         desc.groupIndex);
     return nullptr;
@@ -2373,7 +2372,7 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
 {
   if (desc.layout == nullptr)
   {
-    setLastError("makeBindGroup: BindGroupDesc::layout is null");
+    setLastError("GPUBindGroup.new: BindGroupDesc::layout is null");
     return nullptr;
   }
   if (std::string err; !validateBindGroupDesc(
@@ -2386,7 +2385,7 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
           m_features.float32Filterable,
           m_features.maxUniformBufferSize))
   {
-    setLastError("makeBindGroup: %s", err.c_str());
+    setLastError("GPUBindGroup.new: %s", err.c_str());
     return nullptr;
   }
   BindGroupLayoutVulkan* layout = lite_rtti_cast<BindGroupLayoutVulkan*>(
@@ -2396,7 +2395,7 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
   if (groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroup: layout->groupIndex %u out of range [0, %u)",
+        "GPUBindGroup.new: layout->groupIndex %u out of range [0, %u)",
         groupIndex,
         kMaxBindGroups);
     return nullptr;
@@ -2438,7 +2437,7 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
     if (le == nullptr)
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) not declared "
+          "GPUBindGroup.new: (group=%u, binding=%u) not declared "
           "in BindGroupLayout",
           groupIndex,
           binding);
@@ -2451,7 +2450,7 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
            expected == BindingKind::comparisonSampler)))
     {
       setLastError(
-          "makeBindGroup: (group=%u, binding=%u) layout kind "
+          "GPUBindGroup.new: (group=%u, binding=%u) layout kind "
           "mismatch",
           groupIndex,
           binding);
@@ -2616,7 +2615,7 @@ rcp<ComputePipeline> ContextVulkan::makeComputePipelineImpl(
       desc.bindGroupLayoutCount);
   if (pipeline->m_vkPipelineLayout == VK_NULL_HANDLE)
   {
-    refuse("makeComputePipeline", "vkCreatePipelineLayout failed", outError);
+    refuse("GPUComputePipeline.new", "vkCreatePipelineLayout failed", outError);
     return nullptr;
   }
 
@@ -2648,7 +2647,7 @@ rcp<ComputePipeline> ContextVulkan::makeComputePipelineImpl(
   {
     const std::string why = "vkCreateComputePipelines failed (VkResult=" +
                             std::to_string(result) + ")";
-    refuse("makeComputePipeline", why.c_str(), outError);
+    refuse("GPUComputePipeline.new", why.c_str(), outError);
     return nullptr;
   }
   return pipeline;

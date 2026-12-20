@@ -561,7 +561,7 @@ inline rcp<Texture> ContextMetal::mtlMakeTexture(const TextureDesc& desc)
   // after it.
   if (!m_features.bc && textureFormatIsBC(desc.format))
   {
-    setLastError("makeTexture: BC formats need the bc feature");
+    setLastError("GPUTexture.new: BC formats need the bc feature");
     return nullptr;
   }
   MTLTextureDescriptor* td = [[MTLTextureDescriptor alloc] init];
@@ -781,7 +781,7 @@ inline rcp<Pipeline> ContextMetal::mtlMakePipeline(
       if (outError)
         *outError = err;
       else
-        setLastError("makePipeline: %s", err.c_str());
+        setLastError("GPUPipeline.new: %s", err.c_str());
       return nullptr;
     }
   }
@@ -843,7 +843,7 @@ inline rcp<Pipeline> ContextMetal::mtlMakePipeline(
     if (outError)
       *outError = msg;
     else
-      setLastError("makePipeline: %s", msg);
+      setLastError("GPUPipeline.new: %s", msg);
     return nullptr;
   }
 
@@ -1031,7 +1031,7 @@ inline rcp<BindGroup> ContextMetal::mtlMakeBindGroup(const BindGroupDesc& desc)
 {
   if (desc.layout == nullptr)
   {
-    setLastError("makeBindGroup: BindGroupDesc::layout is null");
+    setLastError("GPUBindGroup.new: BindGroupDesc::layout is null");
     return nullptr;
   }
   if (std::string err; !validateBindGroupDesc(
@@ -1042,7 +1042,7 @@ inline rcp<BindGroup> ContextMetal::mtlMakeBindGroup(const BindGroupDesc& desc)
           m_features.float32Filterable,
           m_features.maxUniformBufferSize))
   {
-    setLastError("makeBindGroup: %s", err.c_str());
+    setLastError("GPUBindGroup.new: %s", err.c_str());
     return nullptr;
   }
   BindGroupLayout* layout = desc.layout;
@@ -1050,7 +1050,7 @@ inline rcp<BindGroup> ContextMetal::mtlMakeBindGroup(const BindGroupDesc& desc)
   if (groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroup: layout->groupIndex %u out of range", groupIndex);
+        "GPUBindGroup.new: layout->groupIndex %u out of range", groupIndex);
     return nullptr;
   }
 
@@ -1628,7 +1628,7 @@ bool ContextMetal::readBufferImpl(
     }
     else
     {
-      held->read->fail();
+      held->read->failOnDevice();
     }
   }];
   if (commands != m_mtlCommandBuffer)
@@ -1645,7 +1645,7 @@ void ContextMetal::writeStorageBuffer(
   // recording.
   if (m_openEncoders != 0 || hasOpenPasses())
   {
-    setLastError("Buffer.update: a storage buffer cannot be updated while a "
+    setLastError("GPUBuffer.update: a storage buffer cannot be updated while a "
                  "pass is open");
     return;
   }
@@ -1658,7 +1658,7 @@ void ContextMetal::writeStorageBuffer(
                  options:MTLResourceStorageModeShared];
   if (staging == nil)
   {
-    setLastError("Buffer.update: Metal could not allocate %u bytes", size);
+    setLastError("GPUBuffer.update: Metal could not allocate %u bytes", size);
     return;
   }
   // Between frames the copy still queues behind the passes already committed.
@@ -1793,7 +1793,7 @@ rcp<ComputePipeline> ContextMetal::makeComputePipelineImpl(
   {
     const std::string why = std::string("compute entry point '") +
                             desc.entryPoint + "' not found in shader library";
-    refuse("makeComputePipeline", why.c_str(), outError);
+    refuse("GPUComputePipeline.new", why.c_str(), outError);
     return nullptr;
   }
   NSError* error = nil;
@@ -1803,7 +1803,7 @@ rcp<ComputePipeline> ContextMetal::makeComputePipelineImpl(
   if (state == nil)
   {
     refuse(
-        "makeComputePipeline",
+        "GPUComputePipeline.new",
         error != nil ? error.localizedDescription.UTF8String
                      : "Metal built no pipeline",
         outError);
@@ -1818,7 +1818,7 @@ rcp<ComputePipeline> ContextMetal::makeComputePipelineImpl(
     const std::string why = "the workgroup runs " + std::to_string(threads) +
                             " threads and Metal allows this shader " +
                             std::to_string(state.maxTotalThreadsPerThreadgroup);
-    refuse("makeComputePipeline", why.c_str(), outError);
+    refuse("GPUComputePipeline.new", why.c_str(), outError);
     return nullptr;
   }
   pipeline->m_mtlState = state;
@@ -1909,7 +1909,7 @@ rcp<BindGroupLayout> ContextMetal::makeBindGroupLayout(
   if (desc.groupIndex >= kMaxBindGroups)
   {
     setLastError(
-        "makeBindGroupLayout: groupIndex %u out of range [0, %u)",
+        "GPUBindGroupLayout: groupIndex %u out of range [0, %u)",
         desc.groupIndex,
         kMaxBindGroups);
     return nullptr;

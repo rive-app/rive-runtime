@@ -2377,17 +2377,15 @@ bool validateColorTargetFormats(
   return true;
 }
 
-// Unknown features refuse too, where a recording would only fail at replay.
 static const char* multiviewProblem(const Context* context, uint32_t views)
 {
   if (views == 0 || context == nullptr)
   {
     return nullptr;
   }
-  if (!context->featuresKnown() || !context->features().multiview)
+  if (context->featuresKnown() && !context->features().multiview)
   {
-    return "multiview requires the multiview feature, which the active "
-           "backend does not support";
+    return kNoMultiview;
   }
   return views == kMultiviewViews ? nullptr : "multiview draws two views";
 }
@@ -2440,9 +2438,8 @@ bool validateUnclippedDepth(
     const PipelineDesc& desc,
     std::string* outError)
 {
-  // Unknown features refuse too, where a recording would only fail at replay.
-  if (!desc.unclippedDepth || context == nullptr ||
-      (context->featuresKnown() && context->features().depthClipControl))
+  if (!desc.unclippedDepth || context == nullptr || !context->featuresKnown() ||
+      context->features().depthClipControl)
   {
     return true;
   }
@@ -2609,13 +2606,11 @@ bool validateTextureDesc(
   {
     return true;
   }
-  const bool arrays = context != nullptr && context->featuresKnown() &&
-                      context->features().multisampledArrays;
+  const bool arrays = context != nullptr &&
+                      (!context->featuresKnown() ||
+                       context->features().multisampledArrays);
   const char* problem =
-      desc.type == TextureType::array2D && !arrays
-          ? "GPUTexture.new: a multisampled 2D array requires the "
-            "multisampledArrays feature, which the active backend does not "
-            "support"
+      desc.type == TextureType::array2D && !arrays ? kNoMultisampledArrays
       : desc.type != TextureType::texture2D && desc.type != TextureType::array2D
           ? "GPUTexture.new: a multisampled texture is a 2D one or a 2D array"
       : !desc.renderTarget
@@ -2708,7 +2703,7 @@ static bool viewRefused(std::string* outError, const char* format, ...)
 {
   va_list args;
   va_start(args, format);
-  const bool refused = refusedV("makeTextureView", outError, format, args);
+  const bool refused = refusedV("GPUTexture.view", outError, format, args);
   va_end(args);
   return refused;
 }
@@ -2903,10 +2898,8 @@ bool validateColorAttachments(
     const bool sliced = color.depthSlice != kDepthSliceUndefined;
     if (const char* mismatch = depthSliceMismatch(slices != 0, sliced))
       return passRefused(outError, "%s", mismatch);
-    // Unknown features refuse too, where a recording would only fail at
-    // replay.
-    if (sliced && context != nullptr &&
-        !(context->featuresKnown() && context->features().depthSlice))
+    if (sliced && context != nullptr && context->featuresKnown() &&
+        !context->features().depthSlice)
     {
       return passRefused(outError, "%s", kNoDepthSlice);
     }

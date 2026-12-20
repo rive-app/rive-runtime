@@ -7,6 +7,7 @@
 #include "rive/renderer/ore/cmd/ore_command_buffer.hpp"
 #include "rive/renderer/ore/cmd/ore_commands.hpp"
 #include "rive/renderer/ore/ore_context.hpp"
+#include "rive/renderer/ore/ore_script_guards.hpp"
 #include "rive/renderer/rive_render_image.hpp"
 #include "rive/renderer/ore/ore_buffer.hpp"
 #include "rive/renderer/ore/ore_texture.hpp"
@@ -545,7 +546,12 @@ inline bool replayOreLifecycle(
       d.sampleCount = pod.sampleCount;
       d.label = cstr(pod.label);
       OwnRefusal refusal(ctx);
-      auto texture = ctx.makeTexture(d);
+      rcp<Texture> texture;
+      if (d.sampleCount > 1 && d.type == TextureType::array2D &&
+          ctx.featuresKnown() && !ctx.features().multisampledArrays)
+        ctx.setLastError("%s", kNoMultisampledArrays);
+      else
+        texture = ctx.makeTexture(d);
       setMade(
           m.id,
           m.generation,
@@ -761,7 +767,11 @@ inline bool replayOreLifecycle(
       if (unresolvedDep)
         return skipUnresolvedMake(m.id, m.generation, "pipeline", name);
       std::string pipelineError;
-      auto pipeline = ctx.makePipeline(d, &pipelineError);
+      rcp<Pipeline> pipeline;
+      if (d.multiview != 0 && ctx.featuresKnown() && !ctx.features().multiview)
+        pipelineError = kNoMultiview;
+      else
+        pipeline = ctx.makePipeline(d, &pipelineError);
       const bool linking = pipeline != nullptr && ctx.defersBuildChecks();
       setMade(
           m.id,
@@ -888,7 +898,8 @@ inline bool replayOreLifecycle(
     {
       auto pod = reader.read<BufferUpdatePOD>();
       Span<const uint8_t> b = blob(pod.bytes);
-      if (auto* buf = static_cast<Buffer*>(table.get(pod.handle)))
+      if (auto* buf = static_cast<Buffer*>(
+              table.getAs(pod.handle, OreKind::buffer)))
       {
         buf->update(b.data(), static_cast<uint32_t>(b.size()), pod.offset);
       }
@@ -911,7 +922,8 @@ inline bool replayOreLifecycle(
       d.width = pod.width;
       d.height = pod.height;
       d.depth = pod.depth;
-      if (auto* tex = static_cast<Texture*>(table.get(pod.handle)))
+      if (auto* tex = static_cast<Texture*>(
+              table.getAs(pod.handle, OreKind::texture)))
       {
         // Too late for the script: the reason is left where a host looks.
         std::string error;
@@ -1005,7 +1017,7 @@ inline bool replayOreLifecycle(
                                     cmd.size,
                                     ref_rcp(ticket->read()))))
       {
-        ticket->read()->fail();
+        ticket->read()->failOnDevice();
       }
       return true;
     }
