@@ -40,6 +40,8 @@ worklet.onCreateWorkletNode = (info) => {
 };
 worklet.onRenderWorkletNode = (id, inputs, outputs) => {
     const output = outputs[0];
+    // NRDP hands a 16 bit buffer after the first block unless asked again.
+    output.format = 'f32';
     width = output.numberOfChannels ?? 2;
     raw = output.getRawData();
     raw.fill(0);

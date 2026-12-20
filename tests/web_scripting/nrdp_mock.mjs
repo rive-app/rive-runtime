@@ -4,8 +4,9 @@
 // - audioWorklet.init(callback) lets nrdp.thread.start({ url, source, audio })
 //   run our script on a worklet thread, with audioContext as a global;
 // - messages cross through nrdp.thread on both sides, as structured clones;
-// - each block, onRenderWorkletNode gets one interleaved f32 buffer through
-//   getRawData(), 2 channels by 128 frames.
+// - each block, onRenderWorkletNode gets one interleaved buffer through
+//   getRawData(), 2 channels by 128 frames: f32 for the first block, then
+//   s16 for each block whose format is not set back to f32.
 // The worklet thread runs on node's main thread here, so it checks plumbing,
 // not timing or threading. fault 'start' makes nrdp.thread.start throw,
 // 'silent' drops the thread's ready message and 'fetch' answers HTTP 404. The
@@ -73,17 +74,20 @@ export function installNrdpMock(readWorklet, fault = null) {
                     processorName: name,
                     processorOptions: options.processorOptions,
                 });
+                const floats = new Float32Array(2 * kFrames);
+                const ints = new Int16Array(2 * kFrames);
                 const output = {
                     numberOfChannels: 2,
-                    raw: new Float32Array(2 * kFrames),
+                    format: 'f32',
                     getRawData() {
-                        return this.raw;
+                        return this.format === 'f32' ? floats : ints;
                     },
                 };
                 renderTimer = setInterval(() => {
                     worklet.onRenderWorkletNode(1, [], [output], {});
                     context.currentTime += kFrames / context.sampleRate;
-                    tapBlock(output.raw);
+                    tapBlock(output.getRawData());
+                    output.format = 's16';
                 }, 3);
                 renderTimer.unref();
             }, 1);
