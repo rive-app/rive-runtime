@@ -1334,9 +1334,14 @@ std::unique_ptr<ContextMetal> ContextMetal::Make(
   return ctx;
 }
 
-void ContextMetal::beginFrame(const FrameDescriptor&)
+void ContextMetal::beginFrame(const FrameDescriptor& desc)
 {
-  m_mtlCommandBuffer = [m_mtlQueue commandBuffer];
+  m_ownsCommandBuffer = desc.externalCommandBuffer == nullptr;
+  m_mtlCommandBuffer = m_ownsCommandBuffer
+                           ? [m_mtlQueue commandBuffer]
+                           : (__bridge id<MTLCommandBuffer>)desc.externalCommandBuffer;
+  if (m_mtlCommandBuffer == nil)
+    setLastError("ore: Metal command buffer creation failed");
   m_openEncoders = 0;
   // Serial of the command buffer about to be recorded.
   ++m_currentSerial;
@@ -1403,7 +1408,8 @@ void ContextMetal::endFrame()
       {
       }
     }];
-    [m_mtlCommandBuffer commit];
+    if (m_ownsCommandBuffer)
+      [m_mtlCommandBuffer commit];
     m_mtlCommandBuffer = nil;
   }
 }

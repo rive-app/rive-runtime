@@ -105,6 +105,7 @@ public:
     return m_completedSerial->load(std::memory_order_relaxed);
   }
   id<MTLDevice> device() const { return m_mtlDevice; }
+  id<MTLCommandBuffer> commandBuffer() const { return m_mtlCommandBuffer; }
 
   ContextMetal(const ContextMetal&) = delete;
   ContextMetal& operator=(const ContextMetal&) = delete;
@@ -138,6 +139,7 @@ private:
   id<MTLDevice> m_mtlDevice = nil;
   id<MTLCommandQueue> m_mtlQueue = nil;
   id<MTLCommandBuffer> m_mtlCommandBuffer = nil;
+  bool m_ownsCommandBuffer = true;
 
   // A write into a storage buffer's memory would land ahead of passes
   // encoded but not yet run, so its bytes are copied in command order.
