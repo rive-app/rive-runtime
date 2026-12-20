@@ -2,6 +2,7 @@
 #include "rive/math/simd.hpp"
 #include "miniaudio.h"
 
+#include "rive/audio/audio_decoder.hpp"
 #include "rive/audio/audio_engine.hpp"
 #include "rive/audio/audio_sound.hpp"
 #include "rive/audio/audio_source.hpp"
@@ -614,12 +615,7 @@ rcp<AudioSound> AudioEngine::internalPlaySound(
         channels(),
         sampleRate());
     config.seekPointCount = AudioSource::kDecoderSeekPoints;
-    auto sourceBytes = source->bytes();
-    if (ma_decoder_init_memory(
-            sourceBytes.data(),
-            sourceBytes.size(),
-            &config,
-            &clip->decoder) != MA_SUCCESS)
+    if (audioDecoderInit(source->bytes(), config, &clip->decoder) != MA_SUCCESS)
     {
       fprintf(stderr, "AudioSource::play - Failed to initialize decoder.\n");
       return nullptr;

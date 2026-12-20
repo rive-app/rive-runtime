@@ -114,6 +114,9 @@ dependencies = path.getabsolute('dependencies/')
 dofile(path.join(dependencies, 'premake5_harfbuzz.lua'))
 dofile(path.join(dependencies, 'premake5_sheenbidi.lua'))
 dofile(path.join(dependencies, 'premake5_miniaudio.lua'))
+if _OPTIONS['with_rive_opus'] then
+    dofile(path.join(dependencies, 'premake5_opus.lua'))
+end
 dofile(path.join(dependencies, 'premake5_yoga.lua'))
 
 if _OPTIONS['with_optick'] then
@@ -240,6 +243,11 @@ do
             dependencies,
         })
         forceincludes({ 'rive_yoga_renames.h' })
+    end
+
+    filter({})
+    if _OPTIONS['with_rive_opus'] then
+        includedirs({ dependencies, opus .. '/include' })
     end
 
     filter({ 'system:macosx', 'options:variant=runtime' })

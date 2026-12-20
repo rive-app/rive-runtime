@@ -1,5 +1,6 @@
 #include "rive/audio/audio_source.hpp"
 #ifdef WITH_RIVE_AUDIO
+#include "rive/audio/audio_decoder.hpp"
 #include "rive/audio/audio_engine.hpp"
 #include "rive/audio/audio_sound.hpp"
 #include "rive/audio/audio_reader.hpp"
@@ -15,11 +16,7 @@ rcp<AudioSource> AudioSource::MakeAudioSource(rive::Span<uint8_t> fileBytes)
 {
   ma_decoder decoder;
   ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-  if (ma_decoder_init_memory(
-          fileBytes.data(),
-          fileBytes.size(),
-          &config,
-          &decoder) != MA_SUCCESS)
+  if (audioDecoderInit(fileBytes, config, &decoder) != MA_SUCCESS)
   {
     return nullptr;
   }
@@ -32,11 +29,7 @@ rcp<AudioSource> AudioSource::MakeAudioSource(
 {
   ma_decoder decoder;
   ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-  auto result = ma_decoder_init_memory(
-      fileBytes.data(),
-      fileBytes.size(),
-      &config,
-      &decoder);
+  auto result = audioDecoderInit(fileBytes, config, &decoder);
   if (result != MA_SUCCESS)
   {
     fprintf(
@@ -95,11 +88,7 @@ public:
   AudioSourceDecoder(rive::Span<uint8_t> fileBytes) : m_decoder({})
   {
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-    if (ma_decoder_init_memory(
-            fileBytes.data(),
-            fileBytes.size(),
-            &config,
-            &m_decoder) != MA_SUCCESS)
+    if (audioDecoderInit(fileBytes, config, &m_decoder) != MA_SUCCESS)
     {
       fprintf(stderr, "AudioSourceDecoder - Failed to initialize decoder.\n");
     }
@@ -169,11 +158,7 @@ AudioFormat AudioSource::format() const
   }
   ma_decoder decoder;
   ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
-  if (ma_decoder_init_memory(
-          m_fileBytes.data(),
-          m_fileBytes.size(),
-          &config,
-          &decoder) != MA_SUCCESS)
+  if (audioDecoderInit(m_fileBytes, config, &decoder) != MA_SUCCESS)
   {
     fprintf(stderr, "AudioSource::format - Failed to initialize decoder.\n");
     return AudioFormat::unknown;
@@ -197,6 +182,12 @@ AudioFormat AudioSource::format() const
       case ma_encoding_format_flac:
         format = AudioFormat::flac;
         break;
+#ifdef WITH_RIVE_OPUS
+      // Opus is the one decoder miniaudio has no name for.
+      case ma_encoding_format_unknown:
+        format = AudioFormat::opus;
+        break;
+#endif
       default:
         format = AudioFormat::unknown;
         break;
@@ -220,11 +211,7 @@ rcp<AudioReader> AudioSource::makeReader(
     // Native format, so the reader's own converter carries across a loop.
     ma_decoder_config config = ma_decoder_config_init(ma_format_f32, 0, 0);
     config.seekPointCount = kDecoderSeekPoints;
-    if (ma_decoder_init_memory(
-            m_fileBytes.data(),
-            m_fileBytes.size(),
-            &config,
-            &reader->m_decoder) != MA_SUCCESS)
+    if (audioDecoderInit(m_fileBytes, config, &reader->m_decoder) != MA_SUCCESS)
     {
       fprintf(
           stderr,

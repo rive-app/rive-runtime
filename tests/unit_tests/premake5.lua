@@ -51,6 +51,8 @@ end
 _OPTIONS['with_rive_scriptnet'] = ''
 -- Datagrams with no transport, so their tests run on a fake one.
 _OPTIONS['with_rive_datagram'] = ''
+-- So the Opus decoder builds and its tests run.
+_OPTIONS['with_rive_opus'] = ''
 -- So a scene in a child process builds and its tests run.
 _OPTIONS['with_rive_process_isolation'] = ''
 local scriptnetCurl = rive_target_os == 'linux'
@@ -116,6 +118,7 @@ do
         'libjpeg',
         'libwebp',
         'miniaudio',
+        'rive_opus',
         'luau_vm',
         'luau_compiler',
     })

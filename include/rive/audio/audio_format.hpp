@@ -9,7 +9,8 @@ enum class AudioFormat : unsigned int
   flac,
   mp3,
   vorbis,
-  buffered
+  buffered,
+  opus
 };
 }
 #endif

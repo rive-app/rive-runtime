@@ -187,6 +187,10 @@ newoption({
     allowed = { { 'disabled' }, { 'system' }, { 'external' } },
 })
 newoption({
+    trigger = 'with_rive_opus',
+    description = 'Decodes CELT only Ogg Opus audio. Link rive_opus too.',
+})
+newoption({
     trigger = 'with_rive_layout',
     description = 'Compiles in layout features.',
 })
@@ -224,6 +228,10 @@ do
         'MA_NO_DEVICE_IO',
         'MA_NO_RESOURCE_MANAGER',
     })
+end
+filter({ 'options:with_rive_opus' })
+do
+    defines({ 'WITH_RIVE_OPUS' })
 end
 filter({ 'options:with_rive_layout' })
 do

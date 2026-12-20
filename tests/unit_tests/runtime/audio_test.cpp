@@ -1114,4 +1114,155 @@ TEST_CASE("an audio decode stops past its cap", "[audio]")
   REQUIRE(samples.size() <= 1000 + 4096);
 }
 
+// what.flac is what.wav encoded by ffmpeg.
+TEST_CASE("a flac source decodes the samples its wav holds", "[audio]")
+{
+  auto wavFile = loadFile("assets/audio/what.wav");
+  auto flacFile = loadFile("assets/audio/what.flac");
+  rcp<AudioSource> wav = rcp<AudioSource>(
+      new AudioSource(Span<uint8_t>(wavFile)));
+  rcp<AudioSource> flac = rcp<AudioSource>(
+      new AudioSource(Span<uint8_t>(flacFile)));
+  CHECK(flac->format() == AudioFormat::flac);
+  std::vector<float> expected;
+  std::vector<float> samples;
+  REQUIRE(wav->makeReader(0, 0)->readAll(UINT64_MAX, expected));
+  REQUIRE(flac->makeReader(0, 0)->readAll(UINT64_MAX, samples));
+  REQUIRE(expected.size() == 9688 * 2);
+  REQUIRE(samples == expected);
+}
+
+#ifdef WITH_RIVE_OPUS
+namespace
+{
+// tones.opus holds 440 Hz on the left and 660 Hz on the right at half scale.
+// ffmpeg's libopus made it with -application lowdelay, which keeps every
+// packet CELT.
+constexpr uint64_t kTonesFrames = 120480;
+constexpr size_t kTonesEdge = 960;
+
+float toneAt(size_t sample)
+{
+  double hz = sample % 2 == 0 ? 440.0 : 660.0;
+  double turns = hz * (double)(sample / 2) / 48000.0;
+  return (float)(0.5 * std::sin(2.0 * 3.14159265358979323846 * turns));
+}
+
+rcp<AudioSource> tones(std::vector<uint8_t>& file)
+{
+  file = loadFile("assets/audio/tones.opus");
+  return AudioSource::MakeAudioSource(Span<uint8_t>(file));
+}
+} // namespace
+
+TEST_CASE("an opus source decodes what it was encoded from", "[audio][opus]")
+{
+  std::vector<uint8_t> file;
+  rcp<AudioSource> source = tones(file);
+  REQUIRE(source != nullptr);
+  CHECK(source->format() == AudioFormat::opus);
+  CHECK(source->channels() == 2);
+  CHECK(source->sampleRate() == 48000);
+  CHECK(source->duration() == Approx((float)kTonesFrames / 48000.0f));
+  std::vector<float> whole;
+  REQUIRE(source->makeReader(0, 0)->readAll(UINT64_MAX, whole));
+  // Without the encoder's delay at the start or its padding at the end.
+  REQUIRE(whole.size() == kTonesFrames * 2);
+  // Away from the ends, where the codec rings. A frame out of place reads
+  // 0.04 off.
+  float worst = 0.0f;
+  for (size_t i = kTonesEdge * 2; i < whole.size() - kTonesEdge * 2; i++)
+  {
+    worst = std::max(worst, std::abs(whole[i] - toneAt(i)));
+  }
+  CHECK(worst < 0.02f);
+}
+
+TEST_CASE(
+    "an opus reader seeks to the frames a whole decode has",
+    "[audio][opus]")
+{
+  std::vector<uint8_t> file;
+  rcp<AudioSource> source = tones(file);
+  REQUIRE(source != nullptr);
+  std::vector<float> whole;
+  REQUIRE(source->makeReader(0, 0)->readAll(UINT64_MAX, whole));
+  auto reader = source->makeReader(0, 0);
+  REQUIRE(reader != nullptr);
+  // Backwards too, inside the first page, and back to the start.
+  for (uint64_t frame :
+       {kTonesFrames * 3 / 4, kTonesFrames / 3, (uint64_t)1000, (uint64_t)0})
+  {
+    INFO("frame " << frame);
+    REQUIRE(reader->seek(frame));
+    std::vector<float> read(4096 * 2);
+    uint64_t framesRead = 0;
+    REQUIRE(reader->readInto(read.data(), 4096, framesRead));
+    REQUIRE(framesRead == 4096);
+    float worst = 0.0f;
+    for (size_t i = 0; i < read.size(); i++)
+    {
+      worst = std::max(worst, std::abs(read[i] - whole[frame * 2 + i]));
+    }
+    // Only the start is exact: elsewhere the decoder settles from silence.
+    CHECK(worst <= (frame == 0 ? 0.0f : 0.001f));
+  }
+  // Past the end it lands at the end, with nothing more to read.
+  uint64_t landed = 0;
+  REQUIRE(reader->seek(kTonesFrames + 1000, &landed));
+  REQUIRE(landed == kTonesFrames);
+  std::vector<float> tail(16 * 2);
+  uint64_t framesRead = 1;
+  REQUIRE(reader->readInto(tail.data(), 16, framesRead));
+  REQUIRE(framesRead == 0);
+}
+
+TEST_CASE("an opus sound plays through the engine", "[audio][opus]")
+{
+  std::vector<uint8_t> file;
+  rcp<AudioSource> source = tones(file);
+  REQUIRE(source != nullptr);
+  rcp<AudioEngine> engine = engineWithBuffer(4096);
+  rcp<AudioSound> sound = engine->play(source, 0, 0, 0);
+  REQUIRE(sound != nullptr);
+  std::vector<float> out = mix(engine.get(), 4096);
+  float worst = 0.0f;
+  for (size_t i = kTonesEdge * 2; i < out.size(); i++)
+  {
+    worst = std::max(worst, std::abs(out[i] - toneAt(i)));
+  }
+  CHECK(worst < 0.02f);
+}
+
+// SILK, the speech half of Opus, is left out of our build.
+TEST_CASE("an opus source that needs SILK is refused", "[audio][opus]")
+{
+  auto file = loadFile("assets/audio/speech.opus");
+  CHECK(AudioSource::MakeAudioSource(Span<uint8_t>(file)) == nullptr);
+}
+
+TEST_CASE("an opus source cut short decodes up to the cut", "[audio][opus]")
+{
+  auto file = loadFile("assets/audio/tones.opus");
+  // Every length, so a cut lands in each part of a page.
+  for (size_t size = file.size() - 1; size > file.size() - 3000; size--)
+  {
+    rcp<AudioSource> source = AudioSource::MakeAudioSource(
+        Span<uint8_t>(file.data(), size));
+    REQUIRE(source != nullptr);
+    std::vector<float> samples;
+    REQUIRE(source->makeReader(0, 0)->readAll(UINT64_MAX, samples));
+    CHECK(samples.size() < kTonesFrames * 2);
+    CHECK(samples.size() > kTonesFrames);
+  }
+  // Too short to reach any audio.
+  for (size_t size = 0; size < 200; size++)
+  {
+    CHECK(
+        AudioSource::MakeAudioSource(Span<uint8_t>(file.data(), size)) ==
+        nullptr);
+  }
+}
+#endif
+
 // TODO check if sound->stop calls completed callback!!!
