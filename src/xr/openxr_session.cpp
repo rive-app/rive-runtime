@@ -133,6 +133,8 @@ struct EyeSwapchain
   // The image taken for this frame, and whether one was.
   uint32_t current = 0;
   bool acquired = false;
+  // Taken, with the wait for it still owed: it cannot be released before.
+  bool waiting = false;
 };
 
 struct OpenXRSession::Impl : public XRPresenter, public XRHost
@@ -248,6 +250,8 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   // When this session's views were first valid, and what the runtime last
   // said of them, to say it again only on a change.
   std::optional<std::chrono::steady_clock::time_point> validSince;
+  // Some runtimes never say which profile a hand started with.
+  bool profilesRead = false;
   XrViewStateFlags saidFlags = 0;
   float latchedNearZ = 0.1f;
   float latchedFarZ = 1000;
@@ -734,6 +738,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       // The views found from the old origin are not where the new one has
       // them.
       everLocated = false;
+      validSince.reset();
       shownValid[0] = shownValid[1] = stereoValid = false;
     }
   }
@@ -777,6 +782,22 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   }
 
   // Where each hand or controller is for the frame being drawn.
+  // A bare hand has no stick or buttons, so none are asked after.
+  void readProfiles()
+  {
+    const XrPath controller = pathOf(
+        "/interaction_profiles/oculus/touch_controller");
+    for (HandInput& hand : hands)
+    {
+      XrInteractionProfileState profile = {XR_TYPE_INTERACTION_PROFILE_STATE};
+      hand.hasButtons = XR_FAILED(xrGetCurrentInteractionProfile(
+                            session,
+                            hand.path,
+                            &profile)) ||
+                        profile.interactionProfile == controller;
+    }
+  }
+
   void latchInputs()
   {
     if (actionSet == XR_NULL_HANDLE || state != XR_SESSION_STATE_FOCUSED)
@@ -787,10 +808,20 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     // Read within the last few frames, each is asked for every frame. Else
     // only often enough that a file sees a hand arrive or go.
     const bool probe = latches % kInputProbeFrames == 0;
-    const bool wantInputs = probe ||
-                            latches - inputsRead.load() < kInputKeepFrames;
+    const bool inputsInUse = latches - inputsRead.load() < kInputKeepFrames;
+    const bool wantInputs = probe || inputsInUse;
     const bool wantJoints = probe ||
                             latches - jointsRead.load() < kInputKeepFrames;
+    if (!inputsInUse)
+    {
+      // A press nothing read is old news to whoever reads next.
+      for (HandInput& hand : hands)
+      {
+        hand.state.select = hand.state.squeeze = 0;
+        hand.state.stick[0] = hand.state.stick[1] = 0;
+        hand.state.buttons = 0;
+      }
+    }
     if (!wantInputs && !wantJoints)
     {
       return;
@@ -800,6 +831,10 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     syncInfo.countActiveActionSets = 1;
     syncInfo.activeActionSets = &active;
     xrSyncActions(session, &syncInfo);
+    if (!std::exchange(profilesRead, true))
+    {
+      readProfiles();
+    }
 
     const XrTime time = frame.predictedDisplayTime;
     for (uint32_t i = 0; i < 2; i++)
@@ -822,13 +857,14 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
           time,
           input.gripPosition,
           input.gripOrientation);
-      input.select = floatOf(selectAction, hand.path);
-      input.squeeze = floatOf(squeezeAction, hand.path);
+      input.select = inputsInUse ? floatOf(selectAction, hand.path) : 0;
+      input.squeeze = inputsInUse ? floatOf(squeezeAction, hand.path) : 0;
       XrActionStateGetInfo getInfo = {XR_TYPE_ACTION_STATE_GET_INFO};
       getInfo.subactionPath = hand.path;
       getInfo.action = stickAction;
       XrActionStateVector2f stick = {XR_TYPE_ACTION_STATE_VECTOR2F};
-      const bool hasStick = hand.hasButtons &&
+      const bool wantButtons = hand.hasButtons && inputsInUse;
+      const bool hasStick = wantButtons &&
                             XR_SUCCEEDED(xrGetActionStateVector2f(
                                 session,
                                 &getInfo,
@@ -837,7 +873,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       input.stick[0] = hasStick ? stick.currentState.x : 0;
       input.stick[1] = hasStick ? stick.currentState.y : 0;
       input.buttons = 0;
-      for (uint32_t bit = 0; hand.hasButtons && bit < 4; bit++)
+      for (uint32_t bit = 0; wantButtons && bit < 4; bit++)
       {
         getInfo.action = buttonActions[bit];
         XrActionStateBoolean pressed = {XR_TYPE_ACTION_STATE_BOOLEAN};
@@ -1377,15 +1413,19 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     XrSwapchainImageWaitInfo waitInfo = {XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
     waitInfo.timeout = XR_INFINITE_DURATION;
     const auto asked = std::chrono::steady_clock::now();
-    chain.acquired = !failed(
-                         xrAcquireSwapchainImage(
-                             chain.swapchain,
-                             nullptr,
-                             &chain.current),
-                         "xrAcquireSwapchainImage") &&
-                     !failed(
-                         xrWaitSwapchainImage(chain.swapchain, &waitInfo),
-                         "xrWaitSwapchainImage");
+    chain.waiting = chain.waiting || !failed(
+                                         xrAcquireSwapchainImage(
+                                             chain.swapchain,
+                                             nullptr,
+                                             &chain.current),
+                                         "xrAcquireSwapchainImage");
+    if (chain.waiting)
+    {
+      chain.acquired = !failed(
+          xrWaitSwapchainImage(chain.swapchain, &waitInfo),
+          "xrWaitSwapchainImage");
+      chain.waiting = !chain.acquired;
+    }
     takeMsTotal += std::chrono::duration<double, std::milli>(
                        std::chrono::steady_clock::now() - asked)
                        .count();
@@ -1966,19 +2006,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       }
       else if (event.type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED)
       {
-        // A bare hand has no stick or buttons, so none are asked after.
-        const XrPath controller = pathOf(
-            "/interaction_profiles/oculus/touch_controller");
-        for (HandInput& hand : hands)
-        {
-          XrInteractionProfileState profile = {
-              XR_TYPE_INTERACTION_PROFILE_STATE};
-          hand.hasButtons = XR_FAILED(xrGetCurrentInteractionProfile(
-                                session,
-                                hand.path,
-                                &profile)) ||
-                            profile.interactionProfile == controller;
-        }
+        readProfiles();
       }
       else if (event.type == XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING)
       {
@@ -2027,9 +2055,11 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     if (result == XR_ERROR_SESSION_LOST)
     {
       running = false;
+      closeApp();
     }
     if (failed(result, "xrWaitFrame"))
     {
+      usleep(11000);
       return false;
     }
     static int frames = 0;
