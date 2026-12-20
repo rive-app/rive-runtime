@@ -539,6 +539,8 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   // Desktop GL renders to r11g11b10float with no extension. A desktop build
   // can be handed a GLES context, which needs the one scanned for below.
   f.colorBufferPackedFloat = !GLAD_GL_version_es;
+  f.colorBufferFloat = !GLAD_GL_version_es;
+  f.colorBufferHalfFloat = !GLAD_GL_version_es;
   // No fallback where the context has no glCopyImageSubData.
   f.textureCopy = GLAD_RIVE_copy_image;
   // Core in desktop GL. GLES and WebGL have them as extensions.
@@ -546,7 +548,6 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   f.float32Filterable = !GLAD_GL_version_es;
 #endif
   // GLES3 / WebGL2 baseline capabilities.
-  f.colorBufferFloat = false; // Requires EXT_color_buffer_float.
   f.perTargetBlend = false;   // GLES3: global blend only.
   f.perTargetWriteMask = false;
   f.textureViewSampling = false; // No glTextureView on GLES3.
@@ -622,6 +623,8 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       f.colorBufferHalfFloat = true;
       f.colorBufferPackedFloat = true;
     }
+    else if (strcmp(ext, "GL_EXT_color_buffer_half_float") == 0)
+      f.colorBufferHalfFloat = true;
     else if (strcmp(ext, "GL_EXT_texture_filter_anisotropic") == 0)
       f.anisotropicFiltering = true;
     else if (strcmp(ext, "GL_KHR_texture_compression_astc_ldr") == 0)
