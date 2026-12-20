@@ -1,0 +1,98 @@
+From: rive
+Subject: [PATCH 0065] report clock resolution without ntdll
+
+The realtime and CPU-time resolutions came from NtQueryTimerResolution, an
+undocumented ntdll export, so every program linking the library had to
+link ntdll too; the WAMR compiler build fenced the call off for that
+reason. It also always reported 0: the 100 ns tick count was turned into
+nanoseconds and then divided by a billion.
+
+The CPU-time clocks, and the realtime clock before Windows 8, are read from
+the clock interrupt, so their resolution is that interval, which kernel32's
+GetSystemTimeAdjustment reports in the same 100 ns units. From Windows 8
+the realtime clock is read with GetSystemTimePreciseAsFileTime, which runs
+off the performance counter, so it reports the monotonic clock's
+resolution.
+
+diff --git a/core/shared/platform/windows/win_clock.c b/core/shared/platform/windows/win_clock.c
+index 1d618c8..17e88d1 100644
+--- a/core/shared/platform/windows/win_clock.c
++++ b/core/shared/platform/windows/win_clock.c
+@@ -4,26 +4,26 @@
+  */
+
+ #include "platform_api_extension.h"
+-#include <winternl.h>
+ #include "win_util.h"
+
+ #define NANOSECONDS_PER_SECOND 1000000000ULL
+ #define NANOSECONDS_PER_TICK 100
+
+ #if WINAPI_PARTITION_DESKTOP
+-#ifndef __kernel_entry
+-#define __kernel_entry
+-#endif
+-#ifndef NTAPI
+-#define NTAPI
+-#endif
+-#ifndef _Out_
+-#define _Out_
+-#endif
+-extern __kernel_entry NTSTATUS NTAPI
+-NtQueryTimerResolution(_Out_ PULONG MinimumResolution,
+-                       _Out_ PULONG MaximumResolution,
+-                       _Out_ PULONG CurrentResolution);
++/* rive patch: the clock interrupt interval from kernel32, so the library
++   needs no ntdll. */
++static __wasi_errno_t
++get_clock_tick_resolution(__wasi_timestamp_t *resolution)
++{
++    DWORD adjustment;
++    DWORD increment;
++    BOOL disabled;
++    if (!GetSystemTimeAdjustment(&adjustment, &increment, &disabled))
++        return convert_windows_error_code(GetLastError());
++
++    *resolution = (__wasi_timestamp_t)increment * NANOSECONDS_PER_TICK;
++    return __WASI_ESUCCESS;
++}
+ #endif
+
+ static __wasi_errno_t
+@@ -54,6 +54,11 @@ os_clock_res_get(__wasi_clockid_t clock_id, __wasi_timestamp_t *resolution)
+     __wasi_errno_t error = __WASI_ESUCCESS;
+
+     switch (clock_id) {
++#if NTDDI_VERSION >= NTDDI_WIN8
++        /* rive patch: the precise system time is read from the performance
++           counter, so it has the counter's resolution. */
++        case __WASI_CLOCK_REALTIME:
++#endif
+         case __WASI_CLOCK_MONOTONIC:
+         {
+             uint64 frequency;
+@@ -66,20 +71,14 @@ os_clock_res_get(__wasi_clockid_t clock_id, __wasi_timestamp_t *resolution)
+             *resolution = result;
+             return error;
+         }
++#if NTDDI_VERSION < NTDDI_WIN8
+         case __WASI_CLOCK_REALTIME:
++#endif
+         case __WASI_CLOCK_PROCESS_CPUTIME_ID:
+         case __WASI_CLOCK_THREAD_CPUTIME_ID:
+         {
+-#if WINAPI_PARTITION_DESKTOP && WASM_ENABLE_WAMR_COMPILER == 0
+-            ULONG maximum_time;
+-            ULONG minimum_time;
+-            ULONG current_time;
+-            NTSTATUS
+-            status = NtQueryTimerResolution(&maximum_time, &minimum_time,
+-                                            &current_time);
+-            uint64 result = (uint64)current_time * NANOSECONDS_PER_TICK;
+-            *resolution = result / (uint64)NANOSECONDS_PER_SECOND;
+-            return error;
++#if WINAPI_PARTITION_DESKTOP
++            return get_clock_tick_resolution(resolution);
+ #else
+             return __WASI_ENOTSUP;
+ #endif
