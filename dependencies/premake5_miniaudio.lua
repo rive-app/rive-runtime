@@ -1,6 +1,6 @@
 dofile('rive_build_config.lua')
 local dependency = require('dependency')
-miniaudio = dependency.github('rive-app/miniaudio', 'rive_changes_12')
+miniaudio = dependency.github('rive-app/miniaudio', 'rive_changes_13')
 
 project('miniaudio')
 do
@@ -23,6 +23,20 @@ do
     filter({ 'options:config=release', 'toolset:not msc' })
     do
         optimize('Size')
+    end
+
+    -- Exports only hold what our converter writes, so only authoring tools
+    -- read Ogg FLAC, the rarer WAV containers and MPEG layers I and II.
+    filter({
+        'options:not with_rive_tools',
+        'options:not with_rive_audio_imports',
+    })
+    do
+        defines({
+            'MA_DR_FLAC_NO_OGG',
+            'MA_DR_WAV_RIFF_ONLY',
+            'MA_DR_MP3_ONLY_MP3',
+        })
     end
 
     filter('system:ios')

@@ -191,6 +191,10 @@ newoption({
     description = 'Decodes CELT only Ogg Opus audio. Link rive_opus too.',
 })
 newoption({
+    trigger = 'with_rive_audio_imports',
+    description = 'Also decodes what our converter never writes: Ogg FLAC, AIFF, W64, RF64, RIFX and MPEG layers I and II.',
+})
+newoption({
     trigger = 'with_rive_layout',
     description = 'Compiles in layout features.',
 })
