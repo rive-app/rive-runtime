@@ -79,6 +79,11 @@ void EditorModule::file(rcp<File> file)
   }
 }
 
+void EditorModule::designFile(rcp<File> file)
+{
+  m_designFile = std::move(file);
+}
+
 void EditorModule::hostFile(rcp<File> file)
 {
   // The last file outlives the views' hearing of the new one.
@@ -105,15 +110,25 @@ std::string EditorModule::takeAux()
   return guestString(*m_vm, m_vm->callModule("host_aux_take", 0, nullptr));
 }
 
-void EditorModule::restoreAux(const std::string& state)
+void EditorModule::giveAux(const char* to, const std::string& state)
 {
-  if (state.empty() || m_vm == nullptr || !m_vm->hasExport("host_aux_restore"))
+  if (state.empty() || m_vm == nullptr || !m_vm->hasExport(to))
   {
     return;
   }
   GuestBytes bytes(*m_vm, moduleText(*m_vm, state));
   uint32_t args[2] = {bytes.ptr, bytes.size};
-  m_vm->callModule("host_aux_restore", 2, args);
+  m_vm->callModule(to, 2, args);
+}
+
+void EditorModule::restoreAux(const std::string& state)
+{
+  giveAux("host_aux_restore", state);
+}
+
+void EditorModule::carryAux(const std::string& state)
+{
+  giveAux("host_aux_carry", state);
 }
 
 EditorViewHost::EditorViewHost(rcp<EditorModule> module)
@@ -205,21 +220,33 @@ int EditorViewHost::findContribution(
 
 void EditorViewHost::handArtboards(const std::vector<std::string>& names)
 {
-  File* ownFile = m_module != nullptr ? m_module->file() : nullptr;
-  if (m_vm == nullptr || ownFile == nullptr ||
+  if (m_vm == nullptr || m_module == nullptr ||
       !m_vm->hasExport("host_view_artboard"))
   {
     return;
   }
+  static const std::string kDesign = "core:";
   for (const std::string& name : names)
   {
-    auto instance = ownFile->artboardNamed(name);
-    if (instance == nullptr)
+    const bool design = name.compare(0, kDesign.size(), kDesign) == 0;
+    File* from = design ? m_module->designFile() : m_module->file();
+    // A file still to come, or a host with no design system.
+    if (from == nullptr)
     {
-      say("no artboard '" + name + "' in the module's file");
       continue;
     }
-    const uint32_t handle = m_vm->adoptArtboard(ownFile, std::move(instance));
+    auto instance = from->artboardNamed(
+        design ? name.substr(kDesign.size()) : name);
+    if (instance == nullptr)
+    {
+      say("no artboard '" + name + "' in the " +
+          (design ? "design system" : "module's file"));
+      continue;
+    }
+    const uint32_t handle = m_vm->adoptArtboard(
+        from,
+        std::move(instance),
+        design);
     if (handle == 0)
     {
       continue;

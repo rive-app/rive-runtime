@@ -57,6 +57,12 @@ public:
   File* file() const { return m_file.get(); }
   File* hostFile() const { return m_hostFile.get(); }
 
+  /// The editor's design system, whose components a view declares beside
+  /// its own artboards as "core:<artboard>". A host with none hands over
+  /// none.
+  void designFile(rcp<File> file);
+  File* designFile() const { return m_designFile.get(); }
+
   /// How many views are open on this module.
   size_t viewCount() const { return m_views.size(); }
 
@@ -65,14 +71,19 @@ public:
   /// was taken as the step is undone or redone. Empty with none kept.
   std::string takeAux();
   void restoreAux(const std::string& state);
+  /// Hands this module what the one it takes over from gave `takeAux`:
+  /// each state goes to what registers under its key.
+  void carryAux(const std::string& state);
 
 private:
   friend class EditorViewHost;
   void say(const std::string& line);
+  void giveAux(const char* to, const std::string& state);
 
   std::unique_ptr<WasmScriptingVM> m_vm;
   Log m_log;
   rcp<File> m_file;
+  rcp<File> m_designFile;
   rcp<File> m_hostFile;
   // The views open on the module, told when a file arrives.
   std::vector<EditorViewHost*> m_views;

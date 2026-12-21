@@ -9307,6 +9307,9 @@ struct HostArtboard : public RefCnt<HostArtboard>
   // let go of while the script still holds the artboard. First, so it is
   // released after everything below.
   rcp<File> pinnedFile;
+  // Set on a design system component and its clones, which start from the
+  // view model instance they were authored with.
+  bool authored = false;
   File* file = nullptr;
   std::unique_ptr<ArtboardInstance> artboard;
   std::unique_ptr<StateMachineInstance> stateMachine;
@@ -9822,12 +9825,17 @@ uint32_t artboardInstanceImpl(
   auto clone = host->artboard->artboardSource()->instance();
   clone->file(host->artboard->file());
   clone->frameOrigin(false);
+  if (vmi == nullptr && host->authored)
+  {
+    vmi = host->file->createDefaultViewModelInstance(clone.get());
+  }
   auto cloned = new HostArtboard(
       host->file,
       std::move(clone),
       std::move(vmi),
       host->parentDataContext);
   cloned->pinnedFile = host->pinnedFile;
+  cloned->authored = host->authored;
   return vm->handles().mint(
       WasmScriptingVM::HandleTable::Tag::artboard,
       cloned);
@@ -20993,15 +21001,23 @@ void WasmScriptingVM::setInputArtboard(
 
 uint32_t WasmScriptingVM::adoptArtboard(
     File* file,
-    std::unique_ptr<ArtboardInstance> artboard)
+    std::unique_ptr<ArtboardInstance> artboard,
+    bool authored)
 {
   if (!valid() || artboard == nullptr)
   {
     return 0;
   }
   artboard->frameOrigin(false);
-  auto host = new HostArtboard(file, std::move(artboard), nullptr, nullptr);
+  auto bound = authored ? file->createDefaultViewModelInstance(artboard.get())
+                        : nullptr;
+  auto host = new HostArtboard(
+      file,
+      std::move(artboard),
+      std::move(bound),
+      nullptr);
   host->pinnedFile = ref_rcp(file);
+  host->authored = authored;
   return m_handles.mint(HandleTable::Tag::artboard, host);
 }
 

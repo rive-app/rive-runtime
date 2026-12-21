@@ -476,10 +476,13 @@ public:
   /// bound to its default view model: the handle a script wraps in an
   /// `Artboard`, which owns it from then on. 0 when the VM is not valid.
   /// The handle keeps `file` alive: the host may move the module to a new
-  /// file while the script still holds the artboard.
+  /// file while the script still holds the artboard. With `authored`, it
+  /// and the instances a script makes of it are bound to a copy of the
+  /// view model instance the artboard was authored with, not an empty one.
   uint32_t adoptArtboard(
       File* file,
-      std::unique_ptr<ArtboardInstance> artboard);
+      std::unique_ptr<ArtboardInstance> artboard,
+      bool authored = false);
 
   /// FFI grant set id attached before module start (0 grants nothing).
   uint32_t ffiGrants() const { return m_ffiGrants; }
