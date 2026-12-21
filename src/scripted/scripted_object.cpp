@@ -369,6 +369,9 @@ bool ScriptedObject::ensureScriptInitialized(
     disposeTrackedProperties();
     disposeScriptedContext();
     m_vm->unregisterScriptedObject(this);
+    // Its script there is gone, so nothing may call that VM for it again;
+    // nor would it hear of that VM going away, now that it is unregistered.
+    m_vm = nullptr;
   }
   m_userLuaInitDone = false;
   m_inputsHydrated = false;
