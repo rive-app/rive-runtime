@@ -408,6 +408,10 @@ void LaneData::walk(
       value->viewModelProperty((*definitions)[viewModel]->property(i));
       value->viewModelPropertyId(static_cast<uint32_t>(i));
       instance->appendValue(value);
+#ifdef WITH_RIVE_EDITOR
+      // An editor build skips a value's change callback until it is validated.
+      value->markValidated();
+#endif
     }
     else if (instance != nullptr)
     {
