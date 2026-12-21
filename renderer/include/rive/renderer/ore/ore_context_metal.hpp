@@ -150,6 +150,7 @@ private:
   // The bytes go through a staging buffer and a blit: on the open frame's
   // commands, or on their own at once with none open. Refused inside a pass.
   void uploadThroughBlit(TextureMetal* texture, const TextureDataDesc& data);
+  void mtlZero(TextureMetal* texture, uint32_t mip, uint32_t layer);
 
   void replayPendingFrame();
   // What a copy between passes is encoded on: the frame's commands or, with

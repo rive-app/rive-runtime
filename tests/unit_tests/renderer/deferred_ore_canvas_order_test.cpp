@@ -7,6 +7,7 @@
 
 #include "common/testing_window.hpp"
 #include "gm/ore_gm_helper.hpp"
+#include "ore_test_backends.hpp"
 #include <catch.hpp>
 
 #if ORE_GM_HAS_BACKEND && defined(RIVE_CANVAS)
@@ -18,9 +19,6 @@
 #include <cstdlib>
 #include <memory>
 #include <vector>
-#ifdef __APPLE__
-#include <dlfcn.h>
-#endif
 
 using namespace rive;
 
@@ -39,23 +37,6 @@ const TestingWindow::Backend kBackends[] = {
     TestingWindow::Backend::gl,
 #endif
 };
-
-// Init aborts on a backend it cannot bring up, which would take every test in
-// the binary with it.
-bool backendCanStart(TestingWindow::Backend backend)
-{
-  if (backend == TestingWindow::Backend::gl)
-  {
-    return getenv("DISPLAY") != nullptr || getenv("WAYLAND_DISPLAY") != nullptr;
-  }
-#ifdef __APPLE__
-  if (backend == TestingWindow::Backend::angle)
-  {
-    return dlopen("libEGL.dylib", RTLD_LAZY) != nullptr;
-  }
-#endif
-  return true;
-}
 
 void recordClear(ore::Context& ore, gpu::RenderCanvas* canvas)
 {
@@ -184,31 +165,9 @@ void drawGpuCanvas(TestingWindow* window, Route route)
   }
 }
 // Brings up each backend that can start here and runs `scenario` on it.
-template <typename Scenario> void runOnOreBackends(Scenario scenario)
+void runOnOreBackends(void (*scenario)(TestingWindow*))
 {
-  bool ran = false;
-  for (auto backend : kBackends)
-  {
-    if (!backendCanStart(backend))
-    {
-      continue;
-    }
-    auto* window = TestingWindow::Init(
-        backend,
-        {},
-        TestingWindow::Visibility::headless);
-    if (window == nullptr || window->renderContext() == nullptr ||
-        !ore_gm::isOreBackendActive())
-    {
-      TestingWindow::Destroy();
-      continue;
-    }
-    INFO("backend " << TestingWindow::BackendName(backend));
-    scenario(window);
-    ran = true;
-    TestingWindow::Destroy();
-  }
-  if (!ran)
+  if (ore_test::runOnBackends(kBackends, scenario) == 0)
   {
     WARN("no ore backend could start here");
   }

@@ -78,7 +78,8 @@ protected:
                ? std::max(1u, m_depthOrArrayLayers >> mip)
                : 1;
   }
-  // Native GL and Direct3D 11 make a texture holding what its memory held.
+  // Native GL, Direct3D 11 and Metal promise nothing of what a new texture
+  // holds.
   // One flag per mip of each layer or face nothing has filled yet, empty once
   // none is left.
   std::vector<bool> m_unfilled;

@@ -197,6 +197,7 @@ do
             'renderer/ore_metal_compute_test.mm',
             'renderer/ore_metal_texture3d_upload_test.mm',
             'renderer/ore_metal_vertex_buffer_slots_test.mm',
+            'renderer/ore_required_backends_test.mm',
             'renderer/ore_scratch_pass_objects_test.mm',
             'renderer/ore_split_stage_test.mm',
         })
@@ -211,6 +212,7 @@ do
             'renderer/ore_metal_compute_test.cpp',
             'renderer/ore_metal_texture3d_upload_test.cpp',
             'renderer/ore_metal_vertex_buffer_slots_test.cpp',
+            'renderer/ore_required_backends_test.cpp',
             'renderer/ore_scratch_pass_objects_test.cpp',
             'renderer/ore_split_stage_test.cpp',
         })

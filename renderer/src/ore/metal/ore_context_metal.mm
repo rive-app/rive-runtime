@@ -618,7 +618,9 @@ inline rcp<Texture> ContextMetal::mtlMakeTexture(const TextureDesc& desc)
     td.arrayLength = 1;
   }
 
-  if (desc.renderTarget)
+  // Zeros reach a depth or a multisampled texture only as a clear.
+  if (desc.renderTarget || textureFormatIsDepthStencil(desc.format) ||
+      desc.sampleCount > 1)
   {
     td.usage |= MTLTextureUsageRenderTarget;
   }
@@ -658,7 +660,106 @@ inline rcp<Texture> ContextMetal::mtlMakeTexture(const TextureDesc& desc)
   {
     texture->m_mtlTexture.label = @(desc.label);
   }
+  texture->nothingFilled();
+  // An open pass may read it at once.
+  if (m_openEncoders != 0)
+    texture->zeroUnfilled();
+  else
+    m_newTextures.push_back(texture);
   return texture;
+}
+
+// The most a mip's zeros are staged in at once. A row is never larger.
+static constexpr NSUInteger kZeroBandBytes = 4 << 20;
+
+static void clearToZero(
+    MTLRenderPassAttachmentDescriptor* attachment,
+    id<MTLTexture> texture,
+    uint32_t mip,
+    uint32_t layer,
+    uint32_t plane)
+{
+  attachment.texture = texture;
+  attachment.level = mip;
+  attachment.slice = layer;
+  attachment.depthPlane = plane;
+  attachment.loadAction = MTLLoadActionClear;
+  attachment.storeAction = MTLStoreActionStore;
+}
+
+void ContextMetal::mtlZero(TextureMetal* texture, uint32_t mip, uint32_t layer)
+{
+  id<MTLTexture> mtl = texture->mtlTexture();
+  const TextureFormat format = texture->format();
+  const uint32_t depth = texture->mipDepth(mip);
+  // Nothing has used these texels, so the zeros may run ahead of an open
+  // frame.
+  id<MTLCommandBuffer> commands = [m_mtlQueue commandBuffer];
+  if ((mtl.usage & MTLTextureUsageRenderTarget) != 0)
+  {
+    for (uint32_t plane = 0; plane < depth; ++plane)
+    {
+      MTLRenderPassDescriptor*
+          pass = [MTLRenderPassDescriptor renderPassDescriptor];
+      if (textureFormatIsDepthStencil(format))
+      {
+        clearToZero(pass.depthAttachment, mtl, mip, layer, plane);
+        pass.depthAttachment.clearDepth = 0;
+        if (textureFormatHasStencil(format))
+          clearToZero(pass.stencilAttachment, mtl, mip, layer, plane);
+      }
+      else
+      {
+        clearToZero(pass.colorAttachments[0], mtl, mip, layer, plane);
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+      }
+      [[commands renderCommandEncoderWithDescriptor:pass] endEncoding];
+    }
+  }
+  else
+  {
+    const uint32_t side = textureFormatBlockSide(format);
+    const uint32_t width = std::max(1u, texture->width() >> mip);
+    const uint32_t height = std::max(1u, texture->height() >> mip);
+    const NSUInteger rowBytes = NSUInteger(width + side - 1) / side *
+                                textureFormatBlockBytes(format);
+    const uint32_t blockRows = (height + side - 1) / side;
+    // In bands, so a large mip needs no buffer of its own size.
+    const uint32_t bandRows = static_cast<uint32_t>(std::min<NSUInteger>(
+        blockRows, std::max<NSUInteger>(1, kZeroBandBytes / rowBytes)));
+    // Metal makes a buffer zeroed.
+    id<MTLBuffer> zeros = [m_mtlDevice
+        newBufferWithLength:rowBytes * bandRows
+                    options:MTLResourceStorageModeShared];
+    if (zeros == nil)
+    {
+      setLastError("out of memory zeroing a new texture");
+      return;
+    }
+    id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+    for (uint32_t plane = 0; plane < depth; ++plane)
+    {
+      for (uint32_t row = 0; row < blockRows; row += bandRows)
+      {
+        const uint32_t rows = std::min(bandRows, blockRows - row);
+        const uint32_t top = row * side;
+        [blit copyFromBuffer:zeros
+                   sourceOffset:0
+              sourceBytesPerRow:rowBytes
+            sourceBytesPerImage:rowBytes * rows
+                     sourceSize:MTLSizeMake(
+                                    width,
+                                    std::min(rows * side, height - top),
+                                    1)
+                      toTexture:mtl
+               destinationSlice:layer
+               destinationLevel:mip
+              destinationOrigin:MTLOriginMake(0, top, plane)];
+      }
+    }
+    [blit endEncoding];
+  }
+  [commands commit];
 }
 
 inline rcp<TextureView> ContextMetal::mtlMakeTextureView(
@@ -1140,6 +1241,7 @@ inline std::unique_ptr<RenderPass> ContextMetal::mtlBeginRenderPass(
   {
     return nullptr;
   }
+  zeroNewTextures(desc);
 
   MTLRenderPassDescriptor* rpd = [MTLRenderPassDescriptor renderPassDescriptor];
 
@@ -1336,6 +1438,7 @@ std::unique_ptr<ContextMetal> ContextMetal::Make(
 
 void ContextMetal::beginFrame(const FrameDescriptor&)
 {
+  dropUnheldNewTextures();
   m_mtlCommandBuffer = [m_mtlQueue commandBuffer];
   m_openEncoders = 0;
   // Serial of the command buffer about to be recorded.
@@ -1462,6 +1565,7 @@ bool ContextMetal::copyTextureImpl(
       outError);
   if (commands == nil)
     return false;
+  zeroForCopy(source, &destination, size);
   id<MTLTexture> from = fromTexture->mtlTexture();
   id<MTLTexture> to = toTexture->mtlTexture();
   const bool fromVolume = source.texture->type() == TextureType::texture3D;
@@ -1513,6 +1617,7 @@ bool ContextMetal::copyTextureToBufferImpl(
       outError);
   if (commands == nil)
     return false;
+  zeroForCopy(source, nullptr, size);
   id<MTLTexture> from = fromTexture->mtlTexture();
   id<MTLBuffer> bytes = to->current();
   const bool volume = source.texture->type() == TextureType::texture3D;
@@ -1836,6 +1941,7 @@ std::unique_ptr<ComputePass> ContextMetal::beginComputePass(
   {
     return nullptr;
   }
+  zeroNewTextures();
   id<MTLComputeCommandEncoder>
       encoder = [m_mtlCommandBuffer computeCommandEncoder];
   if (desc.label != nullptr)

@@ -403,6 +403,11 @@ TestingWindow::Backend TestingWindow::TryParseBackend(
   {
     return Backend::wgpu;
   }
+  if (nameStr == "wgpucore")
+  {
+    params->core = true;
+    return Backend::wgpu;
+  }
   if (nameStr == "wgpucw")
   {
     params->clockwise = true;

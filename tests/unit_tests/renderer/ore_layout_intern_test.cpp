@@ -7,6 +7,7 @@
 
 #include "common/testing_window.hpp"
 #include "gm/ore_gm_helper.hpp"
+#include "ore_test_backends.hpp"
 #include <catch.hpp>
 
 #if defined(ORE_BACKEND_METAL) || defined(ORE_BACKEND_VK) ||                   \
@@ -113,25 +114,7 @@ void runScenario(TestingWindow* window)
 
 TEST_CASE("ore layouts intern by baked id", "[ore]")
 {
-  int ran = 0;
-  for (auto backend : kOreBackends)
-  {
-    auto* window = TestingWindow::Init(
-        backend,
-        {},
-        TestingWindow::Visibility::headless);
-    if (window == nullptr || window->renderContext() == nullptr ||
-        !ore_gm::isOreBackendActive())
-    {
-      TestingWindow::Destroy();
-      continue;
-    }
-    INFO("backend " << TestingWindow::BackendName(backend));
-    runScenario(window);
-    ++ran;
-    TestingWindow::Destroy();
-  }
-  if (ran == 0)
+  if (ore_test::runOnBackends(kOreBackends, runScenario) == 0)
     WARN("no Ore backend available headless; skipping");
 }
 #endif // ORE_LAYOUT_INTERN_TEST_ACTIVE

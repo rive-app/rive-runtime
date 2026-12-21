@@ -138,6 +138,24 @@ then
     end
 end
 
+-- Ore's device cases for a browser to load: the unit test binary reaches no
+-- WebGPU device.
+if rive_target_os == 'emscripten' then
+    rive_tools_project('ore_tests', 'RiveTool')
+    do
+        exceptionhandling('On')
+        -- emcc catches nothing unless told to, and Catch ends a case by a throw.
+        buildoptions({ '-fexceptions' })
+        linkoptions({ '-fexceptions' })
+        files({
+            'ore_tests/ore_tests.cpp',
+            'ore_tests/ore_tests.html',
+            'unit_tests/renderer/ore_metal_compute_test.cpp',
+            'unit_tests/renderer/ore_required_backends_test.cpp',
+        })
+    end
+end
+
 rive_tools_project('player', 'RiveTool')
 do
     files({ 'player/player.cpp' })

@@ -272,9 +272,13 @@ public:
       // kVertexStride; supported.limits.maxColorAttachments = 1;
 
       std::vector<WGPUFeatureName> requiredFeatures;
-      if (m_adapter.HasFeature(wgpu::FeatureName::ClipDistances))
+      // Ore offers indirect draws only with IndirectFirstInstance.
+      for (wgpu::FeatureName feature :
+           {wgpu::FeatureName::ClipDistances,
+            wgpu::FeatureName::IndirectFirstInstance})
       {
-        requiredFeatures.push_back(WGPUFeatureName_ClipDistances);
+        if (m_adapter.HasFeature(feature))
+          requiredFeatures.push_back(static_cast<WGPUFeatureName>(feature));
       }
 
       WGPUDeviceDescriptor deviceDesc = {

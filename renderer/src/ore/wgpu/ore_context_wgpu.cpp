@@ -67,6 +67,27 @@ static void flagPipelineFailure(
       });
 }
 
+// Names the feature a compressed format needs when the device lacks it.
+static const char* lackedCompression(const Features& has, TextureFormat format)
+{
+  switch (format)
+  {
+    case TextureFormat::bc1unorm:
+    case TextureFormat::bc3unorm:
+    case TextureFormat::bc7unorm:
+      return has.bc ? nullptr : "bc";
+    case TextureFormat::etc2rgb8:
+    case TextureFormat::etc2rgba8:
+      return has.etc2 ? nullptr : "etc2";
+    case TextureFormat::astc4x4:
+    case TextureFormat::astc6x6:
+    case TextureFormat::astc8x8:
+      return has.astc ? nullptr : "astc";
+    default:
+      return nullptr;
+  }
+}
+
 static wgpu::TextureDimension oreTypeToWGPUDimension(TextureType type)
 {
   switch (type)
@@ -515,7 +536,10 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
 #else
     f.storageTextureRead = true;
 #endif
-    f.indirectDraw = true;
+    // Without the feature WebGPU runs nothing for a first instance other
+    // than 0, and nothing can check one the GPU wrote.
+    f.indirectDraw = ctx->m_wgpuDevice.HasFeature(
+        wgpu::FeatureName::IndirectFirstInstance);
 #ifndef RIVE_WAGYU
     // Dawn runs nothing for a count past the limit. Wagyu is not known to.
     f.indirectDispatch = true;
@@ -530,9 +554,11 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
                                              .maxComputeWorkgroupsPerDimension;
     clampComputeLimits(f);
   }
-  f.bc = false;
-  f.etc2 = true;
-  f.astc = false;
+  f.bc = ctx->m_wgpuDevice.HasFeature(wgpu::FeatureName::TextureCompressionBC);
+  f.etc2 = ctx->m_wgpuDevice.HasFeature(
+      wgpu::FeatureName::TextureCompressionETC2);
+  f.astc = ctx->m_wgpuDevice.HasFeature(
+      wgpu::FeatureName::TextureCompressionASTC);
   f.maxColorAttachments = kMaxColorAttachments;
   f.maxTextureSize2D = 8192;
   f.maxTextureSizeCube = 8192;
@@ -1074,6 +1100,12 @@ rcp<Texture> ContextWGPU::makeTexture(const TextureDesc& desc)
   if (desc.storageBinding && !m_features.storageTextures)
   {
     setLastError("GPUTexture.new: storage textures are not supported here");
+    return nullptr;
+  }
+  // A browser throws for a format whose feature the device lacks.
+  if (const char* family = lackedCompression(m_features, desc.format))
+  {
+    setLastError("makeTexture: %s formats need the %s feature", family, family);
     return nullptr;
   }
   auto texture = rcp<TextureWGPU>(new TextureWGPU(desc));

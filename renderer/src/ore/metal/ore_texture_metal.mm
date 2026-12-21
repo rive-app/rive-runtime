@@ -51,4 +51,9 @@ void TextureMetal::uploadImpl(const TextureDataDesc& data)
                 bytesPerImage:mtlBytesPerImage];
 }
 
+void TextureMetal::zeroImpl(uint32_t mip, uint32_t layer)
+{
+  m_mtlOreContext->mtlZero(this, mip, layer);
+}
+
 } // namespace rive::ore

@@ -10,6 +10,7 @@
 #if defined(ORE_BACKEND_D3D12)
 #include "common/testing_window.hpp"
 #include "gm/ore_gm_helper.hpp"
+#include "ore_test_backends.hpp"
 #include <catch.hpp>
 
 #include "rive/math/mat2d.hpp"
@@ -62,6 +63,7 @@ WindowScope makeWindow()
   if (window == nullptr || window->renderContext() == nullptr ||
       !ore_gm::isOreBackendActive())
   {
+    ore_test::didNotStart(TestingWindow::Backend::d3d12);
     return nullptr;
   }
   window->resize(kW, kH);

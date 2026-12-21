@@ -156,12 +156,19 @@ public:
     }
 #endif
     // ClipDistances for the renderer, the rest so Ore's tests reach them.
+    // A core device asks for none of the rest, as a GPU that lacks them.
     for (wgpu::FeatureName feature :
          {wgpu::FeatureName::ClipDistances,
           wgpu::FeatureName::DepthClipControl,
-          wgpu::FeatureName::Float32Filterable})
+          wgpu::FeatureName::Float32Filterable,
+          wgpu::FeatureName::IndirectFirstInstance,
+          wgpu::FeatureName::TextureCompressionBC,
+          wgpu::FeatureName::TextureCompressionETC2,
+          wgpu::FeatureName::TextureCompressionASTC})
     {
-      if (m_adapter.HasFeature(feature))
+      const bool wanted = feature == wgpu::FeatureName::ClipDistances ||
+                          !m_backendParams.core;
+      if (wanted && m_adapter.HasFeature(feature))
         requiredFeatures.push_back(feature);
     }
     deviceDesc.requiredFeatureCount = requiredFeatures.size();

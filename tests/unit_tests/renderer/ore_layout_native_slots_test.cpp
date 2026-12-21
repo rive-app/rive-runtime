@@ -7,6 +7,7 @@
 
 #include "common/testing_window.hpp"
 #include "gm/ore_gm_helper.hpp"
+#include "ore_test_backends.hpp"
 #include <catch.hpp>
 
 #if defined(ORE_BACKEND_METAL) || defined(ORE_BACKEND_VK) ||                   \
@@ -23,9 +24,6 @@
 #include <cstring>
 #include <string>
 #include <vector>
-#ifdef __APPLE__
-#include <dlfcn.h>
-#endif
 #define ORE_LAYOUT_NATIVE_SLOTS_TEST_ACTIVE
 #endif
 
@@ -60,23 +58,6 @@ const TestingWindow::Backend kOreBackends[] = {
     TestingWindow::Backend::dawn,
 #endif
 };
-
-// Mirrors ore_split_stage_test.cpp: `TestingWindow::Init` aborts on a backend
-// it cannot bring up.
-bool backendCanStart(TestingWindow::Backend backend)
-{
-  if (backend == TestingWindow::Backend::gl)
-  {
-    return getenv("DISPLAY") != nullptr || getenv("WAYLAND_DISPLAY") != nullptr;
-  }
-#ifdef __APPLE__
-  if (backend == TestingWindow::Backend::angle)
-  {
-    return dlopen("libEGL.dylib", RTLD_LAZY) != nullptr;
-  }
-#endif
-  return true;
-}
 
 constexpr int kSize = 32;
 constexpr uint8_t kColorTexel[4] = {0x33, 0xcc, 0x66, 0xff};
@@ -143,8 +124,9 @@ std::vector<uint8_t> readCanvas(TestingWindow* window, RenderCanvas* canvas)
   return pixels;
 }
 
-void runScenario(TestingWindow* window, TestingWindow::Backend backend)
+void runScenario(TestingWindow* window)
 {
+  const TestingWindow::Backend backend = TestingWindow::backend();
   window->resize(kSize, kSize);
   auto* renderContext = window->renderContext();
   ore_gm::OreGMContext oreGM;
@@ -314,27 +296,7 @@ void runScenario(TestingWindow* window, TestingWindow::Backend backend)
 
 TEST_CASE("ore binds a layout reflected from another shader", "[ore]")
 {
-  int ran = 0;
-  for (auto backend : kOreBackends)
-  {
-    if (!backendCanStart(backend))
-      continue;
-    auto* window = TestingWindow::Init(
-        backend,
-        {},
-        TestingWindow::Visibility::headless);
-    if (window == nullptr || window->renderContext() == nullptr ||
-        !ore_gm::isOreBackendActive())
-    {
-      TestingWindow::Destroy();
-      continue;
-    }
-    INFO("backend " << TestingWindow::BackendName(backend));
-    runScenario(window, backend);
-    ++ran;
-    TestingWindow::Destroy();
-  }
-  if (ran == 0)
+  if (ore_test::runOnBackends(kOreBackends, runScenario) == 0)
     WARN("no Ore backend available headless; skipping");
 }
 #endif // ORE_LAYOUT_NATIVE_SLOTS_TEST_ACTIVE

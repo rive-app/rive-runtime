@@ -50,6 +50,14 @@ static bool should_error_message_be_fully_ignored(const char* message)
     }
   }
 #endif
+#ifdef __APPLE__
+  // MoltenVK says this of every strip pipeline that leaves restart off.
+  if (strstr(message, "Metal does not support disabling primitive restart") !=
+      nullptr)
+  {
+    return true;
+  }
+#endif
 
   return false;
 }

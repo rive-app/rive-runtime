@@ -12,6 +12,7 @@ public:
   TextureMetal(const TextureDesc& desc) : lite_rtti_override(desc) {}
   ~TextureMetal() override = default; // ARC releases m_mtlTexture
   void uploadImpl(const TextureDataDesc& data) override;
+  void zeroImpl(uint32_t mip, uint32_t layer) override;
   id<MTLTexture> mtlTexture() const { return m_mtlTexture; }
 
 private:

@@ -75,7 +75,7 @@ parser = argparse.ArgumentParser(description="Run native gms & goldens, and dump
 parser.add_argument("tools",
                     type=str,
                     nargs="+",
-                    choices=["gms", "goldens", "player"],
+                    choices=["gms", "goldens", "player", "ore_tests"],
                     help="which tool(s) to run")
 parser.add_argument("-B", "--builddir",
                     type=str,
@@ -772,6 +772,20 @@ def launch_player(test_harness_server):
     player.start()
     return player
 
+# Ore's device cases, which only a browser loads. --match goes last: the page
+# takes all that follows it as the filter.
+def launch_ore_tests(test_harness_server):
+    env = os.environ.copy()
+    cmd = [os.path.join(args.builddir, "ore_tests"),
+           "--backend", args.backend,
+           "--test_harness", "%s:%u" % test_harness_server.server_address]
+    if args.match:
+        cmd = cmd + ["--match", args.match]
+    cmd = update_cmd_to_deploy_on_target(cmd, test_harness_server, env)
+    ore_tests = CheckProcess(cmd, env)
+    ore_tests.start()
+    return ore_tests
+
 # The ios_tests wrapper app links the libraries of the matching build config.
 def ios_tests_config():
     return "Release" if args.release else "Debug"
@@ -1290,6 +1304,19 @@ def main():
         if "player" in args.tools:
             test_harness_server.reset_shutdown_event()
             procs = [launch_player(test_harness_server)]
+            test_harness_server.wait_for_shutdown_event()
+            procs[0].join(SERIAL_TARGET_TERMINATE_SECONDS)
+            if procs[0].is_alive():
+                procs[0].terminate()
+                procs[0].join()
+            procs = []
+
+        if "ore_tests" in args.tools:
+            if not args.target.startswith("web"):
+                print("ore_tests runs in a browser only: pass -t webserver")
+                return -1
+            test_harness_server.reset_shutdown_event()
+            procs = [launch_ore_tests(test_harness_server)]
             test_harness_server.wait_for_shutdown_event()
             procs[0].join(SERIAL_TARGET_TERMINATE_SECONDS)
             if procs[0].is_alive():

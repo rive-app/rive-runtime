@@ -11,7 +11,8 @@
 
 // Ore's GL runs no compute, so a build with GL alone takes only what draws.
 #if defined(ORE_BACKEND_METAL) || defined(ORE_BACKEND_VK) ||                   \
-    defined(ORE_BACKEND_D3D11) || defined(ORE_BACKEND_D3D12)
+    defined(ORE_BACKEND_D3D11) || defined(ORE_BACKEND_D3D12) ||                \
+    defined(ORE_BACKEND_WGPU)
 #define ORE_TEST_COMPUTE
 #endif
 
@@ -34,12 +35,17 @@
 #include "rive/renderer/ore/ore_context_vulkan.hpp"
 #endif
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
+#ifdef __EMSCRIPTEN__
+#include <emscripten/emscripten.h>
+#endif
 
 using namespace rive;
 using namespace rive::gpu;
@@ -58,6 +64,9 @@ constexpr TestingWindow::Backend kD3D11[] = {TestingWindow::Backend::d3d};
 #endif
 #if defined(ORE_BACKEND_D3D12)
 constexpr TestingWindow::Backend kD3D12[] = {TestingWindow::Backend::d3d12};
+#endif
+#if defined(ORE_BACKEND_WGPU)
+constexpr TestingWindow::Backend kWGPU[] = {TestingWindow::Backend::wgpu};
 #endif
 
 #if defined(ORE_BACKEND_METAL)
@@ -282,10 +291,17 @@ rcp<ComputePipeline> computePipelineFor(
     const std::string& entry,
     rcp<BindGroupLayout>& layout)
 {
+  // With the entry's sampler pairs, as a script's layout is made: WebGPU takes
+  // no filtering sampler on a depth texture.
   layout = makeBindGroupLayoutFromBindingMap(
       make,
       bindingMapForComputeEntry(module, entry.c_str()),
-      0);
+      0,
+      nullptr,
+      0,
+      module,
+      nullptr,
+      entry.c_str());
   REQUIRE(layout != nullptr);
   BindGroupLayout* layouts[] = {layout.get()};
   ComputePipelineDesc desc;
@@ -800,6 +816,10 @@ struct ReadbackFrames
     {
       begin();
       endFrame();
+#ifdef __EMSCRIPTEN__
+      // A browser settles a read from its event loop.
+      emscripten_sleep(1);
+#endif
     }
     REQUIRE(read.state() == BufferRead::State::done);
     return read.take();
@@ -1414,6 +1434,46 @@ void readAroundUploads(TestingWindow* window)
     const std::vector<uint8_t> bytes = frames.bytesOf(*reads[i]);
     for (size_t at : {size_t(0), size_t(256 * (side - 1) + (side - 1) * 4)})
       CHECK(memcmp(&bytes[at], i == 0 ? red : none, 4) == 0);
+  }
+
+  // A mip larger than Metal stages zeros in at once, its last rows short of a
+  // whole stage.
+  {
+    const uint32_t wide = 2048, tall = 1100;
+    TextureDesc large{};
+    large.width = wide;
+    large.height = tall;
+    frames.begin();
+    rcp<ore::Texture> texture = ctx.makeTexture(large);
+    REQUIRE(texture != nullptr);
+    const std::vector<uint8_t> texels(box.width * box.height * 4, 0xCD);
+    TextureDataDesc data = box;
+    data.data = texels.data();
+    data.dataSize = static_cast<uint32_t>(texels.size());
+    INFO("upload: " << error);
+    REQUIRE(texture->upload(data, &error));
+    BufferDesc backDesc{};
+    backDesc.usage = BufferUsage::readback;
+    backDesc.size = wide * 4 * tall;
+    rcp<Buffer> back = ctx.makeBuffer(backDesc);
+    REQUIRE(back != nullptr);
+    const bool copied = ctx.copyTextureToBuffer(
+        {texture.get()},
+        {wide, tall, 1},
+        back.get(),
+        {0, wide * 4, 0},
+        &error);
+    INFO("copyTextureToBuffer: " << error);
+    REQUIRE(copied);
+    auto largeRead = make_rcp<BufferRead>();
+    REQUIRE(ctx.readBuffer(back.get(), 0, back->size(), largeRead, &error));
+    frames.endFrame();
+    const std::vector<uint8_t> bytes = frames.bytesOf(*largeRead);
+    REQUIRE(bytes.size() == backDesc.size);
+    CHECK(bytes[(box.y * wide + box.x) * 4] == 0xCD);
+    CHECK(
+        std::count(bytes.begin(), bytes.end(), 0) ==
+        ptrdiff_t(bytes.size() - texels.size()));
   }
   frames.drain();
 }
@@ -3196,8 +3256,8 @@ void copyTextures(TestingWindow* window, bool recorded)
       make.copyTextureToTexture({corners.get()}, {painted.get()}, {4, 4}) ==
       recorded);
   // An upload after a copy of its texture goes ahead of the pass with it.
-  // Metal's own open pass takes none, and says so. The others queue it or
-  // write it at once.
+  // An open pass of Metal's own or of WebGPU's takes none, and says so. The
+  // others queue it or write it at once.
   if (recorded)
   {
     fill(corners.get(), 0, 0, 0, 4, kWrong);
@@ -3211,8 +3271,9 @@ void copyTextures(TestingWindow* window, bool recorded)
     data.width = 1;
     data.height = 1;
     std::string error;
-    const bool refused = TestingWindow::backend() ==
-                         TestingWindow::Backend::metal;
+    const TestingWindow::Backend backend = TestingWindow::backend();
+    const bool refused = backend == TestingWindow::Backend::metal ||
+                         backend == TestingWindow::Backend::wgpu;
     CHECK(corners->upload(data, &error) == !refused);
     CHECK(
         (error.find("cannot go inside a pass") != std::string::npos) ==
@@ -3533,6 +3594,24 @@ bool compressedCubeFacesLand()
   return true;
 }
 
+struct CompressedFormat
+{
+  TextureFormat format;
+  bool present;
+  const char* name;
+};
+std::vector<CompressedFormat> compressedFormats(const Features& has)
+{
+  return {
+      {TextureFormat::bc1unorm, has.bc, "bc1"},
+      {TextureFormat::bc3unorm, has.bc, "bc3"},
+      {TextureFormat::etc2rgb8, has.etc2, "etc2 rgb8"},
+      {TextureFormat::etc2rgba8, has.etc2, "etc2 rgba8"},
+      {TextureFormat::astc4x4, has.astc, "astc 4x4"},
+      {TextureFormat::astc6x6, has.astc, "astc 6x6"},
+      {TextureFormat::astc8x8, has.astc, "astc 8x8"}};
+}
+
 // Every compressed format the device has takes blocks in WebGPU's layout:
 // packed, with rows and images further apart, into part of a mip, into a mip
 // whose last block overhangs it, into a layer and a face, and after a copy.
@@ -3545,19 +3624,7 @@ void uploadCompressed(TestingWindow* window, bool recorded)
   Context& ctx = *renderContext->getOreContext();
   INFO((recorded ? "recorded" : "at once"));
   const Features& has = ctx.features();
-  const struct
-  {
-    TextureFormat format;
-    bool present;
-    const char* name;
-  } kFormats[] = {
-      {TextureFormat::bc1unorm, has.bc, "bc1"},
-      {TextureFormat::bc3unorm, has.bc, "bc3"},
-      {TextureFormat::etc2rgb8, has.etc2, "etc2 rgb8"},
-      {TextureFormat::etc2rgba8, has.etc2, "etc2 rgba8"},
-      {TextureFormat::astc4x4, has.astc, "astc 4x4"},
-      {TextureFormat::astc6x6, has.astc, "astc 6x6"},
-      {TextureFormat::astc8x8, has.astc, "astc 8x8"}};
+  const std::vector<CompressedFormat> kFormats = compressedFormats(has);
   if (!has.bc && !has.etc2 && !has.astc)
   {
     WARN("no compressed formats on this device; skipping");
@@ -3789,6 +3856,31 @@ void uploadCompressedRecorded(TestingWindow* window)
 {
   uploadCompressed(window, true);
 }
+
+#if defined(ORE_BACKEND_WGPU)
+// A format whose feature the device lacks makes no texture and says why,
+// where a browser would throw.
+void refuseLackedCompression(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  for (const CompressedFormat& kind : compressedFormats(ctx.features()))
+  {
+    if (kind.present)
+      continue;
+    INFO(kind.name);
+    TextureDesc desc{};
+    desc.format = kind.format;
+    desc.width = 4 * textureFormatBlockSide(kind.format);
+    desc.height = desc.width;
+    CHECK(ctx.makeTexture(desc) == nullptr);
+    CHECK(ctx.lastError().find("feature") != std::string::npos);
+  }
+}
+#endif
 
 // Each slice of the volume the tests below show is one color.
 void sliceColor(uint32_t slice, uint8_t rgb[3])
@@ -5300,7 +5392,7 @@ void writeStorageTextures(TestingWindow* window, bool refusesLateStorageTexture)
 }
 
 #if defined(ORE_BACKEND_METAL) || defined(ORE_BACKEND_D3D11) ||                \
-    defined(ORE_BACKEND_D3D12)
+    defined(ORE_BACKEND_D3D12) || defined(ORE_BACKEND_WGPU)
 void writeStorageTexturesFreely(TestingWindow* window)
 {
   writeStorageTextures(window, false);
@@ -6507,6 +6599,721 @@ void drawIndexedIndirectComputed(TestingWindow* window)
   drawWithComputedArguments(window, true);
 }
 
+bool readsNoBuffers(Context& ctx)
+{
+  if (ctx.features().bufferReadback)
+    return false;
+  WARN("this device reads no buffers back; skipping");
+  return true;
+}
+
+// Asks for all of `from` in a frame that is open, after its passes.
+rcp<BufferRead> readWhole(ReadbackFrames& frames, Buffer* from)
+{
+  Context& make = frames.make();
+  BufferDesc desc{};
+  desc.usage = BufferUsage::readback;
+  desc.size = from->size();
+  rcp<Buffer> back = make.makeBuffer(desc);
+  REQUIRE(back != nullptr);
+  std::string error;
+  const bool copied = make.copyBufferToBuffer(
+      from,
+      0,
+      back.get(),
+      0,
+      from->size(),
+      &error);
+  INFO("copyBufferToBuffer: " << error);
+  REQUIRE(copied);
+  auto read = make_rcp<BufferRead>();
+  REQUIRE(make.readBuffer(back.get(), 0, from->size(), read, &error));
+  return read;
+}
+
+std::vector<uint32_t> wordsOf(ReadbackFrames& frames, BufferRead& read)
+{
+  const std::vector<uint8_t> bytes = frames.bytesOf(read);
+  std::vector<uint32_t> words(bytes.size() / sizeof(uint32_t));
+  memcpy(words.data(), bytes.data(), words.size() * sizeof(uint32_t));
+  return words;
+}
+
+// Sixty-four invocations in eight workgroups use every atomic builtin on one
+// buffer, and each workgroup counts its own in an atomic it shares.
+void countWithAtomics(TestingWindow* window, bool recorded)
+{
+  ReadbackFrames frames(window, recorded);
+  Context& ctx = frames.ctx;
+  if (lacksCompute(ctx) || readsNoBuffers(ctx))
+    return;
+  Context& make = frames.make();
+  const Shader shader = bakedShaderAt(make, 23);
+  rcp<BindGroupLayout> layout;
+  rcp<ComputePipeline> pipeline = computePipelineFor(
+      make,
+      shader.computeModule(),
+      shader.compute,
+      layout);
+  enum
+  {
+    hits,
+    sum,
+    most,
+    least,
+    bits,
+    parity,
+    kept,
+    owed,
+    swapped,
+    was,
+    traded,
+    groups,
+    wordCount = groups + 8,
+  };
+  uint32_t start[wordCount] = {};
+  start[least] = 0xffffffffu;
+  start[kept] = 0xffffffffu;
+  rcp<Buffer> tally = makeBuffer(
+      make,
+      BufferUsage::storage,
+      start,
+      sizeof(start));
+  const BindGroupDesc::StorageEntry bound[] = {{0, tally.get(), 0, 0}};
+  rcp<BindGroup> group = storageGroup(make, layout, bound, 1);
+
+  std::string error;
+  frames.begin();
+  auto pass = make.beginComputePass({}, &error);
+  INFO("beginComputePass: " << error);
+  REQUIRE(pass != nullptr);
+  pass->setPipeline(pipeline.get());
+  pass->setBindGroup(0, group.get());
+  pass->dispatchWorkgroups(8);
+  pass->finish();
+  rcp<BufferRead> read = readWhole(frames, tally.get());
+  frames.endFrame();
+  const std::vector<uint32_t> words = wordsOf(frames, *read);
+  REQUIRE(words.size() == wordCount);
+  uint32_t allParity = 0;
+  for (uint32_t i = 0; i < 64; ++i)
+    allParity ^= i * 2654435761u;
+  CHECK(words[hits] == 64);
+  CHECK(words[sum] == 2016);
+  CHECK(words[most] == 63);
+  CHECK(words[least] == 5);
+  CHECK(words[bits] == 0xffffffffu);
+  CHECK(words[parity] == allParity);
+  CHECK(words[kept] == 0xffffff00u);
+  CHECK(static_cast<int32_t>(words[owed]) == -2016);
+  CHECK(words[swapped] == 10);
+  CHECK(words[was] == 9);
+  CHECK(words[traded] == 77);
+  for (uint32_t g = 0; g < 8; ++g)
+  {
+    INFO("workgroup " << g);
+    CHECK(words[groups + g] == 36);
+  }
+  frames.drain();
+}
+
+void countWithAtomicsAtOnce(TestingWindow* window)
+{
+  countWithAtomics(window, false);
+}
+void countWithAtomicsRecorded(TestingWindow* window)
+{
+  countWithAtomics(window, true);
+}
+
+// Four dispatches of one pass, each with its uniform block picked by a
+// dynamic offset, fill a buffer four words at a time.
+void fillByDynamicOffsets(TestingWindow* window, bool recorded)
+{
+  ReadbackFrames frames(window, recorded);
+  Context& ctx = frames.ctx;
+  if (lacksCompute(ctx) || readsNoBuffers(ctx))
+    return;
+  Context& make = frames.make();
+  const Shader shader = bakedShaderAt(make, 24);
+  const uint32_t dynamic[] = {0};
+  rcp<BindGroupLayout> layout = makeBindGroupLayoutFromBindingMap(
+      make,
+      bindingMapForComputeEntry(shader.computeModule(), shader.compute.c_str()),
+      0,
+      dynamic,
+      1);
+  REQUIRE(layout != nullptr);
+  BindGroupLayout* layouts[] = {layout.get()};
+  ComputePipelineDesc pipelineDesc;
+  pipelineDesc.module = shader.computeModule();
+  pipelineDesc.entryPoint = shader.compute.c_str();
+  pipelineDesc.bindGroupLayouts = layouts;
+  pipelineDesc.bindGroupLayoutCount = 1;
+  std::string error;
+  rcp<ComputePipeline> pipeline = make.makeComputePipeline(
+      pipelineDesc,
+      &error);
+  INFO("makeComputePipeline: " << error);
+  REQUIRE(pipeline != nullptr);
+
+  const uint32_t step = ctx.features().minUniformBufferOffsetAlignment;
+  const uint32_t scales[4] = {3, 5, 7, 11};
+  std::vector<uint32_t> blocks(step);
+  for (uint32_t block = 0; block < 4; ++block)
+  {
+    blocks[block * step / 4] = block * 4;
+    blocks[block * step / 4 + 1] = scales[block];
+  }
+  rcp<Buffer> picks = makeBuffer(
+      make,
+      BufferUsage::uniform,
+      blocks.data(),
+      step * 4);
+  rcp<Buffer> filled = makeBuffer(
+      make,
+      BufferUsage::storage,
+      nullptr,
+      16 * sizeof(uint32_t));
+  const BindGroupDesc::UBOEntry uniforms[] = {{0, picks.get(), 0, 16}};
+  const BindGroupDesc::StorageEntry storage[] = {{1, filled.get(), 0, 0}};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = layout.get();
+  groupDesc.ubos = uniforms;
+  groupDesc.uboCount = 1;
+  groupDesc.storageBuffers = storage;
+  groupDesc.storageBufferCount = 1;
+  rcp<BindGroup> group = make.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << make.lastError());
+  REQUIRE(group != nullptr);
+
+  frames.begin();
+  auto pass = make.beginComputePass({}, &error);
+  INFO("beginComputePass: " << error);
+  REQUIRE(pass != nullptr);
+  pass->setPipeline(pipeline.get());
+  // Out of order, so a block is not right by being the next one along.
+  for (uint32_t block : {2u, 0u, 3u, 1u})
+  {
+    const uint32_t offset = block * step;
+    pass->setBindGroup(0, group.get(), &offset, 1);
+    pass->dispatchWorkgroups(1);
+  }
+  pass->finish();
+  rcp<BufferRead> read = readWhole(frames, filled.get());
+  frames.endFrame();
+  const std::vector<uint32_t> words = wordsOf(frames, *read);
+  REQUIRE(words.size() == 16);
+  for (uint32_t i = 0; i < 16; ++i)
+  {
+    INFO("word " << i);
+    CHECK(words[i] == i * scales[i / 4] + 1);
+  }
+  frames.drain();
+}
+
+void fillByDynamicOffsetsAtOnce(TestingWindow* window)
+{
+  fillByDynamicOffsets(window, false);
+}
+void fillByDynamicOffsetsRecorded(TestingWindow* window)
+{
+  fillByDynamicOffsets(window, true);
+}
+
+// Exact for the values the format fixtures store, which need no rounding.
+uint16_t halfOf(float value)
+{
+  uint32_t bits;
+  memcpy(&bits, &value, sizeof(bits));
+  const uint16_t sign = static_cast<uint16_t>((bits >> 16) & 0x8000);
+  if ((bits & 0x7fffffff) == 0)
+    return sign;
+  const uint32_t exponent = ((bits >> 23) & 0xff) - 127 + 15;
+  return static_cast<uint16_t>(
+      sign | (exponent << 10) | ((bits >> 13) & 0x3ff));
+}
+
+// The sixteen texels the format fixtures store to a texture of `format`.
+std::vector<uint8_t> storedTexels(TextureFormat format)
+{
+  std::vector<uint8_t> texels;
+  auto put = [&](const void* data, size_t size) {
+    const uint8_t* bytes = static_cast<const uint8_t*>(data);
+    texels.insert(texels.end(), bytes, bytes + size);
+  };
+  for (uint32_t n = 0; n < 16; ++n)
+  {
+    const float f = static_cast<float>(n);
+    switch (format)
+    {
+      case TextureFormat::rgba8unorm:
+      {
+        const uint8_t texel[] = {
+            static_cast<uint8_t>(n * 17),
+            static_cast<uint8_t>(255 - n * 17),
+            51,
+            255};
+        put(texel, sizeof(texel));
+        break;
+      }
+      case TextureFormat::rgba8snorm:
+      {
+        const int8_t texel[] =
+            {static_cast<int8_t>(static_cast<int>(n) * 8 - 60), 127, -127, 1};
+        put(texel, sizeof(texel));
+        break;
+      }
+      case TextureFormat::rgba16float:
+      {
+        const uint16_t texel[] =
+            {halfOf(f * 0.5f), halfOf(-f - 1.f), halfOf(1024.f), halfOf(0.25f)};
+        put(texel, sizeof(texel));
+        break;
+      }
+      case TextureFormat::rgba32float:
+      {
+        const float texel[] = {f * 0.125f, -f * 1000.f - 1.f, 16777216.f, 0.1f};
+        put(texel, sizeof(texel));
+        break;
+      }
+      case TextureFormat::rg32float:
+      {
+        const float texel[] = {f + 0.5f, -0.75f};
+        put(texel, sizeof(texel));
+        break;
+      }
+      case TextureFormat::r32float:
+      {
+        const float texel = f * 3.f - 1.5f;
+        put(&texel, sizeof(texel));
+        break;
+      }
+      case TextureFormat::r32uint:
+      {
+        const uint32_t texel = n * 1000001u + 7u;
+        put(&texel, sizeof(texel));
+        break;
+      }
+      case TextureFormat::rg32uint:
+      {
+        const uint32_t texel[] = {n, 0xffffffffu - n};
+        put(texel, sizeof(texel));
+        break;
+      }
+      default:
+      {
+        REQUIRE(format == TextureFormat::rgba8uint);
+        const uint8_t texel[] = {
+            static_cast<uint8_t>(n * 16),
+            static_cast<uint8_t>(255 - n),
+            1,
+            254};
+        put(texel, sizeof(texel));
+        break;
+      }
+    }
+  }
+  return texels;
+}
+
+// What a shader loads from one of storedTexels' texels, as four floats or
+// four integers. The channels a format lacks load 0, 0 and 1.
+void loadedTexel(TextureFormat format, const uint8_t* texel, void* out)
+{
+  float floats[4] = {0, 0, 0, 1};
+  uint32_t integers[4] = {0, 0, 0, 1};
+  switch (format)
+  {
+    case TextureFormat::rgba8unorm:
+      for (int c = 0; c < 4; ++c)
+        floats[c] = texel[c] / 255.f;
+      break;
+    case TextureFormat::rgba8snorm:
+      for (int c = 0; c < 4; ++c)
+        floats[c] = static_cast<int8_t>(texel[c]) / 127.f;
+      break;
+    case TextureFormat::rgba16float:
+      for (int c = 0; c < 4; ++c)
+      {
+        uint16_t half;
+        memcpy(&half, texel + c * 2, sizeof(half));
+        const float magnitude = std::ldexp(
+            static_cast<float>((half & 0x3ff) | 0x400),
+            ((half >> 10) & 0x1f) - 25);
+        floats[c] = (half & 0x8000) != 0 ? -magnitude : magnitude;
+        if ((half & 0x7fff) == 0)
+          floats[c] = 0;
+      }
+      break;
+    case TextureFormat::rgba32float:
+      memcpy(floats, texel, 4 * sizeof(float));
+      break;
+    case TextureFormat::rg32float:
+      memcpy(floats, texel, 2 * sizeof(float));
+      break;
+    case TextureFormat::r32float:
+      memcpy(floats, texel, sizeof(float));
+      break;
+    case TextureFormat::r32uint:
+      memcpy(integers, texel, sizeof(uint32_t));
+      break;
+    case TextureFormat::rg32uint:
+      memcpy(integers, texel, 2 * sizeof(uint32_t));
+      break;
+    default:
+      for (int c = 0; c < 4; ++c)
+        integers[c] = texel[c];
+      break;
+  }
+  const bool whole = format == TextureFormat::r32uint ||
+                     format == TextureFormat::rg32uint ||
+                     format == TextureFormat::rgba8uint;
+  memcpy(out, whole ? static_cast<const void*>(integers) : floats, 16);
+}
+
+// Every storage format: a kernel stores to a texture that is then read back
+// as bytes, and another loads from an uploaded one into a buffer.
+void storeAndLoadFormats(TestingWindow* window, bool recorded)
+{
+  ReadbackFrames frames(window, recorded);
+  Context& ctx = frames.ctx;
+  if (lacksCompute(ctx) || readsNoBuffers(ctx))
+    return;
+  if (!ctx.features().storageTextures)
+  {
+    WARN("no storage textures on this backend yet; skipping");
+    return;
+  }
+  const bool readsBytes = ctx.features().textureReadback;
+  const bool loads = ctx.features().storageTextureRead;
+  if (!readsBytes)
+    WARN("this device reads no textures back; skipping the stored bytes");
+  if (!loads)
+    WARN("no read storage textures on this backend; skipping the loads");
+  Context& make = frames.make();
+  constexpr uint32_t kSide = 4;
+  struct File
+  {
+    size_t shader;
+    TextureFormat formats[3];
+  };
+  const File files[] = {
+      {25,
+       {TextureFormat::rgba8unorm,
+        TextureFormat::rgba8snorm,
+        TextureFormat::rgba16float}},
+      {26,
+       {TextureFormat::rgba32float,
+        TextureFormat::rg32float,
+        TextureFormat::r32float}},
+      {27,
+       {TextureFormat::r32uint,
+        TextureFormat::rg32uint,
+        TextureFormat::rgba8uint}},
+  };
+  std::string error;
+  for (const File& file : files)
+  {
+    const Shader shader = bakedShaderAt(make, file.shader);
+    rcp<BindGroupLayout> storeLayout, loadLayout;
+    rcp<ComputePipeline> store = computePipelineFor(
+        make,
+        shader.moduleFor("cs_store"),
+        shader.physical("cs_store"),
+        storeLayout);
+    rcp<ComputePipeline> load;
+    if (loads)
+    {
+      load = computePipelineFor(
+          make,
+          shader.moduleFor("cs_load"),
+          shader.physical("cs_load"),
+          loadLayout);
+    }
+
+    rcp<ore::Texture> stored[3];
+    rcp<TextureView> storedViews[3], uploadedViews[3];
+    std::vector<uint8_t> texels[3];
+    BindGroupDesc::TexEntry storeEntries[3], loadEntries[3];
+    for (uint32_t k = 0; k < 3; ++k)
+    {
+      INFO("format " << static_cast<int>(file.formats[k]));
+      texels[k] = storedTexels(file.formats[k]);
+      TextureDesc desc{};
+      desc.width = kSide;
+      desc.height = kSide;
+      desc.format = file.formats[k];
+      desc.type = TextureType::texture2D;
+      desc.storageBinding = true;
+      desc.numMipmaps = 1;
+      desc.sampleCount = 1;
+      stored[k] = make.makeTexture(desc);
+      INFO("makeTexture: " << make.lastError());
+      REQUIRE(stored[k] != nullptr);
+      rcp<ore::Texture> uploaded = make.makeTexture(desc);
+      REQUIRE(uploaded != nullptr);
+      TextureDataDesc data{};
+      data.data = texels[k].data();
+      data.dataSize = static_cast<uint32_t>(texels[k].size());
+      data.bytesPerRow = data.dataSize / kSide;
+      data.rowsPerImage = kSide;
+      data.width = kSide;
+      data.height = kSide;
+      data.depth = 1;
+      const bool sent = uploaded->upload(data, &error);
+      INFO("upload: " << error);
+      REQUIRE(sent);
+      TextureViewDesc viewDesc{};
+      viewDesc.texture = stored[k].get();
+      storedViews[k] = make.makeTextureView(viewDesc);
+      REQUIRE(storedViews[k] != nullptr);
+      viewDesc.texture = uploaded.get();
+      uploadedViews[k] = make.makeTextureView(viewDesc);
+      REQUIRE(uploadedViews[k] != nullptr);
+      storeEntries[k] = {k, storedViews[k].get()};
+      loadEntries[k] = {3 + k, uploadedViews[k].get()};
+    }
+    BindGroupDesc storeDesc;
+    storeDesc.layout = storeLayout.get();
+    storeDesc.textures = storeEntries;
+    storeDesc.textureCount = 3;
+    rcp<BindGroup> storeGroup = make.makeBindGroup(storeDesc);
+    INFO("makeBindGroup: " << make.lastError());
+    REQUIRE(storeGroup != nullptr);
+    rcp<Buffer> loaded;
+    rcp<BindGroup> loadGroup;
+    if (loads)
+    {
+      loaded = makeBuffer(make, BufferUsage::storage, nullptr, 48 * 16);
+      const BindGroupDesc::StorageEntry storage[] = {{6, loaded.get(), 0, 0}};
+      BindGroupDesc loadDesc;
+      loadDesc.layout = loadLayout.get();
+      loadDesc.textures = loadEntries;
+      loadDesc.textureCount = 3;
+      loadDesc.storageBuffers = storage;
+      loadDesc.storageBufferCount = 1;
+      loadGroup = make.makeBindGroup(loadDesc);
+      INFO("makeBindGroup: " << make.lastError());
+      REQUIRE(loadGroup != nullptr);
+    }
+
+    frames.begin();
+    auto pass = make.beginComputePass({}, &error);
+    INFO("beginComputePass: " << error);
+    REQUIRE(pass != nullptr);
+    pass->setPipeline(store.get());
+    pass->setBindGroup(0, storeGroup.get());
+    pass->dispatchWorkgroups(1);
+    if (loads)
+    {
+      pass->setPipeline(load.get());
+      pass->setBindGroup(0, loadGroup.get());
+      pass->dispatchWorkgroups(1);
+    }
+    pass->finish();
+    rcp<BufferRead> storedReads[3];
+    for (uint32_t k = 0; readsBytes && k < 3; ++k)
+    {
+      const uint32_t rowBytes = static_cast<uint32_t>(texels[k].size()) / kSide;
+      BufferDesc backDesc{};
+      backDesc.usage = BufferUsage::readback;
+      backDesc.size = 256 * (kSide - 1) + rowBytes;
+      rcp<Buffer> back = make.makeBuffer(backDesc);
+      REQUIRE(back != nullptr);
+      const bool copied = make.copyTextureToBuffer(
+          {stored[k].get()},
+          {kSide, kSide, 1},
+          back.get(),
+          {0, 256, 0},
+          &error);
+      INFO("copyTextureToBuffer: " << error);
+      REQUIRE(copied);
+      storedReads[k] = make_rcp<BufferRead>();
+      REQUIRE(
+          make.readBuffer(back.get(), 0, back->size(), storedReads[k], &error));
+    }
+    rcp<BufferRead> loadedRead;
+    if (loads)
+      loadedRead = readWhole(frames, loaded.get());
+    frames.endFrame();
+
+    for (uint32_t k = 0; readsBytes && k < 3; ++k)
+    {
+      INFO("stored format " << static_cast<int>(file.formats[k]));
+      const std::vector<uint8_t> bytes = frames.bytesOf(*storedReads[k]);
+      const size_t rowBytes = texels[k].size() / kSide;
+      REQUIRE(bytes.size() == 256 * (kSide - 1) + rowBytes);
+      for (uint32_t y = 0; y < kSide; ++y)
+      {
+        INFO("row " << y);
+        CHECK(
+            std::vector<uint8_t>(
+                bytes.begin() + y * 256,
+                bytes.begin() + y * 256 + rowBytes) ==
+            std::vector<uint8_t>(
+                texels[k].begin() + y * rowBytes,
+                texels[k].begin() + (y + 1) * rowBytes));
+      }
+    }
+    if (loads)
+    {
+      const std::vector<uint8_t> bytes = frames.bytesOf(*loadedRead);
+      REQUIRE(bytes.size() == 48 * 16);
+      const bool whole = file.formats[0] == TextureFormat::r32uint;
+      for (uint32_t k = 0; k < 3; ++k)
+      {
+        INFO("loaded format " << static_cast<int>(file.formats[k]));
+        const size_t texelBytes = texels[k].size() / 16;
+        for (uint32_t n = 0; n < 16; ++n)
+        {
+          INFO("texel " << n);
+          uint8_t want[16];
+          loadedTexel(file.formats[k], &texels[k][n * texelBytes], want);
+          const uint8_t* got = &bytes[(k * 16 + n) * 16];
+          for (int c = 0; c < 4; ++c)
+          {
+            INFO("channel " << c);
+            if (whole)
+            {
+              uint32_t wantWord, gotWord;
+              memcpy(&wantWord, want + c * 4, 4);
+              memcpy(&gotWord, got + c * 4, 4);
+              CHECK(gotWord == wantWord);
+            }
+            else
+            {
+              float wantFloat, gotFloat;
+              memcpy(&wantFloat, want + c * 4, 4);
+              memcpy(&gotFloat, got + c * 4, 4);
+              CHECK(std::abs(gotFloat - wantFloat) <= 1e-6f);
+            }
+          }
+        }
+      }
+    }
+  }
+  frames.drain();
+}
+
+void storeAndLoadFormatsAtOnce(TestingWindow* window)
+{
+  storeAndLoadFormats(window, false);
+}
+void storeAndLoadFormatsRecorded(TestingWindow* window)
+{
+  storeAndLoadFormats(window, true);
+}
+
+// One recorded pass writes the counts and dispatches by them, so replay runs
+// the indirect dispatch.
+void dispatchByRecordedCounts(TestingWindow* window)
+{
+  ReadbackFrames frames(window, true);
+  Context& ctx = frames.ctx;
+  if (lacksCompute(ctx) || readsNoBuffers(ctx))
+    return;
+  if (!ctx.features().indirectDispatch)
+  {
+    WARN("this device dispatches from no counts buffer; skipping");
+    return;
+  }
+  Context& make = frames.make();
+  const Shader shader = bakedShaderAt(make, 7);
+  rcp<BindGroupLayout> askLayout, ranLayout;
+  rcp<ComputePipeline> ask = computePipelineFor(
+      make,
+      shader.moduleFor("cs_ask"),
+      shader.physical("cs_ask"),
+      askLayout);
+  rcp<ComputePipeline> ran = computePipelineFor(
+      make,
+      shader.moduleFor("cs_ran"),
+      shader.physical("cs_ran"),
+      ranLayout);
+  BufferDesc countsDesc{};
+  countsDesc.usage = BufferUsage::storage;
+  countsDesc.extraUsage = bufferUsageBit(BufferUsage::indirect);
+  countsDesc.size = 4 * sizeof(uint32_t);
+  rcp<Buffer> counts = make.makeBuffer(countsDesc);
+  INFO("makeBuffer: " << make.lastError());
+  REQUIRE(counts != nullptr);
+  const uint32_t unmarked[8] = {};
+  rcp<Buffer> marks = makeBuffer(
+      make,
+      BufferUsage::storage,
+      unmarked,
+      sizeof(unmarked));
+  const BindGroupDesc::StorageEntry asked[] = {{0, counts.get(), 0, 0}};
+  const BindGroupDesc::StorageEntry marked[] = {{1, marks.get(), 0, 0}};
+  rcp<BindGroup> askGroup = storageGroup(make, askLayout, asked, 1);
+  rcp<BindGroup> ranGroup = storageGroup(make, ranLayout, marked, 1);
+
+  std::string error;
+  frames.begin();
+  auto pass = make.beginComputePass({}, &error);
+  INFO("beginComputePass: " << error);
+  REQUIRE(pass != nullptr);
+  pass->setPipeline(ask.get());
+  pass->setBindGroup(0, askGroup.get());
+  pass->dispatchWorkgroups(1);
+  pass->setPipeline(ran.get());
+  pass->setBindGroup(0, ranGroup.get());
+  pass->dispatchWorkgroupsIndirect(counts.get(), sizeof(uint32_t));
+  pass->finish();
+  rcp<BufferRead> read = readWhole(frames, marks.get());
+  frames.endFrame();
+  // 3 by 2 by 1 workgroups each leave their counts.
+  CHECK(
+      wordsOf(frames, *read) ==
+      std::vector<uint32_t>{321, 321, 321, 321, 321, 321, 0, 0});
+  frames.drain();
+}
+
+// Kept past the window, to see what its device left of it.
+rcp<BufferRead> s_leftWaiting;
+
+// A read is asked in the last frame a device gets.
+void leaveAReadWaiting(TestingWindow* window)
+{
+  ReadbackFrames frames(window, false);
+  Context& ctx = frames.ctx;
+  if (lacksCompute(ctx) || readsNoBuffers(ctx))
+    return;
+  const uint32_t words[4] = {1, 2, 3, 4};
+  rcp<Buffer> from = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      words,
+      sizeof(words));
+  frames.begin();
+  s_leftWaiting = readWhole(frames, from.get());
+  frames.endFrame();
+}
+
+// True when a device ran: its read then came back whole or failed.
+bool readSettlesWithItsDevice(int ran)
+{
+  rcp<BufferRead> read = std::move(s_leftWaiting);
+  if (ran == 0 || read == nullptr)
+    return false;
+  // Metal settles a read from the thread its command buffers complete on, a
+  // browser from its event loop.
+  for (int ms = 0; ms < 5000 && read->state() == BufferRead::State::pending;
+       ++ms)
+  {
+#ifdef __EMSCRIPTEN__
+    emscripten_sleep(1);
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+#endif
+  }
+  CHECK(read->state() != BufferRead::State::pending);
+  if (read->state() == BufferRead::State::done)
+    CHECK(read->take().size() == 16);
+  return true;
+}
+
 #if defined(ORE_BACKEND_METAL)
 void computeFromMetalSource(TestingWindow* window)
 {
@@ -6821,6 +7628,41 @@ TEST_CASE("ore metal draws indices a shader may have written", "[ore]")
   if (ore_test::runOnBackends(kMetal, drawClampedIndices) == 0)
     WARN("Metal is not available headless; skipping");
 }
+
+TEST_CASE("ore metal counts with every atomic builtin", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, countWithAtomicsAtOnce) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, countWithAtomicsRecorded);
+}
+
+TEST_CASE("ore metal picks a compute uniform by dynamic offset", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, fillByDynamicOffsetsAtOnce) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, fillByDynamicOffsetsRecorded);
+}
+
+TEST_CASE("ore metal stores to and loads from every storage format", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, storeAndLoadFormatsAtOnce) == 0)
+    WARN("Metal is not available headless; skipping");
+  ore_test::runOnBackends(kMetal, storeAndLoadFormatsRecorded);
+}
+
+TEST_CASE("ore metal replays a recorded indirect dispatch", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, dispatchByRecordedCounts) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
+TEST_CASE("ore metal settles a read its device leaves waiting", "[ore]")
+{
+  if (!readSettlesWithItsDevice(
+          ore_test::runOnBackends(kMetal, leaveAReadWaiting)))
+    WARN("Metal read nothing back; skipping");
+}
+
 #endif // ORE_BACKEND_METAL
 
 #if defined(ORE_BACKEND_VK)
@@ -7061,6 +7903,41 @@ TEST_CASE("ore vulkan draws indices a shader may have written", "[ore]")
   if (ore_test::runOnBackends(kVulkan, drawClampedIndices) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
+
+TEST_CASE("ore vulkan counts with every atomic builtin", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, countWithAtomicsAtOnce) == 0)
+    WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, countWithAtomicsRecorded);
+}
+
+TEST_CASE("ore vulkan picks a compute uniform by dynamic offset", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, fillByDynamicOffsetsAtOnce) == 0)
+    WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, fillByDynamicOffsetsRecorded);
+}
+
+TEST_CASE("ore vulkan stores to and loads from every storage format", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, storeAndLoadFormatsAtOnce) == 0)
+    WARN("Vulkan is not available headless; skipping");
+  ore_test::runOnBackends(kVulkan, storeAndLoadFormatsRecorded);
+}
+
+TEST_CASE("ore vulkan replays a recorded indirect dispatch", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, dispatchByRecordedCounts) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan settles a read its device leaves waiting", "[ore]")
+{
+  if (!readSettlesWithItsDevice(
+          ore_test::runOnBackends(kVulkan, leaveAReadWaiting)))
+    WARN("Vulkan read nothing back; skipping");
+}
+
 #endif // ORE_BACKEND_VK
 
 #if defined(ORE_BACKEND_D3D11)
@@ -7297,6 +8174,41 @@ TEST_CASE("ore d3d11 draws indices a shader may have written", "[ore]")
   if (ore_test::runOnBackends(kD3D11, drawClampedIndices) == 0)
     WARN("Direct3D 11 is not available headless; skipping");
 }
+
+TEST_CASE("ore d3d11 counts with every atomic builtin", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, countWithAtomicsAtOnce) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, countWithAtomicsRecorded);
+}
+
+TEST_CASE("ore d3d11 picks a compute uniform by dynamic offset", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, fillByDynamicOffsetsAtOnce) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, fillByDynamicOffsetsRecorded);
+}
+
+TEST_CASE("ore d3d11 stores to and loads from every storage format", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, storeAndLoadFormatsAtOnce) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D11, storeAndLoadFormatsRecorded);
+}
+
+TEST_CASE("ore d3d11 replays a recorded indirect dispatch", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, dispatchByRecordedCounts) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d11 settles a read its device leaves waiting", "[ore]")
+{
+  if (!readSettlesWithItsDevice(
+          ore_test::runOnBackends(kD3D11, leaveAReadWaiting)))
+    WARN("Direct3D 11 read nothing back; skipping");
+}
+
 #endif // ORE_BACKEND_D3D11
 
 #if defined(ORE_BACKEND_D3D12)
@@ -7533,7 +8445,309 @@ TEST_CASE("ore d3d12 draws indices a shader may have written", "[ore]")
   if (ore_test::runOnBackends(kD3D12, drawClampedIndices) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
+
+TEST_CASE("ore d3d12 counts with every atomic builtin", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, countWithAtomicsAtOnce) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, countWithAtomicsRecorded);
+}
+
+TEST_CASE("ore d3d12 picks a compute uniform by dynamic offset", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, fillByDynamicOffsetsAtOnce) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, fillByDynamicOffsetsRecorded);
+}
+
+TEST_CASE("ore d3d12 stores to and loads from every storage format", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, storeAndLoadFormatsAtOnce) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+  ore_test::runOnBackends(kD3D12, storeAndLoadFormatsRecorded);
+}
+
+TEST_CASE("ore d3d12 replays a recorded indirect dispatch", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, dispatchByRecordedCounts) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 settles a read its device leaves waiting", "[ore]")
+{
+  if (!readSettlesWithItsDevice(
+          ore_test::runOnBackends(kD3D12, leaveAReadWaiting)))
+    WARN("Direct3D 12 read nothing back; skipping");
+}
+
 #endif // ORE_BACKEND_D3D12
+
+#if defined(ORE_BACKEND_WGPU)
+TEST_CASE("ore wgpu sizes runtime arrays from the bound buffers", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, sizeArraysFromWhatIsBound) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu computes from a shader baked from WGSL", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, computeFromBakedWGSL) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu draws zeros from a fresh storage buffer", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, freshStorageReadsZero) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu replays recorded compute in order", "[ore]")
+{
+  SECTION("from a recording context")
+  {
+    if (ore_test::runOnBackends(kWGPU, computeThroughRecorder) == 0)
+      WARN("WebGPU is not available; skipping");
+  }
+  SECTION("as each pass finishes")
+  {
+    if (ore_test::runOnBackends(kWGPU, computeReplayedInline) == 0)
+      WARN("WebGPU is not available; skipping");
+  }
+}
+
+TEST_CASE("ore wgpu writes one buffer from two pipelines of a pass", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, writeAcrossPipelines) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu draws vertices a dispatch wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, drawComputedVertices) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu draws with arguments a dispatch wrote", "[ore]")
+{
+  SECTION("plain")
+  {
+    if (ore_test::runOnBackends(kWGPU, drawIndirectComputed) == 0)
+      WARN("WebGPU is not available; skipping");
+  }
+  SECTION("indexed")
+  {
+    if (ore_test::runOnBackends(kWGPU, drawIndexedIndirectComputed) == 0)
+      WARN("WebGPU is not available; skipping");
+  }
+}
+
+TEST_CASE("ore wgpu dispatches by counts a dispatch wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, dispatchWithComputedCounts) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE(
+    "ore wgpu draws from eight storage buffers and a texture past them",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, drawFromCrowdedRegisters) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu draws from nine textures of one bind group", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, drawFromNineTextures) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu reads a layer and a cube face through 2d views", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, sampleLayersThrough2DViews) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu copies texels between textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, copyTexturesAtOnce) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, copyTexturesRecorded);
+}
+
+TEST_CASE("ore wgpu uploads to a texture in call order", "[ore]")
+{
+  ore_test::runOnBackends(kWGPU, uploadBetweenPassesAtOnce);
+  ore_test::runOnBackends(kWGPU, uploadBetweenPassesRecorded);
+}
+
+TEST_CASE("ore wgpu uploads compressed blocks in rows", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, uploadCompressedAtOnce) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, uploadCompressedRecorded);
+}
+
+TEST_CASE("ore wgpu refuses a compressed format its device lacks", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, refuseLackedCompression) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu reads buffers back", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, readBuffersBackAtOnce) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, readBuffersBackRecorded);
+}
+
+TEST_CASE("ore wgpu reads each format back as uploaded", "[ore]")
+{
+  ore_test::runOnBackends(kWGPU, readFormatsBack);
+}
+
+TEST_CASE("ore wgpu reads textures back", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, readTexturesBackAtOnce) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, readTexturesBackRecorded);
+}
+
+TEST_CASE("ore wgpu reads zeros from a texture nothing wrote", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, readUnwrittenTextures) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu reads zeros around an upload to a new texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, readAroundUploads) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu compute reads textures a pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, computeReadsTextures) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu leaves depth unclipped and filters 32 bit floats", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, clampDepthAndFilterFloats) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu draws against uploaded depth16unorm", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, drawAgainstUploadedDepth) == 0)
+    WARN("no Ore wgpu backend available; skipping");
+}
+
+TEST_CASE("ore wgpu loads stencil by its own op", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, loadStencilByItsOwnOp) == 0)
+    WARN("no Ore wgpu backend available; skipping");
+}
+
+TEST_CASE("ore wgpu attaches the layer a view picks", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, drawAgainstDepthLayers) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, resolveIntoLayers);
+}
+
+TEST_CASE("ore wgpu draws every slice of a 3d texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, sampleVolume) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, renderVolumeSlices);
+}
+
+TEST_CASE("ore wgpu renders and reads integer textures exactly", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, renderIntegers) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu stores to textures from a dispatch and a draw", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, writeStorageTexturesFreely) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu stores to array layers and volume slices", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, storeToLayersAndSlices) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu loads from storage textures", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, loadFromStorageTextures) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu traces a bvh with a stack in either stage", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, traceBvhInCompute) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, traceBvhInFragment);
+}
+
+TEST_CASE(
+    "ore wgpu counts indices from a draw's first vertex and instance",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, drawFromBases) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu draws nothing for arguments past a draw's buffers", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, drawIndirectBounded) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu draws indices a shader may have written", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, drawClampedIndices) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu counts with every atomic builtin", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, countWithAtomicsAtOnce) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, countWithAtomicsRecorded);
+}
+
+TEST_CASE("ore wgpu picks a compute uniform by dynamic offset", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, fillByDynamicOffsetsAtOnce) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, fillByDynamicOffsetsRecorded);
+}
+
+TEST_CASE("ore wgpu stores to and loads from every storage format", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, storeAndLoadFormatsAtOnce) == 0)
+    WARN("WebGPU is not available; skipping");
+  ore_test::runOnBackends(kWGPU, storeAndLoadFormatsRecorded);
+}
+
+TEST_CASE("ore wgpu replays a recorded indirect dispatch", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, dispatchByRecordedCounts) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu settles a read its device leaves waiting", "[ore]")
+{
+  if (!readSettlesWithItsDevice(
+          ore_test::runOnBackends(kWGPU, leaveAReadWaiting)))
+    WARN("WebGPU read nothing back; skipping");
+}
+
+#endif // ORE_BACKEND_WGPU
 
 #if defined(ORE_BACKEND_GL)
 TEST_CASE(
