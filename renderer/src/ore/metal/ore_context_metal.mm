@@ -2072,9 +2072,7 @@ void ContextMetal::uploadThroughBlit(
   const NSUInteger size = bytesPerImage * data.depth;
   // Behind what the open frame holds, or committed now behind earlier frames.
   std::string refusal;
-  id<MTLCommandBuffer> commands = copyCommands(
-      "upload: an upload cannot go inside a pass of the device's own",
-      &refusal);
+  id<MTLCommandBuffer> commands = copyCommands(kUploadInsidePass, &refusal);
   if (commands == nil)
   {
     texture->failUpload(refusal.c_str());

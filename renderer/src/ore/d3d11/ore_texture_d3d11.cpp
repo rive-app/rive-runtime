@@ -18,6 +18,11 @@ void TextureD3D11::uploadImpl(const TextureDataDesc& data)
   assert(m_d3d11Context != nullptr);
   assert(m_d3d11Texture != nullptr);
   assert(data.data != nullptr);
+  if (m_d3d11OreContext != nullptr && m_d3d11OreContext->m_d3d11PassOpen)
+  {
+    failUpload(kUploadInsidePass);
+    return;
+  }
 
   UINT subresource = D3D11CalcSubresource(
       data.mipLevel,

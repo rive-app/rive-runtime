@@ -73,6 +73,11 @@ void TextureVulkan::uploadImpl(const TextureDataDesc& data)
   // no recording CB (verify hooks, scripted shader setup).
   assert(m_vkOreContext != nullptr);
   assert(m_vkImage != VK_NULL_HANDLE);
+  if (m_vkOreContext->m_vkPassOpen)
+  {
+    failUpload(kUploadInsidePass);
+    return;
+  }
   const VkDeviceSize uploadSize = static_cast<uint64_t>(data.bytesPerRow) *
                                   data.rowsPerImage * data.depth;
   // BufferVulkan size is uint32_t; refuse larger uploads rather than

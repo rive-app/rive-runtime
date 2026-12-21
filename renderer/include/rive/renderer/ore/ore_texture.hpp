@@ -204,6 +204,10 @@ protected:
   uint32_t m_layerCount;
 };
 
+// A device takes no upload inside a pass of its own, as WebGPU's encoder.
+inline constexpr const char* kUploadInsidePass =
+    "upload: an upload cannot go inside a pass of the device's own";
+
 inline bool uploadFail(std::string* outError, const char* fmt, ...)
 #if defined(__GNUC__) || defined(__clang__)
     __attribute__((format(printf, 2, 3)))

@@ -68,6 +68,11 @@ void TextureD3D12::uploadImpl(const TextureDataDesc& data)
   // Internal invariants: a live, non-external texture always has these.
   assert(m_d3dTexture != nullptr);
   assert(m_d3dDevice != nullptr);
+  if (ctx->m_d3dPassOpen)
+  {
+    failUpload(kUploadInsidePass);
+    return;
+  }
 
   // Script-reachable failures report through lastError instead of aborting.
   if (m_d3dIsExternal)

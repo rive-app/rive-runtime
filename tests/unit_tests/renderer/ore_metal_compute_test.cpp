@@ -1377,13 +1377,14 @@ void readAroundUploads(TestingWindow* window)
   CHECK(read >= 2);
 
   // A pass that clears a new target leaves its color, one that loads it
-  // leaves zeros, and so does a target made while a pass is open.
+  // leaves zeros, and so does a target made while a pass is open. An upload
+  // that pass refuses leaves its new texture zeros as well.
   frames.begin();
   TextureDesc desc{};
   desc.width = side;
   desc.height = side;
   desc.renderTarget = true;
-  rcp<ore::Texture> targets[3];
+  rcp<ore::Texture> targets[4];
   rcp<TextureView> views[2];
   for (uint32_t i = 0; i < 2; ++i)
   {
@@ -1400,14 +1401,24 @@ void readAroundUploads(TestingWindow* window)
   REQUIRE(pass != nullptr);
   targets[2] = ctx.makeTexture(desc);
   REQUIRE(targets[2] != nullptr);
+  desc.renderTarget = false;
+  targets[3] = ctx.makeTexture(desc);
+  REQUIRE(targets[3] != nullptr);
+  const std::vector<uint8_t> whole(side * side * 4, 0xCD);
+  TextureDataDesc all{};
+  all.data = whole.data();
+  all.dataSize = static_cast<uint32_t>(whole.size());
+  CHECK_FALSE(targets[3]->upload(all, &error));
+  CHECK(error.find("cannot go inside a pass") != std::string::npos);
+  ctx.clearLastError();
   pass->finish();
   passDesc.colorAttachments[0].view = views[1].get();
   passDesc.colorAttachments[0].loadOp = LoadOp::load;
   pass = ctx.beginRenderPass(passDesc);
   REQUIRE(pass != nullptr);
   pass->finish();
-  rcp<BufferRead> reads[3];
-  for (uint32_t i = 0; i < 3; ++i)
+  rcp<BufferRead> reads[4];
+  for (uint32_t i = 0; i < 4; ++i)
   {
     BufferDesc backDesc{};
     backDesc.usage = BufferUsage::readback;
@@ -1428,7 +1439,7 @@ void readAroundUploads(TestingWindow* window)
   frames.endFrame();
   const uint8_t red[] = {255, 0, 0, 255};
   const uint8_t none[] = {0, 0, 0, 0};
-  for (uint32_t i = 0; i < 3; ++i)
+  for (uint32_t i = 0; i < 4; ++i)
   {
     INFO("target " << i);
     const std::vector<uint8_t> bytes = frames.bytesOf(*reads[i]);
@@ -3256,8 +3267,7 @@ void copyTextures(TestingWindow* window, bool recorded)
       make.copyTextureToTexture({corners.get()}, {painted.get()}, {4, 4}) ==
       recorded);
   // An upload after a copy of its texture goes ahead of the pass with it.
-  // An open pass of Metal's own or of WebGPU's takes none, and says so. The
-  // others queue it or write it at once.
+  // An open pass of a device's own takes none, and says so.
   if (recorded)
   {
     fill(corners.get(), 0, 0, 0, 4, kWrong);
@@ -3271,13 +3281,8 @@ void copyTextures(TestingWindow* window, bool recorded)
     data.width = 1;
     data.height = 1;
     std::string error;
-    const TestingWindow::Backend backend = TestingWindow::backend();
-    const bool refused = backend == TestingWindow::Backend::metal ||
-                         backend == TestingWindow::Backend::wgpu;
-    CHECK(corners->upload(data, &error) == !refused);
-    CHECK(
-        (error.find("cannot go inside a pass") != std::string::npos) ==
-        refused);
+    CHECK_FALSE(corners->upload(data, &error));
+    CHECK(error.find("cannot go inside a pass") != std::string::npos);
   }
   make.clearLastError();
   pass->draw(3);

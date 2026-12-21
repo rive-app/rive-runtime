@@ -4,6 +4,7 @@
 
 #include "rive/renderer/gl/load_gles_extensions.hpp"
 #include "ore_texture_gl.hpp"
+#include "rive/renderer/ore/ore_context_gl.hpp"
 #include "rive/rive_types.hpp"
 #include <cstring>
 #include <vector>
@@ -418,6 +419,12 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
       m_format != TextureFormat::bgra8unorm &&
       "GLES3 cannot upload BGRA pixels — "
       "pre-swizzle to rgba8unorm or use a different format");
+  // The scratch framebuffer is lent for as long as a pass is open.
+  if (m_glOreContext != nullptr && m_glOreContext->m_scratchFBOLent)
+  {
+    failUpload(kUploadInsidePass);
+    return;
+  }
 
   glActiveTexture(GL_TEXTURE0);
   glBindTexture(m_glTarget, m_glTexture);
