@@ -1186,7 +1186,6 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
     int& drawn;
     explicit BegunPass(int& count) : drawn(count) {}
   };
-  int drawn = 0;
 
   TextureDesc layers{};
   layers.width = 4;
