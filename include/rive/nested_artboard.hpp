@@ -143,6 +143,10 @@ public:
         NestedArtboardHostFlags::artboardDataBound);
   }
 
+  /// The structural focus scope a data-bound host builds what it shows
+  /// under, once it has been registered with a manager; null otherwise.
+  FocusNode* focusScope() const { return m_focusScope.get(); }
+
   /// Register this host's focus scope (if data-bound) and rebuild the nested
   /// instance focus tree under the parent FocusManager. Called from the
   /// hierarchical focus-tree build (Artboard::buildFocusTree) and from the
@@ -314,6 +318,11 @@ public:
   File* file() const override;
   const File* foreignFile() const override;
   Component* hostComponent() override { return this; }
+  /// Under the structural scope when this host has one in a manager, else
+  /// under the closest focus node around this host, beside its own
+  /// FocusData: where syncNestedFocusTree builds it.
+  bool hostedFocusParent(const Artboard* hosted, rcp<FocusNode>* parent)
+      override;
   // This one or the artboard it hosts scopes its passes.
   bool scopesHostedDrawingPasses() override;
 

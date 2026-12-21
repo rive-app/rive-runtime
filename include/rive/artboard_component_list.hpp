@@ -156,6 +156,10 @@ public:
   Mat2D worldTransformForArtboard(ArtboardInstance*) override;
   void markHostTransformDirty() override { markTransformDirty(); }
   Component* hostComponent() override { return this; }
+  /// Under the row's focus node, where buildListRowFocusTrees builds a row
+  /// that has focus content.
+  bool hostedFocusParent(const Artboard* hosted, rcp<FocusNode>* parent)
+      override;
   bool scopesHostedDrawingPasses() override { return scopesDrawingPasses(); }
   // Whether a row draws whole in this list's pass, its passes ordering it
   // only there: when this list or the row's artboard scopes them.

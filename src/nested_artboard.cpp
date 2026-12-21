@@ -612,6 +612,21 @@ void NestedArtboard::registerFocusScope(
   focusManager->addChild(std::move(parentNode), m_focusScope);
 }
 
+bool NestedArtboard::hostedFocusParent(
+    const Artboard* hosted,
+    rcp<FocusNode>* parent)
+{
+  if (m_focusScope != nullptr && m_focusScope->manager() != nullptr)
+  {
+    *parent = m_focusScope;
+    return true;
+  }
+  // The search starts at this host's parent, so its own FocusData, which the
+  // build puts beside the nested tree, isn't taken for the tree's parent.
+  *parent = FocusData::findClosestFocusNode(this);
+  return true;
+}
+
 void NestedArtboard::syncNestedFocusTree(
     rcp<FocusNode> fallbackParent,
     bool placeScope,
@@ -655,9 +670,23 @@ void NestedArtboard::syncNestedFocusTree(
   }
   // Under the scope when data-bound, else under fallbackParent (the caller's
   // resolved closest ancestor).
-  nestedInstance->buildFocusTree(
-      parentFM,
-      m_focusScope != nullptr ? m_focusScope : fallbackParent);
+  if (m_focusScope != nullptr)
+  {
+    nestedInstance->buildFocusTree(parentFM, m_focusScope);
+    return;
+  }
+  nestedInstance->buildFocusTree(parentFM, fallbackParent);
+  // The build pass appends in hierarchy order. Any other build (a host
+  // mounting on first show, building again) appends after what follows this
+  // host, so it moves to where the build pass would have put it (Tab order).
+  if (!placeScope)
+  {
+    FocusData::placeLateFocusTree(
+        this,
+        nestedInstance,
+        fallbackParent,
+        parentFM);
+  }
 }
 
 static Mat2D makeTranslate(const Artboard* artboard)

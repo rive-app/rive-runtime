@@ -10,9 +10,11 @@
 #endif
 namespace rive
 {
+class Artboard;
 class ArtboardInstance;
 class DataBind;
 class DataContext;
+class FocusNode;
 class ViewModelInstance;
 
 class ArtboardHost : public DataBindPathReferencer
@@ -77,6 +79,14 @@ public:
   /// Return this host as a Component, if applicable (e.g., NestedArtboard).
   /// Returns nullptr if the host is not a Component.
   virtual class Component* hostComponent() { return nullptr; }
+  /// Where the focus tree of `hosted`, an artboard this host shows, goes
+  /// when it is built: `parent` (null for the focus manager's root). False
+  /// when this host doesn't say, and the search for it carries on from
+  /// hostComponent() (see FocusData::findClosestFocusNode).
+  virtual bool hostedFocusParent(const Artboard* hosted, rcp<FocusNode>* parent)
+  {
+    return false;
+  }
   /// Whether all of what this hosts draws in the host's own drawing pass,
   /// and takes pointers there, its passes ordering it only within that slot.
   virtual bool scopesHostedDrawingPasses() { return false; }

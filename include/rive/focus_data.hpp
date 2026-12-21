@@ -15,7 +15,10 @@
 namespace rive
 {
 
+class Artboard;
 class FocusListener;
+class FocusManager;
+class NestedArtboard;
 
 class FocusData : public FocusDataBase, public Focusable
 {
@@ -82,6 +85,19 @@ public:
   /// @param component The component to start searching from
   /// @return The closest FocusNode, or nullptr if none found
   static rcp<FocusNode> findClosestFocusNode(Component* component);
+
+  /// Moves the focus tree `host` just built for `shown` under `parent`,
+  /// outside Artboard::buildFocusTree (a host that mounts on first show, or
+  /// builds again), to where that build puts it: ahead of the first node it
+  /// puts after the host (Tab order). A build appends what it places under
+  /// `parent` in hierarchy order, nodes it re-appends included (a data-bound
+  /// descendant's scope outlives cleanup), so what this one placed is the
+  /// end of `parent`'s children from the first node `shown` puts there.
+  static void placeLateFocusTree(
+      NestedArtboard* host,
+      Artboard* shown,
+      const rcp<FocusNode>& parent,
+      FocusManager* manager);
 
   /// True if this focus target should participate in tab/spatial navigation
   /// and pointer focus (not under a collapsed/hidden/opacity-zero branch,

@@ -12,6 +12,7 @@
 #include "rive/solo.hpp"
 #include "rive/shapes/paint/paint_image.hpp"
 #include "rive/viewmodel/viewmodel_instance.hpp"
+#include "rive/viewmodel/viewmodel_instance_list.hpp"
 #include "rive/viewmodel/viewmodel_instance_list_item.hpp"
 #include "rive/viewmodel/viewmodel_instance_trigger.hpp"
 #include "rive/animation/nested_bool.hpp"
@@ -23,13 +24,18 @@
 #include "rive/shapes/paint/solid_color.hpp"
 #include "rive/shapes/shape.hpp"
 #include "rive/viewmodel/viewmodel_instance_number.hpp"
+#include "rive/viewmodel/viewmodel_instance_boolean.hpp"
+#include "rive/viewmodel/viewmodel_instance_string.hpp"
 #include "rive_file_reader.hpp"
 #include "utils/svg_factory.hpp"
 #include "utils/svg_renderer.hpp"
 #include <catch.hpp>
 #include <algorithm>
 #include <cstdlib>
+#include <functional>
+#include <string>
 #include <tuple>
+#include <unordered_map>
 
 using namespace rive;
 
@@ -923,4 +929,224 @@ TEST_CASE(
       GamepadInputResult::success);
   CHECK(stateMachine->gamepadDisconnected(1) == GamepadInputResult::success);
   CHECK(host->isInstanceDeferred());
+}
+
+// assets/deferred_host_focus_parent.riv (issue #16880): the Host artboard's
+// own FocusData (canFocus off) scopes everything in it, and a keyboard
+// listener on the artboard hears Escape from any of it. Its Solo starts on
+// "Other", so the Button host on "Page" is collapsed at load and defers; the
+// state machine shows "Page" once pageShown is set. The button's focus node
+// has to join the tree under the artboard's FocusData when it mounts, as
+// instancing builds it, or a key it doesn't take bubbles to nothing.
+TEST_CASE(
+    "a deferred host mounts its focus nodes under its artboard's FocusData",
+    "[deferredNested]")
+{
+  auto escapeHeard = [](bool defer) {
+    auto file = importWith(
+        "assets/deferred_host_focus_parent.riv",
+        &gNoOpFactory,
+        defer);
+    auto artboard = file->artboardNamed("Host");
+    REQUIRE(artboard != nullptr);
+    auto host = artboard->find<NestedArtboard>("Button");
+    REQUIRE(host != nullptr);
+    CHECK(host->isInstanceDeferred() == defer);
+    auto artboardFocus = artboard->find<FocusData>();
+    REQUIRE(artboardFocus.size() == 1);
+    REQUIRE(artboardFocus[0]->parent() == artboard.get());
+
+    auto stateMachine = artboard->defaultStateMachine();
+    REQUIRE(stateMachine != nullptr);
+    auto vmi = file->createDefaultViewModelInstance(artboard.get());
+    REQUIRE(vmi != nullptr);
+    stateMachine->bindViewModelInstance(vmi);
+    stateMachine->advanceAndApply(0.016f);
+    CHECK(host->isInstanceDeferred() == defer);
+
+    vmi->propertyValue("pageShown")
+        ->as<ViewModelInstanceBoolean>()
+        ->propertyValue(true);
+    for (int frame = 0; frame < 4; frame++)
+    {
+      stateMachine->advanceAndApply(0.016f);
+    }
+    REQUIRE_FALSE(host->isInstanceDeferred());
+    REQUIRE(host->artboardInstance() != nullptr);
+    auto button = host->artboardInstance()->find<FocusData>();
+    REQUIRE(button.size() == 1);
+    CHECK(
+        button[0]->focusNode()->parent() ==
+        artboardFocus[0]->focusNode().get());
+
+    auto* manager = stateMachine->focusManager();
+    REQUIRE(manager != nullptr);
+    CHECK(stateMachine->focusNext());
+    CHECK(manager->primaryFocusPtr() == button[0]->focusNode().get());
+    stateMachine->keyInput(Key::escape, KeyModifiers::none, true, false);
+    stateMachine->keyInput(Key::escape, KeyModifiers::none, false, false);
+    stateMachine->advanceAndApply(0.016f);
+    return vmi->propertyValue("heard")
+        ->as<ViewModelInstanceString>()
+        ->propertyValue();
+  };
+  CHECK(escapeHeard(false) == "escape heard");
+  CHECK(escapeHeard(true) == "escape heard");
+}
+
+namespace
+{
+// The artboard and every artboard shown in it: what its hosts show and its
+// lists' rows, depth first.
+void forEachSceneArtboard(
+    ArtboardInstance* artboard,
+    const std::function<void(ArtboardInstance*)>& visit)
+{
+  if (artboard == nullptr)
+  {
+    return;
+  }
+  visit(artboard);
+  for (auto* host : artboard->nestedArtboards())
+  {
+    forEachSceneArtboard(host->artboardInstance(), visit);
+  }
+  for (auto* list : artboard->artboardComponentLists())
+  {
+    for (size_t i = 0; i < list->artboardCount(); i++)
+    {
+      forEachSceneArtboard(list->artboardInstance((int)i), visit);
+    }
+  }
+}
+
+// The focus tree as text, each FocusData named for the component it's on and
+// a node with no FocusData (a host's or a list's scope, a list row) "scope".
+std::string describeFocusTree(
+    const std::vector<rcp<FocusNode>>& nodes,
+    const std::unordered_map<const FocusNode*, std::string>& names)
+{
+  std::string text;
+  for (const auto& node : nodes)
+  {
+    if (!text.empty())
+    {
+      text += ",";
+    }
+    auto name = names.find(node.get());
+    text += name != names.end() ? name->second : "scope";
+    if (!node->children().empty())
+    {
+      text += "{" + describeFocusTree(node->children(), names) + "}";
+    }
+  }
+  return text;
+}
+} // namespace
+
+// assets/deferred_host_focus_order.riv: each scene hides a button host
+// behind a Solo, so it defers, and has focusables after it. "Order" holds
+// the host itself. "Placement" holds Mid (which hides it) in a placement
+// with a FocusData of its own, "Bound" in a host bound to an artboard
+// property (a structural scope), and "Rows" as a list's two rows, also with
+// its first item repeated as a third row (rows showing one item share its
+// artboard). "Host child" gives the hidden host a child container with a
+// FocusData; "Crossing child" gives one to a placement of Bare, which hides
+// the host and has nothing after it. "Twice" builds the hidden host's tree
+// twice as it mounts. Shown, a deferred host's focus nodes
+// must end up where instancing puts them, under the same node and in the
+// same order (Tab order).
+TEST_CASE(
+    "a deferred host's focus nodes take the place instancing gives them",
+    "[deferredNested]")
+{
+  auto focusTree = [](const char* name, bool defer, bool repeatFirstRow) {
+    auto file = importWith(
+        "assets/deferred_host_focus_order.riv",
+        &gNoOpFactory,
+        defer);
+    auto artboard = file->artboardNamed(name);
+    REQUIRE(artboard != nullptr);
+    auto stateMachine = artboard->defaultStateMachine();
+    REQUIRE(stateMachine != nullptr);
+    auto vmi = file->createDefaultViewModelInstance(artboard.get());
+    if (vmi != nullptr)
+    {
+      stateMachine->bindViewModelInstance(vmi);
+    }
+    if (repeatFirstRow)
+    {
+      REQUIRE(vmi != nullptr);
+      auto* rows = vmi->propertyValue("rows")->as<ViewModelInstanceList>();
+      REQUIRE(rows->addItemAt(rows->listItems()[0], 2));
+    }
+    stateMachine->advanceAndApply(0.016f);
+    bool deferred = false;
+    forEachSceneArtboard(artboard.get(), [&](ArtboardInstance* shown) {
+      for (auto* host : shown->nestedArtboards())
+      {
+        deferred = deferred || host->isInstanceDeferred();
+      }
+    });
+    CHECK(deferred == defer);
+
+    // Show each Solo's Page; what that mounts may hold Solos of its own.
+    for (int pass = 0; pass < 2; pass++)
+    {
+      forEachSceneArtboard(artboard.get(), [](ArtboardInstance* shown) {
+        for (auto* solo : shown->find<Solo>())
+        {
+          for (auto* child : solo->children())
+          {
+            if (child->name() == "Page")
+            {
+              solo->activeComponentId(shown->idOf(child));
+            }
+          }
+        }
+      });
+      for (int frame = 0; frame < 2; frame++)
+      {
+        stateMachine->advanceAndApply(0.016f);
+      }
+    }
+
+    std::unordered_map<const FocusNode*, std::string> names;
+    forEachSceneArtboard(artboard.get(), [&](ArtboardInstance* shown) {
+      for (auto* host : shown->nestedArtboards())
+      {
+        CHECK_FALSE(host->isInstanceDeferred());
+      }
+      for (auto* focusData : shown->find<FocusData>())
+      {
+        names[focusData->focusNode().get()] = focusData->parent()->name();
+      }
+    });
+    REQUIRE(stateMachine->focusManager() != nullptr);
+    return describeFocusTree(stateMachine->focusManager()->rootNodes(), names);
+  };
+  for (const char* name :
+       {"Order", "Placement", "Bound", "Rows", "Host child", "Crossing child"})
+  {
+    INFO(name);
+    auto eager = focusTree(name, false, false);
+    INFO(eager);
+    CHECK(eager.find("Hit") != std::string::npos);
+    CHECK(focusTree(name, true, false) == eager);
+  }
+  // Its two nested state machines each build the hidden host's tree when it
+  // mounts. The second build re-appends the bound host's scope, which
+  // cleanup leaves in place, as well as adding Plain again.
+  {
+    auto eager = focusTree("Twice", false, false);
+    INFO(eager);
+    CHECK(eager == "Twice{scope{Hit},Plain,Tail}");
+    CHECK(focusTree("Twice", true, false) == eager);
+  }
+  // The rows showing the first item share its artboard, and the build
+  // leaves its focus tree under the last of them.
+  auto eager = focusTree("Rows", false, true);
+  INFO(eager);
+  CHECK(eager == "Rows{scope{scope,scope{Hit,After},scope{Hit,After}},Tail}");
+  CHECK(focusTree("Rows", true, true) == eager);
 }

@@ -676,6 +676,43 @@ void ArtboardComponentList::ensureListScopeFocusNode(
   syncListRowNodesWithList(focusManager);
 }
 
+bool ArtboardComponentList::hostedFocusParent(
+    const Artboard* hosted,
+    rcp<FocusNode>* parent)
+{
+  // Rows and their focus nodes share indices (buildListRowFocusTrees). Rows
+  // that show the same item share its artboard, and that build leaves its
+  // tree under the last of them that has a node, so the search runs from
+  // the end. An artboard in one row at most knows that row.
+  const size_t rows = std::min(m_listItems.size(), m_listRowFocusNodes.size());
+  auto rowNode = [&](size_t row) -> FocusNode* {
+    FocusNode* node = m_listRowFocusNodes[row].get();
+    return artboardInstance(static_cast<int>(row)) == hosted &&
+                   node != nullptr && node->manager() != nullptr
+               ? node
+               : nullptr;
+  };
+  FocusNode* node = nullptr;
+  if (!m_listHasDuplicateItems)
+  {
+    const size_t row = hosted->listRow();
+    node = row < rows ? rowNode(row) : nullptr;
+  }
+  else
+  {
+    for (size_t row = rows; node == nullptr && row-- > 0;)
+    {
+      node = rowNode(row);
+    }
+  }
+  if (node == nullptr)
+  {
+    return false;
+  }
+  *parent = ref_rcp(node);
+  return true;
+}
+
 void ArtboardComponentList::removeListScopeFocusNode()
 {
   for (size_t r = 0; r < m_listRowFocusNodes.size(); r++)

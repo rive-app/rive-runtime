@@ -575,6 +575,22 @@ rcp<FocusNode> FocusData::findClosestFocusNode(Component* component)
   auto* current = component->parent();
   while (current != nullptr)
   {
+    // A container's direct FocusData is the scope of everything else in it,
+    // an artboard's included, as Artboard::buildFocusTree builds it. So it
+    // is checked before an artboard boundary is crossed: a host that mounts
+    // after that build (a deferred one, or a remount) joins the tree where
+    // the build would have put it.
+    if (current->is<Node>())
+    {
+      for (auto* child : current->as<Node>()->children())
+      {
+        if (child->is<FocusData>())
+        {
+          return child->as<FocusData>()->focusNode();
+        }
+      }
+    }
+
     // Check if we've hit an artboard boundary
     if (current->is<Artboard>())
     {
@@ -583,6 +599,13 @@ rcp<FocusNode> FocusData::findClosestFocusNode(Component* component)
       auto* host = artboard->host();
       if (host != nullptr)
       {
+        // The host knows where it builds what it shows: under its own
+        // scope, a list row, or beside its own FocusData.
+        rcp<FocusNode> hostedParent;
+        if (host->hostedFocusParent(artboard, &hostedParent))
+        {
+          return hostedParent;
+        }
         auto* hostComponent = host->hostComponent();
         if (hostComponent != nullptr && hostComponent->is<ContainerComponent>())
         {
@@ -604,21 +627,229 @@ rcp<FocusNode> FocusData::findClosestFocusNode(Component* component)
       return nullptr;
     }
 
-    // Check if this node has a FocusData child
-    if (current->is<Node>())
-    {
-      for (auto* child : current->as<Node>()->children())
-      {
-        if (child->is<FocusData>())
-        {
-          return child->as<FocusData>()->focusNode();
-        }
-      }
-    }
-
     current = current->parent();
   }
   return nullptr;
+}
+
+namespace
+{
+// A container's first FocusData child: the scope of everything else in it
+// (buildFocusTreeVisit's first pass).
+FocusData* directFocusData(Component* component)
+{
+  if (!component->is<ContainerComponent>())
+  {
+    return nullptr;
+  }
+  for (auto* child : component->as<ContainerComponent>()->children())
+  {
+    if (child != nullptr && child->is<FocusData>())
+    {
+      return child->as<FocusData>();
+    }
+  }
+  return nullptr;
+}
+
+FocusNode* placedUnder(
+    FocusNode* node,
+    const FocusNode* parent,
+    const FocusManager* manager)
+{
+  return node != nullptr && node->manager() == manager &&
+                 node->parent() == parent
+             ? node
+             : nullptr;
+}
+
+FocusNode* firstPlacedUnder(
+    Component* component,
+    const FocusNode* parent,
+    const FocusManager* manager);
+
+// What a container's own children put under `parent`, the first of it that
+// is there now: its FocusData, which holds the rest of it, or else what its
+// children put there, in order.
+FocusNode* firstPlacedUnderChildren(
+    Component* component,
+    const FocusNode* parent,
+    const FocusManager* manager)
+{
+  if (!component->is<ContainerComponent>())
+  {
+    return nullptr;
+  }
+  if (auto* focusData = directFocusData(component))
+  {
+    return placedUnder(focusData->focusNode().get(), parent, manager);
+  }
+  for (auto* child : component->as<ContainerComponent>()->children())
+  {
+    if (child == nullptr || child->is<FocusData>())
+    {
+      continue;
+    }
+    if (auto* node = firstPlacedUnder(child, parent, manager))
+    {
+      return node;
+    }
+  }
+  return nullptr;
+}
+
+// The first node buildFocusTreeVisit puts under `parent` for `component`,
+// when it is there now: a host's scope, or else what it shows; a list's
+// scope; then what its own children put there.
+FocusNode* firstPlacedUnder(
+    Component* component,
+    const FocusNode* parent,
+    const FocusManager* manager)
+{
+  if (component->is<NestedArtboard>())
+  {
+    auto* host = component->as<NestedArtboard>();
+    if (host->focusScope() != nullptr)
+    {
+      if (auto* node = placedUnder(host->focusScope(), parent, manager))
+      {
+        return node;
+      }
+    }
+    else if (auto* shown = host->artboardInstance())
+    {
+      if (auto* node = firstPlacedUnder(shown, parent, manager))
+      {
+        return node;
+      }
+    }
+  }
+  else if (component->is<ArtboardComponentList>())
+  {
+    auto* list = component->as<ArtboardComponentList>();
+    if (auto* node = placedUnder(
+            list->listScopeFocusNode().get(),
+            parent,
+            manager))
+    {
+      return node;
+    }
+  }
+  return firstPlacedUnderChildren(component, parent, manager);
+}
+
+// The first node under `parent` that buildFocusTreeVisit puts after what
+// `host` shows, when it is there now. `parent` is where the host's tree goes
+// (findClosestFocusNode from the host).
+FocusNode* focusSuccessor(
+    NestedArtboard* host,
+    const FocusNode* parent,
+    const FocusManager* manager)
+{
+  // Up from the host, as findClosestFocusNode went to find `parent`, taking
+  // what follows at each level. The build puts what a host's own children
+  // place right after what the host shows.
+  Component* current = host;
+  if (auto* node = firstPlacedUnderChildren(host, parent, manager))
+  {
+    return node;
+  }
+  while (current != nullptr)
+  {
+    auto* container = current->parent();
+    if (container == nullptr)
+    {
+      return nullptr;
+    }
+    bool following = false;
+    for (auto* child : container->children())
+    {
+      if (child == current)
+      {
+        following = true;
+        continue;
+      }
+      if (!following || child == nullptr || child->is<FocusData>())
+      {
+        continue;
+      }
+      if (auto* node = firstPlacedUnder(child, parent, manager))
+      {
+        return node;
+      }
+    }
+    // A container with a FocusData was where `parent` came from: what comes
+    // after it is under another node.
+    if (directFocusData(container) != nullptr)
+    {
+      return nullptr;
+    }
+    if (container->is<Artboard>())
+    {
+      // Only a host with no scope of its own builds what it shows beside
+      // what follows it; a scope or a list row holds just this artboard.
+      auto* artboardHost = container->as<Artboard>()->host();
+      auto* hostComponent = artboardHost != nullptr
+                                ? artboardHost->hostComponent()
+                                : nullptr;
+      if (hostComponent == nullptr || !hostComponent->is<NestedArtboard>() ||
+          hostComponent->as<NestedArtboard>()->focusScope() != nullptr)
+      {
+        return nullptr;
+      }
+      if (auto* node = firstPlacedUnderChildren(hostComponent, parent, manager))
+      {
+        return node;
+      }
+      current = hostComponent;
+      continue;
+    }
+    current = container;
+  }
+  return nullptr;
+}
+} // namespace
+
+void FocusData::placeLateFocusTree(
+    NestedArtboard* host,
+    Artboard* shown,
+    const rcp<FocusNode>& parent,
+    FocusManager* manager)
+{
+  if (host == nullptr || shown == nullptr || manager == nullptr)
+  {
+    return;
+  }
+  FocusNode* first = firstPlacedUnder(shown, parent.get(), manager);
+  if (first == nullptr)
+  {
+    return;
+  }
+  FocusNode* successor = focusSuccessor(host, parent.get(), manager);
+  if (successor == nullptr)
+  {
+    return;
+  }
+  const auto& siblings = parent != nullptr ? parent->children()
+                                           : manager->rootNodes();
+  size_t to = 0;
+  while (to < siblings.size() && siblings[to].get() != successor)
+  {
+    to++;
+  }
+  // Already ahead of the successor when it doesn't come after it.
+  size_t from = to;
+  while (from < siblings.size() && siblings[from].get() != first)
+  {
+    from++;
+  }
+  // Each move takes the first of what's left of the block, which stays at
+  // `from` + how many moved, to just after the last one moved.
+  const size_t count = siblings.size() - from;
+  for (size_t moved = 0; moved < count; moved++)
+  {
+    manager->addChild(parent, siblings[from + moved], to + moved);
+  }
 }
 
 namespace
