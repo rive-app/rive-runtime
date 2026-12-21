@@ -106,7 +106,7 @@ do
     -- Generated runtime bases include their editor extension `.inl` from the
     -- kernel tree, so every project that sees a generated header needs the
     -- kernel include root, not just the `rive` library.
-    includedirs({ path.getabsolute('../editor_native/kernel/include') })
+    includedirs({ path.getabsolute('../editor_kernel/include') })
 end
 filter({})
 

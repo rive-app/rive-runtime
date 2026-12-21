@@ -18,17 +18,17 @@ String concreteHppPath = '../include/';
 String generatedCppPath = '../src/generated/';
 
 // Editor-only output — types declared `"runtime": false`. Emitted
-// under `editor_native/` so the runtime package stays free of
+// under `editor_kernel/` so the runtime package stays free of
 // editor-only artifacts entirely. CoreRegistry still lives in
 // runtime but wraps its includes of these headers in
-// `#ifdef WITH_RIVE_EDITOR`, and editor_native's build exposes
-// `packages/editor_native/kernel/include` as a header-search root so
+// `#ifdef WITH_RIVE_EDITOR`, and the runtime build exposes
+// `packages/editor_kernel/include` as a header-search root so
 // the conditional includes resolve.
 //
 // Header include-path prefix for editor-only classes: the generator
 // writes e.g. `assets/layered_asset_base.hpp` with an include like
 // `#include "editor_native/generated/assets/layered_asset_base.hpp"`.
 String editorGeneratedHppPath =
-    '../../editor_native/kernel/include/editor_native/generated/';
-String editorConcreteHppPath = '../../editor_native/kernel/include/';
-String editorGeneratedCppPath = '../../editor_native/kernel/src/generated/';
+    '../../editor_kernel/include/editor_native/generated/';
+String editorConcreteHppPath = '../../editor_kernel/include/';
+String editorGeneratedCppPath = '../../editor_kernel/src/generated/';

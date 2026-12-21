@@ -16,7 +16,7 @@ String stripExtension(String filename) {
 
 String get withRiveToolsPreprocessor => 'WITH_RIVE_TOOLS';
 
-/// Defined only by editor_native's premake. Gates hooks that make the object
+/// Defined for hosts that build the editor kernel. Gates hooks that make the object
 /// model editable (change recording, coop serialization, arena/CoreRef). The
 /// runtime (Flutter SDK, standalone consumers) never defines this, so these
 /// hooks compile out to nothing and the shipped runtime has zero overhead.
@@ -103,7 +103,7 @@ class Definition {
         '../renderer/',
         '../scripting/',
         editorConcreteHppPath,
-        '../../editor_native/kernel/src/',
+        '../../editor_kernel/src/',
       ]) {
         final dir = Directory(root);
         if (!dir.existsSync()) {
