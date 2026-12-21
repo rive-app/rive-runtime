@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <vector>
+
+extern "C" void opus_compute_tables(void);
 
 namespace
 {
@@ -124,6 +127,8 @@ public:
     {
       return false;
     }
+    static std::once_flag tables;
+    std::call_once(tables, opus_compute_tables);
     m_decoder = opus_decoder_create(kOpusRate, (int)m_channels, nullptr);
     if (m_decoder == nullptr)
     {

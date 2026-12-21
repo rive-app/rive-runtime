@@ -57,6 +57,7 @@
 #define isqrt32 rive_isqrt32
 #define normalise_bands rive_normalise_bands
 #define op_pvq_search_c rive_op_pvq_search_c
+#define opus_compute_tables rive_opus_compute_tables
 #define opus_custom_decoder_ctl rive_opus_custom_decoder_ctl
 #define opus_custom_mode_create rive_opus_custom_mode_create
 #define opus_decode rive_opus_decode

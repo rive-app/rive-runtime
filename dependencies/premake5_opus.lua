@@ -40,7 +40,6 @@ do
         opus .. '/celt/laplace.c',
         opus .. '/celt/mathops.c',
         opus .. '/celt/mdct.c',
-        opus .. '/celt/modes.c',
         opus .. '/celt/pitch.c',
         opus .. '/celt/quant_bands.c',
         opus .. '/celt/rate.c',
@@ -48,6 +47,8 @@ do
         opus .. '/src/opus.c',
         opus .. '/src/opus_decoder.c',
         'opus_celt_only.c',
+        -- In place of celt/modes.c, which it includes.
+        'opus_computed_tables.c',
     })
 
     filter('toolset:not msc')
