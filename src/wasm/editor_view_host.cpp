@@ -82,6 +82,7 @@ void EditorModule::file(rcp<File> file)
 void EditorModule::designFile(rcp<File> file)
 {
   m_designFile = std::move(file);
+  m_vm->designFile(m_designFile.get());
 }
 
 void EditorModule::hostFile(rcp<File> file)

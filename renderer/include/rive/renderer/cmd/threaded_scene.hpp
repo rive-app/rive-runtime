@@ -200,6 +200,11 @@ private:
 class SplicedScene : public ArtboardLane
 {
 public:
+  // What the host's replay device can do, for the scene to record against.
+  static ore::ReplayCaps capsOf(DeferredFactory& host);
+  // What of a scene's offscreen work the host's device draws now.
+  static SceneBody::Offscreen offscreenOf(DeferredFactory& host);
+
   State state() const override;
   ImportResult importResult() const override;
   bool stoppable() const override;
@@ -280,13 +285,9 @@ protected:
     }
     m_telling = false;
   }
-  // What the host's replay device can do, for the scene to record against.
-  static ore::ReplayCaps capsOf(DeferredFactory& host);
   // What the host draws to now.
   static SceneBody::Target targetOf(DeferredFactory& host);
   SceneBody::Target target() const { return targetOf(m_host); }
-  // What of a scene's offscreen work the host's device draws now.
-  static SceneBody::Offscreen offscreenOf(DeferredFactory& host);
 
   // A turn's whole messages for the lane, the last of them its tick.
   virtual void send(std::vector<uint8_t>&& messages) = 0;

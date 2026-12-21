@@ -2884,6 +2884,13 @@ FileAsset* findFileAsset(
     files[1] = vm->hostFile();
   }
   std::string_view key(name, length);
+  static constexpr std::string_view kDesign = "core:";
+  if (key.substr(0, kDesign.size()) == kDesign)
+  {
+    key.remove_prefix(kDesign.size());
+    files[0] = vm->designFile();
+    files[1] = nullptr;
+  }
   for (const File* file : files)
   {
     if (file == nullptr)

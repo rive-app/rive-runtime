@@ -472,6 +472,9 @@ public:
   /// VM.
   void hostFile(File* value) { m_hostFile = value; }
   File* hostFile() const { return m_hostFile; }
+  // The host's design system, whose assets answer to "core:<name>".
+  void designFile(File* value) { m_designFile = value; }
+  File* designFile() const { return m_designFile; }
   /// Hands the module an artboard instance the host made (of `file`),
   /// bound to its default view model: the handle a script wraps in an
   /// `Artboard`, which owns it from then on. 0 when the VM is not valid.
@@ -1764,6 +1767,7 @@ private:
   std::vector<ViewModel*>* m_viewModels = nullptr;
   File* m_file = nullptr;
   File* m_hostFile = nullptr;
+  File* m_designFile = nullptr;
   int m_embeddedModules = 0;
 #ifdef WITH_RIVE_TOOLS
   std::unordered_map<std::string, std::vector<uint8_t>> m_shaderRstbs;
