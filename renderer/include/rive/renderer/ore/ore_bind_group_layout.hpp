@@ -188,6 +188,16 @@ enum class LayoutSlots : uint8_t
   ignored,
 };
 
+// False with `outError` set where the register `slot` is not below `limit`,
+// how many of its kind a shader file can bind on `backend`.
+bool validateRegisterLimit(
+    uint32_t group,
+    uint32_t binding,
+    uint32_t slot,
+    uint32_t limit,
+    const char* backend,
+    std::string* outError);
+
 // A layout reflected from another shader may number its slots differently
 // from the pipeline's, which a backend binding layout slots cannot survive.
 bool validateLayoutSlots(

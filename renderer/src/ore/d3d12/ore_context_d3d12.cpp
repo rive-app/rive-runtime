@@ -2813,17 +2813,15 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
           binding);
       return false;
     }
-    // Registers count across a shader file's groups, and read only storage
-    // buffers share the textures'.
-    if (s >= slotLimit)
+    if (std::string err; !validateRegisterLimit(
+            groupIndex,
+            binding,
+            s,
+            slotLimit,
+            "Direct3D 12",
+            &err))
     {
-      setLastError(
-          "GPUBindGroup.new: (group=%u, binding=%u) is register %u, past the "
-          "%u of a kind a shader file can bind on Direct3D 12",
-          groupIndex,
-          binding,
-          s,
-          slotLimit);
+      setLastError("GPUBindGroup.new: %s", err.c_str());
       return false;
     }
     *outSlot = s;
@@ -2968,11 +2966,12 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     auto sampler = lite_rtti_cast<SamplerD3D12*>(entry.sampler);
     assert(sampler != nullptr);
     uint32_t slot = 0;
+    // FXC compiles no sampler register past these.
     if (!nativeSlot(
             entry.slot,
             BindingKind::sampler,
             &slot,
-            BindGroupD3D12::kSlots))
+            D3D12_COMMONSHADER_SAMPLER_SLOT_COUNT))
     {
       return nullptr;
     }

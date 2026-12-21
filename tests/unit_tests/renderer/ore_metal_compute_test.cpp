@@ -320,7 +320,8 @@ rcp<ComputePipeline> computePipelineFor(
 
 // A draw of one triangle list into `target`, and the layouts of what its
 // entry points bind in the first `layoutCount` groups.
-rcp<Pipeline> drawPipelineFor(
+// Null with `outError` set where the backend refuses the pipeline.
+rcp<Pipeline> tryDrawPipelineFor(
     Context& make,
     ShaderModule* vertexModule,
     const std::string& vertex,
@@ -328,6 +329,7 @@ rcp<Pipeline> drawPipelineFor(
     const std::string& fragment,
     rcp<BindGroupLayout>* outLayouts,
     uint32_t layoutCount,
+    std::string* outError,
     TextureFormat target = TextureFormat::rgba8unorm,
     const VertexBufferLayout* vertices = nullptr)
 {
@@ -358,8 +360,32 @@ rcp<Pipeline> drawPipelineFor(
   desc.bindGroupLayoutCount = layoutCount;
   desc.vertexBuffers = vertices;
   desc.vertexBufferCount = vertices != nullptr ? 1 : 0;
+  return make.makePipeline(desc, outError);
+}
+
+rcp<Pipeline> drawPipelineFor(
+    Context& make,
+    ShaderModule* vertexModule,
+    const std::string& vertex,
+    ShaderModule* fragmentModule,
+    const std::string& fragment,
+    rcp<BindGroupLayout>* outLayouts,
+    uint32_t layoutCount,
+    TextureFormat target = TextureFormat::rgba8unorm,
+    const VertexBufferLayout* vertices = nullptr)
+{
   std::string error;
-  rcp<Pipeline> pipeline = make.makePipeline(desc, &error);
+  rcp<Pipeline> pipeline = tryDrawPipelineFor(
+      make,
+      vertexModule,
+      vertex,
+      fragmentModule,
+      fragment,
+      outLayouts,
+      layoutCount,
+      &error,
+      target,
+      vertices);
   INFO("makePipeline: " << error);
   REQUIRE(pipeline != nullptr);
   return pipeline;
@@ -2728,6 +2754,112 @@ void drawFromNinthRegisters(TestingWindow* window)
   window->endFrame();
   const uint8_t kGreen[3] = {0, 255, 0};
   expectCenterPixel(window, canvas.get(), kGreen);
+}
+
+// A shader file's thirteenth uniform buffer lands on the register our own
+// cbuffers start at on Direct3D, which refuses whatever would bind it.
+void drawFromThirteenthUniform(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  // The first twelve, then the first and the thirteenth.
+  constexpr uint32_t kDraws = 2;
+  constexpr uint32_t kGroups = 2;
+  constexpr uint32_t kCount = 13;
+  const char* const kFragments[kDraws] = {"fs_twelve", "fs_thirteenth"};
+  const uint32_t kFirstOfGroup1[kDraws] = {1, kCount - 1};
+  const uint32_t kCountOfGroup1[kDraws] = {kCount - 2, 1};
+
+  rcp<Buffer> values[kCount];
+  BindGroupDesc::UBOEntry uniforms[kCount];
+  for (uint32_t i = 0; i < kCount; ++i)
+  {
+    const float value[4] = {static_cast<float>(i + 1), 0, 0, 0};
+    values[i] = makeBuffer(ctx, BufferUsage::uniform, value, sizeof(value));
+    // The first is alone in group 0 and the rest count from 0 in group 1.
+    uniforms[i] = {i == 0 ? 0 : i - 1, values[i].get(), 0, 0};
+  }
+
+  const TestingWindow::Backend backend = TestingWindow::backend();
+  // Direct3D 11 learns the register from the pipeline and 12 from the layout.
+  const bool pipelineRefused = backend == TestingWindow::Backend::d3d;
+  const bool groupRefused = backend == TestingWindow::Backend::d3d12;
+  const char* const kRefusal = "is register 12, past the 12";
+  const Shader shader = bakedShaderAt(ctx, 28);
+  rcp<RenderCanvas> canvases[kDraws];
+  rcp<TextureView> targets[kDraws];
+  rcp<BindGroupLayout> layouts[kDraws][kGroups];
+  rcp<Pipeline> pipelines[kDraws];
+  rcp<BindGroup> groups[kDraws][kGroups];
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    canvases[d] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvases[d] != nullptr);
+    targets[d] = ctx.wrapCanvasTexture(canvases[d].get());
+    REQUIRE(targets[d] != nullptr);
+    std::string error;
+    pipelines[d] = tryDrawPipelineFor(
+        ctx,
+        shader.moduleFor("vs_cover"),
+        shader.physical("vs_cover"),
+        shader.moduleFor(kFragments[d]),
+        shader.physical(kFragments[d]),
+        layouts[d],
+        kGroups,
+        &error);
+    INFO("makePipeline " << d << ": " << error);
+    if (pipelineRefused && d == 1)
+    {
+      CHECK(pipelines[d] == nullptr);
+      CHECK(error.find(kRefusal) != std::string::npos);
+      break;
+    }
+    REQUIRE(pipelines[d] != nullptr);
+    BindGroupDesc descs[kGroups];
+    descs[0].ubos = uniforms;
+    descs[0].uboCount = 1;
+    descs[1].ubos = &uniforms[kFirstOfGroup1[d]];
+    descs[1].uboCount = kCountOfGroup1[d];
+    for (uint32_t g = 0; g < kGroups; ++g)
+    {
+      descs[g].layout = layouts[d][g].get();
+      ctx.clearLastError();
+      groups[d][g] = ctx.makeBindGroup(descs[g]);
+      INFO("makeBindGroup " << d << ", " << g << ": " << ctx.lastError());
+      if (groupRefused && d == 1 && g == 1)
+      {
+        CHECK(groups[d][g] == nullptr);
+        CHECK(ctx.lastError().find(kRefusal) != std::string::npos);
+        ctx.clearLastError();
+        continue;
+      }
+      REQUIRE(groups[d][g] != nullptr);
+    }
+  }
+
+  const uint32_t drawn = pipelineRefused || groupRefused ? 1 : kDraws;
+  beginOreFrame(window, oreGM, renderContext);
+  for (uint32_t d = 0; d < drawn; ++d)
+  {
+    auto pass = ctx.beginRenderPass(clearInto(targets[d].get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(pipelines[d].get());
+    for (uint32_t g = 0; g < kGroups; ++g)
+      pass->setBindGroup(g, groups[d][g].get());
+    pass->draw(3);
+    pass->finish();
+  }
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  for (uint32_t d = 0; d < drawn; ++d)
+    expectCenterPixel(window, canvases[d].get(), kGreen);
 }
 
 // A draw reads one layer of an array and one face of a cube as plain 2D
@@ -7584,6 +7716,14 @@ TEST_CASE(
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE(
+    "ore metal refuses a thirteenth uniform buffer only on Direct3D",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, drawFromThirteenthUniform) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, sampleLayersThrough2DViews) == 0)
@@ -7859,6 +7999,14 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawFromNinthRegisters) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore vulkan refuses a thirteenth uniform buffer only on Direct3D",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, drawFromThirteenthUniform) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -8143,6 +8291,14 @@ TEST_CASE(
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE(
+    "ore d3d11 refuses a thirteenth uniform buffer only on Direct3D",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, drawFromThirteenthUniform) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, sampleLayersThrough2DViews) == 0)
@@ -8417,6 +8573,14 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawFromNinthRegisters) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore d3d12 refuses a thirteenth uniform buffer only on Direct3D",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, drawFromThirteenthUniform) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 

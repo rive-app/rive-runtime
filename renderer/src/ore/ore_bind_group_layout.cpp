@@ -870,6 +870,27 @@ uint32_t stageSharedSlot(const BindGroupLayoutEntry& entry)
                                          : entry.nativeSlotCS;
 }
 
+bool validateRegisterLimit(
+    uint32_t group,
+    uint32_t binding,
+    uint32_t slot,
+    uint32_t limit,
+    const char* backend,
+    std::string* outError)
+{
+  // Registers count across a shader file's groups, and read only storage
+  // buffers share the textures'.
+  if (slot < limit)
+    return true;
+  if (outError != nullptr)
+  {
+    *outError = bindingTag(group, binding) + " is register " +
+                std::to_string(slot) + ", past the " + std::to_string(limit) +
+                " of a kind a shader file can bind on " + backend;
+  }
+  return false;
+}
+
 bool validateComputeLayoutSlots(
     const BindingMap& computeMap,
     BindGroupLayout* const* layouts,

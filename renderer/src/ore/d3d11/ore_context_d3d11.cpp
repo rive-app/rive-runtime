@@ -1013,6 +1013,53 @@ rcp<ShaderModule> ContextD3D11::d3d11MakeShaderModule(
 // d3d11MakePipeline
 // ============================================================================
 
+// How many registers of `entry`'s kind a shader file can bind. Our own
+// cbuffers take those from kHlslDrawBaseRegister up.
+static uint32_t d3d11RegisterLimit(const BindingMap::Entry& entry)
+{
+  switch (entry.kind)
+  {
+    case ResourceKind::UniformBuffer:
+      return kHlslDrawBaseRegister;
+    case ResourceKind::Sampler:
+    case ResourceKind::ComparisonSampler:
+      return D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
+    case ResourceKind::SampledTexture:
+    case ResourceKind::StorageBufferRO:
+      return D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+    case ResourceKind::StorageBufferRW:
+      return D3D11_1_UAV_SLOT_COUNT;
+    case ResourceKind::StorageTexture:
+      return storageTextureStores(entry.minBindingSize)
+                 ? D3D11_1_UAV_SLOT_COUNT
+                 : D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+  }
+  RIVE_UNREACHABLE();
+}
+
+// Past its kind's count a register binds nothing or collides with our own.
+static bool d3d11RegistersFit(const BindingMap& map, std::string* outError)
+{
+  for (size_t i = 0; i < map.size(); ++i)
+  {
+    const BindingMap::Entry& entry = map.at(i);
+    for (uint16_t slot : entry.backendSlot)
+    {
+      if (slot != BindingMap::kAbsent && !validateRegisterLimit(
+                                             entry.group,
+                                             entry.binding,
+                                             slot,
+                                             d3d11RegisterLimit(entry),
+                                             "Direct3D 11",
+                                             outError))
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 rcp<Pipeline> ContextD3D11::d3d11MakePipeline(
     const PipelineDesc& desc,
     std::string* outError)
@@ -1027,7 +1074,8 @@ rcp<Pipeline> ContextD3D11::d3d11MakePipeline(
             pipeline->m_bindingMap,
             NativeSlotScope::perStage,
             LayoutSlots::ignored,
-            &err))
+            &err) ||
+        !d3d11RegistersFit(pipeline->m_bindingMap, &err))
     {
       if (outError)
         *outError = err;
@@ -1482,6 +1530,11 @@ rcp<ComputePipeline> ContextD3D11::makeComputePipelineImpl(
   auto pipeline = rcp<ComputePipelineD3D11>(new ComputePipelineD3D11(desc));
   auto module = lite_rtti_cast<ShaderModuleD3D11*>(desc.module);
   assert(module != nullptr);
+  if (std::string err; !d3d11RegistersFit(pipeline->m_bindingMap, &err))
+  {
+    refuse("GPUComputePipeline.new", err.c_str(), outError);
+    return nullptr;
+  }
   std::string compileError;
   module->ensureD3DShaders(m_d3d11Device.Get(), *m_shaderCache, &compileError);
   if (module->m_d3dComputeShader == nullptr)
