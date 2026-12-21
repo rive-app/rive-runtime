@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <cassert>
 #include <cctype>
 #include <cstdarg>
@@ -684,8 +685,8 @@ public:
   void setDeferredRecording(bool deferred) { m_deferredRecording = deferred; }
 
   // Per pass GPU timing, off by default and free while off. Seeded from the
-  // RIVE_ORE_GPU_PROFILE env var. Only Vulkan measures so far; the other
-  // backends never publish rows.
+  // RIVE_ORE_GPU_PROFILE env var. WebGPU and WebGL do not measure, nor does
+  // a GL with no timer queries, so those never publish rows.
   bool gpuProfiling() const
   {
     return m_gpuProfiling.load(std::memory_order_relaxed);
@@ -694,6 +695,29 @@ public:
   {
     m_gpuProfiling.store(on, std::memory_order_relaxed);
   }
+
+  struct GpuPassTiming
+  {
+    std::string label;
+    double milliseconds;
+  };
+  // Hears each measured frame's passes in place of the printed report, with
+  // the tag the frame began under. Runs where the backend resolves them, a
+  // frame or more after the passes ran. Set before profiling is turned on.
+  using GpuPassTimingSink = std::function<
+      void(uint64_t tag, const std::vector<GpuPassTiming>&)>;
+  void setGpuPassTimingSink(GpuPassTimingSink sink)
+  {
+    m_gpuPassTimingSink = std::move(sink);
+  }
+  // Names the frames begun from here on, so a sink can tell them apart.
+  void setGpuProfileTag(uint64_t tag)
+  {
+    m_gpuProfileTag.store(tag, std::memory_order_relaxed);
+  }
+  // Waits on the GPU for the measured frames and publishes them. The host
+  // has to have submitted them all by now.
+  virtual void flushGpuPassTimings() {}
 
   // True when the backend replays the accumulated pendingFrame at endFrame.
   // False falls back to per pass inline replay, which is byte identical.
@@ -1271,20 +1295,27 @@ protected:
   // Refuses a pass that names a slice this device cannot render.
   bool refusesDepthSlice(const RenderPassDesc& desc, std::string* outError);
 
-  struct GpuPassTiming
+  uint64_t gpuProfileTag() const
   {
-    std::string label;
-    double milliseconds;
-  };
+    return m_gpuProfileTag.load(std::memory_order_relaxed);
+  }
 
   // The pass's label, or its attachment shape when the script gave none.
   static std::string gpuPassLabel(const RenderPassDesc& desc);
+  static std::string gpuPassLabel(const ComputePassDesc& desc)
+  {
+    return desc.label != nullptr && desc.label[0] != '\0' ? desc.label
+                                                          : "compute";
+  }
 
   // Backends hand in each resolved frame's passes here, in any order and
-  // with repeated labels. Prints the per label average once every
-  // kGpuProfileReportFrames frames.
+  // with repeated labels, with the tag the frame began under. Without a
+  // sink, prints the per label average once every kGpuProfileReportFrames
+  // frames.
   static constexpr uint32_t kGpuProfileReportFrames = 120;
-  void publishGpuPassTimings(const std::vector<GpuPassTiming>& rows);
+  void publishGpuPassTimings(
+      const std::vector<GpuPassTiming>& rows,
+      uint64_t tag);
 
   // A finish that fails to unregister would loop forever, so pop it.
   void finishInnermostPass()
@@ -1309,6 +1340,8 @@ protected:
   gpu::RenderTarget* m_renderTarget = nullptr;
   // Replay reads it on a worker while the host may toggle it.
   std::atomic<bool> m_gpuProfiling{false};
+  std::atomic<uint64_t> m_gpuProfileTag{0};
+  GpuPassTimingSink m_gpuPassTimingSink;
   std::unordered_map<std::string, double> m_gpuProfileTotals;
   uint32_t m_gpuProfileFrames = 0;
 

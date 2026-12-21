@@ -8,6 +8,7 @@
 #include "rive/renderer/cmd/deferred_session.hpp"
 #include "rive/renderer/cmd/gpu_census.hpp"
 #include "rive/renderer/cmd/render_replay.hpp"
+#include "rive/renderer/ore/cmd/ore_capture.hpp"
 #include "rive/renderer/ore/cmd/ore_replay.hpp"
 #ifdef RIVE_SESSION_LAYER_MASK
 #include "rive/renderer/ore/layer_mask_compositor.hpp"
@@ -265,6 +266,10 @@ public:
 
   ResourceTable& table() { return m_2d; }
 
+  // Bind before the first frame: the tap cannot recreate what it never saw
+  // made.
+  void setOreCaptureTap(ore::cmd::OreCaptureTap* tap) { m_oreCaptureTap = tap; }
+
   // What the resident tables are holding on the GPU. Walks on demand and
   // costs the record and replay paths nothing, but reads the tables, so the
   // caller owes it a quiescent replayer.
@@ -297,6 +302,10 @@ private:
   {
     m_stats = ReplayStats{};
     m_ore.failures = replayFailures;
+    if (m_oreCaptureTap != nullptr)
+    {
+      m_oreCaptureTap->onFrame(oreCommands, oreBlobs);
+    }
     // A host submits a frame before it replays the next, which settles what
     // earlier ones read back. Only where Ore has replayed and so exists.
     if (m_oreReplayed)
@@ -755,6 +764,7 @@ private:
   ore::cmd::OreResident m_ore; // resident Ore resources
   bool m_outputsHeld = false;
   bool m_oreReplayed = false;
+  ore::cmd::OreCaptureTap* m_oreCaptureTap = nullptr;
   ReplayStats m_stats;
   // The session's make count at the last replay.
   uint32_t m_pipelinesSeen = 0;

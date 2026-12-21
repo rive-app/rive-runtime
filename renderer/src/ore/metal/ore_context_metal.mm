@@ -18,6 +18,7 @@
 #include "rive/rive_types.hpp"
 
 #include <cstring>
+#include <deque>
 #include <string>
 
 #import <Metal/Metal.h>
@@ -1333,6 +1334,7 @@ inline std::unique_ptr<RenderPass> ContextMetal::mtlBeginRenderPass(
   }
 
   rpd.renderTargetArrayLength = desc.multiview;
+  mtlProfilePass(rpd, desc);
 
   id<MTLRenderCommandEncoder> encoder = [m_mtlCommandBuffer
       renderCommandEncoderWithDescriptor:rpd];
@@ -1436,10 +1438,233 @@ std::unique_ptr<ContextMetal> ContextMetal::Make(
   return ctx;
 }
 
+// Apple GPUs sample counters only where a pass's vertex and fragment stages
+// begin and end, so each pass takes four samples of a buffer its frame holds
+// until the GPU is done with it.
+struct ContextMetal::MtlGpuProfile
+{
+  static constexpr uint32_t kPasses = 64;
+  struct Frame
+  {
+    id<MTLCommandBuffer> commands = nil;
+    id samples = nil; // MTLCounterSampleBuffer, nil when unmeasured
+    struct Pass
+    {
+      std::string label;
+      bool compute;
+    };
+    std::vector<Pass> passes;
+    uint64_t tag = 0;
+  };
+  id timestamps = nil;         // the device's timestamp MTLCounterSet
+  std::vector<id> idle;        // sample buffers no frame holds
+  Frame open;                  // the frame being encoded
+  std::deque<Frame> submitted; // oldest first, waiting on the GPU
+  bool unavailable = false;
+  bool overflowWarned = false;
+};
+
+void ContextMetal::mtlBeginProfileFrame()
+{
+  if (!gpuProfiling())
+  {
+    // Frames left waiting when profiling stops would publish stale rows
+    // once it resumes.
+    m_mtlProfile.reset();
+    return;
+  }
+  if (m_mtlProfile == nullptr)
+  {
+    m_mtlProfile = std::make_shared<MtlGpuProfile>();
+  }
+  MtlGpuProfile& profile = *m_mtlProfile;
+  mtlResolveProfileFrames(/*wait=*/false);
+  if (profile.unavailable)
+  {
+    return;
+  }
+  id samples = nil;
+  if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *))
+  {
+    if (profile.timestamps == nil &&
+        [m_mtlDevice
+            supportsCounterSampling:MTLCounterSamplingPointAtStageBoundary])
+    {
+      for (id<MTLCounterSet> set in m_mtlDevice.counterSets)
+      {
+        if ([set.name isEqualToString:MTLCommonCounterSetTimestamp])
+          profile.timestamps = set;
+      }
+    }
+    if (!profile.idle.empty())
+    {
+      samples = profile.idle.back();
+      profile.idle.pop_back();
+    }
+    else if (profile.timestamps != nil)
+    {
+      MTLCounterSampleBufferDescriptor*
+          desc = [[MTLCounterSampleBufferDescriptor alloc] init];
+      desc.counterSet = profile.timestamps;
+      desc.sampleCount = MtlGpuProfile::kPasses * 4;
+      desc.storageMode = MTLStorageModeShared;
+      samples = [m_mtlDevice newCounterSampleBufferWithDescriptor:desc
+                                                            error:nil];
+    }
+  }
+  if (samples == nil)
+  {
+    profile.unavailable = true;
+    fprintf(
+        stderr,
+        "[ore gpu] this device cannot time passes, so no profile "
+        "will print\n");
+    return;
+  }
+  profile.open.commands = m_mtlCommandBuffer;
+  profile.open.samples = samples;
+  profile.open.passes.clear();
+  profile.open.tag = gpuProfileTag();
+}
+
+NSUInteger ContextMetal::mtlNextProfileSample()
+{
+  if (m_mtlProfile == nullptr || m_mtlProfile->open.samples == nil)
+  {
+    return NSNotFound;
+  }
+  if (m_mtlProfile->open.passes.size() >= MtlGpuProfile::kPasses)
+  {
+    if (!m_mtlProfile->overflowWarned)
+    {
+      m_mtlProfile->overflowWarned = true;
+      fprintf(
+          stderr,
+          "[ore gpu] passes past %u in a frame go unmeasured\n",
+          MtlGpuProfile::kPasses);
+    }
+    return NSNotFound;
+  }
+  return m_mtlProfile->open.passes.size() * 4;
+}
+
+void ContextMetal::mtlProfilePass(
+    MTLRenderPassDescriptor* pass, const RenderPassDesc& desc)
+{
+  const NSUInteger first = mtlNextProfileSample();
+  if (first == NSNotFound)
+  {
+    return;
+  }
+  if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *))
+  {
+    MtlGpuProfile::Frame& frame = m_mtlProfile->open;
+    MTLRenderPassSampleBufferAttachmentDescriptor*
+        samples = pass.sampleBufferAttachments[0];
+    samples.sampleBuffer = frame.samples;
+    samples.startOfVertexSampleIndex = first;
+    samples.endOfVertexSampleIndex = first + 1;
+    samples.startOfFragmentSampleIndex = first + 2;
+    samples.endOfFragmentSampleIndex = first + 3;
+    frame.passes.push_back({gpuPassLabel(desc), /*compute=*/false});
+  }
+}
+
+id<MTLComputeCommandEncoder> ContextMetal::mtlProfiledComputeEncoder(
+    const ComputePassDesc& desc)
+{
+  const NSUInteger first = mtlNextProfileSample();
+  if (first != NSNotFound)
+  {
+    if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *))
+    {
+      MtlGpuProfile::Frame& frame = m_mtlProfile->open;
+      MTLComputePassDescriptor*
+          pass = [MTLComputePassDescriptor computePassDescriptor];
+      MTLComputePassSampleBufferAttachmentDescriptor*
+          samples = pass.sampleBufferAttachments[0];
+      samples.sampleBuffer = frame.samples;
+      samples.startOfEncoderSampleIndex = first;
+      samples.endOfEncoderSampleIndex = first + 1;
+      frame.passes.push_back({gpuPassLabel(desc), /*compute=*/true});
+      return [m_mtlCommandBuffer computeCommandEncoderWithDescriptor:pass];
+    }
+  }
+  return [m_mtlCommandBuffer computeCommandEncoder];
+}
+
+void ContextMetal::mtlResolveProfileFrames(bool wait)
+{
+  MtlGpuProfile& profile = *m_mtlProfile;
+  while (!profile.submitted.empty())
+  {
+    MtlGpuProfile::Frame& frame = profile.submitted.front();
+    if (wait)
+    {
+      [frame.commands waitUntilCompleted];
+    }
+    else if (frame.commands.status < MTLCommandBufferStatusCompleted)
+    {
+      break;
+    }
+    std::vector<GpuPassTiming> rows;
+    if (@available(macOS 11.0, iOS 14.0, tvOS 14.0, *))
+    {
+      id<MTLCounterSampleBuffer> samples = frame.samples;
+      const size_t count = frame.passes.size() * 4;
+      NSData* resolved = count != 0
+                             ? [samples
+                                   resolveCounterRange:NSMakeRange(0, count)]
+                             : nil;
+      if (resolved.length >= count * sizeof(MTLCounterResultTimestamp))
+      {
+        auto* stamps = static_cast<const MTLCounterResultTimestamp*>(
+            resolved.bytes);
+        for (size_t i = 0; i < frame.passes.size(); ++i)
+        {
+          // A compute pass samples only its first pair.
+          const MTLCounterResultTimestamp* pass = stamps + i * 4;
+          const size_t sampled = frame.passes[i].compute ? 2 : 4;
+          uint64_t nanoseconds = 0;
+          bool failed = false;
+          for (size_t pair = 0; pair < sampled; pair += 2)
+          {
+            failed = failed || pass[pair].timestamp == MTLCounterErrorValue ||
+                     pass[pair + 1].timestamp == MTLCounterErrorValue;
+            nanoseconds += pass[pair + 1].timestamp - pass[pair].timestamp;
+          }
+          if (failed)
+          {
+            continue;
+          }
+          // Apple GPUs, the only ones that sample here, stamp in
+          // nanoseconds.
+          rows.push_back(
+              {std::move(frame.passes[i].label),
+               static_cast<double>(nanoseconds) * 1e-6});
+        }
+      }
+    }
+    profile.idle.push_back(frame.samples);
+    const uint64_t tag = frame.tag;
+    profile.submitted.pop_front();
+    publishGpuPassTimings(rows, tag);
+  }
+}
+
+void ContextMetal::flushGpuPassTimings()
+{
+  if (m_mtlProfile != nullptr)
+  {
+    mtlResolveProfileFrames(/*wait=*/true);
+  }
+}
+
 void ContextMetal::beginFrame(const FrameDescriptor&)
 {
   dropUnheldNewTextures();
   m_mtlCommandBuffer = [m_mtlQueue commandBuffer];
+  mtlBeginProfileFrame();
   m_openEncoders = 0;
   // Serial of the command buffer about to be recorded.
   ++m_currentSerial;
@@ -1506,6 +1731,11 @@ void ContextMetal::endFrame()
       {
       }
     }];
+    if (m_mtlProfile != nullptr && m_mtlProfile->open.samples != nil)
+    {
+      m_mtlProfile->submitted.push_back(std::move(m_mtlProfile->open));
+      m_mtlProfile->open = {};
+    }
     [m_mtlCommandBuffer commit];
     m_mtlCommandBuffer = nil;
   }
@@ -1942,8 +2172,7 @@ std::unique_ptr<ComputePass> ContextMetal::beginComputePass(
     return nullptr;
   }
   zeroNewTextures();
-  id<MTLComputeCommandEncoder>
-      encoder = [m_mtlCommandBuffer computeCommandEncoder];
+  id<MTLComputeCommandEncoder> encoder = mtlProfiledComputeEncoder(desc);
   if (desc.label != nullptr)
     encoder.label = @(desc.label);
   m_openEncoders++;

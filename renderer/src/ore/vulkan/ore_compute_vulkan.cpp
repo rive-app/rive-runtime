@@ -131,6 +131,10 @@ void ComputePassVulkan::dispatchIndirect(Buffer* counts, uint32_t offset)
       VK_ACCESS_SHADER_WRITE_BIT);
 }
 
-void ComputePassVulkan::end() { m_vkContext->m_vkPassOpen = false; }
+void ComputePassVulkan::end()
+{
+  m_vkContext->vkEndProfilePass(m_vkProfileQuery);
+  m_vkContext->m_vkPassOpen = false;
+}
 
 } // namespace rive::ore

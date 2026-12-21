@@ -38,6 +38,8 @@ private:
 
 class ComputePassVulkan : public ComputePass
 {
+  friend class ContextVulkan;
+
 public:
   ComputePassVulkan(ContextVulkan* context, VkCommandBuffer commands);
   ~ComputePassVulkan() override;
@@ -55,6 +57,8 @@ private:
 
   ContextVulkan* m_vkContext;
   VkCommandBuffer m_vkCmdBuf;
+  // Opening timestamp query when profiled; end() writes the closing one.
+  uint32_t m_vkProfileQuery = UINT32_MAX;
 };
 
 } // namespace rive::ore

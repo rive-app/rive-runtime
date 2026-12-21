@@ -221,6 +221,20 @@ ContextGL::~ContextGL()
   {
     glDeleteVertexArrays(1, &m_scratchVAO);
   }
+  // Timer queries, wherever a frame left them.
+  for (const GLProfileFrame& frame : m_glProfileSubmitted)
+  {
+    for (const auto& pass : frame.passes)
+      m_glProfileIdle.push_back(pass.first);
+  }
+  for (const auto& pass : m_glProfileFrame.passes)
+    m_glProfileIdle.push_back(pass.first);
+  if (!m_glProfileIdle.empty())
+  {
+    glDeleteQueries(
+        static_cast<GLsizei>(m_glProfileIdle.size()),
+        m_glProfileIdle.data());
+  }
   // In Emscripten's GL tables these keep the context alive; deleting can block.
   for (unsigned int program : m_parked->programs)
     glDeleteProgram(program);
@@ -636,6 +650,15 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       f.depthClipControl = true;
     else if (strcmp(ext, "GL_OES_texture_float_linear") == 0)
       f.float32Filterable = true;
+#ifndef RIVE_WEBGL
+    else if (strcmp(ext, "GL_EXT_disjoint_timer_query") == 0)
+    {
+      ctx->m_glTimerQueries = true;
+      ctx->m_glTimerDisjoint = true;
+    }
+    else if (strcmp(ext, "GL_ARB_timer_query") == 0)
+      ctx->m_glTimerQueries = true;
+#endif
 #ifdef RIVE_DESKTOP_GL
     else if (strcmp(ext, "GL_EXT_texture_compression_s3tc") == 0)
       s3tc = true;
@@ -647,6 +670,9 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   }
 #ifdef RIVE_DESKTOP_GL
   f.bc = s3tc && bptc;
+  // Core since desktop GL 3.3.
+  if (!GLAD_GL_version_es && GLAD_IS_GL_VERSION_AT_LEAST(3, 3))
+    ctx->m_glTimerQueries = true;
 #endif
 
   // drawBaseInstance stays false: the GL render pass does not yet wire
@@ -714,10 +740,134 @@ void ContextGL::reapParkedBuilds()
   deleteBuilt(m_parked->shaders, glGetShaderiv, glDeleteShader);
 }
 
+// Not in the GLES 3.0 headers: the timer query extensions' names, which
+// desktop GL 3.3 shares.
+static constexpr GLenum kGLTimeElapsed = 0x88BF;
+static constexpr GLenum kGLGpuDisjoint = 0x8FBB;
+
+void ContextGL::glBeginProfileFrame()
+{
+  if (!gpuProfiling())
+  {
+    // Frames left waiting when profiling stops would publish stale rows
+    // once it resumes.
+    for (GLProfileFrame& frame : m_glProfileSubmitted)
+    {
+      for (auto& pass : frame.passes)
+        m_glProfileIdle.push_back(pass.first);
+    }
+    m_glProfileSubmitted.clear();
+    m_glProfileFrameOpen = false;
+    return;
+  }
+  if (!m_glTimerQueries)
+  {
+    if (!m_glProfileUnavailableWarned)
+    {
+      m_glProfileUnavailableWarned = true;
+      fprintf(
+          stderr,
+          "[ore gpu] this device cannot time passes, so no profile "
+          "will print\n");
+    }
+    return;
+  }
+  glResolveProfileFrames(/*wait=*/false);
+  m_glProfileFrame.tag = gpuProfileTag();
+  m_glProfileFrame.passes.clear();
+  m_glProfileFrameOpen = true;
+}
+
+unsigned int ContextGL::glBeginProfilePass(std::string label)
+{
+  if (!m_glProfileFrameOpen || m_glProfileQueryActive)
+  {
+    return 0;
+  }
+  GLuint query = 0;
+  if (!m_glProfileIdle.empty())
+  {
+    query = m_glProfileIdle.back();
+    m_glProfileIdle.pop_back();
+  }
+  else
+  {
+    glGenQueries(1, &query);
+  }
+  if (query == 0)
+  {
+    return 0;
+  }
+  glBeginQuery(kGLTimeElapsed, query);
+  m_glProfileQueryActive = true;
+  m_glProfileFrame.passes.emplace_back(query, std::move(label));
+  return query;
+}
+
+void ContextGL::glEndProfilePass(unsigned int query)
+{
+  if (query != 0 && m_glProfileQueryActive)
+  {
+    glEndQuery(kGLTimeElapsed);
+    m_glProfileQueryActive = false;
+  }
+}
+
+void ContextGL::glResolveProfileFrames(bool wait)
+{
+  if (wait && !m_glProfileSubmitted.empty())
+  {
+    glFinish();
+  }
+  size_t resolved = 0;
+  for (GLProfileFrame& frame : m_glProfileSubmitted)
+  {
+    GLuint landed = GL_TRUE;
+    for (size_t i = 0; i < frame.passes.size() && landed == GL_TRUE; ++i)
+    {
+      glGetQueryObjectuiv(
+          frame.passes[i].first,
+          GL_QUERY_RESULT_AVAILABLE,
+          &landed);
+    }
+    if (landed != GL_TRUE)
+    {
+      break;
+    }
+    // The driver says when something, such as a power state change, came
+    // between the stamps of any query read since the flag was last read.
+    GLint disjoint = 0;
+    if (m_glTimerDisjoint)
+    {
+      glGetIntegerv(kGLGpuDisjoint, &disjoint);
+    }
+    std::vector<GpuPassTiming> rows;
+    for (auto& pass : frame.passes)
+    {
+      GLuint nanoseconds = 0;
+      glGetQueryObjectuiv(pass.first, GL_QUERY_RESULT, &nanoseconds);
+      if (disjoint == 0)
+      {
+        rows.push_back(
+            {std::move(pass.second), static_cast<double>(nanoseconds) * 1e-6});
+      }
+      m_glProfileIdle.push_back(pass.first);
+    }
+    publishGpuPassTimings(rows, frame.tag);
+    ++resolved;
+  }
+  m_glProfileSubmitted.erase(
+      m_glProfileSubmitted.begin(),
+      m_glProfileSubmitted.begin() + resolved);
+}
+
+void ContextGL::flushGpuPassTimings() { glResolveProfileFrames(/*wait=*/true); }
+
 void ContextGL::beginFrame(const FrameDescriptor&)
 {
   glSettleReads();
   dropUnheldNewTextures();
+  glBeginProfileFrame();
   // Save GL state that Ore will modify, so Rive's PLS renderer state is
   // preserved across an Ore render pass.
   glGetIntegerv(GL_CURRENT_PROGRAM, &m_savedState.program);
@@ -746,6 +896,18 @@ void ContextGL::waitForGPU() {} // GL is synchronous after glFinish/flush.
 
 void ContextGL::endFrame()
 {
+  if (m_glProfileFrameOpen)
+  {
+    // A pass left open would hold its query, and the frame, forever.
+    if (m_glProfileQueryActive)
+    {
+      glEndQuery(kGLTimeElapsed);
+      m_glProfileQueryActive = false;
+    }
+    m_glProfileSubmitted.push_back(std::move(m_glProfileFrame));
+    m_glProfileFrame = {};
+    m_glProfileFrameOpen = false;
+  }
   // GL uses per pass inline replay, so no whole frame buffer to drain here.
 
   // Every pass hands its lend back in finish(), so with no pass open both
@@ -2023,6 +2185,10 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
     pass->m_ownsFBO = true;
   }
   glBindFramebuffer(GL_FRAMEBUFFER, pass->m_glFBO);
+  if (gpuProfiling())
+  {
+    pass->m_glProfileQuery = glBeginProfilePass(gpuPassLabel(desc));
+  }
   // The host's flush can leave a scissor enabled.
   glDisable(GL_SCISSOR_TEST);
 

@@ -127,6 +127,8 @@ private:
   unsigned int m_glVAO = 0;   // GLuint
   unsigned int m_prevVAO = 0; // GLuint saved before this pass
   unsigned int m_prevFBO = 0; // GLuint saved before this pass
+  // Elapsed time query when profiled; finish() ends it.
+  unsigned int m_glProfileQuery = 0;
   // Depth/stencil attachment point this pass used, 0 when it had none.
   // Only meaningful for a borrowed FBO, which finish() has to hand back
   // with a note of what is still attached to it.

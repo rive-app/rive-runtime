@@ -1108,6 +1108,10 @@ void RenderPassGL::finish()
     m_glFBO = 0;
   }
   glBindFramebuffer(GL_FRAMEBUFFER, m_prevFBO);
+  if (ctx != nullptr)
+  {
+    ctx->glEndProfilePass(m_glProfileQuery);
+  }
 
   m_context = nullptr;
 }

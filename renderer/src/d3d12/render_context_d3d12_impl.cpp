@@ -912,7 +912,14 @@ void RenderContextD3D12Impl::ensureCanvasBacking(gpu::RenderCanvas* canvas)
 
 std::unique_ptr<rive::ore::Context> RenderContextD3D12Impl::makeOreContext()
 {
-  return rive::ore::ContextD3D12::Make(m_resourceManager, m_device.Get());
+  auto context = rive::ore::ContextD3D12::Make(
+      m_resourceManager,
+      m_device.Get());
+  if (context != nullptr)
+  {
+    context->d3d12SetCommandQueue(m_canvasQueue);
+  }
+  return context;
 }
 #endif
 

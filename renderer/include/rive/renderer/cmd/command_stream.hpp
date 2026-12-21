@@ -180,8 +180,10 @@ public:
 
   Span<const uint8_t> blobAt(uint64_t offset, uint32_t size) const
   {
-    // Compare in 64 bit before any narrowing, size_t is 32 bit on wasm.
-    if (offset + size > static_cast<uint64_t>(m_blobs.size()))
+    // Compare in 64 bit before any narrowing, size_t is 32 bit on wasm, and
+    // without adding, which an offset read from a file can make wrap.
+    const uint64_t held = m_blobs.size();
+    if (size > held || offset > held - size)
     {
       return Span<const uint8_t>(nullptr, 0);
     }

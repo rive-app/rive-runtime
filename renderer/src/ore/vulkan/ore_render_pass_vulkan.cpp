@@ -372,14 +372,7 @@ void RenderPassVulkan::finish()
             (m_vkDrewIndirect ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT : 0),
         VK_ACCESS_SHADER_WRITE_BIT);
   }
-  if (m_vkProfileQuery != UINT32_MAX)
-  {
-    m_vkContext->m_vk->CmdWriteTimestamp(
-        m_vkCmdBuf,
-        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
-        m_vkContext->m_vkProfilePool,
-        m_vkProfileQuery + 1);
-  }
+  m_vkContext->vkEndProfilePass(m_vkProfileQuery);
 
   // A target that is never sampled stays in the layout the pass left it in,
   // and Rive's tracker hears the write so its own barrier starts from there.

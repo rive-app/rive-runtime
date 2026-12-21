@@ -11,6 +11,7 @@
 #include <wrl/client.h>
 #include <climits>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace rive::ore
@@ -222,6 +223,13 @@ public:
   void beginFrame(const FrameDescriptor&) override;
   void endFrame() override;
   void waitForGPU() override;
+  void flushGpuPassTimings() override;
+  // The queue the host executes this context's lists on, which is what
+  // knows how long a timestamp tick is. Passes go untimed without it.
+  void d3d12SetCommandQueue(ID3D12CommandQueue* queue)
+  {
+    m_d3dProfileQueue = queue;
+  }
 
   // Frame numbers from the host, used by BufferD3D12 to version backings:
   // a backing bound in `currentFrameNumber` is reclaimable once
@@ -430,6 +438,35 @@ private:
   // frame's pass open as it finishes.
   uint64_t m_d3dFrameSerial = 0;
   void d3d12ClosePass(uint64_t frameSerial);
+
+  // Per pass timestamps behind gpuProfiling(). Each frame writes one slot,
+  // read back once the frame is at or below safeFrameNumber; a frame that
+  // finds its slot still pending goes unmeasured rather than stalling.
+  static constexpr uint32_t kD3D12ProfileSlots = 3;
+  static constexpr uint32_t kD3D12ProfilePassesPerSlot = 64;
+  struct D3D12ProfileSlot
+  {
+    uint64_t frameNumber = 0;
+    uint64_t tag = 0;
+    bool pending = false;
+    std::vector<std::string> labels;
+  };
+  Microsoft::WRL::ComPtr<ID3D12CommandQueue> m_d3dProfileQueue;
+  Microsoft::WRL::ComPtr<ID3D12QueryHeap> m_d3dProfileHeap;
+  Microsoft::WRL::ComPtr<ID3D12Resource> m_d3dProfileReadback;
+  // Latched so a device that cannot time passes is not retried every frame.
+  bool m_d3dProfileUnavailable = false;
+  bool m_d3dProfileOverflowWarned = false;
+  D3D12ProfileSlot m_d3dProfileSlots[kD3D12ProfileSlots];
+  // kD3D12ProfileSlots when this frame has no slot.
+  uint32_t m_d3dProfileSlot = kD3D12ProfileSlots;
+  // The open pass's opening query, or UINT32_MAX when it goes unmeasured.
+  uint32_t m_d3dProfileQuery = UINT32_MAX;
+  bool d3d12CreateProfileHeap();
+  void d3d12BeginProfileFrame(const FrameDescriptor& desc);
+  void d3d12ResolveProfileSlot(uint32_t index);
+  void d3d12BeginProfilePass(std::string label);
+  void d3d12EndProfilePass();
   // resource-creation time.
   // Destroyed views and samplers give their slots back.
   rcp<D3D12DescriptorSlots> m_d3dCpuSrvSlots;

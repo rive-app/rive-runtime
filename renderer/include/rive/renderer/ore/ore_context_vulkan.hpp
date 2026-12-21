@@ -7,6 +7,7 @@
 #include "rive/renderer/ore/ore_context.hpp"
 #include "rive/renderer/vulkan/render_target_vulkan.hpp"
 #include "rive/renderer/vulkan/vulkan_context.hpp"
+#include <chrono>
 #include <functional>
 #include <string>
 #include <utility>
@@ -174,6 +175,7 @@ public:
   void beginFrame(const FrameDescriptor&) override;
   void endFrame() override;
   void waitForGPU() override;
+  void flushGpuPassTimings() override;
 
   rcp<TextureView> wrapCanvasTexture(gpu::RenderCanvas* canvas) override;
   rcp<TextureView> wrapRenderTarget(gpu::RenderTarget*) override;
@@ -423,6 +425,7 @@ private:
   struct VkProfileSlot
   {
     uint64_t frameNumber = 0;
+    uint64_t tag = 0;
     bool pending = false;
     std::vector<std::string> labels;
   };
@@ -436,10 +439,15 @@ private:
   uint32_t m_vkProfileSlot = kVkProfileSlots;
   bool vkCreateProfilePool();
   void vkBeginProfileFrame(const FrameDescriptor& desc);
-  void vkResolveProfileSlot(uint32_t index);
+  // `until` waits that long for stamps the GPU has yet to write.
+  void vkResolveProfileSlot(
+      uint32_t index,
+      const std::chrono::steady_clock::time_point* until = nullptr);
   // Writes the pass's opening timestamp; returns its query index or
   // UINT32_MAX when the pass goes unmeasured.
-  uint32_t vkBeginProfilePass(const RenderPassDesc& desc);
+  uint32_t vkBeginProfilePass(std::string label);
+  // Writes the closing timestamp of a pass that opened with `query`.
+  void vkEndProfilePass(uint32_t query);
 };
 
 } // namespace rive::ore

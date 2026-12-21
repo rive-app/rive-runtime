@@ -47,8 +47,15 @@ std::string Context::gpuPassLabel(const RenderPassDesc& desc)
   return shape;
 }
 
-void Context::publishGpuPassTimings(const std::vector<GpuPassTiming>& rows)
+void Context::publishGpuPassTimings(
+    const std::vector<GpuPassTiming>& rows,
+    uint64_t tag)
 {
+  if (m_gpuPassTimingSink)
+  {
+    m_gpuPassTimingSink(tag, rows);
+    return;
+  }
   for (const GpuPassTiming& row : rows)
   {
     m_gpuProfileTotals[row.label] += row.milliseconds;

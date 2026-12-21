@@ -708,6 +708,19 @@ void ContextD3D12::beginFrame(const FrameDescriptor& desc)
   m_currentFrameNumber = desc.currentFrameNumber;
   m_safeFrameNumber = desc.safeFrameNumber;
   d3d12SettleReads();
+  m_d3dProfileSlot = kD3D12ProfileSlots;
+  m_d3dProfileQuery = UINT32_MAX;
+  if (gpuProfiling())
+  {
+    d3d12BeginProfileFrame(desc);
+  }
+  else
+  {
+    // Frames left pending when profiling stops would publish stale rows
+    // once it resumes.
+    for (D3D12ProfileSlot& slot : m_d3dProfileSlots)
+      slot.pending = false;
+  }
   // This frame takes the copies queued with none open.
   for (D3D12WaitingRead& waiting : m_d3dWaitingReads)
   {
@@ -737,6 +750,40 @@ void ContextD3D12::beginFrame(const FrameDescriptor& desc)
 
 void ContextD3D12::waitForGPU() {}
 
+void ContextD3D12::flushGpuPassTimings()
+{
+#if defined(ORE_BACKEND_D3D12)
+  bool pending = false;
+  for (const D3D12ProfileSlot& slot : m_d3dProfileSlots)
+  {
+    pending = pending || slot.pending;
+  }
+  if (!pending)
+  {
+    return;
+  }
+  // The fence lands once the queue has run all it was handed before it.
+  Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+  const bool landed = m_d3dProfileQueue != nullptr &&
+                      SUCCEEDED(m_d3dDevice->CreateFence(
+                          0,
+                          D3D12_FENCE_FLAG_NONE,
+                          IID_PPV_ARGS(&fence))) &&
+                      SUCCEEDED(m_d3dProfileQueue->Signal(fence.Get(), 1)) &&
+                      SUCCEEDED(fence->SetEventOnCompletion(1, nullptr));
+  for (uint32_t i = 0; i < kD3D12ProfileSlots; ++i)
+  {
+    D3D12ProfileSlot& slot = m_d3dProfileSlots[i];
+    if (slot.pending && landed)
+    {
+      d3d12ResolveProfileSlot(i);
+    }
+    // Left pending, it would publish into whatever is measured next.
+    slot.pending = false;
+  }
+#endif
+}
+
 void ContextD3D12::endFrame()
 {
 #if defined(ORE_BACKEND_D3D12)
@@ -744,6 +791,23 @@ void ContextD3D12::endFrame()
   // state.
   if (m_d3dCmdList != nullptr)
     d3d12RestStorage();
+  if (m_d3dCmdList != nullptr && m_d3dProfileSlot != kD3D12ProfileSlots)
+  {
+    // A pass left open would leave its closing query unwritten.
+    d3d12EndProfilePass();
+    const D3D12ProfileSlot& slot = m_d3dProfileSlots[m_d3dProfileSlot];
+    const UINT first = m_d3dProfileSlot * kD3D12ProfilePassesPerSlot * 2;
+    if (!slot.labels.empty())
+    {
+      m_d3dCmdList->ResolveQueryData(
+          m_d3dProfileHeap.Get(),
+          D3D12_QUERY_TYPE_TIMESTAMP,
+          first,
+          static_cast<UINT>(slot.labels.size() * 2),
+          m_d3dProfileReadback.Get(),
+          first * sizeof(UINT64));
+    }
+  }
   if (!m_d3dCopyScratchUsed)
     m_d3dCopyScratch = nullptr;
   m_d3dCopyScratchUsed = false;
@@ -864,10 +928,168 @@ static void d3d12MoveStorage(
   list->ResourceBarrier(1, &barrier);
 }
 
+bool ContextD3D12::d3d12CreateProfileHeap()
+{
+  if (m_d3dProfileQueue == nullptr)
+  {
+    return false;
+  }
+  const UINT count = kD3D12ProfileSlots * kD3D12ProfilePassesPerSlot * 2;
+  D3D12_QUERY_HEAP_DESC heap = {};
+  heap.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP;
+  heap.Count = count;
+  D3D12_HEAP_PROPERTIES memory = {};
+  memory.Type = D3D12_HEAP_TYPE_READBACK;
+  D3D12_RESOURCE_DESC buffer = {};
+  buffer.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
+  buffer.Width = count * sizeof(UINT64);
+  buffer.Height = 1;
+  buffer.DepthOrArraySize = 1;
+  buffer.MipLevels = 1;
+  buffer.SampleDesc.Count = 1;
+  buffer.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
+  if (FAILED(m_d3dDevice->CreateQueryHeap(
+          &heap,
+          IID_PPV_ARGS(&m_d3dProfileHeap))) ||
+      FAILED(m_d3dDevice->CreateCommittedResource(
+          &memory,
+          D3D12_HEAP_FLAG_NONE,
+          &buffer,
+          D3D12_RESOURCE_STATE_COPY_DEST,
+          nullptr,
+          IID_PPV_ARGS(&m_d3dProfileReadback))))
+  {
+    m_d3dProfileHeap = nullptr;
+    m_d3dProfileReadback = nullptr;
+    return false;
+  }
+  return true;
+}
+
+void ContextD3D12::d3d12BeginProfileFrame(const FrameDescriptor& desc)
+{
+  if (m_d3dProfileHeap == nullptr)
+  {
+    if (m_d3dProfileUnavailable)
+    {
+      return;
+    }
+    if (!d3d12CreateProfileHeap())
+    {
+      m_d3dProfileUnavailable = true;
+      fprintf(
+          stderr,
+          "[ore gpu] this device cannot time passes, so no profile "
+          "will print\n");
+      return;
+    }
+  }
+  for (uint32_t i = 0; i < kD3D12ProfileSlots; ++i)
+  {
+    if (m_d3dProfileSlots[i].pending &&
+        m_d3dProfileSlots[i].frameNumber <= desc.safeFrameNumber)
+    {
+      d3d12ResolveProfileSlot(i);
+    }
+  }
+  const uint32_t index = static_cast<uint32_t>(
+      desc.currentFrameNumber % kD3D12ProfileSlots);
+  D3D12ProfileSlot& slot = m_d3dProfileSlots[index];
+  if (slot.pending)
+  {
+    // A host frame can open more than one of ours, which share its slot.
+    if (slot.frameNumber == desc.currentFrameNumber)
+    {
+      m_d3dProfileSlot = index;
+    }
+    return;
+  }
+  slot.frameNumber = desc.currentFrameNumber;
+  slot.tag = gpuProfileTag();
+  slot.pending = true;
+  slot.labels.clear();
+  m_d3dProfileSlot = index;
+}
+
+void ContextD3D12::d3d12ResolveProfileSlot(uint32_t index)
+{
+  D3D12ProfileSlot& slot = m_d3dProfileSlots[index];
+  slot.pending = false;
+  std::vector<GpuPassTiming> rows;
+  UINT64 frequency = 0;
+  const size_t first = static_cast<size_t>(index) * kD3D12ProfilePassesPerSlot *
+                       2 * sizeof(UINT64);
+  const D3D12_RANGE read = {
+      first,
+      first + slot.labels.size() * 2 * sizeof(UINT64)};
+  void* mapped = nullptr;
+  if (!slot.labels.empty() &&
+      SUCCEEDED(m_d3dProfileQueue->GetTimestampFrequency(&frequency)) &&
+      frequency != 0 && SUCCEEDED(m_d3dProfileReadback->Map(0, &read, &mapped)))
+  {
+    const UINT64* stamps = reinterpret_cast<const UINT64*>(
+        static_cast<const uint8_t*>(mapped) + first);
+    rows.reserve(slot.labels.size());
+    for (size_t i = 0; i < slot.labels.size(); ++i)
+    {
+      rows.push_back(
+          {std::move(slot.labels[i]),
+           static_cast<double>(stamps[i * 2 + 1] - stamps[i * 2]) * 1000.0 /
+               static_cast<double>(frequency)});
+    }
+    const D3D12_RANGE written = {0, 0};
+    m_d3dProfileReadback->Unmap(0, &written);
+  }
+  publishGpuPassTimings(rows, slot.tag);
+}
+
+void ContextD3D12::d3d12BeginProfilePass(std::string label)
+{
+  if (m_d3dProfileSlot == kD3D12ProfileSlots || m_d3dCmdList == nullptr)
+  {
+    return;
+  }
+  D3D12ProfileSlot& slot = m_d3dProfileSlots[m_d3dProfileSlot];
+  if (slot.labels.size() >= kD3D12ProfilePassesPerSlot)
+  {
+    if (!m_d3dProfileOverflowWarned)
+    {
+      m_d3dProfileOverflowWarned = true;
+      fprintf(
+          stderr,
+          "[ore gpu] passes past %u in a frame go unmeasured\n",
+          kD3D12ProfilePassesPerSlot);
+    }
+    return;
+  }
+  m_d3dProfileQuery = (m_d3dProfileSlot * kD3D12ProfilePassesPerSlot +
+                       static_cast<uint32_t>(slot.labels.size())) *
+                      2;
+  slot.labels.push_back(std::move(label));
+  // A timestamp query has no BeginQuery: EndQuery is where it stamps.
+  m_d3dCmdList->EndQuery(
+      m_d3dProfileHeap.Get(),
+      D3D12_QUERY_TYPE_TIMESTAMP,
+      m_d3dProfileQuery);
+}
+
+void ContextD3D12::d3d12EndProfilePass()
+{
+  if (m_d3dProfileQuery != UINT32_MAX && m_d3dCmdList != nullptr)
+  {
+    m_d3dCmdList->EndQuery(
+        m_d3dProfileHeap.Get(),
+        D3D12_QUERY_TYPE_TIMESTAMP,
+        m_d3dProfileQuery + 1);
+  }
+  m_d3dProfileQuery = UINT32_MAX;
+}
+
 void ContextD3D12::d3d12ClosePass(uint64_t frameSerial)
 {
   if (frameSerial != m_d3dFrameSerial)
     return;
+  d3d12EndProfilePass();
   if (m_d3dCmdList != nullptr)
     d3d12RestStorage();
   m_d3dPassOpen = false;
@@ -3099,6 +3321,7 @@ std::unique_ptr<ComputePass> ContextD3D12::beginComputePass(
   m_d3dComputeOpen = true;
   d3d12FlushPendingTextureUploads();
   d3d12FlushPendingStorageCopies();
+  d3d12BeginProfilePass(gpuPassLabel(desc));
   return std::make_unique<ComputePassD3D12>(this);
 #else
   return Context::beginComputePass(desc, outError);
@@ -3141,6 +3364,7 @@ std::unique_ptr<RenderPass> ContextD3D12::d3d12BeginRenderPass(
   d3d12FlushPendingTextureUploads();
   d3d12FlushPendingStorageCopies();
   m_d3dPassOpen = true;
+  d3d12BeginProfilePass(gpuPassLabel(desc));
 
   std::unique_ptr<RenderPassD3D12> pass(new RenderPassD3D12(this));
   pass->m_d3dCmdList = m_d3dCmdList;

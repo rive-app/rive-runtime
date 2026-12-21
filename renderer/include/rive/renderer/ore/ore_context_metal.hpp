@@ -79,6 +79,7 @@ public:
   void beginFrame(const FrameDescriptor&) override;
   void endFrame() override;
   void waitForGPU() override;
+  void flushGpuPassTimings() override;
 
   // Metal drains the recorded frame in endFrame before commit.
   bool usesDeferredFrameReplay() const override { return true; }
@@ -134,6 +135,20 @@ private:
       const RenderPassDesc& desc,
       std::string* outError);
   rcp<TextureView> mtlWrapTarget(gpu::RenderTarget* target);
+
+  // Per pass timestamps behind gpuProfiling().
+  struct MtlGpuProfile;
+  std::shared_ptr<MtlGpuProfile> m_mtlProfile;
+  void mtlBeginProfileFrame();
+  void mtlProfilePass(MTLRenderPassDescriptor* pass, const RenderPassDesc&);
+  // The encoder for a compute pass, sampled where it begins and ends.
+  id<MTLComputeCommandEncoder> mtlProfiledComputeEncoder(
+      const ComputePassDesc&);
+  // Where the next pass's samples start, or NSNotFound to leave it unmeasured.
+  NSUInteger mtlNextProfileSample();
+  // Publishes the frames the GPU has finished, oldest first; `wait` blocks
+  // for the rest.
+  void mtlResolveProfileFrames(bool wait);
 
   id<MTLDevice> m_mtlDevice = nil;
   id<MTLCommandQueue> m_mtlQueue = nil;

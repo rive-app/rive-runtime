@@ -1514,6 +1514,7 @@ std::unique_ptr<ComputePass> ContextD3D11::beginComputePass(
   }
   m_d3d11PassOpen = true;
   m_d3d11ComputeOpen = true;
+  d3d11BeginProfilePass(gpuPassLabel(desc));
   zeroNewTextures();
   // A texture still bound for output, as a target or as the writable view
   // our renderer draws through, would reach a compute shader as null.
@@ -2308,6 +2309,8 @@ std::unique_ptr<RenderPass> ContextD3D11::d3d11BeginRenderPass(
   bool clears = desc.depthStencil.view == nullptr || dsv != nullptr;
   for (uint32_t i = 0; i < desc.colorCount; ++i)
     clears = clears && rtvs[i] != nullptr && standIns[i] == nullptr;
+  // Past the last refusal, and ahead of the clears the pass is timed with.
+  d3d11BeginProfilePass(gpuPassLabel(desc));
   zeroNewTextures(desc, clears);
 
   // After the zeros, which the load of a new volume's slice reads. A stand in
@@ -2698,6 +2701,120 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
   return ctx;
 }
 
+Microsoft::WRL::ComPtr<ID3D11Query> ContextD3D11::d3d11MakeProfileQuery(
+    D3D11_QUERY type)
+{
+  D3D11_QUERY_DESC desc = {};
+  desc.Query = type;
+  Microsoft::WRL::ComPtr<ID3D11Query> query;
+  m_d3d11Device->CreateQuery(&desc, query.GetAddressOf());
+  return query;
+}
+
+void ContextD3D11::d3d11BeginProfileFrame()
+{
+  m_d3d11ProfileFrameOpen = false;
+  m_d3d11ProfilePassOpen = false;
+  if (!gpuProfiling())
+  {
+    // Frames left waiting when profiling stops would publish stale rows
+    // once it resumes.
+    m_d3d11ProfileSubmitted.clear();
+    return;
+  }
+  d3d11ResolveProfileFrames(/*wait=*/false);
+  m_d3d11ProfileFrame = {};
+  m_d3d11ProfileFrame.tag = gpuProfileTag();
+  m_d3d11ProfileFrame.disjoint = d3d11MakeProfileQuery(
+      D3D11_QUERY_TIMESTAMP_DISJOINT);
+  if (m_d3d11ProfileFrame.disjoint == nullptr)
+  {
+    return;
+  }
+  m_d3d11Context->Begin(m_d3d11ProfileFrame.disjoint.Get());
+  m_d3d11ProfileFrameOpen = true;
+}
+
+void ContextD3D11::d3d11BeginProfilePass(std::string label)
+{
+  if (!m_d3d11ProfileFrameOpen || m_d3d11ProfilePassOpen)
+  {
+    return;
+  }
+  D3D11ProfilePass pass;
+  pass.begin = d3d11MakeProfileQuery(D3D11_QUERY_TIMESTAMP);
+  pass.end = d3d11MakeProfileQuery(D3D11_QUERY_TIMESTAMP);
+  if (pass.begin == nullptr || pass.end == nullptr)
+  {
+    return;
+  }
+  pass.label = std::move(label);
+  // A timestamp query has no Begin: End is where it stamps.
+  m_d3d11Context->End(pass.begin.Get());
+  m_d3d11ProfileFrame.passes.push_back(std::move(pass));
+  m_d3d11ProfilePassOpen = true;
+}
+
+void ContextD3D11::d3d11EndProfilePass()
+{
+  if (m_d3d11ProfilePassOpen)
+  {
+    m_d3d11Context->End(m_d3d11ProfileFrame.passes.back().end.Get());
+    m_d3d11ProfilePassOpen = false;
+  }
+}
+
+void ContextD3D11::d3d11ResolveProfileFrames(bool wait)
+{
+  // Without the flag a read flushes, which is what a wait needs.
+  const UINT flags = wait ? 0 : D3D11_ASYNC_GETDATA_DONOTFLUSH;
+  auto landed = [&](ID3D11Query* query, void* data, UINT size) {
+    HRESULT result = m_d3d11Context->GetData(query, data, size, flags);
+    while (wait && result == S_FALSE)
+    {
+      Sleep(0);
+      result = m_d3d11Context->GetData(query, data, size, flags);
+    }
+    return result == S_OK;
+  };
+  size_t resolved = 0;
+  for (D3D11ProfileFrame& frame : m_d3d11ProfileSubmitted)
+  {
+    // The frame's last query, so the passes' have landed once it has.
+    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint = {};
+    if (!landed(frame.disjoint.Get(), &disjoint, sizeof(disjoint)))
+    {
+      break;
+    }
+    std::vector<GpuPassTiming> rows;
+    for (D3D11ProfilePass& pass : frame.passes)
+    {
+      UINT64 begin = 0;
+      UINT64 end = 0;
+      if (disjoint.Disjoint || disjoint.Frequency == 0 ||
+          !landed(pass.begin.Get(), &begin, sizeof(begin)) ||
+          !landed(pass.end.Get(), &end, sizeof(end)))
+      {
+        continue;
+      }
+      rows.push_back(
+          {std::move(pass.label),
+           static_cast<double>(end - begin) * 1000.0 /
+               static_cast<double>(disjoint.Frequency)});
+    }
+    publishGpuPassTimings(rows, frame.tag);
+    ++resolved;
+  }
+  m_d3d11ProfileSubmitted.erase(
+      m_d3d11ProfileSubmitted.begin(),
+      m_d3d11ProfileSubmitted.begin() + resolved);
+}
+
+void ContextD3D11::flushGpuPassTimings()
+{
+  d3d11ResolveProfileFrames(/*wait=*/true);
+}
+
 // With no command buffer to open, a frame here only bounds compute passes.
 void ContextD3D11::beginFrame(const FrameDescriptor&)
 {
@@ -2707,11 +2824,24 @@ void ContextD3D11::beginFrame(const FrameDescriptor&)
   ++m_d3d11FrameSerial;
   m_d3d11PassOpen = false;
   m_d3d11ComputeOpen = false;
+  d3d11BeginProfileFrame();
 }
 
 void ContextD3D11::waitForGPU() {} // D3D11 immediate context is synchronous.
 
-void ContextD3D11::endFrame() { m_d3d11FrameOpen = false; }
+void ContextD3D11::endFrame()
+{
+  if (m_d3d11ProfileFrameOpen)
+  {
+    // A pass left open would leave its closing query unstamped.
+    d3d11EndProfilePass();
+    m_d3d11Context->End(m_d3d11ProfileFrame.disjoint.Get());
+    m_d3d11ProfileSubmitted.push_back(std::move(m_d3d11ProfileFrame));
+    m_d3d11ProfileFrame = {};
+    m_d3d11ProfileFrameOpen = false;
+  }
+  m_d3d11FrameOpen = false;
+}
 
 rcp<Buffer> ContextD3D11::makeBuffer(const BufferDesc& desc)
 {

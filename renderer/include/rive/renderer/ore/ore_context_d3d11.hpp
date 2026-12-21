@@ -9,6 +9,8 @@
 #include <d3d11.h>
 #include <d3d11_1.h> // ID3D11DeviceContext1 for offset-range CB binds
 #include <wrl/client.h>
+#include <vector>
+#include <string>
 
 namespace rive::ore
 {
@@ -85,6 +87,7 @@ public:
   void beginFrame(const FrameDescriptor&) override;
   void endFrame() override;
   void waitForGPU() override;
+  void flushGpuPassTimings() override;
 
   rcp<TextureView> wrapCanvasTexture(gpu::RenderCanvas* canvas) override;
   rcp<TextureView> wrapRenderTarget(gpu::RenderTarget* target) override;
@@ -234,9 +237,37 @@ private:
   {
     if (frameSerial != m_d3d11FrameSerial)
       return;
+    d3d11EndProfilePass();
     m_d3d11PassOpen = false;
     m_d3d11ComputeOpen = false;
   }
+
+  // Per pass timestamps behind gpuProfiling(): a query where each pass
+  // begins and ends, and one a frame that says how long a tick is and
+  // whether anything came between the stamps.
+  struct D3D11ProfilePass
+  {
+    Microsoft::WRL::ComPtr<ID3D11Query> begin;
+    Microsoft::WRL::ComPtr<ID3D11Query> end;
+    std::string label;
+  };
+  struct D3D11ProfileFrame
+  {
+    uint64_t tag = 0;
+    Microsoft::WRL::ComPtr<ID3D11Query> disjoint;
+    std::vector<D3D11ProfilePass> passes;
+  };
+  bool m_d3d11ProfileFrameOpen = false;
+  bool m_d3d11ProfilePassOpen = false;
+  D3D11ProfileFrame m_d3d11ProfileFrame;
+  std::vector<D3D11ProfileFrame> m_d3d11ProfileSubmitted; // oldest first
+  Microsoft::WRL::ComPtr<ID3D11Query> d3d11MakeProfileQuery(D3D11_QUERY type);
+  void d3d11BeginProfileFrame();
+  void d3d11BeginProfilePass(std::string label);
+  void d3d11EndProfilePass();
+  // Publishes the frames whose queries have landed; `wait` blocks for the
+  // rest.
+  void d3d11ResolveProfileFrames(bool wait);
 };
 
 } // namespace rive::ore

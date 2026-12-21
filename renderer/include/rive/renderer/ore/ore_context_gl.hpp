@@ -7,8 +7,10 @@
 #include "rive/renderer/ore/ore_context.hpp"
 
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace rive::gpu
@@ -95,6 +97,7 @@ public:
   void beginFrame(const FrameDescriptor&) override;
   void endFrame() override;
   void waitForGPU() override;
+  void flushGpuPassTimings() override;
 
   // GL stays on per pass inline replay: it has no command buffer so no
   // natural frame boundary drain, and the ore frame is not reliably driven.
@@ -210,6 +213,32 @@ private:
   // False while the GPU has yet to fill a pack buffer.
   bool glLand(BufferGL* buffer);
   void glSettleReads();
+  // Per pass elapsed time behind gpuProfiling(), where the driver has timer
+  // queries. One query a pass; a frame publishes once all of its have
+  // landed.
+  struct GLProfileFrame
+  {
+    uint64_t tag = 0;
+    std::vector<std::pair<unsigned int, std::string>> passes;
+  };
+  bool m_glTimerQueries = false;
+  // The GLES extension also says when a timing was interrupted.
+  bool m_glTimerDisjoint = false;
+  bool m_glProfileFrameOpen = false;
+  // Only one elapsed time query runs at a time.
+  bool m_glProfileQueryActive = false;
+  bool m_glProfileUnavailableWarned = false;
+  GLProfileFrame m_glProfileFrame;
+  std::vector<GLProfileFrame> m_glProfileSubmitted; // oldest first
+  std::vector<unsigned int> m_glProfileIdle;        // queries to reuse
+  void glBeginProfileFrame();
+  // Starts timing a pass; returns its query, or 0 when it goes unmeasured.
+  unsigned int glBeginProfilePass(std::string label);
+  void glEndProfilePass(unsigned int query);
+  // Publishes the frames whose queries have landed; `wait` blocks for the
+  // rest.
+  void glResolveProfileFrames(bool wait);
+
   // Formats found to read back. Asking again is a GPU sync on WebGL.
   uint64_t m_glReadableFormats = 0;
   void releaseScratchVAO();

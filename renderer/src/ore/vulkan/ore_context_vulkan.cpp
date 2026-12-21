@@ -24,8 +24,10 @@
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cstring>
 #include <string>
+#include <thread>
 
 namespace rive::ore
 {
@@ -1484,9 +1486,15 @@ void ContextVulkan::vkBeginProfileFrame(const FrameDescriptor& desc)
   VkProfileSlot& slot = m_vkProfileSlots[index];
   if (slot.pending)
   {
+    // A host frame can open more than one of ours, which share its slot.
+    if (slot.frameNumber == desc.currentFrameNumber)
+    {
+      m_vkProfileSlot = index;
+    }
     return;
   }
   slot.frameNumber = desc.currentFrameNumber;
+  slot.tag = gpuProfileTag();
   slot.pending = true;
   slot.labels.clear();
   m_vkProfileSlot = index;
@@ -1497,7 +1505,23 @@ void ContextVulkan::vkBeginProfileFrame(const FrameDescriptor& desc)
       kVkProfilePassesPerSlot * 2);
 }
 
-void ContextVulkan::vkResolveProfileSlot(uint32_t index)
+void ContextVulkan::flushGpuPassTimings()
+{
+  // Long enough for frames in flight, short enough if one never ran.
+  const auto until = std::chrono::steady_clock::now() +
+                     std::chrono::milliseconds(250);
+  for (uint32_t i = 0; i < kVkProfileSlots; ++i)
+  {
+    if (m_vkProfileSlots[i].pending)
+    {
+      vkResolveProfileSlot(i, &until);
+    }
+  }
+}
+
+void ContextVulkan::vkResolveProfileSlot(
+    uint32_t index,
+    const std::chrono::steady_clock::time_point* until)
 {
   VkProfileSlot& slot = m_vkProfileSlots[index];
   slot.pending = false;
@@ -1508,15 +1532,25 @@ void ContextVulkan::vkResolveProfileSlot(uint32_t index)
   for (uint32_t i = 0; i < slot.labels.size(); ++i)
   {
     uint64_t stamps[2] = {};
-    if (m_vk->GetQueryPoolResults(
-            m_vk->device,
-            m_vkProfilePool,
-            (index * kVkProfilePassesPerSlot + i) * 2,
-            2,
-            sizeof(stamps),
-            stamps,
-            sizeof(stamps[0]),
-            VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+    auto read = [&] {
+      return m_vk->GetQueryPoolResults(
+          m_vk->device,
+          m_vkProfilePool,
+          (index * kVkProfilePassesPerSlot + i) * 2,
+          2,
+          sizeof(stamps),
+          stamps,
+          sizeof(stamps[0]),
+          VK_QUERY_RESULT_64_BIT);
+    };
+    VkResult result = read();
+    while (result == VK_NOT_READY && until != nullptr &&
+           std::chrono::steady_clock::now() < *until)
+    {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      result = read();
+    }
+    if (result != VK_SUCCESS)
     {
       continue;
     }
@@ -1525,10 +1559,22 @@ void ContextVulkan::vkResolveProfileSlot(uint32_t index)
     rows.push_back(
         {std::move(slot.labels[i]), static_cast<double>(ticks) * period});
   }
-  publishGpuPassTimings(rows);
+  publishGpuPassTimings(rows, slot.tag);
 }
 
-uint32_t ContextVulkan::vkBeginProfilePass(const RenderPassDesc& desc)
+void ContextVulkan::vkEndProfilePass(uint32_t query)
+{
+  if (query != UINT32_MAX)
+  {
+    m_vk->CmdWriteTimestamp(
+        m_vkCommandBuffer,
+        VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+        m_vkProfilePool,
+        query + 1);
+  }
+}
+
+uint32_t ContextVulkan::vkBeginProfilePass(std::string label)
 {
   if (m_vkProfileSlot == kVkProfileSlots)
   {
@@ -1550,7 +1596,7 @@ uint32_t ContextVulkan::vkBeginProfilePass(const RenderPassDesc& desc)
   const uint32_t query = (m_vkProfileSlot * kVkProfilePassesPerSlot +
                           static_cast<uint32_t>(slot.labels.size())) *
                          2;
-  slot.labels.push_back(gpuPassLabel(desc));
+  slot.labels.push_back(std::move(label));
   m_vk->CmdWriteTimestamp(
       m_vkCommandBuffer,
       VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
@@ -2675,7 +2721,12 @@ std::unique_ptr<ComputePass> ContextVulkan::beginComputePass(
           VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
           VK_ACCESS_TRANSFER_WRITE_BIT);
   m_vkPassOpen = true;
-  return std::make_unique<ComputePassVulkan>(this, m_vkCommandBuffer);
+  auto pass = std::make_unique<ComputePassVulkan>(this, m_vkCommandBuffer);
+  if (gpuProfiling())
+  {
+    pass->m_vkProfileQuery = vkBeginProfilePass(gpuPassLabel(desc));
+  }
+  return pass;
 }
 
 // ============================================================================
@@ -3026,7 +3077,7 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
 
   if (gpuProfiling())
   {
-    pass->m_vkProfileQuery = vkBeginProfilePass(desc);
+    pass->m_vkProfileQuery = vkBeginProfilePass(gpuPassLabel(desc));
   }
   m_vk->CmdBeginRenderPass(
       m_vkCommandBuffer,
