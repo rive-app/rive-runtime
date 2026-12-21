@@ -14,6 +14,7 @@ struct ArtboardWire
   static constexpr uint32_t pointerMove = 1;
   static constexpr uint32_t pointerUp = 2;
   static constexpr uint32_t pointerExit = 3;
+  static constexpr uint32_t pointerMoveRelative = 4;
 
   static constexpr uint32_t timeSeconds = 0;
   static constexpr uint32_t timeFrames = 1;

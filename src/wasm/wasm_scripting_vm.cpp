@@ -9334,6 +9334,10 @@ struct HostArtboard : public RefCnt<HostArtboard>
     // artboard's focus tree, so it owns its FocusManager and builds its
     // own focus tree.
     artboard->buildFocusTree(artboard->ensureFocusManager(), nullptr);
+    if (stateMachine != nullptr)
+    {
+      stateMachine->scriptHosted();
+    }
     viewModelInstance = boundInstance != nullptr
                             ? std::move(boundInstance)
                             : file->createViewModelInstance(artboard.get());
@@ -9358,7 +9362,12 @@ struct HostArtboard : public RefCnt<HostArtboard>
       , stateMachine(std::move(root.stateMachine))
       , viewModelInstance(std::move(root.viewModel))
       , decodedFile(std::move(decoded))
-  {}
+  {
+    if (stateMachine != nullptr)
+    {
+      stateMachine->scriptHosted();
+    }
+  }
 
   HostArtboard(std::shared_ptr<HostArtboardLane> lane, size_t index)
       : apart(std::move(lane))
@@ -9980,8 +9989,9 @@ uint32_t artboardPointerEventImpl(
   {
     static_assert(
         ArtboardWire::pointerDown == (uint32_t)ArtboardLane::Pointer::down &&
-        ArtboardWire::pointerExit == (uint32_t)ArtboardLane::Pointer::exit);
-    if (kind > ArtboardWire::pointerExit)
+        ArtboardWire::pointerMoveRelative ==
+            (uint32_t)ArtboardLane::Pointer::moveRelative);
+    if (kind > ArtboardWire::pointerMoveRelative)
     {
       return 0;
     }
@@ -10015,8 +10025,96 @@ uint32_t artboardPointerEventImpl(
       return (uint32_t)(int)host->stateMachine->pointerExit(
           position,
           (uint8_t)pointerId);
+    case ArtboardWire::pointerMoveRelative:
+      return (uint32_t)(int)host->stateMachine->pointerMoveRelative(
+          position,
+          0,
+          (uint8_t)pointerId);
   }
   return 0;
+}
+
+void artboardCanLockPointerImpl(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    uint32_t value)
+{
+  auto host = resolveAnyArtboard(vm, handle);
+  if (host == nullptr)
+  {
+    return;
+  }
+  if (host->apart != nullptr)
+  {
+    host->lane().canLockPointer(host->instance, value != 0);
+  }
+  else if (host->stateMachine != nullptr)
+  {
+    host->stateMachine->canLockPointer(value != 0);
+  }
+}
+
+uint32_t artboardPointerLockWantedImpl(WasmScriptingVM* vm, uint32_t handle)
+{
+  auto host = resolveAnyArtboard(vm, handle);
+  if (host == nullptr)
+  {
+    return 0;
+  }
+  if (host->apart != nullptr)
+  {
+    // A lane that stopped answers no more, and would want its lock for good.
+    ArtboardLane& lane = host->lane();
+    return lane.state() == ArtboardLane::State::ready &&
+                   lane.answers(host->instance).pointerLockWanted
+               ? 1
+               : 0;
+  }
+  return host->stateMachine != nullptr &&
+                 host->stateMachine->pointerLockState().wanted
+             ? 1
+             : 0;
+}
+
+void artboardPointerLockChangedImpl(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    uint32_t locked)
+{
+  auto host = resolveAnyArtboard(vm, handle);
+  if (host == nullptr)
+  {
+    return;
+  }
+  if (host->apart != nullptr)
+  {
+    host->lane().pointerLockChanged(host->instance, locked != 0);
+  }
+  else if (host->stateMachine != nullptr)
+  {
+    host->stateMachine->pointerLockChanged(locked != 0);
+  }
+}
+
+void artboardSetDeviceScaleImpl(
+    WasmScriptingVM* vm,
+    uint32_t handle,
+    float x,
+    float y)
+{
+  auto host = resolveAnyArtboard(vm, handle);
+  if (host == nullptr)
+  {
+    return;
+  }
+  if (host->apart != nullptr)
+  {
+    host->lane().deviceScale(host->instance, Vec2D(x, y));
+  }
+  else if (host->stateMachine != nullptr)
+  {
+    host->stateMachine->deviceScale(Vec2D(x, y));
+  }
 }
 
 uint32_t artboardScrollEventImpl(

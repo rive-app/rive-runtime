@@ -1314,8 +1314,16 @@ static thread_local InputRoot s_inputRoot;
 class InputRootScope
 {
 public:
-  InputRootScope(StateMachineInstance* machine, Vec2D position, int pointerId)
-      : m_owns(s_inputRoot.machine == nullptr)
+  // scriptHosted: see StateMachineInstance::scriptHosted.
+  InputRootScope(
+      StateMachineInstance* machine,
+      Vec2D position,
+      int pointerId,
+      bool scriptHosted)
+      : m_outer(s_inputRoot)
+      , m_owns(
+            m_outer.machine == nullptr ||
+            (scriptHosted && m_outer.machine != machine))
   {
     if (m_owns)
     {
@@ -1326,11 +1334,12 @@ public:
   {
     if (m_owns)
     {
-      s_inputRoot = {};
+      s_inputRoot = m_outer;
     }
   }
 
 private:
+  InputRoot m_outer;
   bool m_owns;
 };
 
@@ -3967,7 +3976,7 @@ HitResult StateMachineInstance::updateListeners(
     PointerButton button)
 {
   const bool cancelling = hitType == ListenerType::cancel;
-  InputRootScope inputRoot(this, position, pointerId);
+  InputRootScope inputRoot(this, position, pointerId, m_scriptHosted);
   // Check once at the input boundary. Hosted machines still need the terminal
   // pass to unwind hover and claims even when a press never reached them.
   if (!m_hostDispatching)
@@ -5725,6 +5734,7 @@ StateMachineInstance::StateMachineInstance(
     , m_captureRunByHost(false)
     , m_inPointerMiss(false)
     , m_inHoverExit(false)
+    , m_scriptHosted(false)
     , m_awaitingAsync(false)
 {
   const auto count = machine->inputCount();

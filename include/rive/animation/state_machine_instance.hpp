@@ -341,6 +341,9 @@ public:
   /// Set by a host that locks the pointer when asked. Every ask is refused
   /// without it.
   void canLockPointer(bool value);
+  /// Set on a machine a script drives: the script is its host even inside
+  /// another machine's pointer event, so a pointer lock is asked of it.
+  void scriptHosted() { m_scriptHosted = true; }
   /// Polled by such a host after a pointer or key event and an advance. It
   /// locks the pointer while wanted and frees it once not.
   struct PointerLockState
@@ -901,6 +904,8 @@ private:
   bool m_inPointerMiss : 1;
   // See inHoverExit.
   bool m_inHoverExit : 1;
+  // See scriptHosted.
+  bool m_scriptHosted : 1;
   // The last advanceAndApply(float) settled with only its scripts' async
   // work outstanding and marked the artboard quiet, so frames skip the
   // advance until something wakes it (see skipWhileAwaitingAsync).

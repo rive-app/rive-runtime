@@ -564,6 +564,26 @@ void rive_web_artboard_bounds(uint32_t vmHandle, uint32_t artboard, float* out, 
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     artboardBoundsImpl(vm, artboard, out, outCount);
 }
+void rive_web_artboard_can_lock_pointer(uint32_t vmHandle, uint32_t artboard, uint32_t value)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    artboardCanLockPointerImpl(vm, artboard, value);
+}
+uint32_t rive_web_artboard_pointer_lock_wanted(uint32_t vmHandle, uint32_t artboard)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return artboardPointerLockWantedImpl(vm, artboard);
+}
+void rive_web_artboard_pointer_lock_changed(uint32_t vmHandle, uint32_t artboard, uint32_t locked)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    artboardPointerLockChangedImpl(vm, artboard, locked);
+}
+void rive_web_artboard_set_device_scale(uint32_t vmHandle, uint32_t artboard, float x, float y)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    artboardSetDeviceScaleImpl(vm, artboard, x, y);
+}
 uint32_t rive_web_artboard_pointer_event(uint32_t vmHandle, uint32_t artboard, uint32_t kind, uint32_t pointerId, float x, float y)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
@@ -2805,6 +2825,10 @@ static void* const kRiveWebCalls[] = {
     (void*)rive_web_artboard_frame_origin,
     (void*)rive_web_artboard_set_frame_origin,
     (void*)rive_web_artboard_bounds,
+    (void*)rive_web_artboard_can_lock_pointer,
+    (void*)rive_web_artboard_pointer_lock_wanted,
+    (void*)rive_web_artboard_pointer_lock_changed,
+    (void*)rive_web_artboard_set_device_scale,
     (void*)rive_web_artboard_pointer_event,
     (void*)rive_web_artboard_scroll_event,
     (void*)rive_web_artboard_gamepad_event,

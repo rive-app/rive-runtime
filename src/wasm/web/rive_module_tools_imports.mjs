@@ -146,24 +146,24 @@ export const riveScriptingTools = {
     },
     // Adds their host calls to bindRiveHostCalls' table.
     calls(calls, want, hostCall, guard) {
-        calls.rive_editor_input_bytes = want('rive_editor_v1') && guard(hostCall(453), 'rive_editor_v1', 'input_bytes');
-        calls.rive_core_type_of = want('rive_core_v1') && guard(hostCall(487), 'rive_core_v1', 'type_of');
-        calls.rive_core_type_extends = want('rive_core_v1') && guard(hostCall(488), 'rive_core_v1', 'type_extends');
-        calls.rive_core_type_name = want('rive_core_v1') && guard(hostCall(489), 'rive_core_v1', 'type_name');
-        calls.rive_core_type_key = want('rive_core_v1') && guard(hostCall(490), 'rive_core_v1', 'type_key');
-        calls.rive_core_property_name = want('rive_core_v1') && guard(hostCall(491), 'rive_core_v1', 'property_name');
-        calls.rive_core_property_key = want('rive_core_v1') && guard(hostCall(492), 'rive_core_v1', 'property_key');
-        calls.rive_core_property_kind = want('rive_core_v1') && guard(hostCall(493), 'rive_core_v1', 'property_kind');
-        calls.rive_core_property_flags = want('rive_core_v1') && guard(hostCall(494), 'rive_core_v1', 'property_flags');
-        calls.rive_core_property_count = want('rive_core_v1') && guard(hostCall(495), 'rive_core_v1', 'property_count');
-        calls.rive_core_property_at = want('rive_core_v1') && guard(hostCall(496), 'rive_core_v1', 'property_at');
-        calls.rive_core_has = want('rive_core_v1') && guard(hostCall(497), 'rive_core_v1', 'has');
-        calls.rive_core_get_number = want('rive_core_v1') && guard(hostCall(498), 'rive_core_v1', 'get_number');
-        calls.rive_core_get_text = want('rive_core_v1') && guard(hostCall(499), 'rive_core_v1', 'get_text');
-        calls.rive_core_get_id = want('rive_core_v1') && guard(hostCall(500), 'rive_core_v1', 'get_id');
-        calls.rive_core_owned_count = want('rive_core_v1') && guard(hostCall(501), 'rive_core_v1', 'owned_count');
-        calls.rive_core_owned_at = want('rive_core_v1') && guard(hostCall(502), 'rive_core_v1', 'owned_at');
-        calls.rive_core_all_count = want('rive_core_v1') && guard(hostCall(503), 'rive_core_v1', 'all_count');
-        calls.rive_core_all_at = want('rive_core_v1') && guard(hostCall(504), 'rive_core_v1', 'all_at');
+        calls.rive_editor_input_bytes = want('rive_editor_v1') && guard(hostCall(457), 'rive_editor_v1', 'input_bytes');
+        calls.rive_core_type_of = want('rive_core_v1') && guard(hostCall(491), 'rive_core_v1', 'type_of');
+        calls.rive_core_type_extends = want('rive_core_v1') && guard(hostCall(492), 'rive_core_v1', 'type_extends');
+        calls.rive_core_type_name = want('rive_core_v1') && guard(hostCall(493), 'rive_core_v1', 'type_name');
+        calls.rive_core_type_key = want('rive_core_v1') && guard(hostCall(494), 'rive_core_v1', 'type_key');
+        calls.rive_core_property_name = want('rive_core_v1') && guard(hostCall(495), 'rive_core_v1', 'property_name');
+        calls.rive_core_property_key = want('rive_core_v1') && guard(hostCall(496), 'rive_core_v1', 'property_key');
+        calls.rive_core_property_kind = want('rive_core_v1') && guard(hostCall(497), 'rive_core_v1', 'property_kind');
+        calls.rive_core_property_flags = want('rive_core_v1') && guard(hostCall(498), 'rive_core_v1', 'property_flags');
+        calls.rive_core_property_count = want('rive_core_v1') && guard(hostCall(499), 'rive_core_v1', 'property_count');
+        calls.rive_core_property_at = want('rive_core_v1') && guard(hostCall(500), 'rive_core_v1', 'property_at');
+        calls.rive_core_has = want('rive_core_v1') && guard(hostCall(501), 'rive_core_v1', 'has');
+        calls.rive_core_get_number = want('rive_core_v1') && guard(hostCall(502), 'rive_core_v1', 'get_number');
+        calls.rive_core_get_text = want('rive_core_v1') && guard(hostCall(503), 'rive_core_v1', 'get_text');
+        calls.rive_core_get_id = want('rive_core_v1') && guard(hostCall(504), 'rive_core_v1', 'get_id');
+        calls.rive_core_owned_count = want('rive_core_v1') && guard(hostCall(505), 'rive_core_v1', 'owned_count');
+        calls.rive_core_owned_at = want('rive_core_v1') && guard(hostCall(506), 'rive_core_v1', 'owned_at');
+        calls.rive_core_all_count = want('rive_core_v1') && guard(hostCall(507), 'rive_core_v1', 'all_count');
+        calls.rive_core_all_at = want('rive_core_v1') && guard(hostCall(508), 'rive_core_v1', 'all_at');
     },
 };

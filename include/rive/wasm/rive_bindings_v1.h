@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "9c2679cdf0f1bcd0"
+#define RIVE_BINDINGS_V1_CONTRACT "d6530700a50dc15f"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -26,6 +26,7 @@
 #define RIVE_HOST_FEATURE_PACKED_INPUTS (1u << 4)
 #define RIVE_HOST_FEATURE_XR (1u << 5)
 #define RIVE_HOST_FEATURE_FFI (1u << 6)
+#define RIVE_HOST_FEATURE_POINTER_LOCK (1u << 7)
 
 #define RIVE_BINDING_IMPORT(module, name)                            \
     __attribute__((import_module(module), import_name(name)))
@@ -490,6 +491,14 @@ RIVE_BINDING_IMPORT("rive_artboard_v1", "set_frame_origin")
 void rive_artboard_set_frame_origin(uint32_t artboard, uint32_t value);
 RIVE_BINDING_IMPORT("rive_artboard_v1", "bounds")
 void rive_artboard_bounds(uint32_t artboard, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_artboard_v1", "can_lock_pointer")
+void rive_artboard_can_lock_pointer(uint32_t artboard, uint32_t value);
+RIVE_BINDING_IMPORT("rive_artboard_v1", "pointer_lock_wanted")
+uint32_t rive_artboard_pointer_lock_wanted(uint32_t artboard);
+RIVE_BINDING_IMPORT("rive_artboard_v1", "pointer_lock_changed")
+void rive_artboard_pointer_lock_changed(uint32_t artboard, uint32_t locked);
+RIVE_BINDING_IMPORT("rive_artboard_v1", "set_device_scale")
+void rive_artboard_set_device_scale(uint32_t artboard, float x, float y);
 RIVE_BINDING_IMPORT("rive_artboard_v1", "pointer_event")
 uint32_t rive_artboard_pointer_event(uint32_t artboard, uint32_t kind, uint32_t pointerId, float x, float y);
 RIVE_BINDING_IMPORT("rive_artboard_v1", "scroll_event")
