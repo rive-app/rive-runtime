@@ -1081,6 +1081,36 @@ public:
 };
 } // namespace
 
+TEST_CASE(
+    "a compute pipeline's storage textures wait for the device",
+    "[ore][compute]")
+{
+  Shader shader;
+  ComputeContext device;
+  BindGroupLayoutEntry entry{};
+  entry.kind = BindingKind::storageTexture;
+  entry.minBindingSize = (1u << 8) |
+                         static_cast<uint32_t>(TextureFormat::r32float);
+  BindGroupLayoutDesc layoutDesc;
+  layoutDesc.entries = &entry;
+  layoutDesc.entryCount = 1;
+  rcp<BindGroupLayout> layout = make_rcp<StubLayout>(layoutDesc);
+  BindGroupLayout* layouts[] = {layout.get()};
+  ComputePipelineDesc desc;
+  desc.module = &shader;
+  desc.entryPoint = "cs_empty";
+  desc.bindGroupLayouts = layouts;
+  desc.bindGroupLayoutCount = 1;
+
+  const char* lacks = "require the storageTextures feature";
+  CHECK(contains(refusal(device, desc), lacks));
+  device.deviceKnown = false;
+  CHECK_FALSE(contains(refusal(device, desc), lacks));
+  device.deviceKnown = true;
+  device.editableFeatures().storageTextures = true;
+  CHECK_FALSE(contains(refusal(device, desc), lacks));
+}
+
 TEST_CASE("storage buffers survive record and replay", "[ore][compute]")
 {
   using namespace rive::ore::cmd;
@@ -1136,6 +1166,28 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
   recorder.resetFrame();
   CHECK(heard.size() == 1);
 
+  struct BegunPass : RenderPass
+  {
+    void setPipeline(Pipeline*) override {}
+    void setVertexBuffer(uint32_t, Buffer*, uint32_t) override {}
+    void setIndexBuffer(Buffer*, IndexFormat, uint32_t) override {}
+    void setBindGroup(uint32_t, BindGroup*, const uint32_t*, uint32_t) override
+    {}
+    void setViewport(float, float, float, float, float, float) override {}
+    void setScissorRect(uint32_t, uint32_t, uint32_t, uint32_t) override {}
+    void setStencilReference(uint32_t) override {}
+    void setBlendColor(float, float, float, float) override {}
+    void draw(uint32_t, uint32_t, uint32_t, uint32_t) override { ++drawn; }
+    void drawIndexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) override
+    {
+      ++drawn;
+    }
+    void finish() override { m_finished = true; }
+    int& drawn;
+    explicit BegunPass(int& count) : drawn(count) {}
+  };
+  int drawn = 0;
+
   TextureDesc layers{};
   layers.width = 4;
   layers.height = 4;
@@ -1147,6 +1199,10 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
   views.multiview = 2;
   PipelineDesc viewed{};
   viewed.multiview = 2;
+  PipelineDesc unclipped{};
+  unclipped.unclippedDepth = true;
+  // Two refusals that read alike are heard once.
+  unclipped.label = "deep";
 
   SECTION("a device met late refuses the multisampled array it lacks")
   {
@@ -1172,16 +1228,106 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
     REQUIRE(heard.size() == 2);
     CHECK(contains(heard[1], "requires the multiview feature"));
   }
-  SECTION("a device met late that has both is asked for them")
+  SECTION("a device met late refuses the unclipped depth it lacks")
+  {
+    REQUIRE(recorder.makePipeline(unclipped) != nullptr);
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 2);
+    CHECK(contains(heard[1], "requires the depthClipControl feature"));
+  }
+  SECTION("a device met late refuses the sizes and formats it lacks")
+  {
+    TextureDesc wide{};
+    wide.width = 8192;
+    wide.height = 4;
+    rcp<Texture> tooWide = recorder.makeTexture(wide);
+    TextureDesc sampled{};
+    sampled.width = 4;
+    sampled.height = 4;
+    sampled.renderTarget = true;
+    sampled.sampleCount = 8;
+    rcp<Texture> tooSampled = recorder.makeTexture(sampled);
+    SamplerDesc sharp{};
+    sharp.minFilter = Filter::linear;
+    sharp.magFilter = Filter::linear;
+    sharp.mipmapFilter = Filter::linear;
+    sharp.maxAnisotropy = 4;
+    rcp<Sampler> tooSharp = recorder.makeSampler(sharp);
+    // As GL, which has integer targets and one write mask for them all.
+    device.editableFeatures().integerTextures = true;
+    PipelineDesc masked{};
+    masked.colorCount = 2;
+    masked.colorTargets[0].format = TextureFormat::rgba8unorm;
+    masked.colorTargets[1].format = TextureFormat::rgba8uint;
+    masked.colorTargets[1].writeMask = ColorWriteMask::none;
+    // What replay asks of a pipeline, here without the shader one needs.
+    std::string refused;
+    CHECK(validateScriptPipeline(&recorder, masked, &refused));
+    CHECK_FALSE(validateScriptPipeline(&device, masked, &refused));
+    CHECK(contains(refused, "requires the perTargetWriteMask feature"));
+    PipelineDesc dense{};
+    dense.sampleCount = 8;
+    rcp<Pipeline> tooDense = recorder.makePipeline(dense);
+    REQUIRE(tooWide != nullptr);
+    REQUIRE(tooSampled != nullptr);
+    REQUIRE(tooSharp != nullptr);
+    REQUIRE(tooDense != nullptr);
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 5);
+    CHECK(contains(heard[1], "is past the device's 4096"));
+    CHECK(contains(heard[2], "texture of 4 by 4"));
+    CHECK(contains(heard[2], "exceeds device maximum of 4"));
+    CHECK(contains(heard[3], "requires anisotropicFiltering"));
+    CHECK(contains(heard[4], "pipeline"));
+    CHECK(contains(heard[4], "exceeds device maximum of 4"));
+  }
+  SECTION("a device met late draws from no base it lacks")
+  {
+    struct Drawing : ComputeContext
+    {
+      std::unique_ptr<RenderPass> beginRenderPass(
+          const RenderPassDesc&,
+          std::string*) override
+      {
+        return std::make_unique<BegunPass>(drawn);
+      }
+      int drawn = 0;
+    } drawing;
+    for (bool has : {false, true})
+    {
+      drawing.editableFeatures().drawBaseInstance = has;
+      drawing.drawn = 0;
+      std::unique_ptr<RenderPass> pass = recorder.beginRenderPass({});
+      pass->draw(3, 1, 0, 2);
+      pass->drawIndexed(3, 1, 0, 1, 0);
+      pass->draw(3, 1, 0, 0);
+      pass->finish();
+      replayOreStream(
+          drawing,
+          stream.commandBytes(),
+          stream.blobBytes(),
+          table);
+      recorder.resetFrame();
+      CHECK(drawing.drawn == (has ? 3 : 1));
+    }
+    REQUIRE(heard.size() == 3);
+    CHECK(contains(heard[1], "draw: firstInstance=2 requires"));
+    CHECK(contains(heard[2], "drawIndexed: baseVertex=1 requires"));
+  }
+  SECTION("a device met late that has them all is asked for them")
   {
     device.editableFeatures().multisampledArrays = true;
     device.editableFeatures().multiview = true;
+    device.editableFeatures().depthClipControl = true;
     rcp<Texture> made = recorder.makeTexture(layers);
     rcp<Pipeline> pipeline = recorder.makePipeline(viewed);
+    rcp<Pipeline> deep = recorder.makePipeline(unclipped);
     recorder.beginRenderPass(views)->finish();
     replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
     recorder.resetFrame();
-    REQUIRE(heard.size() == 4);
+    REQUIRE(heard.size() == 5);
     for (size_t i = 1; i < heard.size(); ++i)
       CHECK(contains(heard[i], "the device refused it"));
   }
@@ -1189,6 +1335,7 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
   {
     rcp<Texture> made = recorder.makeTexture(layers);
     rcp<Pipeline> pipeline = recorder.makePipeline(viewed);
+    rcp<Pipeline> deep = recorder.makePipeline(unclipped);
     recorder.beginRenderPass(views)->finish();
     DeferredOreContext between{ReplayCaps()};
     replayOreStream(between, stream.commandBytes(), stream.blobBytes(), table);
@@ -1208,16 +1355,19 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
         passedOn.blobBytes(),
         behind);
     between.resetFrame();
-    REQUIRE(late.size() == 3);
+    REQUIRE(late.size() == 4);
     int arrays = 0;
     int multiview = 0;
+    int depth = 0;
     for (const std::string& failure : late)
     {
       arrays += contains(failure, "requires the multisampledArrays feature");
       multiview += contains(failure, "requires the multiview feature");
+      depth += contains(failure, "requires the depthClipControl feature");
     }
     CHECK(arrays == 1);
     CHECK(multiview == 2);
+    CHECK(depth == 1);
   }
   SECTION("one that repeats every frame is said again only after a while")
   {
@@ -1283,23 +1433,6 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
   }
   SECTION("a pass that begins with an error of its own is")
   {
-    struct BegunPass : RenderPass
-    {
-      void setPipeline(Pipeline*) override {}
-      void setVertexBuffer(uint32_t, Buffer*, uint32_t) override {}
-      void setIndexBuffer(Buffer*, IndexFormat, uint32_t) override {}
-      void setBindGroup(uint32_t, BindGroup*, const uint32_t*, uint32_t)
-          override
-      {}
-      void setViewport(float, float, float, float, float, float) override {}
-      void setScissorRect(uint32_t, uint32_t, uint32_t, uint32_t) override {}
-      void setStencilReference(uint32_t) override {}
-      void setBlendColor(float, float, float, float) override {}
-      void draw(uint32_t, uint32_t, uint32_t, uint32_t) override {}
-      void drawIndexed(uint32_t, uint32_t, uint32_t, int32_t, uint32_t) override
-      {}
-      void finish() override { m_finished = true; }
-    };
     // As GL does over an incomplete framebuffer.
     struct Complaining : ComputeContext
     {
@@ -1308,8 +1441,9 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
           std::string*) override
       {
         setLastError("framebuffer incomplete");
-        return std::make_unique<BegunPass>();
+        return std::make_unique<BegunPass>(drawn);
       }
+      int drawn = 0;
     } complaining;
     RenderPassDesc pass{};
     pass.label = "shadow";

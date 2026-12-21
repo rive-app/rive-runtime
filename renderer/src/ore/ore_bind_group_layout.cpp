@@ -2657,6 +2657,27 @@ bool validateTextureSize(
   return scriptGuardFailed(message, outError);
 }
 
+bool validateScriptTexture(
+    const Context* context,
+    const TextureDesc& desc,
+    std::string* outError)
+{
+  return validateSampleCount(context, desc.sampleCount, outError) &&
+         validateTextureFormat(
+             context,
+             desc.format,
+             desc.renderTarget,
+             desc.sampleCount,
+             outError) &&
+         (!desc.storageBinding || validateStorageTexture(
+                                      context,
+                                      desc.format,
+                                      desc.sampleCount,
+                                      outError)) &&
+         validateTextureDesc(desc, outError, context) &&
+         validateTextureSize(context, desc, outError);
+}
+
 // The layers a view of `dimension` spans, zero for as many as it is given.
 static uint32_t viewLayerCount(TextureViewDimension dimension)
 {
@@ -3495,11 +3516,71 @@ bool validateVertexLayout(
   return true;
 }
 
+bool validateScriptPipeline(
+    const Context* context,
+    const PipelineDesc& desc,
+    std::string* outError)
+{
+  return validateSampleCount(context, desc.sampleCount, outError) &&
+         validateVertexLayout(context, desc, outError) &&
+         validateColorTargetFormats(context, desc, outError) &&
+         validateStorageTextureLayouts(
+             context,
+             desc.bindGroupLayouts,
+             desc.bindGroupLayoutCount,
+             outError) &&
+         validateUnclippedDepth(context, desc, outError) &&
+         validateMultiview(context, desc, outError);
+}
+
+bool validateDrawBase(
+    const Context* context,
+    const char* call,
+    int32_t baseVertex,
+    uint32_t firstInstance,
+    std::string* outError)
+{
+  if (context == nullptr || !context->featuresKnown() ||
+      context->features().drawBaseInstance ||
+      (baseVertex == 0 && firstInstance == 0))
+  {
+    return true;
+  }
+  char message[160];
+  if (baseVertex != 0)
+  {
+    snprintf(
+        message,
+        sizeof(message),
+        kGuardBaseVertexFormat,
+        call,
+        baseVertex);
+  }
+  else
+  {
+    snprintf(
+        message,
+        sizeof(message),
+        kGuardFirstInstanceFormat,
+        call,
+        firstInstance);
+  }
+  return scriptGuardFailed(message, outError);
+}
+
 bool validateComputePipelineDesc(
     const Context* context,
     const ComputePipelineDesc& desc,
     std::string* outError)
 {
+  if (!validateStorageTextureLayouts(
+          context,
+          desc.bindGroupLayouts,
+          desc.bindGroupLayoutCount,
+          outError))
+  {
+    return false;
+  }
   // A recording context learns its device later, which checks again.
   const bool known = context->featuresKnown();
   const Features& features = context->features();

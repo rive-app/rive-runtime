@@ -4298,33 +4298,15 @@ bool gpuPassDrawAllowed(
     vm->raiseModuleError(err.c_str());
     return false;
   }
-  ore::Context* oreContext = gpuOreContext(vm);
-  bool featuresKnown = oreContext != nullptr && oreContext->featuresKnown();
-  if (featuresKnown && !oreContext->features().drawBaseInstance)
+  if (std::string err; !ore::validateDrawBase(
+          gpuOreContext(vm),
+          what,
+          baseVertex,
+          firstInstance,
+          &err))
   {
-    char message[160];
-    if (baseVertex != 0)
-    {
-      snprintf(
-          message,
-          sizeof(message),
-          ore::kGuardBaseVertexFormat,
-          what,
-          baseVertex);
-      vm->raiseModuleError(message);
-      return false;
-    }
-    if (firstInstance > 0)
-    {
-      snprintf(
-          message,
-          sizeof(message),
-          ore::kGuardFirstInstanceFormat,
-          what,
-          firstInstance);
-      vm->raiseModuleError(message);
-      return false;
-    }
+    vm->raiseModuleError(err.c_str());
+    return false;
   }
   return true;
 }
@@ -5281,28 +5263,7 @@ uint32_t gpuTextureNewImpl(
           vm,
           podDesc->textureType,
           ore::TextureType::array2D,
-          "TextureType") ||
-      !guardPassed(
-          vm,
-          ore::validateSampleCount(oreContext, podDesc->sampleCount, &error),
-          error) ||
-      !guardPassed(
-          vm,
-          ore::validateTextureFormat(
-              oreContext,
-              (ore::TextureFormat)podDesc->format,
-              podDesc->renderTarget != 0,
-              podDesc->sampleCount,
-              &error),
-          error) ||
-      (storageBinding && !guardPassed(
-                             vm,
-                             ore::validateStorageTexture(
-                                 oreContext,
-                                 (ore::TextureFormat)podDesc->format,
-                                 podDesc->sampleCount,
-                                 &error),
-                             error)))
+          "TextureType"))
   {
     return 0;
   }
@@ -5318,11 +5279,7 @@ uint32_t gpuTextureNewImpl(
   desc.sampleCount = podDesc->sampleCount;
   if (!guardPassed(
           vm,
-          ore::validateTextureDesc(desc, &error, oreContext),
-          error) ||
-      !guardPassed(
-          vm,
-          ore::validateTextureSize(oreContext, desc, &error),
+          ore::validateScriptTexture(oreContext, desc, &error),
           error))
   {
     return 0;
@@ -6634,27 +6591,7 @@ uint32_t gpuPipelineNewImpl(
           vm,
           podDesc->stencilBackPassOp,
           ore::StencilOp::decrementWrap,
-          "StencilOp") ||
-      !guardPassed(
-          vm,
-          ore::validateSampleCount(oreContext, podDesc->sampleCount, &error),
-          error) ||
-      !guardPassed(
-          vm,
-          ore::validateVertexLayout(oreContext, desc, &error),
-          error) ||
-      !guardPassed(
-          vm,
-          ore::validateColorTargetFormats(oreContext, desc, &error),
-          error) ||
-      !guardPassed(
-          vm,
-          ore::validateStorageTextureLayouts(
-              oreContext,
-              desc.bindGroupLayouts,
-              desc.bindGroupLayoutCount,
-              &error),
-          error))
+          "StencilOp"))
   {
     return 0;
   }
@@ -6690,9 +6627,8 @@ uint32_t gpuPipelineNewImpl(
   desc.multiview = descByteCount >= sizeof(*podDesc) ? podDesc->multiview : 0;
   if (!guardPassed(
           vm,
-          ore::validateUnclippedDepth(oreContext, desc, &error),
-          error) ||
-      !guardPassed(vm, ore::validateMultiview(oreContext, desc, &error), error))
+          ore::validateScriptPipeline(oreContext, desc, &error),
+          error))
   {
     return 0;
   }
@@ -6787,19 +6723,9 @@ uint32_t gpuComputePipelineNewImpl(
   desc.bindGroupLayoutCount = layoutCount;
   desc.label = labelText.empty() ? nullptr : labelText.c_str();
   std::string error;
-  auto pipeline = ore::validateStorageTextureLayouts(
-                      oreContext,
-                      groupLayouts,
-                      layoutCount,
-                      &error)
-                      ? compiling(
-                            vm,
-                            [&] {
-                              return oreContext->makeComputePipeline(
-                                  desc,
-                                  &error);
-                            })
-                      : nullptr;
+  auto pipeline = compiling(vm, [&] {
+    return oreContext->makeComputePipeline(desc, &error);
+  });
   if (pipeline == nullptr)
   {
     vm->raiseModuleError(("GPUComputePipeline.new: " + error).c_str());

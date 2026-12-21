@@ -32,6 +32,23 @@ using HandleResolver = std::function<rive::gpu::GPUResource*(ResourceHandle)>;
 // or null when nothing is known beyond the handle itself.
 using OreHandleDescribe = std::function<const char*(ResourceHandle)>;
 
+// Whether the device draws from a base it was asked for, said to `table` when
+// it does not.
+inline bool drawsFromBase(
+    const Context& ctx,
+    OreResident* table,
+    const char* call,
+    int32_t baseVertex,
+    uint32_t firstInstance)
+{
+  std::string refused;
+  if (validateDrawBase(&ctx, call, baseVertex, firstInstance, &refused))
+    return true;
+  if (table != nullptr)
+    table->fail(refused);
+  return false;
+}
+
 // Returns false for a lifecycle opcode. dropDraws poisons the open pass when
 // a handle fails to resolve: its pipeline never bound, so the state that
 // would reference it is skipped along with the draws.
@@ -278,7 +295,8 @@ inline bool replayPassCommand(
     case CommandType::draw:
     {
       auto c = reader.read<DrawCmd>();
-      if (pass && !dropDraws)
+      if (pass && !dropDraws &&
+          drawsFromBase(ctx, table, "draw", 0, c.firstInstance))
       {
         pass->draw(
             c.vertexCount,
@@ -291,7 +309,13 @@ inline bool replayPassCommand(
     case CommandType::drawIndexed:
     {
       auto c = reader.read<DrawIndexedCmd>();
-      if (pass && !dropDraws)
+      if (pass && !dropDraws &&
+          drawsFromBase(
+              ctx,
+              table,
+              "drawIndexed",
+              c.baseVertex,
+              c.firstInstance))
       {
         pass->drawIndexed(
             c.indexCount,

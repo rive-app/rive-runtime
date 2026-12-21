@@ -547,9 +547,8 @@ inline bool replayOreLifecycle(
       d.label = cstr(pod.label);
       OwnRefusal refusal(ctx);
       rcp<Texture> texture;
-      if (d.sampleCount > 1 && d.type == TextureType::array2D &&
-          ctx.featuresKnown() && !ctx.features().multisampledArrays)
-        ctx.setLastError("%s", kNoMultisampledArrays);
+      if (std::string refused; !validateScriptTexture(&ctx, d, &refused))
+        ctx.setLastError("%s", refused.c_str());
       else
         texture = ctx.makeTexture(d);
       setMade(
@@ -585,7 +584,11 @@ inline bool replayOreLifecycle(
       d.maxAnisotropy = pod.maxAnisotropy;
       d.label = cstr(pod.label);
       OwnRefusal refusal(ctx);
-      auto sampler = ctx.makeSampler(d);
+      rcp<Sampler> sampler;
+      if (std::string refused; !validateSamplerDesc(&ctx, d, &refused))
+        ctx.setLastError("%s", refused.c_str());
+      else
+        sampler = ctx.makeSampler(d);
       setMade(
           m.id,
           m.generation,
@@ -768,9 +771,7 @@ inline bool replayOreLifecycle(
         return skipUnresolvedMake(m.id, m.generation, "pipeline", name);
       std::string pipelineError;
       rcp<Pipeline> pipeline;
-      if (d.multiview != 0 && ctx.featuresKnown() && !ctx.features().multiview)
-        pipelineError = kNoMultiview;
-      else
+      if (validateScriptPipeline(&ctx, d, &pipelineError))
         pipeline = ctx.makePipeline(d, &pipelineError);
       const bool linking = pipeline != nullptr && ctx.defersBuildChecks();
       setMade(

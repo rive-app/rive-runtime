@@ -139,6 +139,26 @@ bool validateUnclippedDepth(
     const PipelineDesc& desc,
     std::string* outError);
 
+// Every check a host runs on a texture or a draw pipeline before it makes
+// one. Replay runs them again, as a recording may meet its device late.
+bool validateScriptTexture(
+    const Context* context,
+    const TextureDesc& desc,
+    std::string* outError);
+bool validateScriptPipeline(
+    const Context* context,
+    const PipelineDesc& desc,
+    std::string* outError);
+
+// A draw named `call` takes a baseVertex or a firstInstance only on a device
+// not known to lack drawBaseInstance.
+bool validateDrawBase(
+    const Context* context,
+    const char* call,
+    int32_t baseVertex,
+    uint32_t firstInstance,
+    std::string* outError);
+
 // An ordered LOD range and a power of two anisotropy up to 16, which needs
 // anisotropic filtering once the device's features are known.
 bool validateSamplerDesc(
