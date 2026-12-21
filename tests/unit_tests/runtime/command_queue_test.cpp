@@ -11734,3 +11734,155 @@ TEST_CASE(
   commandQueue->disconnect();
   serverThread.join();
 }
+
+// Records every number value delivered to a listener, keyed by handle and
+// request id, so a test can tell which subscription produced it.
+class SharedPropertyRecorder : public CommandQueue::ViewModelInstanceListener
+{
+public:
+  struct Received
+  {
+    ViewModelInstanceHandle handle;
+    uint64_t requestId;
+    std::string name;
+    float value;
+  };
+  std::vector<Received> received;
+
+  void onViewModelInstanceError(
+      const ViewModelInstanceHandle,
+      uint64_t,
+      std::string) override
+  {}
+
+  void onViewModelDeleted(const ViewModelInstanceHandle, uint64_t) override {}
+
+  void onViewModelDataReceived(
+      const ViewModelInstanceHandle handle,
+      uint64_t requestId,
+      CommandQueue::ViewModelInstanceData data) override
+  {
+    if (data.metaData.type == DataType::number)
+    {
+      received.push_back(
+          {handle, requestId, data.metaData.name, data.numberValue});
+    }
+  }
+};
+
+// Two subscriptions to the same property on one handle must both report a
+// change. Before the fix the first subscription cleared the shared change flag
+// and the second one was silently dropped.
+TEST_CASE(
+    "Duplicate property subscriptions each receive a change",
+    "[CommandQueue]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::unique_ptr<gpu::RenderContext>
+      nullContext = RenderContextNULL::MakeContext();
+  CommandServer server(commandQueue, nullContext.get());
+
+  std::ifstream stream("assets/data_bind_test_cmdq.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  SharedPropertyRecorder recorder;
+  auto artboardHandle = commandQueue->instantiateDefaultArtboard(fileHandle);
+  auto vmHandle = commandQueue->instantiateDefaultViewModelInstance(
+      fileHandle,
+      artboardHandle,
+      &recorder);
+
+  commandQueue->subscribeToViewModelProperty(
+      vmHandle,
+      "Test Num",
+      DataType::number,
+      1);
+  commandQueue->subscribeToViewModelProperty(
+      vmHandle,
+      "Test Num",
+      DataType::number,
+      2);
+  server.processCommands();
+  commandQueue->processMessages();
+  recorder.received.clear();
+
+  commandQueue->setViewModelInstanceNumber(vmHandle, "Test Num", 7.0f, 3);
+  server.processCommands();
+  commandQueue->processMessages();
+
+  REQUIRE(recorder.received.size() == 2);
+  CHECK(recorder.received[0].handle == vmHandle);
+  CHECK(recorder.received[0].requestId == 1);
+  CHECK(recorder.received[0].name == "Test Num");
+  CHECK(recorder.received[0].value == 7.0f);
+  CHECK(recorder.received[1].handle == vmHandle);
+  CHECK(recorder.received[1].requestId == 2);
+  CHECK(recorder.received[1].name == "Test Num");
+  CHECK(recorder.received[1].value == 7.0f);
+
+  commandQueue->disconnect();
+}
+
+// An alias handle to the same nested view model instance, subscribed to the
+// same underlying property, must also receive the change.
+TEST_CASE(
+    "Aliased view model handles each receive a shared property change",
+    "[CommandQueue]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::unique_ptr<gpu::RenderContext>
+      nullContext = RenderContextNULL::MakeContext();
+  CommandServer server(commandQueue, nullContext.get());
+
+  std::ifstream stream("assets/data_bind_test_cmdq.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+  SharedPropertyRecorder recorder;
+  auto artboardHandle = commandQueue->instantiateDefaultArtboard(fileHandle);
+  auto vmHandle = commandQueue->instantiateDefaultViewModelInstance(
+      fileHandle,
+      artboardHandle,
+      &recorder);
+  SharedPropertyRecorder aliasRecorder;
+  auto aliasHandle = commandQueue->referenceNestedViewModelInstance(
+      vmHandle,
+      "Test Nested",
+      &aliasRecorder,
+      0);
+
+  commandQueue->subscribeToViewModelProperty(
+      vmHandle,
+      "Test Nested/Nested Number",
+      DataType::number,
+      1);
+  commandQueue->subscribeToViewModelProperty(
+      aliasHandle,
+      "Nested Number",
+      DataType::number,
+      2);
+  server.processCommands();
+  commandQueue->processMessages();
+  recorder.received.clear();
+  aliasRecorder.received.clear();
+
+  commandQueue->setViewModelInstanceNumber(
+      vmHandle,
+      "Test Nested/Nested Number",
+      7.0f,
+      3);
+  server.processCommands();
+  commandQueue->processMessages();
+
+  REQUIRE(recorder.received.size() == 1);
+  REQUIRE(aliasRecorder.received.size() == 1);
+  CHECK(recorder.received[0].handle == vmHandle);
+  CHECK(recorder.received[0].requestId == 1);
+  CHECK(recorder.received[0].name == "Test Nested/Nested Number");
+  CHECK(recorder.received[0].value == 7.0f);
+  CHECK(aliasRecorder.received[0].handle == aliasHandle);
+  CHECK(aliasRecorder.received[0].requestId == 2);
+  CHECK(aliasRecorder.received[0].name == "Nested Number");
+  CHECK(aliasRecorder.received[0].value == 7.0f);
+
+  commandQueue->disconnect();
+}
