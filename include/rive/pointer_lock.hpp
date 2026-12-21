@@ -16,6 +16,9 @@ struct PointerLock : public RefCnt<PointerLock>
   /// Where the pointer would be had it kept moving, in that machine's space.
   Vec2D position;
   int pointerId = 0;
+  /// The id its owner's machine hears the pointer under, when a script that
+  /// hosts that machine forwards it under another. Negative: pointerId.
+  int ownerPointerId = -1;
   /// The press a drag's lock ends with.
   PointerButton button = PointerButton::primary;
   /// The script that asked and hears the locked pointer, null for a drag's.

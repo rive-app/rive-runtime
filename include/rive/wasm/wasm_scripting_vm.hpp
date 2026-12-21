@@ -851,6 +851,10 @@ public:
       HitResult* outResult) override;
   void callPointerLockChange(ScriptedObject* object, int selfRef, bool locked)
       override;
+  void hostedPointerLockChanged() override;
+  /// The artboard on a lane whose pointer lock a script here holds for it:
+  /// a HostArtboard, which only the bindings know.
+  void lockedArtboard(void* host) { m_lockedArtboard = host; }
   void callXRDraw(ScriptedObject* object, int selfRef) override;
   void callXRSessionChanged(ScriptedObject* object, int selfRef) override;
   bool xrSessionRunning() const override;
@@ -1463,6 +1467,7 @@ private:
   TestBlobLookup m_testBlobs;
   // Before the handles, which hold the lanes and say when one goes.
   std::vector<ArtboardLane*> m_artboardLanes;
+  void* m_lockedArtboard = nullptr;
   HandleTable m_handles;
   std::vector<uint32_t> m_scopedNodes;
 #ifdef WITH_RIVE_TOOLS

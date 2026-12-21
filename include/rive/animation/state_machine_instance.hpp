@@ -341,9 +341,6 @@ public:
   /// Set by a host that locks the pointer when asked. Every ask is refused
   /// without it.
   void canLockPointer(bool value);
-  /// Set on a machine a script drives: the script is its host even inside
-  /// another machine's pointer event, so a pointer lock is asked of it.
-  void scriptHosted() { m_scriptHosted = true; }
   /// Polled by such a host after a pointer or key event and an advance. It
   /// locks the pointer while wanted and frees it once not.
   struct PointerLockState
@@ -374,6 +371,8 @@ public:
     Vec2D deviceScale = Vec2D(1.0f, 1.0f);
   };
   static RootPointer rootPointer();
+  /// The lock asked of the machine the host drives, null when it has none.
+  static rcp<PointerLock> rootPointerLock();
   /// Asks for the lock for a drag with `button`, from inside a pointer event.
   /// The first to ask keeps it, a drag until its press ends.
   static void requestPointerLock(PointerButton button);
@@ -904,8 +903,6 @@ private:
   bool m_inPointerMiss : 1;
   // See inHoverExit.
   bool m_inHoverExit : 1;
-  // See scriptHosted.
-  bool m_scriptHosted : 1;
   // The last advanceAndApply(float) settled with only its scripts' async
   // work outstanding and marked the artboard quiet, so frames skip the
   // advance until something wakes it (see skipWhileAwaitingAsync).

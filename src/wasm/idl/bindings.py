@@ -576,15 +576,12 @@ NAMESPACES = [
         op('set_frame_origin', [handle('artboard'), u32('value')]),
         # minX, minY, maxX, maxY.
         op('bounds', [handle('artboard'), mutbuf('float', 'out', 'outCount')]),
-        # The script hosts the artboard's pointer lock: it opts in, reads the
-        # wish, answers it and gives its device pixels per artboard unit.
-        op('can_lock_pointer', [handle('artboard'), u32('value')]),
-        op('pointer_lock_wanted', [handle('artboard')], ret='u32'),
-        op('pointer_lock_changed', [handle('artboard'), u32('locked')]),
-        op('set_device_scale', [handle('artboard'), f32('x'), f32('y')]),
+        # The pointer lock of what the artboard holds: whether the script's
+        # host gave it, and taking it back.
+        op('pointer_locked', [handle('artboard')], ret='u32'),
+        op('exit_pointer_lock', [handle('artboard')]),
         # kind is ArtboardWire's pointer kind; returns the HitResult, 0 when
-        # the artboard has no state machine. A relative move's x and y are
-        # how far the locked pointer went.
+        # the artboard has no state machine.
         op('pointer_event', [
             handle('artboard'),
             u32('kind'),

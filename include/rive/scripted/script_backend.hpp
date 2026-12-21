@@ -26,6 +26,7 @@ class Renderer;
 class ScriptedContext;
 class ScriptedObject;
 class ScriptedObjectLease;
+class StateMachineInstance;
 class ShapePaint;
 class ViewModelInstanceValue;
 
@@ -259,8 +260,42 @@ public:
   /// The lock owner asked for on the pointer, null when it has none.
   PointerLock* ownedPointerLock(const ScriptedObject* owner, int pointerId)
       const;
-  /// Whether the host holds the pointer for owner.
-  bool pointerLockedTo(const ScriptedObject* owner, int pointerId) const;
+  /// Whether the host holds the pointer for owner, or for an artboard owner
+  /// hosts in process. releasing: the event is a button's release.
+  bool pointerLockedTo(
+      const ScriptedObject* owner,
+      int pointerId,
+      bool releasing);
+  /// The object whose pointer handler runs on this thread, and its pointer.
+  class PointerHandlerScope
+  {
+  public:
+    PointerHandlerScope(ScriptedObject* object, int pointerId);
+    ~PointerHandlerScope();
+    static ScriptedObject* current();
+    static int pointerId();
+
+  private:
+    ScriptedObject* m_outer;
+    int m_outerPointerId;
+  };
+  /// hosted asked for the lock inside the pointer handler of the script that
+  /// drives it in process, which goes on hearing the pointer to forward it.
+  void hostPointerLock(
+      rcp<PointerLock> lock,
+      const StateMachineInstance* hosted,
+      int pointerId);
+  /// Whether the host holds the pointer for hosted, which hears it as
+  /// pointerId. Negative is any pointer.
+  bool hostsPointerLock(const StateMachineInstance* hosted, int pointerId = -1)
+      const;
+  /// The hosting script takes the lock back from hosted.
+  void endHostedPointerLock(const StateMachineInstance* hosted);
+  /// Asks for the lock for an artboard on a lane: the script whose pointer
+  /// handler runs hears the pointer, not pointerLockChange. Null if refused.
+  rcp<PointerLock> requestHostedPointerLock();
+  /// The host answered that lock, or took it back.
+  virtual void hostedPointerLockChanged() {}
   /// The host answered owner's ask, or took the lock back.
   void pointerLockChanged(ScriptedObject* owner, bool locked);
   /// How far a pointer went since object last heard it, in object's space
@@ -419,7 +454,25 @@ private:
     Vec2D root;
   };
   std::unordered_set<ScriptedObject*> m_scriptedObjects;
+  struct HostedPointerLock
+  {
+    rcp<PointerLock> lock;
+    const ScriptedObject* via;
+    const StateMachineInstance* hosted;
+    // The pointer as via hears it, and as it forwards it to hosted.
+    int pointerId;
+    int hostedPointerId;
+    bool drag;
+  };
+  void forgetPointer(int pointerId);
+  // Ends the locks hosted through via, or for hosted. Null is any.
+  void endHostedPointerLocks(
+      const ScriptedObject* via,
+      const StateMachineInstance* hosted);
   rcp<PointerLock> m_pointerLock;
+  // See requestHostedPointerLock.
+  bool m_pointerLockHosted = false;
+  std::vector<HostedPointerLock> m_hostedLocks;
   std::vector<PointerTrack> m_pointerTracks;
 };
 

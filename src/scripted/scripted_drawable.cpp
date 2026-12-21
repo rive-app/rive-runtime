@@ -130,7 +130,10 @@ HitResult HitScriptedDrawable::processEvent(
   }
   // A locked pointer misses everything but the script that holds it.
   const bool locked = hitType != ListenerType::exit &&
-                      backend->pointerLockedTo(drawable, pointerId);
+                      backend->pointerLockedTo(
+                          drawable,
+                          pointerId,
+                          hitType == ListenerType::up);
   canHit = canHit || locked;
   // Drag passes reach no handler, so they don't put a pointer inside.
   if (canHit &&
@@ -215,6 +218,7 @@ HitResult HitScriptedDrawable::processEvent(
     return hitResult;
   }
   auto mName = methodName(canHit, hitType);
+  ScriptBackend::PointerHandlerScope handler(drawable, pointerId);
   if (backend->callPointerEvent(
           drawable,
           drawable->self(),

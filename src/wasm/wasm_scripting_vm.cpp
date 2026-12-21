@@ -9322,6 +9322,16 @@ struct HostArtboard : public RefCnt<HostArtboard>
   std::shared_ptr<HostArtboardLane> apart;
   ArtboardLane::Instance instance = 0;
   size_t apartArtboard = 0;
+  // On a lane: the lock its hosting script's object holds for it, whether
+  // the lane heard it locked, and that pointer for laneLockMove.
+  rcp<PointerLock> lock;
+  bool locked = false;
+  uint32_t lockPointer = 0;
+  Vec2D lockAt;
+  Vec2D lockRoot;
+  Vec2D lockMoved;
+  Vec2D lockDevice;
+  Vec2D lockScale;
 
   HostArtboard(
       File* fileValue,
@@ -9337,10 +9347,6 @@ struct HostArtboard : public RefCnt<HostArtboard>
     // artboard's focus tree, so it owns its FocusManager and builds its
     // own focus tree.
     artboard->buildFocusTree(artboard->ensureFocusManager(), nullptr);
-    if (stateMachine != nullptr)
-    {
-      stateMachine->scriptHosted();
-    }
     viewModelInstance = boundInstance != nullptr
                             ? std::move(boundInstance)
                             : file->createViewModelInstance(artboard.get());
@@ -9365,18 +9371,15 @@ struct HostArtboard : public RefCnt<HostArtboard>
       , stateMachine(std::move(root.stateMachine))
       , viewModelInstance(std::move(root.viewModel))
       , decodedFile(std::move(decoded))
-  {
-    if (stateMachine != nullptr)
-    {
-      stateMachine->scriptHosted();
-    }
-  }
+  {}
 
   HostArtboard(std::shared_ptr<HostArtboardLane> lane, size_t index)
       : apart(std::move(lane))
       , instance(apart->lane->open(index))
       , apartArtboard(index)
-  {}
+  {
+    apart->lane->canLockPointer(instance, true);
+  }
 
   ArtboardLane& lane() const { return *apart->lane; }
 
@@ -9384,6 +9387,14 @@ struct HostArtboard : public RefCnt<HostArtboard>
   {
     if (apart != nullptr)
     {
+      if (lock != nullptr)
+      {
+        apart->vm->lockedArtboard(nullptr);
+        if (lock->wanted)
+        {
+          apart->vm->exitPointerLock(lock->owner);
+        }
+      }
       apart->lane->close(instance);
     }
     // State machine before artboard; its destructor touches the artboard.
@@ -9457,6 +9468,95 @@ static void showWithCaller(WasmScriptingVM* vm, Artboard& artboard)
   {
     artboard.displayScale(scale);
   }
+}
+
+// A lane that stopped answers no more, and would want its lock for good.
+static bool laneWantsLock(const HostArtboard& host)
+{
+  ArtboardLane& lane = host.lane();
+  return lane.state() == ArtboardLane::State::ready &&
+         lane.answers(host.instance).pointerLockWanted;
+}
+
+// lost: the lane goes on wanting a lock its script's host no longer gives.
+static void dropLaneLock(WasmScriptingVM* vm, HostArtboard& host, bool lost)
+{
+  rcp<PointerLock> lock = std::move(host.lock);
+  host.locked = false;
+  if (lock == nullptr)
+  {
+    return;
+  }
+  vm->lockedArtboard(nullptr);
+  if (lock->wanted)
+  {
+    vm->exitPointerLock(lock->owner);
+  }
+  if (lost)
+  {
+    host.lane().pointerLockChanged(host.instance, false);
+  }
+}
+
+// Hosts the lock of an artboard on a lane as a host does a machine's.
+static void syncLaneLock(WasmScriptingVM* vm, HostArtboard& host)
+{
+  if (host.lock == nullptr)
+  {
+    return;
+  }
+  if (!host.lock->wanted || !laneWantsLock(host))
+  {
+    dropLaneLock(vm, host, !host.lock->wanted);
+  }
+  else if (host.lock->engaged && !host.locked)
+  {
+    host.locked = true;
+    host.lane().pointerLockChanged(host.instance, true);
+  }
+}
+
+// Where the lane's locked pointer is for the script and for the script's
+// host, which only a pointer event of that host tells.
+static void trackLaneLock(HostArtboard& host, Vec2D position)
+{
+  host.lockAt = position;
+  if (StateMachineInstance::rootPointerLock() == host.lock)
+  {
+    host.lockRoot = StateMachineInstance::rootPointer().position;
+  }
+}
+
+// The lane hears a locked pointer's move as how far it went, and its device
+// pixels per unit as the script's host and the script's mapping make them.
+static Vec2D laneLockMove(HostArtboard& host, Vec2D position)
+{
+  Vec2D moved = position - host.lockAt;
+  if (StateMachineInstance::rootPointerLock() != host.lock)
+  {
+    return moved;
+  }
+  auto root = StateMachineInstance::rootPointer();
+  Vec2D device = root.position - host.lockRoot;
+  // Over the whole lock, since one move's quotient is noise far from zero.
+  host.lockMoved += Vec2D(std::abs(moved.x), std::abs(moved.y));
+  host.lockDevice += Vec2D(
+      std::abs(device.x * root.deviceScale.x),
+      std::abs(device.y * root.deviceScale.y));
+  Vec2D scale(
+      host.lockMoved.x != 0.0f ? host.lockDevice.x / host.lockMoved.x : 0.0f,
+      host.lockMoved.y != 0.0f ? host.lockDevice.y / host.lockMoved.y : 0.0f);
+  // An axis yet to move goes by the other.
+  scale.x = scale.x != 0.0f ? scale.x : scale.y;
+  scale.y = scale.y != 0.0f ? scale.y : scale.x;
+  const Vec2D change = scale - host.lockScale;
+  if (std::abs(change.x) > 0.01f * scale.x ||
+      std::abs(change.y) > 0.01f * scale.y)
+  {
+    host.lockScale = scale;
+    host.lane().deviceScale(host.instance, scale);
+  }
+  return moved;
 }
 
 uint32_t artboardAdvanceImpl(
@@ -9997,18 +10097,43 @@ uint32_t artboardPointerEventImpl(
   {
     static_assert(
         ArtboardWire::pointerDown == (uint32_t)ArtboardLane::Pointer::down &&
-        ArtboardWire::pointerMoveRelative ==
-            (uint32_t)ArtboardLane::Pointer::moveRelative);
-    if (kind > ArtboardWire::pointerMoveRelative)
+        ArtboardWire::pointerExit == (uint32_t)ArtboardLane::Pointer::exit);
+    if (kind > ArtboardWire::pointerExit)
     {
       return 0;
     }
     ArtboardLane& lane = apart->lane();
-    lane.pointer(
-        apart->instance,
-        (ArtboardLane::Pointer)kind,
-        position,
-        (uint8_t)pointerId);
+    vm->hostedPointerLockChanged();
+    auto laneKind = (ArtboardLane::Pointer)kind;
+    Vec2D sent = position;
+    if (apart->lock != nullptr && pointerId == apart->lockPointer)
+    {
+      if (apart->locked && kind == ArtboardWire::pointerMove)
+      {
+        laneKind = ArtboardLane::Pointer::moveRelative;
+        sent = laneLockMove(*apart, position);
+      }
+      trackLaneLock(*apart, position);
+    }
+    lane.pointer(apart->instance, laneKind, sent, (uint8_t)pointerId);
+    // The lane asked a frame or more ago, and the script's host hears an ask
+    // only inside a pointer event, so the next one forwarded carries it.
+    if (apart->lock == nullptr && kind != ArtboardWire::pointerExit &&
+        laneWantsLock(*apart))
+    {
+      apart->lock = vm->requestHostedPointerLock();
+      if (apart->lock == nullptr)
+      {
+        lane.pointerLockChanged(apart->instance, false);
+      }
+      else
+      {
+        vm->lockedArtboard(apart.get());
+        apart->lockPointer = pointerId;
+        apart->lockMoved = apart->lockDevice = apart->lockScale = Vec2D();
+        trackLaneLock(*apart, position);
+      }
+    }
     return lane.answers(apart->instance).pointer;
   }
   auto host = resolveArtboard(vm, handle);
@@ -10016,53 +10141,57 @@ uint32_t artboardPointerEventImpl(
   {
     return 0;
   }
-  switch (kind)
+  auto* machine = host->stateMachine.get();
+  const uint8_t id = (uint8_t)pointerId;
+  rcp<PointerLock> lockBefore = StateMachineInstance::rootPointerLock();
+  HitResult result = HitResult::none;
+  const bool locked = kind <= ArtboardWire::pointerUp &&
+                      vm->hostsPointerLock(machine, id);
+  if (locked)
   {
-    case ArtboardWire::pointerDown:
-      return (uint32_t)(int)host->stateMachine->pointerDown(
-          position,
-          (uint8_t)pointerId);
-    case ArtboardWire::pointerMove:
-      return (uint32_t)(int)
-          host->stateMachine->pointerMove(position, 0, (uint8_t)pointerId);
-    case ArtboardWire::pointerUp:
-      return (uint32_t)(int)host->stateMachine->pointerUp(
-          position,
-          (uint8_t)pointerId);
-    case ArtboardWire::pointerExit:
-      return (uint32_t)(int)host->stateMachine->pointerExit(
-          position,
-          (uint8_t)pointerId);
-    case ArtboardWire::pointerMoveRelative:
-      return (uint32_t)(int)host->stateMachine->pointerMoveRelative(
-          position,
-          0,
-          (uint8_t)pointerId);
+    // As under its own host, a locked pointer misses all but what holds it.
+    static const ListenerType types[] = {
+        ListenerType::down,
+        ListenerType::move,
+        ListenerType::up};
+    result = machine->pointerMiss(position, types[kind], 0, id);
   }
-  return 0;
+  else
+  {
+    switch (kind)
+    {
+      case ArtboardWire::pointerDown:
+        result = machine->pointerDown(position, id);
+        break;
+      case ArtboardWire::pointerMove:
+        result = machine->pointerMove(position, 0, id);
+        break;
+      case ArtboardWire::pointerUp:
+        result = machine->pointerUp(position, id);
+        break;
+      case ArtboardWire::pointerExit:
+        result = machine->pointerExit(position, id);
+        break;
+    }
+  }
+  // In process the artboard asks the script's own host, as a nested one does.
+  rcp<PointerLock> lock = StateMachineInstance::rootPointerLock();
+  if (lock != nullptr && lock != lockBefore)
+  {
+    vm->hostPointerLock(std::move(lock), machine, id);
+  }
+  else if (
+      locked && kind == ArtboardWire::pointerUp && lock != nullptr &&
+      lock->owner == nullptr)
+  {
+    // The machine hears every button as the primary one, so its drag ended
+    // here whichever button the lock waits for.
+    vm->endHostedPointerLock(machine);
+  }
+  return (uint32_t)(int)result;
 }
 
-void artboardCanLockPointerImpl(
-    WasmScriptingVM* vm,
-    uint32_t handle,
-    uint32_t value)
-{
-  auto host = resolveAnyArtboard(vm, handle);
-  if (host == nullptr)
-  {
-    return;
-  }
-  if (host->apart != nullptr)
-  {
-    host->lane().canLockPointer(host->instance, value != 0);
-  }
-  else if (host->stateMachine != nullptr)
-  {
-    host->stateMachine->canLockPointer(value != 0);
-  }
-}
-
-uint32_t artboardPointerLockWantedImpl(WasmScriptingVM* vm, uint32_t handle)
+uint32_t artboardPointerLockedImpl(WasmScriptingVM* vm, uint32_t handle)
 {
   auto host = resolveAnyArtboard(vm, handle);
   if (host == nullptr)
@@ -10071,23 +10200,13 @@ uint32_t artboardPointerLockWantedImpl(WasmScriptingVM* vm, uint32_t handle)
   }
   if (host->apart != nullptr)
   {
-    // A lane that stopped answers no more, and would want its lock for good.
-    ArtboardLane& lane = host->lane();
-    return lane.state() == ArtboardLane::State::ready &&
-                   lane.answers(host->instance).pointerLockWanted
-               ? 1
-               : 0;
+    vm->hostedPointerLockChanged();
+    return host->locked ? 1 : 0;
   }
-  return host->stateMachine != nullptr &&
-                 host->stateMachine->pointerLockState().wanted
-             ? 1
-             : 0;
+  return vm->hostsPointerLock(host->stateMachine.get()) ? 1 : 0;
 }
 
-void artboardPointerLockChangedImpl(
-    WasmScriptingVM* vm,
-    uint32_t handle,
-    uint32_t locked)
+void artboardExitPointerLockImpl(WasmScriptingVM* vm, uint32_t handle)
 {
   auto host = resolveAnyArtboard(vm, handle);
   if (host == nullptr)
@@ -10096,32 +10215,14 @@ void artboardPointerLockChangedImpl(
   }
   if (host->apart != nullptr)
   {
-    host->lane().pointerLockChanged(host->instance, locked != 0);
+    if (host->lock != nullptr)
+    {
+      dropLaneLock(vm, *host, true);
+    }
   }
-  else if (host->stateMachine != nullptr)
+  else
   {
-    host->stateMachine->pointerLockChanged(locked != 0);
-  }
-}
-
-void artboardSetDeviceScaleImpl(
-    WasmScriptingVM* vm,
-    uint32_t handle,
-    float x,
-    float y)
-{
-  auto host = resolveAnyArtboard(vm, handle);
-  if (host == nullptr)
-  {
-    return;
-  }
-  if (host->apart != nullptr)
-  {
-    host->lane().deviceScale(host->instance, Vec2D(x, y));
-  }
-  else if (host->stateMachine != nullptr)
-  {
-    host->stateMachine->deviceScale(Vec2D(x, y));
+    vm->endHostedPointerLock(host->stateMachine.get());
   }
 }
 
@@ -17730,6 +17831,16 @@ void WasmScriptingVM::flushArtboardLanes()
   for (ArtboardLane* lane : m_artboardLanes)
   {
     lane->flush();
+  }
+  // A lane that let the pointer go, or stopped, shows once flushed.
+  hostedPointerLockChanged();
+}
+
+void WasmScriptingVM::hostedPointerLockChanged()
+{
+  if (m_lockedArtboard != nullptr)
+  {
+    syncLaneLock(this, *static_cast<HostArtboard*>(m_lockedArtboard));
   }
 }
 

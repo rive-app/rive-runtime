@@ -348,10 +348,8 @@ void artboardSetHeightImpl(WasmScriptingVM* vm, uint32_t artboard, float value);
 uint32_t artboardFrameOriginImpl(WasmScriptingVM* vm, uint32_t artboard);
 void artboardSetFrameOriginImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t value);
 void artboardBoundsImpl(WasmScriptingVM* vm, uint32_t artboard, float* out, uint32_t outCount);
-void artboardCanLockPointerImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t value);
-uint32_t artboardPointerLockWantedImpl(WasmScriptingVM* vm, uint32_t artboard);
-void artboardPointerLockChangedImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t locked);
-void artboardSetDeviceScaleImpl(WasmScriptingVM* vm, uint32_t artboard, float x, float y);
+uint32_t artboardPointerLockedImpl(WasmScriptingVM* vm, uint32_t artboard);
+void artboardExitPointerLockImpl(WasmScriptingVM* vm, uint32_t artboard);
 uint32_t artboardPointerEventImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t kind, uint32_t pointerId, float x, float y);
 uint32_t artboardScrollEventImpl(WasmScriptingVM* vm, uint32_t artboard, uint32_t pointerId, float x, float y, float dx, float dy, uint32_t phase, uint32_t precise, float timeStamp);
 uint32_t artboardGamepadEventImpl(WasmScriptingVM* vm, uint32_t artboard, const uint8_t* payload, uint32_t byteCount);
@@ -1435,25 +1433,15 @@ void artboardBounds(wasm_exec_env_t env, uint32_t artboard, float* out, uint32_t
     }
     artboardBoundsImpl(vm, artboard, out, outCount);
 }
-void artboardCanLockPointer(wasm_exec_env_t env, uint32_t artboard, uint32_t value)
+uint32_t artboardPointerLocked(wasm_exec_env_t env, uint32_t artboard)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
-    artboardCanLockPointerImpl(vm, artboard, value);
+    return artboardPointerLockedImpl(vm, artboard);
 }
-uint32_t artboardPointerLockWanted(wasm_exec_env_t env, uint32_t artboard)
+void artboardExitPointerLock(wasm_exec_env_t env, uint32_t artboard)
 {
     WasmScriptingVM* vm = vmFromEnv(env);
-    return artboardPointerLockWantedImpl(vm, artboard);
-}
-void artboardPointerLockChanged(wasm_exec_env_t env, uint32_t artboard, uint32_t locked)
-{
-    WasmScriptingVM* vm = vmFromEnv(env);
-    artboardPointerLockChangedImpl(vm, artboard, locked);
-}
-void artboardSetDeviceScale(wasm_exec_env_t env, uint32_t artboard, float x, float y)
-{
-    WasmScriptingVM* vm = vmFromEnv(env);
-    artboardSetDeviceScaleImpl(vm, artboard, x, y);
+    artboardExitPointerLockImpl(vm, artboard);
 }
 uint32_t artboardPointerEvent(wasm_exec_env_t env, uint32_t artboard, uint32_t kind, uint32_t pointerId, float x, float y)
 {
@@ -3976,10 +3964,8 @@ NativeSymbol kArtboardNatives[] = {
     {"frame_origin", (void*)artboardFrameOrigin, "(i)i", nullptr},
     {"set_frame_origin", (void*)artboardSetFrameOrigin, "(ii)", nullptr},
     {"bounds", (void*)artboardBounds, "(i*~)", (void*)&wasm_runtime_rive_leaf_native},
-    {"can_lock_pointer", (void*)artboardCanLockPointer, "(ii)", nullptr},
-    {"pointer_lock_wanted", (void*)artboardPointerLockWanted, "(i)i", nullptr},
-    {"pointer_lock_changed", (void*)artboardPointerLockChanged, "(ii)", nullptr},
-    {"set_device_scale", (void*)artboardSetDeviceScale, "(iff)", nullptr},
+    {"pointer_locked", (void*)artboardPointerLocked, "(i)i", nullptr},
+    {"exit_pointer_lock", (void*)artboardExitPointerLock, "(i)", nullptr},
     {"pointer_event", (void*)artboardPointerEvent, "(iiiff)i", nullptr},
     {"scroll_event", (void*)artboardScrollEvent, "(iiffffiif)i", nullptr},
     {"gamepad_event", (void*)artboardGamepadEvent, "(i*~)i", nullptr},
