@@ -45,24 +45,10 @@ inline bool declaresMissingStorageTexture(
     ShaderTarget target,
     const ShaderAsset& asset)
 {
-  if (features.storageTextures && features.storageTextureRead)
-    return false;
   const uint8_t mapTarget = bindingMapTargetFor(target);
   auto bytes = mapTarget == 255 ? Span<const uint8_t>{}
                                 : asset.findShader(mapTarget);
-  BindingMap map;
-  if (bytes.empty() || !BindingMap::fromBlob(bytes.data(), bytes.size(), &map))
-    return false;
-  for (size_t i = 0; i < map.size(); ++i)
-  {
-    const BindingMap::Entry& e = map.at(i);
-    if (e.kind == ResourceKind::StorageTexture &&
-        (!features.storageTextures || storageTextureLoads(e.minBindingSize)))
-    {
-      return true;
-    }
-  }
-  return false;
+  return declaresMissingStorageTexture(features, bytes.data(), bytes.size());
 }
 
 // Four bytes per pair in ShaderModuleDesc::texSamplerPairBytes order.

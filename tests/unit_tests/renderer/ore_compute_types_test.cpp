@@ -1202,6 +1202,22 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
   unclipped.unclippedDepth = true;
   // Two refusals that read alike are heard once.
   unclipped.label = "deep";
+  TextureDesc bright{};
+  bright.width = 4;
+  bright.height = 4;
+  bright.renderTarget = true;
+  bright.format = TextureFormat::rg16float;
+  TextureDesc brighter = bright;
+  brighter.width = 8;
+  brighter.format = TextureFormat::r32float;
+  BindingMap declared;
+  declared.push(
+      row(0, ResourceKind::StorageTexture, BindingMap::kStageCompute, 0));
+  declared.finalize();
+  const std::vector<uint8_t> map = declared.toBlob();
+  ShaderModuleDesc storing{};
+  storing.bindingMapBytes = map.data();
+  storing.bindingMapSize = static_cast<uint32_t>(map.size());
 
   SECTION("a device met late refuses the multisampled array it lacks")
   {
@@ -1312,6 +1328,41 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
     CHECK(contains(heard[4], "pipeline"));
     CHECK(contains(heard[4], "exceeds device maximum of 4"));
   }
+  SECTION("a device met late refuses the float target and storage it lacks")
+  {
+    rcp<Texture> half = recorder.makeTexture(bright);
+    rcp<Texture> whole = recorder.makeTexture(brighter);
+    rcp<ShaderModule> module = recorder.makeShaderModule(storing);
+    REQUIRE(half != nullptr);
+    REQUIRE(whole != nullptr);
+    REQUIRE(module != nullptr);
+    replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
+    recorder.resetFrame();
+    REQUIRE(heard.size() == 4);
+    CHECK(contains(heard[1], "requires the colorBufferHalfFloat feature"));
+    CHECK(contains(heard[2], "requires the colorBufferFloat feature"));
+    CHECK(contains(heard[3], "requires the storageTextures feature"));
+
+    // One a shader loads from needs storageTextureRead as well.
+    Features stores;
+    stores.storageTextures = true;
+    CHECK_FALSE(declaresMissingStorageTexture(stores, map.data(), map.size()));
+    BindingMap::Entry loaded = row(
+        0,
+        ResourceKind::StorageTexture,
+        BindingMap::kStageCompute,
+        0);
+    loaded.minBindingSize = (2u << 8) |
+                            static_cast<uint32_t>(TextureFormat::r32float);
+    BindingMap loading;
+    loading.push(loaded);
+    loading.finalize();
+    const std::vector<uint8_t> loads = loading.toBlob();
+    CHECK(declaresMissingStorageTexture(stores, loads.data(), loads.size()));
+    stores.storageTextureRead = true;
+    CHECK_FALSE(
+        declaresMissingStorageTexture(stores, loads.data(), loads.size()));
+  }
   SECTION("a device met late draws from no base it lacks")
   {
     struct Drawing : ComputeContext
@@ -1350,13 +1401,19 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
     device.editableFeatures().multisampledArrays = true;
     device.editableFeatures().multiview = true;
     device.editableFeatures().depthClipControl = true;
+    device.editableFeatures().colorBufferHalfFloat = true;
+    device.editableFeatures().colorBufferFloat = true;
+    device.editableFeatures().storageTextures = true;
     rcp<Texture> made = recorder.makeTexture(layers);
     rcp<Pipeline> pipeline = recorder.makePipeline(viewed);
     rcp<Pipeline> deep = recorder.makePipeline(unclipped);
+    rcp<Texture> half = recorder.makeTexture(bright);
+    rcp<Texture> whole = recorder.makeTexture(brighter);
+    rcp<ShaderModule> module = recorder.makeShaderModule(storing);
     recorder.beginRenderPass(views)->finish();
     replayOreStream(device, stream.commandBytes(), stream.blobBytes(), table);
     recorder.resetFrame();
-    REQUIRE(heard.size() == 5);
+    REQUIRE(heard.size() == 8);
     for (size_t i = 1; i < heard.size(); ++i)
       CHECK(contains(heard[i], "the device refused it"));
   }

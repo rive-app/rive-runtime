@@ -565,7 +565,6 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   f.float32Filterable = !GLAD_GL_version_es;
 #endif
   // GLES3 / WebGL2 baseline capabilities.
-  f.colorBufferFloat = false; // Requires EXT_color_buffer_float.
   f.perTargetBlend = f.perTargetWriteMask = glEnableTargetState();
   f.textureViewSampling = false; // No glTextureView on GLES3.
   f.drawBaseInstance = false;
@@ -614,6 +613,18 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   f.maxVertexAttributes = maxVertexAttribs;
   f.maxSamplers = maxTexUnits;
   f.maxSamples = std::max(maxSamples, 1);
+#ifndef RIVE_WEBGL
+  // GL and GLES render to every float format with no extension from 3.2.
+  GLint major = 0, minor = 0;
+  glGetIntegerv(GL_MAJOR_VERSION, &major);
+  glGetIntegerv(GL_MINOR_VERSION, &minor);
+  if (major > 3 || (major == 3 && minor >= 2))
+  {
+    f.colorBufferFloat = true;
+    f.colorBufferHalfFloat = true;
+    f.colorBufferPackedFloat = true;
+  }
+#endif
   // Never below the default so scripts stay portable to D3D11.
   f.minUniformBufferOffsetAlignment = std::max(
       f.minUniformBufferOffsetAlignment,
@@ -640,6 +651,8 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       f.colorBufferHalfFloat = true;
       f.colorBufferPackedFloat = true;
     }
+    else if (strcmp(ext, "GL_EXT_color_buffer_half_float") == 0)
+      f.colorBufferHalfFloat = true;
     else if (strcmp(ext, "GL_EXT_texture_filter_anisotropic") == 0)
       f.anisotropicFiltering = true;
     else if (strcmp(ext, "GL_KHR_texture_compression_astc_ldr") == 0)

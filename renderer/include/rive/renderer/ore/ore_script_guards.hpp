@@ -45,8 +45,9 @@ bool validateSampleCount(
     std::string* outError);
 
 // An integer format takes one sample. Once the device's features are known it
-// needs integerTextures, BC formats need bc, and r11g11b10float made a render
-// target needs colorBufferPackedFloat.
+// needs integerTextures, BC formats need bc, and a float format made a render
+// target needs colorBufferHalfFloat for 16 bits, colorBufferFloat for 32 and
+// colorBufferPackedFloat for r11g11b10float.
 bool validateTextureFormat(
     const Context* context,
     TextureFormat format,
@@ -122,6 +123,11 @@ inline constexpr char
     kNoMultisampledArrays[] = "GPUTexture.new: a multisampled 2D array "
                               "requires the multisampledArrays feature, which "
                               "the active backend does not support";
+
+inline constexpr char
+    kNoShaderStorageTextures[] = "the shader declares a storage texture, which "
+                                 "requires the storageTextures feature, and "
+                                 "storageTextureRead to load from one";
 
 // Multiview needs a device that has it, and draws kMultiviewViews. A pass's
 // attachments are then array views of that many layers.

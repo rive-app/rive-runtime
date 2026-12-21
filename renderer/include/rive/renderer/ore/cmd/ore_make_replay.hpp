@@ -643,7 +643,14 @@ inline bool replayOreLifecycle(
       // The note carries full compiler output; deferred recording
       // accepted this module, so replay is where the failure exists.
       OwnRefusal refusal(ctx);
-      auto module = ctx.makeShaderModule(d);
+      rcp<ShaderModule> module;
+      if (ctx.featuresKnown() && declaresMissingStorageTexture(
+                                     ctx.features(),
+                                     d.bindingMapBytes,
+                                     d.bindingMapSize))
+        ctx.setLastError("%s", kNoShaderStorageTextures);
+      else
+        module = ctx.makeShaderModule(d);
       setMade(
           m.id,
           m.generation,

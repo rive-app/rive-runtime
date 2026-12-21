@@ -261,6 +261,30 @@ bool validateColorRequiresFragment(
 // as GLES 3.0 multisamples no integer format.
 bool validateColorTargets(const PipelineDesc& desc, std::string* outError);
 
+// Whether a shader's binding map declares a storage texture a device with
+// `features` lacks.
+inline bool declaresMissingStorageTexture(
+    const Features& features,
+    const uint8_t* mapBytes,
+    size_t mapSize)
+{
+  if (features.storageTextures && features.storageTextureRead)
+    return false;
+  BindingMap map;
+  if (mapSize == 0 || !BindingMap::fromBlob(mapBytes, mapSize, &map))
+    return false;
+  for (size_t i = 0; i < map.size(); ++i)
+  {
+    const BindingMap::Entry& e = map.at(i);
+    if (e.kind == ResourceKind::StorageTexture &&
+        (!features.storageTextures || storageTextureLoads(e.minBindingSize)))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 // A layout declares an integer texture only where the pipeline's entry points
 // do, and the same kind of one, and a storage texture of the format and access
 // they declare.

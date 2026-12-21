@@ -46,6 +46,8 @@ inline bool drawsFromBase(
     return true;
   if (table != nullptr)
     table->fail(refused);
+  else
+    RIVE_WARN_THROTTLED("rive ore replay: %s\n", refused.c_str());
   return false;
 }
 

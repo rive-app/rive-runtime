@@ -2474,6 +2474,24 @@ bool validateUnclippedDepth(
       outError);
 }
 
+// The bits of a channel of a float color format, zero for any other.
+static uint32_t floatFormatBits(TextureFormat format)
+{
+  switch (format)
+  {
+    case TextureFormat::rgba16float:
+    case TextureFormat::rg16float:
+    case TextureFormat::r16float:
+      return 16;
+    case TextureFormat::rgba32float:
+    case TextureFormat::rg32float:
+    case TextureFormat::r32float:
+      return 32;
+    default:
+      return 0;
+  }
+}
+
 bool validateTextureFormat(
     const Context* context,
     TextureFormat format,
@@ -2515,7 +2533,26 @@ bool validateTextureFormat(
         "support",
         outError);
   }
-  return true;
+  // GL without the extension leaves every pass into one incomplete.
+  const char* lacks = !renderTarget ? nullptr
+                      : floatFormatBits(format) == 16 &&
+                              !features.colorBufferHalfFloat
+                          ? "colorBufferHalfFloat"
+                      : floatFormatBits(format) == 32 &&
+                              !features.colorBufferFloat
+                          ? "colorBufferFloat"
+                          : nullptr;
+  if (lacks == nullptr)
+    return true;
+  char message[192];
+  snprintf(
+      message,
+      sizeof(message),
+      "GPUTexture.new: a %u bit float format as a renderTarget requires the "
+      "%s feature, which the active backend does not support",
+      floatFormatBits(format),
+      lacks);
+  return scriptGuardFailed(message, outError);
 }
 
 // Core WebGPU renders to neither rgba8snorm nor a compressed format.
