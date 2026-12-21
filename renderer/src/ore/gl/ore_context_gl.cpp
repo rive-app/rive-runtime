@@ -2204,6 +2204,8 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
   }
   // The host's flush can leave a scissor enabled.
   glDisable(GL_SCISSOR_TEST);
+  // Its advanced blend equation would fail a draw to several targets.
+  glBlendEquation(GL_FUNC_ADD);
 
   // Hashes what decides completeness. A stale match only skips the report.
   uint64_t attachmentKey = 14695981039346656037ull;

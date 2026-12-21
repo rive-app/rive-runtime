@@ -490,6 +490,40 @@ void runMultisampledReadScenario(TestingWindow* window)
   ore_gm::invalidateGLStateAfterOre(renderContext);
   window->endFrame();
 }
+
+void runAdvancedEquationScenario(TestingWindow* window)
+{
+  auto* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  auto& ctx = *renderContext->getOreContext();
+  if (!renderContext->platformFeatures().supportsBlendAdvancedKHR)
+  {
+    WARN("no advanced blend equations on this context; skipping");
+    return;
+  }
+  auto canvas = renderContext->makeRenderCanvas(4, 4);
+  REQUIRE(canvas != nullptr);
+  auto target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  window->beginFrame({.name = "ore_gl_advanced_equation", .doClear = true});
+  oreGM.beginFrame(renderContext);
+  // What a 2D draw with an advanced blend mode leaves set.
+  glBlendEquation(GL_SCREEN_KHR);
+  RenderPassDesc desc{};
+  desc.colorAttachments[0].view = target.get();
+  desc.colorCount = 1;
+  auto pass = ctx.beginRenderPass(desc);
+  REQUIRE(pass != nullptr);
+  GLint equation = 0;
+  glGetIntegerv(GL_BLEND_EQUATION_RGB, &equation);
+  CHECK(equation == GL_FUNC_ADD);
+  pass->finish();
+  oreGM.endFrame(renderContext);
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+}
 } // namespace
 
 TEST_CASE(
@@ -525,6 +559,15 @@ TEST_CASE(
   if (ore_test::runOnBackends(
           ore_test::kGLBackends,
           &runMultisampledReadScenario) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+// GL refuses a draw to several targets while one keeps an advanced equation.
+TEST_CASE("ore GL drops an advanced blend equation 2D left", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          &runAdvancedEquationScenario) == 0)
     WARN("no Ore GL backend available headless; skipping");
 }
 #endif // ORE_BACKEND_GL
