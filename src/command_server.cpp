@@ -925,6 +925,10 @@ static void mapSemanticsDiffToViewSpace(
 
 void CommandServer::checkPropertySubscriptions()
 {
+  // Several subscriptions can resolve to the same property. Clear the change
+  // flags only after every subscription has been served, otherwise the first
+  // subscription consumes the change and the others never report it.
+  std::vector<ViewModelInstanceValueRuntime*> changedProperties;
   for (auto& subscription : m_propertySubscriptions)
   {
     uint64_t requestId = subscription.requestId;
@@ -938,7 +942,7 @@ void CommandServer::checkPropertySubscriptions()
       {
         if (property->hasChanged())
         {
-          property->clearChanges();
+          changedProperties.push_back(property);
           switch (data.metaData.type)
           {
             // These don't have values but are still valid
@@ -1035,6 +1039,10 @@ void CommandServer::checkPropertySubscriptions()
         }
       }
     }
+  }
+  for (auto* property : changedProperties)
+  {
+    property->clearChanges();
   }
 }
 
