@@ -4183,6 +4183,105 @@ void showVolume(TestingWindow* window, bool rendered)
 void sampleVolume(TestingWindow* window) { showVolume(window, false); }
 void renderVolumeSlices(TestingWindow* window) { showVolume(window, true); }
 
+// Two targets of one pipeline blend and mask unlike each other, where the
+// device has perTargetBlend and perTargetWriteMask. It needs no compute, so
+// it runs on GL too.
+void blendAndMaskEachTarget(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (!ctx.features().perTargetBlend || !ctx.features().perTargetWriteMask)
+  {
+    WARN("the device blends and masks every target alike; skipping");
+    return;
+  }
+  // Each pipeline's second target, then its first.
+  constexpr int kTargets = 4;
+  rcp<RenderCanvas> canvases[kTargets];
+  rcp<TextureView> targets[kTargets];
+  for (int i = 0; i < kTargets; ++i)
+  {
+    canvases[i] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvases[i] != nullptr);
+    targets[i] = ctx.wrapCanvasTexture(canvases[i].get());
+    REQUIRE(targets[i] != nullptr);
+  }
+
+  const Shader shader = bakedShaderAt(ctx, 12);
+  const std::string vertex = shader.physical("vs_layered");
+  const std::string fragment = shader.physical("fs_layered");
+  PipelineDesc desc{};
+  desc.vertexModule = shader.moduleFor("vs_layered");
+  desc.fragmentModule = shader.moduleFor("fs_layered");
+  desc.vertexEntryPoint = vertex.c_str();
+  desc.fragmentEntryPoint = fragment.c_str();
+  desc.colorTargets[0].format = targets[0]->texture()->format();
+  desc.colorTargets[1].format = desc.colorTargets[0].format;
+  desc.colorCount = 2;
+  PipelineDesc added = desc;
+  added.colorTargets[1].blendEnabled = true;
+  added.colorTargets[1].blend.dstColor = BlendFactor::one;
+  added.colorTargets[1].blend.dstAlpha = BlendFactor::one;
+  PipelineDesc masked = desc;
+  masked.colorTargets[0].writeMask = ColorWriteMask::red;
+
+  beginOreFrame(window, oreGM, renderContext);
+  int target = 0;
+  for (const PipelineDesc& each : {added, masked})
+  {
+    std::string error;
+    rcp<Pipeline> pipeline = ctx.makePipeline(each, &error);
+    INFO("makePipeline: " << error);
+    REQUIRE(pipeline != nullptr);
+    RenderPassDesc into = clearInto(targets[target + 1].get());
+    into.colorAttachments[1] = into.colorAttachments[0];
+    into.colorAttachments[0].view = targets[target].get();
+    for (uint32_t i = 0; i < 2; ++i)
+      into.colorAttachments[i]
+          .clearColor = {10 / 255.f, 100 / 255.f, 50 / 255.f, 1.f};
+    into.colorCount = 2;
+    ctx.clearLastError();
+    auto pass = ctx.beginRenderPass(into);
+    INFO("beginRenderPass: " << ctx.lastError());
+    REQUIRE(pass != nullptr);
+    pass->setPipeline(pipeline.get());
+    // GL zeroes it at once, which must leave each target its mask.
+    TextureDesc several{};
+    several.width = 4;
+    several.height = 4;
+    several.format = TextureFormat::rgba8unorm;
+    several.renderTarget = true;
+    several.sampleCount = 4;
+    REQUIRE(ctx.makeTexture(several) != nullptr);
+    pass->draw(3);
+    pass->finish();
+    target += 2;
+  }
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+
+  // The shader writes 240, 15, 40 over a clear to 10, 100, 50.
+  static const char* const kChecks[kTargets] = {
+      "a target beside a blended one does not blend",
+      "a target blends beside one that does not",
+      "a target takes a write mask of its own",
+      "a target beside a masked one is written whole"};
+  const uint8_t kExpected[kTargets][3] =
+      {{240, 15, 40}, {250, 115, 90}, {240, 100, 50}, {240, 15, 40}};
+  for (int i = 0; i < kTargets; ++i)
+  {
+    INFO(kChecks[i]);
+    const std::vector<uint8_t> px = readCanvas(window, canvases[i].get());
+    expectPixel(px, kSize / 2, kSize / 2, kExpected[i]);
+  }
+}
+
 // A triangle past the far plane lands only where a pipeline leaves depth
 // unclipped, and a 32 bit float texture read between two texels gives their
 // mean. Each where the device has the feature, and is refused where not. It
@@ -7576,6 +7675,12 @@ TEST_CASE("ore metal draws every slice of a 3d texture", "[ore]")
   ore_test::runOnBackends(kMetal, renderVolumeSlices);
 }
 
+TEST_CASE("ore metal blends and masks each color target apart", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, blendAndMaskEachTarget) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal renders and reads integer textures exactly", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, renderIntegers) == 0)
@@ -7851,6 +7956,12 @@ TEST_CASE("ore vulkan draws every slice of a 3d texture", "[ore]")
   ore_test::runOnBackends(kVulkan, renderVolumeSlices);
 }
 
+TEST_CASE("ore vulkan blends and masks each color target apart", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, blendAndMaskEachTarget) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
 TEST_CASE("ore vulkan renders and reads integer textures exactly", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, renderIntegers) == 0)
@@ -8120,6 +8231,12 @@ TEST_CASE("ore d3d11 draws every slice of a 3d texture", "[ore]")
   if (ore_test::runOnBackends(kD3D11, sampleVolume) == 0)
     WARN("Direct3D 11 is not available headless; skipping");
   ore_test::runOnBackends(kD3D11, renderVolumeSlices);
+}
+
+TEST_CASE("ore d3d11 blends and masks each color target apart", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, blendAndMaskEachTarget) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
 }
 
 TEST_CASE("ore d3d11 renders and reads integer textures exactly", "[ore]")
@@ -8393,6 +8510,12 @@ TEST_CASE("ore d3d12 draws every slice of a 3d texture", "[ore]")
   ore_test::runOnBackends(kD3D12, renderVolumeSlices);
 }
 
+TEST_CASE("ore d3d12 blends and masks each color target apart", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, blendAndMaskEachTarget) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d12 renders and reads integer textures exactly", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, renderIntegers) == 0)
@@ -8662,6 +8785,12 @@ TEST_CASE("ore wgpu draws every slice of a 3d texture", "[ore]")
   ore_test::runOnBackends(kWGPU, renderVolumeSlices);
 }
 
+TEST_CASE("ore wgpu blends and masks each color target apart", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, blendAndMaskEachTarget) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
 TEST_CASE("ore wgpu renders and reads integer textures exactly", "[ore]")
 {
   if (ore_test::runOnBackends(kWGPU, renderIntegers) == 0)
@@ -8809,6 +8938,13 @@ TEST_CASE("ore gl uploads compressed blocks in rows", "[ore][gl]")
       0)
     WARN("no Ore GL backend available headless; skipping");
   ore_test::runOnBackends(ore_test::kGLBackends, uploadCompressedRecorded);
+}
+
+TEST_CASE("ore gl blends and masks each color target apart", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, blendAndMaskEachTarget) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
 }
 
 TEST_CASE("ore gl renders and reads integer textures exactly", "[ore][gl]")

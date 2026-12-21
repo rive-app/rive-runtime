@@ -410,13 +410,16 @@ void ContextGL::glZeroNewTextures(const RenderPassDesc& desc, bool complete)
   zeroNewTextures(desc, whole);
 }
 
+#ifndef RIVE_WEBGL
 void ContextGL::glZeroRenderbuffer(TextureGL* texture)
 {
   // A texture can be made inside a pass, which keeps what it had set.
   GLint draw = 0, stencilMask = 0, stencilBackMask = 0;
   GLboolean colorMask[4], depthMask;
   glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+  // The first draw buffer's, the only one the clear below goes through.
   glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+  const bool apart = m_features.perTargetWriteMask;
   glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
   glGetIntegerv(GL_STENCIL_WRITEMASK, &stencilMask);
   glGetIntegerv(GL_STENCIL_BACK_WRITEMASK, &stencilBackMask);
@@ -432,7 +435,8 @@ void ContextGL::glZeroRenderbuffer(TextureGL* texture)
       texture->m_glRenderbuffer);
   if (point == GL_COLOR_ATTACHMENT0)
   {
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    const GLboolean all[4] = {GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE};
+    glFirstTargetWriteMask(apart, all);
     const GLuint none[4] = {};
     const GLfloat clear[4] = {};
     if (textureFormatIsUint(texture->format()))
@@ -457,7 +461,7 @@ void ContextGL::glZeroRenderbuffer(TextureGL* texture)
   glFramebufferRenderbuffer(GL_DRAW_FRAMEBUFFER, point, GL_RENDERBUFFER, 0);
 
   glBindFramebuffer(GL_DRAW_FRAMEBUFFER, draw);
-  glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+  glFirstTargetWriteMask(apart, colorMask);
   glDepthMask(depthMask);
   glStencilMaskSeparate(GL_FRONT, stencilMask);
   glStencilMaskSeparate(GL_BACK, stencilBackMask);
@@ -466,6 +470,7 @@ void ContextGL::glZeroRenderbuffer(TextureGL* texture)
     glEnable(GL_SCISSOR_TEST);
   }
 }
+#endif
 
 TextureGL* ContextGL::resolvedCopy(TextureGL* texture)
 {
@@ -547,8 +552,7 @@ std::unique_ptr<ContextGL> ContextGL::Make()
 #endif
   // GLES3 / WebGL2 baseline capabilities.
   f.colorBufferFloat = false; // Requires EXT_color_buffer_float.
-  f.perTargetBlend = false;   // GLES3: global blend only.
-  f.perTargetWriteMask = false;
+  f.perTargetBlend = f.perTargetWriteMask = glEnableTargetState();
   f.textureViewSampling = false; // No glTextureView on GLES3.
   f.drawBaseInstance = false;
   f.depthBiasClamp = false; // GLES3 glPolygonOffset has no clamp param.

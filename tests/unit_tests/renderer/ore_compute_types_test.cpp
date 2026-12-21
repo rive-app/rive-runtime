@@ -1265,6 +1265,36 @@ TEST_CASE("replay tells the recording thread what it could not do", "[ore]")
     CHECK(validateScriptPipeline(&recorder, masked, &refused));
     CHECK_FALSE(validateScriptPipeline(&device, masked, &refused));
     CHECK(contains(refused, "requires the perTargetWriteMask feature"));
+    // One blend state there too, which an integer target cannot share.
+    PipelineDesc split{};
+    split.colorCount = 2;
+    split.colorTargets[0].format = TextureFormat::rgba8unorm;
+    split.colorTargets[1].format = TextureFormat::rgba8unorm;
+    split.colorTargets[0].blendEnabled = true;
+    CHECK(validateScriptPipeline(&recorder, split, &refused));
+    CHECK_FALSE(validateScriptPipeline(&device, split, &refused));
+    CHECK(contains(
+        refused,
+        "color target 1: blending unlike color target 0's requires the "
+        "perTargetBlend feature"));
+    split.colorTargets[1].blendEnabled = true;
+    CHECK(validateScriptPipeline(&device, split, &refused));
+    split.colorTargets[1].blend.dstAlpha = BlendFactor::one;
+    CHECK_FALSE(validateScriptPipeline(&device, split, &refused));
+    split.colorTargets[1] = split.colorTargets[0];
+    split.colorTargets[0].format = TextureFormat::rgba8uint;
+    split.colorTargets[0].blendEnabled = false;
+    CHECK_FALSE(validateScriptPipeline(&device, split, &refused));
+    device.editableFeatures().perTargetBlend = true;
+    CHECK(validateScriptPipeline(&device, split, &refused));
+    split.colorTargets[1].writeMask = ColorWriteMask::red;
+    CHECK_FALSE(validateScriptPipeline(&device, split, &refused));
+    CHECK(contains(
+        refused,
+        "color target 1: a write mask unlike color target 0's requires the "
+        "perTargetWriteMask feature"));
+    device.editableFeatures().perTargetWriteMask = true;
+    CHECK(validateScriptPipeline(&device, split, &refused));
     PipelineDesc dense{};
     dense.sampleCount = 8;
     rcp<Pipeline> tooDense = recorder.makePipeline(dense);

@@ -12,6 +12,16 @@ namespace rive::ore
 class ContextGL;
 class TextureGL;
 
+// Whether the context sets blend and write mask per draw buffer, which this
+// also turns on.
+bool glEnableTargetState();
+
+#ifndef RIVE_WEBGL
+// Sets the first draw buffer's write mask, and with `apart` leaves the others
+// what a pass gave them.
+void glFirstTargetWriteMask(bool apart, const GLboolean mask[4]);
+#endif
+
 class RenderPassGL : public RenderPass
 {
 public:

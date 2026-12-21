@@ -78,6 +78,25 @@ typedef void (GLAD_API_PTR* PFNGLCOPYIMAGESUBDATARIVEPROC) (GLuint srcName, GLen
 GLAPI PFNGLCOPYIMAGESUBDATARIVEPROC glad_glCopyImageSubDataRIVE;
 #define glCopyImageSubDataRIVE glad_glCopyImageSubDataRIVE
 
+// Blend and color mask per draw buffer under whichever names the context has
+// them: desktop GL 4.0, GLES 3.2, OES_draw_buffers_indexed or
+// EXT_draw_buffers_indexed.
+GLAPI int GLAD_RIVE_draw_buffers_indexed;
+typedef void (GLAD_API_PTR* PFNGLENABLEIRIVEPROC) (GLenum target, GLuint index);
+typedef void (GLAD_API_PTR* PFNGLBLENDFUNCSEPARATEIRIVEPROC) (GLuint buf, GLenum srcRGB, GLenum dstRGB, GLenum srcAlpha, GLenum dstAlpha);
+typedef void (GLAD_API_PTR* PFNGLBLENDEQUATIONSEPARATEIRIVEPROC) (GLuint buf, GLenum modeRGB, GLenum modeAlpha);
+typedef void (GLAD_API_PTR* PFNGLCOLORMASKIRIVEPROC) (GLuint index, GLboolean r, GLboolean g, GLboolean b, GLboolean a);
+GLAPI PFNGLENABLEIRIVEPROC glad_glEnableiRIVE;
+#define glEnableiRIVE glad_glEnableiRIVE
+GLAPI PFNGLENABLEIRIVEPROC glad_glDisableiRIVE;
+#define glDisableiRIVE glad_glDisableiRIVE
+GLAPI PFNGLBLENDFUNCSEPARATEIRIVEPROC glad_glBlendFuncSeparateiRIVE;
+#define glBlendFuncSeparateiRIVE glad_glBlendFuncSeparateiRIVE
+GLAPI PFNGLBLENDEQUATIONSEPARATEIRIVEPROC glad_glBlendEquationSeparateiRIVE;
+#define glBlendEquationSeparateiRIVE glad_glBlendEquationSeparateiRIVE
+GLAPI PFNGLCOLORMASKIRIVEPROC glad_glColorMaskiRIVE;
+#define glColorMaskiRIVE glad_glColorMaskiRIVE
+
 #ifndef GL_ANGLE_polygon_mode
 #define GL_ANGLE_polygon_mode 1
 #define GL_POLYGON_MODE_ANGLE 0x0B40

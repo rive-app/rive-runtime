@@ -106,9 +106,10 @@ bool validateStorageTexture(
     std::string* outError);
 
 // Once the device's features are known, a color target of an integer format
-// needs integerTextures, and perTargetWriteMask to be masked off beside
-// targets that are written.
-bool validateColorTargetFormats(
+// needs integerTextures, a write mask unlike the first target's needs
+// perTargetWriteMask, and blending unlike the first target's needs
+// perTargetBlend.
+bool validateColorTargetFeatures(
     const Context* context,
     const PipelineDesc& desc,
     std::string* outError);

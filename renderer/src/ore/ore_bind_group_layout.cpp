@@ -2342,7 +2342,37 @@ static bool integerFormatsUnsupported(const char* call, std::string* outError)
   return scriptGuardFailed(message, outError);
 }
 
-bool validateColorTargetFormats(
+static bool blendsAlike(const ColorTargetState& a, const ColorTargetState& b)
+{
+  if (!a.blendEnabled || !b.blendEnabled)
+    return a.blendEnabled == b.blendEnabled;
+  return a.blend.srcColor == b.blend.srcColor &&
+         a.blend.dstColor == b.blend.dstColor &&
+         a.blend.colorOp == b.blend.colorOp &&
+         a.blend.srcAlpha == b.blend.srcAlpha &&
+         a.blend.dstAlpha == b.blend.dstAlpha &&
+         a.blend.alphaOp == b.blend.alphaOp;
+}
+
+static bool targetStateUnsupported(
+    uint32_t target,
+    const char* state,
+    const char* feature,
+    std::string* outError)
+{
+  char message[192];
+  snprintf(
+      message,
+      sizeof(message),
+      "GPUPipeline.new: color target %u: %s unlike color target 0's requires "
+      "the %s feature, which the active backend does not support",
+      target,
+      state,
+      feature);
+  return scriptGuardFailed(message, outError);
+}
+
+bool validateColorTargetFeatures(
     const Context* context,
     const PipelineDesc& desc,
     std::string* outError)
@@ -2352,27 +2382,22 @@ bool validateColorTargetFormats(
     return true;
   }
   const Features& features = context->features();
-  bool written = false;
-  for (uint32_t i = 0; i < desc.colorCount; ++i)
-    written = written || desc.colorTargets[i].writeMask != ColorWriteMask::none;
+  const ColorTargetState& first = desc.colorTargets[0];
   for (uint32_t i = 0; i < desc.colorCount; ++i)
   {
     const ColorTargetState& target = desc.colorTargets[i];
-    if (!textureFormatIsUint(target.format))
-      continue;
-    if (!features.integerTextures)
+    if (textureFormatIsUint(target.format) && !features.integerTextures)
       return integerFormatsUnsupported("GPUPipeline.new", outError);
-    // One mask serves every target there, so the integer one would be written
-    // with the rest, or the rest masked with it.
-    if (written && target.writeMask == ColorWriteMask::none &&
-        !features.perTargetWriteMask)
+    if (!features.perTargetWriteMask && target.writeMask != first.writeMask)
     {
-      return scriptGuardFailed(
-          "GPUPipeline.new: an integer target masked off beside targets that "
-          "are written requires the perTargetWriteMask feature, which the "
-          "active backend does not support",
+      return targetStateUnsupported(
+          i,
+          "a write mask",
+          "perTargetWriteMask",
           outError);
     }
+    if (!features.perTargetBlend && !blendsAlike(target, first))
+      return targetStateUnsupported(i, "blending", "perTargetBlend", outError);
   }
   return true;
 }
@@ -3523,7 +3548,7 @@ bool validateScriptPipeline(
 {
   return validateSampleCount(context, desc.sampleCount, outError) &&
          validateVertexLayout(context, desc, outError) &&
-         validateColorTargetFormats(context, desc, outError) &&
+         validateColorTargetFeatures(context, desc, outError) &&
          validateStorageTextureLayouts(
              context,
              desc.bindGroupLayouts,

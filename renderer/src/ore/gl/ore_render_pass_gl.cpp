@@ -12,6 +12,14 @@
 #include "rive/rive_types.hpp"
 #include <algorithm>
 
+#if defined(RIVE_WEBGL)
+#include <emscripten/emscripten.h>
+#include <emscripten/html5.h>
+#elif defined(RIVE_ANDROID)
+#include <EGL/egl.h>
+#include <string>
+#endif
+
 // Core in desktop GL 3.2, EXT_depth_clamp elsewhere.
 #ifndef GL_DEPTH_CLAMP
 #define GL_DEPTH_CLAMP 0x864F
@@ -19,6 +27,140 @@
 
 namespace rive::ore
 {
+
+#if defined(RIVE_WEBGL)
+// Emscripten binds neither the extension nor its calls.
+EM_JS(
+    bool,
+    enable_OES_draw_buffers_indexed,
+    (EMSCRIPTEN_WEBGL_CONTEXT_HANDLE gl),
+    {
+      gl = GL.getContext(gl).GLctx;
+      gl.indexed = gl["getExtension"]("OES_draw_buffers_indexed");
+      return Boolean(gl.indexed);
+    });
+
+EM_JS(
+    void,
+    targetStateOES,
+    (EMSCRIPTEN_WEBGL_CONTEXT_HANDLE gl,
+     GLuint index,
+     bool blendEnabled,
+     GLenum srcColor,
+     GLenum dstColor,
+     GLenum srcAlpha,
+     GLenum dstAlpha,
+     GLenum colorOp,
+     GLenum alphaOp,
+     uint32_t writeMask),
+    {
+      gl = GL.getContext(gl).GLctx.indexed;
+      if (blendEnabled)
+      {
+        gl["enableiOES"](0x0BE2, index);
+        gl["blendFuncSeparateiOES"](
+            index,
+            srcColor,
+            dstColor,
+            srcAlpha,
+            dstAlpha);
+        gl["blendEquationSeparateiOES"](index, colorOp, alphaOp);
+      }
+      else
+      {
+        gl["disableiOES"](0x0BE2, index);
+      }
+      gl["colorMaskiOES"](
+          index,
+          (writeMask & 1) != 0,
+          (writeMask & 2) != 0,
+          (writeMask & 4) != 0,
+          (writeMask & 8) != 0);
+    });
+#elif defined(RIVE_ANDROID)
+static void (*glEnableiRIVE)(GLenum, GLuint) = nullptr;
+static void (*glDisableiRIVE)(GLenum, GLuint) = nullptr;
+static void (
+    *glBlendFuncSeparateiRIVE)(GLuint, GLenum, GLenum, GLenum, GLenum) =
+    nullptr;
+static void (*glBlendEquationSeparateiRIVE)(GLuint, GLenum, GLenum) = nullptr;
+static void (
+    *glColorMaskiRIVE)(GLuint, GLboolean, GLboolean, GLboolean, GLboolean) =
+    nullptr;
+
+template <typename Call>
+static bool loadSuffixed(Call& call, const char* name, const char* suffix)
+{
+  call = reinterpret_cast<Call>(
+      eglGetProcAddress((std::string(name) + suffix).c_str()));
+  return call != nullptr;
+}
+
+static bool loadDrawBuffersIndexed(const char* suffix)
+{
+  return loadSuffixed(glEnableiRIVE, "glEnablei", suffix) &&
+         loadSuffixed(glDisableiRIVE, "glDisablei", suffix) &&
+         loadSuffixed(
+             glBlendFuncSeparateiRIVE,
+             "glBlendFuncSeparatei",
+             suffix) &&
+         loadSuffixed(
+             glBlendEquationSeparateiRIVE,
+             "glBlendEquationSeparatei",
+             suffix) &&
+         loadSuffixed(glColorMaskiRIVE, "glColorMaski", suffix);
+}
+
+// Core in GLES 3.2, OES_draw_buffers_indexed or EXT_draw_buffers_indexed
+// below it.
+static bool findDrawBuffersIndexed()
+{
+  GLint major = 0;
+  GLint minor = 0;
+  glGetIntegerv(GL_MAJOR_VERSION, &major);
+  glGetIntegerv(GL_MINOR_VERSION, &minor);
+  bool found = (major > 3 || (major == 3 && minor >= 2)) &&
+               loadDrawBuffersIndexed("");
+  GLint extensionCount = 0;
+  glGetIntegerv(GL_NUM_EXTENSIONS, &extensionCount);
+  for (GLint i = 0; i < extensionCount && !found; ++i)
+  {
+    const char* ext = reinterpret_cast<const char*>(
+        glGetStringi(GL_EXTENSIONS, i));
+    if (ext == nullptr)
+      continue;
+    if (strcmp(ext, "GL_OES_draw_buffers_indexed") == 0)
+      found = loadDrawBuffersIndexed("OES");
+    else if (strcmp(ext, "GL_EXT_draw_buffers_indexed") == 0)
+      found = loadDrawBuffersIndexed("EXT");
+  }
+  return found;
+}
+#endif
+
+bool glEnableTargetState()
+{
+#if defined(RIVE_WEBGL)
+  return enable_OES_draw_buffers_indexed(
+      emscripten_webgl_get_current_context());
+#elif defined(RIVE_ANDROID)
+  // Once for the process, as another context's thread may be drawing.
+  static const bool found = findDrawBuffersIndexed();
+  return found;
+#else
+  return GLAD_RIVE_draw_buffers_indexed;
+#endif
+}
+
+#ifndef RIVE_WEBGL
+void glFirstTargetWriteMask(bool apart, const GLboolean mask[4])
+{
+  if (apart)
+    glColorMaskiRIVE(0, mask[0], mask[1], mask[2], mask[3]);
+  else
+    glColorMask(mask[0], mask[1], mask[2], mask[3]);
+}
+#endif
 
 static GLenum oreTopologyToGL(PrimitiveTopology topo)
 {
@@ -88,6 +230,51 @@ static GLenum oreBlendOpToGL(BlendOp op)
       return GL_MAX;
   }
   RIVE_UNREACHABLE();
+}
+
+// Blend and write mask of draw buffer `index` alone.
+static void applyTargetState(GLuint index, const ColorTargetState& target)
+{
+  const BlendState& b = target.blend;
+  const ColorWriteMask mask = target.writeMask;
+#ifdef RIVE_WEBGL
+  targetStateOES(
+      emscripten_webgl_get_current_context(),
+      index,
+      target.blendEnabled,
+      oreBlendFactorToGL(b.srcColor),
+      oreBlendFactorToGL(b.dstColor),
+      oreBlendFactorToGL(b.srcAlpha),
+      oreBlendFactorToGL(b.dstAlpha),
+      oreBlendOpToGL(b.colorOp),
+      oreBlendOpToGL(b.alphaOp),
+      static_cast<uint32_t>(mask));
+#else
+  if (target.blendEnabled)
+  {
+    glEnableiRIVE(GL_BLEND, index);
+    glBlendFuncSeparateiRIVE(
+        index,
+        oreBlendFactorToGL(b.srcColor),
+        oreBlendFactorToGL(b.dstColor),
+        oreBlendFactorToGL(b.srcAlpha),
+        oreBlendFactorToGL(b.dstAlpha));
+    glBlendEquationSeparateiRIVE(
+        index,
+        oreBlendOpToGL(b.colorOp),
+        oreBlendOpToGL(b.alphaOp));
+  }
+  else
+  {
+    glDisableiRIVE(GL_BLEND, index);
+  }
+  glColorMaskiRIVE(
+      index,
+      (mask & ColorWriteMask::red) != ColorWriteMask::none,
+      (mask & ColorWriteMask::green) != ColorWriteMask::none,
+      (mask & ColorWriteMask::blue) != ColorWriteMask::none,
+      (mask & ColorWriteMask::alpha) != ColorWriteMask::none);
+#endif
 }
 
 static GLenum oreCompareFunctionToGL(CompareFunction fn)
@@ -347,40 +534,48 @@ void RenderPassGL::setPipeline(Pipeline* pipeline)
     glDisable(GL_STENCIL_TEST);
   }
 
-  // GLES 3.0 has one blend state, which an integer target ignores, so it is
-  // the first other target's.
-  const ColorTargetState* blended = nullptr;
-  for (uint32_t i = 0; i < desc.colorCount && blended == nullptr; ++i)
+  if (m_context->features().perTargetBlend)
   {
-    if (!textureFormatIsUint(desc.colorTargets[i].format))
-      blended = &desc.colorTargets[i];
-  }
-  if (blended != nullptr && blended->blendEnabled)
-  {
-    glEnable(GL_BLEND);
-    const auto& b = blended->blend;
-    glBlendFuncSeparate(
-        oreBlendFactorToGL(b.srcColor),
-        oreBlendFactorToGL(b.dstColor),
-        oreBlendFactorToGL(b.srcAlpha),
-        oreBlendFactorToGL(b.dstAlpha));
-    glBlendEquationSeparate(
-        oreBlendOpToGL(b.colorOp),
-        oreBlendOpToGL(b.alphaOp));
+    for (uint32_t i = 0; i < desc.colorCount; ++i)
+      applyTargetState(i, desc.colorTargets[i]);
   }
   else
   {
-    glDisable(GL_BLEND);
-  }
+    // GLES 3.0 has one blend state, which an integer target ignores, so it is
+    // the first other target's.
+    const ColorTargetState* blended = nullptr;
+    for (uint32_t i = 0; i < desc.colorCount && blended == nullptr; ++i)
+    {
+      if (!textureFormatIsUint(desc.colorTargets[i].format))
+        blended = &desc.colorTargets[i];
+    }
+    if (blended != nullptr && blended->blendEnabled)
+    {
+      glEnable(GL_BLEND);
+      const auto& b = blended->blend;
+      glBlendFuncSeparate(
+          oreBlendFactorToGL(b.srcColor),
+          oreBlendFactorToGL(b.dstColor),
+          oreBlendFactorToGL(b.srcAlpha),
+          oreBlendFactorToGL(b.dstAlpha));
+      glBlendEquationSeparate(
+          oreBlendOpToGL(b.colorOp),
+          oreBlendOpToGL(b.alphaOp));
+    }
+    else
+    {
+      glDisable(GL_BLEND);
+    }
 
-  if (desc.colorCount > 0)
-  {
-    auto mask = desc.colorTargets[0].writeMask;
-    glColorMask(
-        (mask & ColorWriteMask::red) != ColorWriteMask::none,
-        (mask & ColorWriteMask::green) != ColorWriteMask::none,
-        (mask & ColorWriteMask::blue) != ColorWriteMask::none,
-        (mask & ColorWriteMask::alpha) != ColorWriteMask::none);
+    if (desc.colorCount > 0)
+    {
+      auto mask = desc.colorTargets[0].writeMask;
+      glColorMask(
+          (mask & ColorWriteMask::red) != ColorWriteMask::none,
+          (mask & ColorWriteMask::green) != ColorWriteMask::none,
+          (mask & ColorWriteMask::blue) != ColorWriteMask::none,
+          (mask & ColorWriteMask::alpha) != ColorWriteMask::none);
+    }
   }
 }
 
