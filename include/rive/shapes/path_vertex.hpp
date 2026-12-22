@@ -10,6 +10,7 @@ class PathVertex : public PathVertexBase
 
 public:
   StatusCode onAddedDirty(CoreContext* context) override;
+  bool validate(CoreContext* context) override;
   void markGeometryDirty() override;
 
 #ifdef WITH_RIVE_EDITOR

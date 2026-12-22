@@ -23,6 +23,7 @@ public:
       LinearAnimation* animation,
       KeyedProperty* keyedProperty);
   bool hasKeyedProperty() const { return m_KeyedProperty != nullptr; }
+  const KeyedProperty* keyedProperty() const { return m_KeyedProperty; }
   void addKeyFrame(std::unique_ptr<KeyFrame>);
   bool readNullObject() override;
 };

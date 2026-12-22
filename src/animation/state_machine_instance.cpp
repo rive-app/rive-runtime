@@ -523,7 +523,11 @@ public:
 #endif
     if (!searchFirst)
     {
-      m_currentState->advance(seconds, smi);
+      // Null after a transition a damaged file left leading nowhere.
+      if (m_currentState != nullptr)
+      {
+        m_currentState->advance(seconds, smi);
+      }
       updateMix(smi, seconds);
 
       if (m_stateFrom != nullptr && m_mix < 1.0f && !m_holdAnimationFrom)
@@ -564,7 +568,10 @@ public:
       }
     }
 
-    m_currentState->clearSpilledTime();
+    if (m_currentState != nullptr)
+    {
+      m_currentState->clearSpilledTime();
+    }
 
     return changedState || m_mix != 1.0f || m_waitingForExit ||
            (m_currentState != nullptr && m_currentState->keepGoing());

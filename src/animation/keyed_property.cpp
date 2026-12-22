@@ -71,7 +71,7 @@ void KeyedProperty::reportKeyedCallbacks(
     float secondsTo,
     bool isAtStartFrame) const
 {
-  if (secondsFrom == secondsTo)
+  if (secondsFrom == secondsTo || m_keyFrames.empty())
   {
     return;
   }
@@ -155,7 +155,11 @@ void KeyedProperty::apply(
   const int closestIdx = useEditor ? editorClosestFrameIndex(seconds)
                                    : closestFrameIndex(seconds);
 #else
-  assert(!m_keyFrames.empty());
+  // A damaged file can key a property with no keyframes.
+  if (m_keyFrames.empty())
+  {
+    return;
+  }
   const size_t frameCount = m_keyFrames.size();
   auto frameAt = [this](int i) -> InterpolatingKeyFrame* {
     return static_cast<InterpolatingKeyFrame*>(m_keyFrames[i].get());

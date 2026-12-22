@@ -113,6 +113,7 @@ public:
   void buildDependencies() override;
   StatusCode import(ImportStack& importStack) override;
   StatusCode onAddedDirty(CoreContext* context) override;
+  bool validate(CoreContext* context) override;
   Core* clone() const override;
   void dragView(Vec2D delta, float timeStamp, bool trackVelocity = true);
   /// Whether wheel and trackpad input may drive this view. interactive

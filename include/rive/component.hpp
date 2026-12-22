@@ -173,6 +173,7 @@ public:
   void editorClearParent();
 #endif
   void addCollapsable(DataBind* collapsable);
+  void clearCollapsables() { m_collapsables.clear(); }
 #ifdef WITH_RIVE_EDITOR
   /// Editor-only: scrub `component` from this Component's
   /// dependents list. Used by `editorOrphanCore` BEFORE freeing

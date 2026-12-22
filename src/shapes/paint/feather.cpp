@@ -42,15 +42,14 @@ void Feather::update(ComponentDirt value)
   if (hasDirt(value, ComponentDirt::Paint))
   {
     auto renderPaint = shapePaint->renderPaint();
-#ifdef WITH_RIVE_EDITOR
     // Editor files can carry ShapePaints whose mutator init
     // failed (e.g. a Fill with multiple SolidColor children — only
-    // the first wins, the rest leave `m_renderPaint` null). The
-    // runtime importer rejects such files; coop hydration accepts
-    // them. Skip the apply rather than null-deref the vtable.
+    // the first wins, the rest leave `m_renderPaint` null). Coop
+    // hydration accepts them, and so does importing a fill or stroke
+    // with no color or gradient. Skip the apply rather than null-deref
+    // the vtable.
     if (renderPaint == nullptr)
       return;
-#endif
     renderPaint->feather(strength());
   }
 

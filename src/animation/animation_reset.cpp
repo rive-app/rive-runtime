@@ -158,45 +158,28 @@ void AnimationReset::build(
     {
       continue;
     }
-    auto component = object->as<Component>();
     writeObjectId(objectId);
     writeTotalProperties((uint32_t)(last - begin));
     for (auto it = begin; it != last; ++it)
     {
       auto keyedProperty = it->property;
       auto propertyKey = keyedProperty->propertyKey();
-      // As before, a baseline property without keyframes writes its key
-      // and no value.
+      // Reading back expects a value after every key.
+      auto first = it->isBaseline ? keyedProperty->first() : nullptr;
       switch (CoreRegistry::propertyFieldId(propertyKey))
       {
         case CoreDoubleType::id:
           writePropertyKey(propertyKey);
-          if (it->isBaseline)
-          {
-            if (auto first = keyedProperty->first())
-            {
-              writePropertyValue(first->as<KeyFrameDouble>()->value());
-            }
-          }
-          else
-          {
-            writePropertyValue(CoreRegistry::getDouble(component, propertyKey));
-          }
+          writePropertyValue(
+              first != nullptr ? first->as<KeyFrameDouble>()->value()
+                               : CoreRegistry::getDouble(object, propertyKey));
           break;
         case CoreColorType::id:
           writePropertyKey(propertyKey);
-          if (it->isBaseline)
-          {
-            if (auto first = keyedProperty->first())
-            {
-              writePropertyValue((float)first->as<KeyFrameColor>()->value());
-            }
-          }
-          else
-          {
-            writePropertyValue(
-                (float)CoreRegistry::getColor(component, propertyKey));
-          }
+          writePropertyValue(
+              first != nullptr
+                  ? (float)first->as<KeyFrameColor>()->value()
+                  : (float)CoreRegistry::getColor(object, propertyKey));
           break;
       }
     }

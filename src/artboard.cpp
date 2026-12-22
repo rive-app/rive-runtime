@@ -2486,6 +2486,8 @@ void Artboard::discardBody()
   }
   m_Objects.resize(1);
   discardDataBinds();
+  // A bind into the artboard itself had registered with it.
+  clearCollapsables();
   for (auto animation : state->animations)
   {
     delete animation;

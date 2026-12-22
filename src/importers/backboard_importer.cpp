@@ -220,6 +220,23 @@ std::unordered_set<DataBind*> resolveConverterDataBinds(
   std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
     return component[a] < component[b];
   });
+  // An item whose converter leads back to its group would clone without end
+  // too.
+  for (size_t i = 0; i < count; i++)
+  {
+    if (!converters[i]->is<DataConverterGroup>())
+    {
+      continue;
+    }
+    for (auto item : converters[i]->as<DataConverterGroup>()->items())
+    {
+      auto itr = indices.find(item->converter());
+      if (itr != indices.end() && component[itr->second] == component[i])
+      {
+        item->converter(nullptr);
+      }
+    }
+  }
   std::unordered_set<DataBind*> resolved;
   for (int i : order)
   {

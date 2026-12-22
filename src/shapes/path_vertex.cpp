@@ -1,5 +1,6 @@
 #include "rive/shapes/path_vertex.hpp"
 #include "rive/shapes/path.hpp"
+#include "rive/core_context.hpp"
 
 using namespace rive;
 
@@ -23,6 +24,13 @@ StatusCode PathVertex::onAddedDirty(CoreContext* context)
   parent()->as<Path>()->addVertex(this);
 #endif
   return StatusCode::Ok;
+}
+
+bool PathVertex::validate(CoreContext* context)
+{
+  // A change to its geometry is told to the parent as a path.
+  auto coreObject = context->resolve(parentId());
+  return coreObject != nullptr && coreObject->is<Path>();
 }
 
 void PathVertex::markGeometryDirty()

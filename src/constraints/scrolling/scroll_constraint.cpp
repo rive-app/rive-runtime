@@ -1081,6 +1081,20 @@ void ScrollConstraint::virtualizeChanged()
   markConstraintDirty();
 }
 
+bool ScrollConstraint::validate(CoreContext* context)
+{
+  // Everything here reads the parent and its parent as layouts, and the
+  // artboard has no parent.
+  auto content = context->resolve(parentId());
+  if (content == nullptr || !content->is<LayoutComponent>() ||
+      content->is<Artboard>())
+  {
+    return false;
+  }
+  auto viewport = context->resolve(content->as<LayoutComponent>()->parentId());
+  return viewport != nullptr && viewport->is<LayoutComponent>();
+}
+
 StatusCode ScrollConstraint::onAddedDirty(CoreContext* context)
 {
   StatusCode result = Super::onAddedDirty(context);

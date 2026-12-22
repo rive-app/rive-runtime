@@ -137,7 +137,13 @@ void NestedArtboard::cloneReferencesInto(NestedArtboard* clone) const
   // much as the instance does, and binds the same view model instance.
   clone->m_mountedBindable = m_mountedBindable;
   clone->m_ownViewModelInstance = m_ownViewModelInstance;
-  clone->referencedArtboard(m_referencedArtboard->instance().release());
+  // A damaged artboard can fail to make an instance, which leaves the clone
+  // empty.
+  auto instance = m_referencedArtboard->instance();
+  if (instance != nullptr)
+  {
+    clone->referencedArtboard(instance.release());
+  }
 }
 
 void NestedArtboard::artboardReplacing()
@@ -359,6 +365,20 @@ void NestedArtboard::swapArtboard(
     // Unresolved target — keep the outgoing instance and its focus intact.
     return;
   }
+  // Instanced before any teardown too: a damaged artboard can fail to make
+  // one, which keeps the outgoing instance as an unresolved target does.
+  std::unique_ptr<ArtboardInstance> incoming;
+  if (artboard != nullptr && mount)
+  {
+    // The host's factory so a databound swap, possibly from another
+    // file, keeps the nested content on the hosting instance's session.
+    incoming = artboard->instance<ArtboardInstance>(
+        this->artboard() != nullptr ? this->artboard()->factory() : nullptr);
+    if (incoming == nullptr)
+    {
+      return;
+    }
+  }
 
   // Detach the outgoing instance's focus tree BEFORE teardown, while every
   // component is still alive: clearing focus runs blur callbacks
@@ -408,22 +428,18 @@ void NestedArtboard::swapArtboard(
 
   if (artboard != nullptr)
   {
-    // The host's factory so a databound swap, possibly from another
-    // file, keeps the nested content on the hosting instance's session.
-    auto artboardInstance = artboard->instance<ArtboardInstance>(
-        this->artboard() != nullptr ? this->artboard()->factory() : nullptr);
     if (artboard->stateMachineCount() > 0)
     {
 
       auto nestedStateMachine = new NestedStateMachine();
       nestedStateMachine->animationId(0);
-      nestedStateMachine->initializeAnimation(artboardInstance.get());
+      nestedStateMachine->initializeAnimation(incoming.get());
       addNestedAnimation(nestedStateMachine);
 
       m_boundNestedStateMachine.reset(static_cast<NestedStateMachine*>(
           nestedStateMachine)); // take ownership
     }
-    referencedArtboard(artboardInstance.release());
+    referencedArtboard(incoming.release());
     // The outgoing instance was destroyed by the swap above, so the
     // bindable it came from can go now.
     m_mountedBindable = viewModelInstanceArtboard->asset();
@@ -1688,6 +1704,16 @@ void NestedArtboard::remount()
     }
     return;
   }
+  // On the outgoing instance's factory, which may not be the file's (see
+  // Artboard::reinstanceNestedArtboards). Made before the outgoing one is
+  // taken apart: a damaged artboard can fail to, which leaves that one
+  // mounted.
+  auto source = m_Instance->artboardSource();
+  auto incoming = source->instance<ArtboardInstance>(m_Instance->factory());
+  if (incoming == nullptr)
+  {
+    return;
+  }
   // The outgoing instance leaves the trees it joined while it is whole, as
   // in swapArtboard.
   m_Instance->cleanupFocusTree();
@@ -1708,13 +1734,9 @@ void NestedArtboard::remount()
     resetHeldInputs();
     m_hostFlags &= ~NestedArtboardHostFlags::heldInputs;
   }
-  auto source = m_Instance->artboardSource();
   m_cumulatedSeconds = 0.0f;
-  // On the outgoing instance's factory, which may not be the file's (see
-  // Artboard::reinstanceNestedArtboards). Destroys the outgoing instance,
-  // with this host still its host.
-  referencedArtboard(
-      source->instance<ArtboardInstance>(m_Instance->factory()).release());
+  // Destroys the outgoing instance, with this host still its host.
+  referencedArtboard(incoming.release());
   for (auto* animation : m_NestedAnimations)
   {
     animation->initializeAnimation(m_Instance.get());
@@ -1796,8 +1818,14 @@ void NestedArtboard::mountDeferred()
   }
   // On the hosting instance's factory, as Artboard::reinstanceNestedArtboards
   // leaves the hosts that were instanced with it.
-  referencedArtboard(
-      source->instance<ArtboardInstance>(host->factory()).release());
+  auto instance = source->instance<ArtboardInstance>(host->factory());
+  if (instance == nullptr)
+  {
+    // A damaged artboard can fail to make one. Left empty too.
+    m_deferredEventListeners = nullptr;
+    return;
+  }
+  referencedArtboard(instance.release());
   // Artboard::volume reaches only the instances that exist when it is set,
   // so this one takes the hosting artboard's now.
   m_Instance->volume(host->volume());

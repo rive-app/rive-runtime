@@ -1456,7 +1456,7 @@ public:
 
     if (artboardClone->initialize() != StatusCode::Ok)
     {
-      artboardClone = nullptr;
+      return nullptr;
     }
 
     assert(artboardClone->isInstance());

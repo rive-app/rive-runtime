@@ -24,9 +24,10 @@ public:
       int currentIndex = int(m_items.size() - 1);
       while (currentIndex >= 0)
       {
-        if (m_items[currentIndex]->converter()->outputType() != DataType::input)
+        auto converter = m_items[currentIndex]->converter();
+        if (converter != nullptr && converter->outputType() != DataType::input)
         {
-          return m_items[currentIndex]->converter()->outputType();
+          return converter->outputType();
         }
         currentIndex--;
       }

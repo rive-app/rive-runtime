@@ -2226,6 +2226,11 @@ std::unique_ptr<ArtboardInstance> File::instanceArtboard(Artboard* ab) const
   if (ab)
   {
     auto artboardInstance = ab->instance();
+    // A damaged artboard can fail to make an instance.
+    if (artboardInstance == nullptr)
+    {
+      return nullptr;
+    }
 #ifdef WITH_RIVE_SCRIPTING_LUAU
     artboardInstance->scriptingVM(m_scriptingVM);
 #endif
