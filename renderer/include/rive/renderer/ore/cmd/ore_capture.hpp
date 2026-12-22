@@ -251,6 +251,16 @@ constexpr uint32_t oreWireHash()
   return hash;
 }
 
+// A canvas or image the host owned and a wrap names: the stream holds only
+// its id, so a replay needs its size to stand something in for it.
+struct HostSurface
+{
+  uint32_t hostId;
+  uint32_t image; // 1 for an image, 0 for a canvas
+  uint32_t width;
+  uint32_t height;
+};
+
 struct OreCapture
 {
   std::vector<uint8_t> commands, blobs;
@@ -258,12 +268,13 @@ struct OreCapture
   uint64_t frameBegin = 0;
   // Live resources the GPU wrote, so their contents are not in here.
   std::vector<ResourceHandle> gpuWritten;
+  std::vector<HostSurface> hostSurfaces;
   // The host's own notes about the frame, opaque here.
   std::vector<uint8_t> hostInfo;
 };
 
-constexpr uint8_t kCaptureMagic[8] = {'O', 'R', 'E', 'C', 'A', 'P', 0, 0};
-constexpr uint32_t kCaptureVersion = 1;
+constexpr uint8_t kCaptureMagic[8] = {'R', 'I', 'V', 'E', 'G', 'P', 'U', 'C'};
+constexpr uint32_t kCaptureVersion = 2;
 
 struct CaptureHeader
 {
@@ -274,9 +285,10 @@ struct CaptureHeader
   uint64_t commandsSize;
   uint64_t blobsSize;
   uint64_t gpuWrittenCount;
+  uint64_t hostSurfaceCount;
   uint64_t hostInfoSize;
 };
-static_assert(sizeof(CaptureHeader) == 56, "file header must be padding-free");
+static_assert(sizeof(CaptureHeader) == 64, "file header must be padding-free");
 
 inline void serializeCapture(
     const OreCapture& capture,
@@ -290,6 +302,7 @@ inline void serializeCapture(
   header.commandsSize = capture.commands.size();
   header.blobsSize = capture.blobs.size();
   header.gpuWrittenCount = capture.gpuWritten.size();
+  header.hostSurfaceCount = capture.hostSurfaces.size();
   header.hostInfoSize = capture.hostInfo.size();
   auto append = [&out](const void* data, size_t size) {
     const uint8_t* bytes = static_cast<const uint8_t*>(data);
@@ -301,6 +314,9 @@ inline void serializeCapture(
   append(
       capture.gpuWritten.data(),
       capture.gpuWritten.size() * sizeof(ResourceHandle));
+  append(
+      capture.hostSurfaces.data(),
+      capture.hostSurfaces.size() * sizeof(HostSurface));
   append(capture.hostInfo.data(), capture.hostInfo.size());
 }
 
@@ -310,12 +326,12 @@ inline const char* parseCapture(Span<const uint8_t> bytes, OreCapture& out)
   CaptureHeader header;
   if (bytes.size() < sizeof(header))
   {
-    return "not an ore capture";
+    return "not a GPU capture";
   }
   memcpy(&header, bytes.data(), sizeof(header));
   if (memcmp(header.magic, kCaptureMagic, sizeof(kCaptureMagic)) != 0)
   {
-    return "not an ore capture";
+    return "not a GPU capture";
   }
   if (header.version != kCaptureVersion || header.wireHash != oreWireHash())
   {
@@ -334,10 +350,12 @@ inline const char* parseCapture(Span<const uint8_t> bytes, OreCapture& out)
     left -= size;
     return true;
   };
-  const uint8_t *commands, *blobs, *written, *hostInfo;
+  const uint8_t *commands, *blobs, *written, *surfaces, *hostInfo;
   if (header.gpuWrittenCount > left / sizeof(ResourceHandle) ||
+      header.hostSurfaceCount > left / sizeof(HostSurface) ||
       !take(header.commandsSize, commands) || !take(header.blobsSize, blobs) ||
       !take(header.gpuWrittenCount * sizeof(ResourceHandle), written) ||
+      !take(header.hostSurfaceCount * sizeof(HostSurface), surfaces) ||
       !take(header.hostInfoSize, hostInfo) ||
       header.frameBegin > header.commandsSize)
   {
@@ -346,15 +364,15 @@ inline const char* parseCapture(Span<const uint8_t> bytes, OreCapture& out)
   out.frameBegin = header.frameBegin;
   out.commands.assign(commands, commands + header.commandsSize);
   out.blobs.assign(blobs, blobs + header.blobsSize);
-  const size_t writtenCount = static_cast<size_t>(header.gpuWrittenCount);
-  out.gpuWritten.resize(writtenCount);
-  if (writtenCount != 0)
-  {
-    memcpy(
-        out.gpuWritten.data(),
-        written,
-        writtenCount * sizeof(ResourceHandle));
-  }
+  auto entries = [](auto& to, const uint8_t* from, uint64_t count) {
+    to.resize(static_cast<size_t>(count));
+    if (!to.empty())
+    {
+      memcpy(to.data(), from, to.size() * sizeof(to[0]));
+    }
+  };
+  entries(out.gpuWritten, written, header.gpuWrittenCount);
+  entries(out.hostSurfaces, surfaces, header.hostSurfaceCount);
   out.hostInfo.assign(hostInfo, hostInfo + header.hostInfoSize);
   return nullptr;
 }
@@ -879,11 +897,14 @@ private:
 };
 
 // Captures the next frame for whoever asks. The replayer hands it every frame
-// before replaying it, so it has to be bound before the first.
+// it replays, so it has to be bound before the first.
 class OreCaptureTap
 {
 public:
   using Done = std::function<void(OreCapture)>;
+  // The size of a canvas or image a wrap names, false when it is gone.
+  using HostSize = std::function<
+      bool(const WrapCanvasViewPOD&, uint32_t&, uint32_t&)>;
 
   // Any thread. `done` runs on the replay thread.
   void request(Done done)
@@ -892,7 +913,10 @@ public:
     m_done = std::move(done);
   }
 
-  void onFrame(Span<const uint8_t> commands, Span<const uint8_t> blobs)
+  void onFrame(
+      Span<const uint8_t> commands,
+      Span<const uint8_t> blobs,
+      const HostSize& sizeOf = nullptr)
   {
     Done done;
     {
@@ -901,12 +925,57 @@ public:
     }
     if (done)
     {
-      done(m_tracker.capture(commands, blobs));
+      OreCapture capture = m_tracker.capture(commands, blobs);
+      if (sizeOf)
+      {
+        noteHostSurfaces(capture, sizeOf);
+      }
+      done(std::move(capture));
     }
     m_tracker.consume(commands, blobs);
   }
 
+  // Destroys the host replays outside any frame.
+  void onDestroys(Span<const uint8_t> commands)
+  {
+    m_tracker.consume(commands, Span<const uint8_t>());
+  }
+
 private:
+  static void noteHostSurfaces(OreCapture& capture, const HostSize& sizeOf)
+  {
+    OreCommandReader reader(
+        Span<const uint8_t>(capture.commands.data(), capture.commands.size()),
+        Span<const uint8_t>());
+    CommandType type;
+    while (reader.next(type))
+    {
+      if (type != CommandType::wrapCanvasView)
+      {
+        reader.skip(orePayloadSizeOf(type));
+        continue;
+      }
+      auto wrap = reader.read<WrapCanvasViewPOD>();
+      HostSurface surface{};
+      surface.hostId = wrap.canvasId;
+      surface.image = wrap.mode ==
+                      static_cast<uint32_t>(WrapCanvasViewMode::imageView);
+      const bool known = std::any_of(
+          capture.hostSurfaces.begin(),
+          capture.hostSurfaces.end(),
+          [&](const HostSurface& other) {
+            return other.hostId == surface.hostId &&
+                   other.image == surface.image;
+          });
+      // A target or output wrap carries its own size.
+      if (wrap.mode < static_cast<uint32_t>(WrapCanvasViewMode::targetView) &&
+          !known && sizeOf(wrap, surface.width, surface.height))
+      {
+        capture.hostSurfaces.push_back(surface);
+      }
+    }
+  }
+
   std::mutex m_mutex;
   Done m_done;
   OreCaptureTracker m_tracker;

@@ -302,10 +302,6 @@ private:
   {
     m_stats = ReplayStats{};
     m_ore.failures = replayFailures;
-    if (m_oreCaptureTap != nullptr)
-    {
-      m_oreCaptureTap->onFrame(oreCommands, oreBlobs);
-    }
     // A host submits a frame before it replays the next, which settles what
     // earlier ones read back. Only where Ore has replayed and so exists.
     if (m_oreReplayed)
@@ -667,6 +663,42 @@ private:
     // free a resource a reordered canvas segment still draws.
     hooks.filter = ReplayFilter::destroys;
     replayRenderCommands(sink.factory(), nullptr, commands, blobs, m_2d, hooks);
+#ifdef RIVE_DEFERRED_ORE
+    if (m_oreCaptureTap != nullptr)
+    {
+      // Last, so a canvas the frame made has its backing and its size.
+      m_oreCaptureTap->onFrame(
+          oreCommands,
+          oreBlobs,
+          [&](const ore::cmd::WrapCanvasViewPOD& wrap,
+              uint32_t& width,
+              uint32_t& height) {
+            if (wrap.mode ==
+                static_cast<uint32_t>(ore::cmd::WrapCanvasViewMode::imageView))
+            {
+              RenderImage* image = (wrap.canvasId & kCanvasHandleFlag)
+                                       ? canvasImage(
+                                             wrap.canvasId & kCanvasHandleMask)
+                                       : m_2d.images.get(wrap.canvasId);
+              if (image == nullptr)
+              {
+                return false;
+              }
+              width = image->width();
+              height = image->height();
+              return true;
+            }
+            gpu::RenderCanvas* canvas = contentCanvas(wrap.canvasId);
+            if (canvas == nullptr)
+            {
+              return false;
+            }
+            width = canvas->width();
+            height = canvas->height();
+            return true;
+          });
+    }
+#endif
     if (pendingBuilds != nullptr)
     {
       pendingBuilds->owed.store(holdPasses, std::memory_order_relaxed);
@@ -696,6 +728,10 @@ public:
         Span<const uint8_t>(),
         m_2d,
         hooks);
+    if (m_oreCaptureTap != nullptr)
+    {
+      m_oreCaptureTap->onDestroys(oreCommands);
+    }
     ore::cmd::OreCommandReader reader(oreCommands, Span<const uint8_t>());
     ore::cmd::CommandType type;
     while (reader.next(type))

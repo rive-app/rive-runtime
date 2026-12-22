@@ -487,6 +487,7 @@ TEST_CASE("an ore capture survives its file form", "[ore][cmd]")
   consume(tracker, frame);
   OreCapture written = capture(tracker, frame);
   written.hostInfo = {'{', '}'};
+  written.hostSurfaces = {{7, 0, 640, 360}, {2, 1, 32, 16}};
 
   std::vector<uint8_t> file;
   serializeCapture(written, file);
@@ -498,6 +499,11 @@ TEST_CASE("an ore capture survives its file form", "[ore][cmd]")
   CHECK(read.blobs == written.blobs);
   CHECK(read.frameBegin == written.frameBegin);
   CHECK(read.gpuWritten == written.gpuWritten);
+  REQUIRE(read.hostSurfaces.size() == 2);
+  CHECK(read.hostSurfaces[1].hostId == 2);
+  CHECK(read.hostSurfaces[1].image == 1);
+  CHECK(read.hostSurfaces[1].width == 32);
+  CHECK(read.hostSurfaces[1].height == 16);
   CHECK(read.hostInfo == written.hostInfo);
 
   // Short of any section, and from a build with another wire layout.
