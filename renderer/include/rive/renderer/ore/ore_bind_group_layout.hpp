@@ -198,6 +198,13 @@ bool validateRegisterLimit(
     const char* backend,
     std::string* outError);
 
+// Past its kind's count a register binds nothing or collides with our own.
+bool validateRegisterLimits(
+    const BindingMap& map,
+    uint32_t (*limitOf)(const BindingMap::Entry&),
+    const char* backend,
+    std::string* outError);
+
 // A layout reflected from another shader may number its slots differently
 // from the pipeline's, which a backend binding layout slots cannot survive.
 bool validateLayoutSlots(

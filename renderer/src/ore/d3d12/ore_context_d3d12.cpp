@@ -2536,6 +2536,16 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
 // d3d12MakePipeline
 // ============================================================================
 
+#if defined(ORE_BACKEND_D3D12)
+// Our own cbuffers take the registers from kHlslDrawBaseRegister up, and a
+// layout from another shader file can number a shader's own lower.
+static uint32_t d3d12RegisterLimit(const BindingMap::Entry& entry)
+{
+  return entry.kind == ResourceKind::UniformBuffer ? kHlslDrawBaseRegister
+                                                   : UINT32_MAX;
+}
+#endif
+
 rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
     const PipelineDesc& desc,
     std::string* outError)
@@ -2553,6 +2563,11 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
             pipeline->m_bindingMap,
             NativeSlotScope::perRegister,
             LayoutSlots::ignored,
+            &err) ||
+        !validateRegisterLimits(
+            pipeline->m_bindingMap,
+            d3d12RegisterLimit,
+            "Direct3D 12",
             &err))
     {
       if (outError)
@@ -3296,6 +3311,15 @@ rcp<ComputePipeline> ContextD3D12::makeComputePipelineImpl(
 #if defined(ORE_BACKEND_D3D12)
   auto pipeline = rcp<ComputePipelineD3D12>(
       new ComputePipelineD3D12(m_manager, desc));
+  if (std::string err; !validateRegisterLimits(
+          pipeline->m_bindingMap,
+          d3d12RegisterLimit,
+          "Direct3D 12",
+          &err))
+  {
+    refuse("GPUComputePipeline.new", err.c_str(), outError);
+    return nullptr;
+  }
   HRESULT hr = S_OK;
   pipeline->m_d3dRootSig = buildPerPipelineRootSig(
       m_d3dDevice.Get(),

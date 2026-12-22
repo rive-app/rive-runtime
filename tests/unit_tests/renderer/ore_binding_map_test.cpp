@@ -1170,4 +1170,44 @@ TEST_CASE(
   }
 }
 
+static uint32_t twoUniformRegisters(const BindingMap::Entry& entry)
+{
+  return entry.kind == ResourceKind::UniformBuffer ? 2 : UINT32_MAX;
+}
+
+TEST_CASE(
+    "register limits cover every stage of a binding map",
+    "[ore_binding_map]")
+{
+  std::string error;
+  BindingMap fits;
+  fits.push(makeEntry(0, 0, ResourceKind::UniformBuffer, 1, 1));
+  fits.push(makeEntry(0, 1, ResourceKind::SampledTexture, 9, 9));
+  fits.finalize();
+  CHECK(
+      validateRegisterLimits(fits, twoUniformRegisters, "Direct3D 12", &error));
+  CHECK(error.empty());
+
+  BindingMap past;
+  past.push(makeEntry(0, 0, ResourceKind::UniformBuffer, 0, 0));
+  past.push(makeEntry(
+      1,
+      3,
+      ResourceKind::UniformBuffer,
+      BindingMap::kAbsent,
+      BindingMap::kAbsent,
+      2,
+      BindingMap::kStageCompute));
+  past.finalize();
+  CHECK(!validateRegisterLimits(
+      past,
+      twoUniformRegisters,
+      "Direct3D 12",
+      &error));
+  CHECK(
+      error.find("@group(1) @binding(3) is register 2, past the 2") !=
+      std::string::npos);
+  CHECK(error.find("Direct3D 12") != std::string::npos);
+}
+
 } // namespace rive::ore

@@ -1037,29 +1037,6 @@ static uint32_t d3d11RegisterLimit(const BindingMap::Entry& entry)
   RIVE_UNREACHABLE();
 }
 
-// Past its kind's count a register binds nothing or collides with our own.
-static bool d3d11RegistersFit(const BindingMap& map, std::string* outError)
-{
-  for (size_t i = 0; i < map.size(); ++i)
-  {
-    const BindingMap::Entry& entry = map.at(i);
-    for (uint16_t slot : entry.backendSlot)
-    {
-      if (slot != BindingMap::kAbsent && !validateRegisterLimit(
-                                             entry.group,
-                                             entry.binding,
-                                             slot,
-                                             d3d11RegisterLimit(entry),
-                                             "Direct3D 11",
-                                             outError))
-      {
-        return false;
-      }
-    }
-  }
-  return true;
-}
-
 rcp<Pipeline> ContextD3D11::d3d11MakePipeline(
     const PipelineDesc& desc,
     std::string* outError)
@@ -1075,7 +1052,11 @@ rcp<Pipeline> ContextD3D11::d3d11MakePipeline(
             NativeSlotScope::perStage,
             LayoutSlots::ignored,
             &err) ||
-        !d3d11RegistersFit(pipeline->m_bindingMap, &err))
+        !validateRegisterLimits(
+            pipeline->m_bindingMap,
+            d3d11RegisterLimit,
+            "Direct3D 11",
+            &err))
     {
       if (outError)
         *outError = err;
@@ -1530,7 +1511,11 @@ rcp<ComputePipeline> ContextD3D11::makeComputePipelineImpl(
   auto pipeline = rcp<ComputePipelineD3D11>(new ComputePipelineD3D11(desc));
   auto module = lite_rtti_cast<ShaderModuleD3D11*>(desc.module);
   assert(module != nullptr);
-  if (std::string err; !d3d11RegistersFit(pipeline->m_bindingMap, &err))
+  if (std::string err; !validateRegisterLimits(
+          pipeline->m_bindingMap,
+          d3d11RegisterLimit,
+          "Direct3D 11",
+          &err))
   {
     refuse("GPUComputePipeline.new", err.c_str(), outError);
     return nullptr;

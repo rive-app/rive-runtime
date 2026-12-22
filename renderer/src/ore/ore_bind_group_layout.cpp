@@ -891,6 +891,32 @@ bool validateRegisterLimit(
   return false;
 }
 
+bool validateRegisterLimits(
+    const BindingMap& map,
+    uint32_t (*limitOf)(const BindingMap::Entry&),
+    const char* backend,
+    std::string* outError)
+{
+  for (size_t i = 0; i < map.size(); ++i)
+  {
+    const BindingMap::Entry& entry = map.at(i);
+    for (uint16_t slot : entry.backendSlot)
+    {
+      if (slot != BindingMap::kAbsent && !validateRegisterLimit(
+                                             entry.group,
+                                             entry.binding,
+                                             slot,
+                                             limitOf(entry),
+                                             backend,
+                                             outError))
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 SlotSpace slotSpace(BindingKind kind)
 {
   switch (kind)

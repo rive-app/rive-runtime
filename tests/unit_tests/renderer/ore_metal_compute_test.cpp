@@ -2847,9 +2847,10 @@ void drawFromThirteenthUniform(TestingWindow* window)
   }
 
   const TestingWindow::Backend backend = TestingWindow::backend();
-  // Direct3D 11 learns the register from the pipeline and 12 from the layout.
-  const bool pipelineRefused = backend == TestingWindow::Backend::d3d;
+  // Direct3D 12 holds a group's registers in its layout as well.
   const bool groupRefused = backend == TestingWindow::Backend::d3d12;
+  const bool pipelineRefused = groupRefused ||
+                               backend == TestingWindow::Backend::d3d;
   const char* const kRefusal = "is register 12, past the 12";
   const Shader shader = bakedShaderAt(ctx, 28);
   rcp<RenderCanvas> canvases[kDraws];
@@ -2878,9 +2879,11 @@ void drawFromThirteenthUniform(TestingWindow* window)
     {
       CHECK(pipelines[d] == nullptr);
       CHECK(error.find(kRefusal) != std::string::npos);
-      break;
     }
-    REQUIRE(pipelines[d] != nullptr);
+    else
+    {
+      REQUIRE(pipelines[d] != nullptr);
+    }
     BindGroupDesc descs[kGroups];
     descs[0].ubos = uniforms;
     descs[0].uboCount = 1;
@@ -2903,7 +2906,39 @@ void drawFromThirteenthUniform(TestingWindow* window)
     }
   }
 
-  const uint32_t drawn = pipelineRefused || groupRefused ? 1 : kDraws;
+  if (pipelineRefused)
+  {
+    // A layout from another shader file can number the thirteenth lower.
+    std::vector<BindGroupLayoutEntry> entries = layouts[1][1]->entries();
+    for (BindGroupLayoutEntry& entry : entries)
+      entry.nativeSlotVS = entry.nativeSlotFS = 1;
+    BindGroupLayoutDesc lowerDesc;
+    lowerDesc.groupIndex = 1;
+    lowerDesc.entries = entries.data();
+    lowerDesc.entryCount = static_cast<uint32_t>(entries.size());
+    rcp<BindGroupLayout> lower = ctx.makeBindGroupLayout(lowerDesc);
+    REQUIRE(lower != nullptr);
+    BindGroupLayout* borrowed[kGroups] = {layouts[1][0].get(), lower.get()};
+    const std::string vertex = shader.physical("vs_cover");
+    const std::string fragment = shader.physical(kFragments[1]);
+    PipelineDesc desc{};
+    desc.vertexModule = shader.moduleFor("vs_cover");
+    desc.fragmentModule = shader.moduleFor(kFragments[1]);
+    desc.vertexEntryPoint = vertex.c_str();
+    desc.fragmentEntryPoint = fragment.c_str();
+    desc.topology = PrimitiveTopology::triangleList;
+    desc.colorTargets[0].format = TextureFormat::rgba8unorm;
+    desc.colorCount = 1;
+    desc.bindGroupLayouts = borrowed;
+    desc.bindGroupLayoutCount = kGroups;
+    std::string error;
+    rcp<Pipeline> refused = ctx.makePipeline(desc, &error);
+    INFO("makePipeline with a borrowed layout: " << error);
+    CHECK(refused == nullptr);
+    CHECK(error.find(kRefusal) != std::string::npos);
+  }
+
+  const uint32_t drawn = pipelineRefused ? 1 : kDraws;
   beginOreFrame(window, oreGM, renderContext);
   for (uint32_t d = 0; d < drawn; ++d)
   {
