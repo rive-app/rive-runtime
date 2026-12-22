@@ -376,11 +376,11 @@ static GLint attachmentBitSize(GLenum attachment, GLenum sizeParam)
   return size;
 }
 
-void FramebufferRenderTargetGL::validateDepthStencilPrecisionOnce()
+bool FramebufferRenderTargetGL::validateDepthStencilPrecisionOnce()
 {
   if (m_didValidateDepthStencilPrecision)
   {
-    return;
+    return m_depthIs24BitUnorm;
   }
   m_didValidateDepthStencilPrecision = true;
 
@@ -394,12 +394,14 @@ void FramebufferRenderTargetGL::validateDepthStencilPrecisionOnce()
       isFBO0 ? GL_STENCIL : GL_STENCIL_ATTACHMENT,
       GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE);
 
-  if (depthSize < 24)
+  // 24-bit always means unorm on GL (not fp24).
+  m_depthIs24BitUnorm = depthSize == 24;
+  if (!m_depthIs24BitUnorm)
   {
     fprintf(
         stderr,
-        "RIVE WARNING: Rive requires at least 24 bits of depth "
-        "precision (%d provided).\n",
+        "RIVE ERROR: Rive requires exactly 24 bits of depth precision (%d "
+        "provided). Not drawing to this render target.\n",
         depthSize);
     fflush(stderr);
   }
@@ -413,6 +415,18 @@ void FramebufferRenderTargetGL::validateDepthStencilPrecisionOnce()
         stencilSize);
     fflush(stderr);
   }
+
+  return m_depthIs24BitUnorm;
+}
+
+bool FramebufferRenderTargetGL::depthBufferIs24BitUnorm(int desiredSampleCount)
+{
+  // Same condition as bindFramebufferForDepthStencilMode(). Otherwise Rive
+  // renders offscreen with its own 24-bit depth/stencil.
+  if (desiredSampleCount > 1 && m_sampleCount <= 1)
+    return true;
+  bindDestinationFramebuffer(GL_FRAMEBUFFER);
+  return validateDepthStencilPrecisionOnce();
 }
 
 RenderTargetGL::MSAAResolveAction FramebufferRenderTargetGL::

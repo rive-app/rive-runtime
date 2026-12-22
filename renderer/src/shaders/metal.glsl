@@ -9,6 +9,9 @@
 
 // Where the draw shaders read tessellated spokes from.
 #define @TESS_SPOKE_SOURCE TESS_SPOKE_SOURCE_TEXTURE
+// We always use Depth32Float_Stencil8 on Metal because Apple silicon doesn't
+// support Depth24Unorm_Stencil8.
+#define @DEPTH_BUFFER_IS_FLOAT32 true
 
 // #define native metal types if their names are being rewritten.
 #define _ARE_TOKEN_NAMES_PRESERVED

@@ -281,6 +281,7 @@ DrawPipelineVulkan::DrawPipelineVulkan(
           gpu::ShaderMiscFlags::loadColorFromDstTexture),
       pipelineManager->vendorID() == vkutil::vendors::ARM,
       gpu::drawTypeIsDepthStencilStroke(props.drawType),
+      !pipelineManager->vulkanContext()->supportsD24S8(),
   };
   static_assert(std::size(shaderPermutationFlags) == SPECIALIZATION_COUNT);
   static_assert(CLIPPING_SPECIALIZATION_IDX == 0);
@@ -299,7 +300,8 @@ DrawPipelineVulkan::DrawPipelineVulkan(
   static_assert(LOAD_COLOR_FROM_DST_TEXTURE_SPECIALIZATION_IDX == 13);
   static_assert(VULKAN_VENDOR_ARM_SPECIALIZATION_IDX == 14);
   static_assert(DS_STROKE_SPECIALIZATION_IDX == 15);
-  static_assert(SPECIALIZATION_COUNT == 16);
+  static_assert(DEPTH_BUFFER_IS_FLOAT32_SPECIALIZATION_IDX == 16);
+  static_assert(SPECIALIZATION_COUNT == 17);
 
   VkSpecializationMapEntry permutationMapEntries[SPECIALIZATION_COUNT];
   for (uint32_t i = 0; i < SPECIALIZATION_COUNT; ++i)

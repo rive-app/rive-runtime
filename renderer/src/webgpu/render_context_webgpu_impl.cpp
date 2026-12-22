@@ -4,6 +4,8 @@
 
 #include "rive/renderer/webgpu/render_context_webgpu_impl.hpp"
 
+#include "depth_format_probe.hpp"
+
 #include "rive/decoders/astc_footprints.hpp"
 
 #include "rive/renderer/draw.hpp"
@@ -2473,6 +2475,50 @@ void RenderTargetWebGPU::copyTargetToDstColorTexture(
   commandEncoder.CopyTextureToTexture(&src, &dst, &copySize);
 }
 
+bool RenderContextWebGPUImpl::pollDepthFormat()
+{
+  if (m_depthFormatKnown)
+    return true;
+
+#ifdef RIVE_WAGYU
+  if (m_capabilities.backendType == wgpu::BackendType::OpenGLES)
+  {
+    // Wagyu GL is always 24-bit: FBO0's own depth buffer always is, and so are
+    // offscreen depth textures. (We couldn't probe FBO0 without flashing the
+    // screen anyway.)
+    assert(!m_platformFeatures.depthBufferIsFloat32);
+    m_depthFormatKnown = true;
+    return true;
+  }
+#endif
+
+  if (m_depthFormatProbe == nullptr)
+  {
+    m_depthFormatProbe = std::make_unique<DepthFormatProbe>(
+        m_device,
+        m_queue,
+        wgpu::TextureFormat::Depth24PlusStencil8);
+  }
+
+  if (m_depthFormatProbe->isComplete())
+  {
+    // Before the probe completed, we assumed 24 bit depth.
+    assert(!m_platformFeatures.depthBufferIsFloat32);
+    if (m_depthFormatProbe->depthBufferIsFloat32())
+    {
+      // Clear the pipeline cache since pipelines built before now baked in a
+      // 24-bit depth buffer.
+      m_drawPipelines.clear();
+      m_platformFeatures.depthBufferIsFloat32 = true;
+    }
+    m_depthFormatProbe = nullptr;
+    m_depthFormatKnown = true;
+    return true;
+  }
+
+  return false;
+}
+
 rcp<RenderTargetWebGPU> RenderContextWebGPUImpl::makeRenderTarget(
     wgpu::TextureFormat framebufferFormat,
     uint32_t width,
@@ -3650,6 +3696,7 @@ wgpu::RenderPipeline RenderContextWebGPUImpl::makeDrawPipeline(
            // this if it we find ARM bugs on WebGPU that get fixed by shader
            // modifications.
       static_cast<double>(gpu::drawTypeIsDepthStencilStroke(drawType)),
+      static_cast<double>(m_platformFeatures.depthBufferIsFloat32),
   };
   static_assert(std::size(shaderPermutationFlags) == SPECIALIZATION_COUNT);
   static_assert(CLIPPING_SPECIALIZATION_IDX == 0);
@@ -3668,7 +3715,8 @@ wgpu::RenderPipeline RenderContextWebGPUImpl::makeDrawPipeline(
   static_assert(LOAD_COLOR_FROM_DST_TEXTURE_SPECIALIZATION_IDX == 13);
   static_assert(VULKAN_VENDOR_ARM_SPECIALIZATION_IDX == 14);
   static_assert(DS_STROKE_SPECIALIZATION_IDX == 15);
-  static_assert(SPECIALIZATION_COUNT == 16);
+  static_assert(DEPTH_BUFFER_IS_FLOAT32_SPECIALIZATION_IDX == 16);
+  static_assert(SPECIALIZATION_COUNT == 17);
 
   // Build a per-stage WGPUConstantEntry[] from the shader's own override
   // list.
@@ -3696,6 +3744,7 @@ wgpu::RenderPipeline RenderContextWebGPUImpl::makeDrawPipeline(
         "13",
         "14",
         "15",
+        "16",
     };
     static_assert(std::size(SpecializationIdxIDs) == SPECIALIZATION_COUNT);
 
@@ -4262,7 +4311,7 @@ public:
         assert(draw->blendMode() != BlendMode::srcOver);
         m_renderTarget->copyTargetToDstColorTexture(
             m_commandEncoder,
-            m_desc.renderTargetUpdateBounds.intersect(draw->pixelBounds()));
+            gpu::dstReadBounds(m_desc, draw));
       }
 
       beginType = DepthStencilBeginType::restartAfterDstCopy;

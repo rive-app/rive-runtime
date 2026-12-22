@@ -294,7 +294,12 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexID, _instanceID)
     pos.y = -pos.y;
   #endif
   #ifdef @RENDER_MODE_DEPTH_STENCIL
-    pos.z = packNormalizedDepth(pathZIndex, 0xffu);
+    pos.z = packNormalizedDepth(
+        pathZIndex,
+        1.,
+        0u,
+        1u,
+        uniforms.floatDepthFullCoverage);
   #endif
   }
   else

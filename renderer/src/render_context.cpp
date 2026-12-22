@@ -40,6 +40,35 @@
 
 namespace rive::gpu
 {
+#ifdef WITH_RIVE_TOOLS
+// Scales pixel bounds into a render target magnified for debugging AA.
+static IAABB magnifyBounds(IAABB bounds, float magnification)
+{
+  if (magnification == 1 || bounds.empty())
+    return bounds;
+  // Normal paths round their bounds out to the pixel grid, because with 1/2px
+  // AA outsets, that captures any pixel whose center will be within an AA ramp.
+  // Magnified paths need to round out more because their AA ramps are larger.
+  const float outset = magnification * .5f;
+  return {
+      static_cast<int32_t>(std::floor(bounds.left * magnification - outset)),
+      static_cast<int32_t>(std::floor(bounds.top * magnification - outset)),
+      static_cast<int32_t>(std::ceil(bounds.right * magnification + outset)),
+      static_cast<int32_t>(std::ceil(bounds.bottom * magnification + outset)),
+  };
+}
+#endif
+
+IAABB dstReadBounds(const FlushDescriptor& desc, const Draw* draw)
+{
+  IAABB bounds = draw->pixelBounds();
+#ifdef WITH_RIVE_TOOLS
+  // Account for debug AA magnification.
+  bounds = magnifyBounds(bounds, desc.testingOnly_magnification);
+#endif
+  return desc.renderTargetUpdateBounds.intersect(bounds);
+}
+
 // TODO: Move this variable to PlatformFeatures.
 constexpr uint32_t kMaxTextureHeight = 2048;
 constexpr size_t kMaxTessellationSpokeCount = kMaxTextureHeight *
@@ -1502,8 +1531,15 @@ void RenderContext::LogicalFlush::layoutResources(
   else
   {
     // When we don't clear, we only update the draw bounds.
+    IAABB drawBounds = m_combinedDrawBounds;
+#ifdef WITH_RIVE_TOOLS
+    // Account for debug AA magnification.
+    drawBounds = magnifyBounds(
+        drawBounds,
+        frameDescriptor.testingOnly_magnification);
+#endif
     m_flushDesc.renderTargetUpdateBounds = m_flushDesc.renderTarget->bounds()
-                                               .intersect(m_combinedDrawBounds);
+                                               .intersect(drawBounds);
   }
   if (m_flushDesc.renderTargetUpdateBounds.empty())
   {
@@ -1976,6 +2012,12 @@ void RenderContext::LogicalFlush::writeResources()
           // Update the scissor rect for this draw so we can
           // ensure it doesn't batch with draws with different
           // scissor rects.
+#ifdef WITH_RIVE_TOOLS
+          // AA magnification is a debug tool that no GMs are currently using
+          // for clips. If we ever need this, the scissor needs to account for
+          // their magnified bounds. (See magnifyBounds().)
+          assert(frameDescriptor().testingOnly_magnification == 1);
+#endif
           draw->setScissorRect(clipBoundsU16);
         }
       }
@@ -2222,7 +2264,10 @@ void RenderContext::LogicalFlush::writeResources()
     // packNormalizedDepth().) If we don't have 15 bits worth of Z in this
     // flush, shift our indices so we still light up that 15th bit.
     //
-    // The reason for this is hypothetical. Hierarchical-Z is a huge
+    // On a float buffer, this frees up more mantissa bits for coverage, which
+    // mitigates double hits. D24_S8 is already exact at any shift.
+    //
+    // The other reason is hypothetical. Hierarchical-Z is a huge
     // optimization for us (i.e., early depth discard, full chunks at a
     // time), but if the GPU doesn't use full precision for that coarse
     // discard, we will benefit from spacing our Z values as far apart as
@@ -2231,6 +2276,7 @@ void RenderContext::LogicalFlush::writeResources()
     const uint32_t zIndexMSB = math::msb(maxZIndex);
     assert(zIndexMSB <= DEPTH_Z_INDEX_BIT_COUNT);
     const uint32_t zIndexShift = DEPTH_Z_INDEX_BIT_COUNT - zIndexMSB;
+    m_flushDesc.depthZIndexShift = zIndexShift;
 #ifndef NDEBUG
     constexpr uint32_t DEPTH_Z_INDEX_MASK = (1u << DEPTH_Z_INDEX_BIT_COUNT) -
                                             1u;

@@ -17,6 +17,7 @@ class RenderTarget;
 class RenderContextGLImpl;
 class RenderContextD3DImpl;
 class RenderContextD3D12Impl;
+class RenderContextMetalImpl;
 class RenderContextWebGPUImpl;
 class VulkanContext;
 }; // namespace rive::gpu
@@ -60,5 +61,11 @@ public:
       rive::gpu::RenderContextWebGPUImpl*,
       uint32_t width,
       uint32_t height);
+
+  static rive::rcp<OffscreenRenderTarget> MakeMetal(
+      rive::gpu::RenderContextMetalImpl*,
+      uint32_t width,
+      uint32_t height,
+      bool riveRenderable);
 };
 }; // namespace rive_tests

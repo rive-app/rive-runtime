@@ -117,6 +117,12 @@ public:
 
     wgpu::DeviceDescriptor deviceDesc = {};
 #ifdef RIVE_WAGYU
+    // Request to render directly to FBO0 in GL.
+    WGPUWagyuDeviceDescriptor
+        wagyuDeviceDesc = WGPU_WAGYU_DEVICE_DESCRIPTOR_INIT;
+    wagyuDeviceDesc.wantsIndirectRendering = WGPUOptionalBool_False;
+    deviceDesc.nextInChain = reinterpret_cast<wgpu::ChainedStruct*>(
+        &wagyuDeviceDesc);
     wgpu::Limits requiredLimits = {};
     wgpu::CompatibilityModeLimits compatLimits = {};
     if (compatibilityMode)
@@ -251,6 +257,20 @@ public:
         m_device,
         m_queue,
         contextOptions);
+
+    if (m_backendParams.shaderCompilationMode !=
+        rive::gpu::ShaderCompilationMode::allowAsynchronous)
+    {
+      // Wait for the depth format probe to finish if the app doesn't allow
+      // async shader compilation. (e.g., GMs and Goldens can't ever generate
+      // shaders that use the wrong depth format, whereas a normal app can
+      // tolerate a couple frames with a few bad AA pixels before recompiling
+      // once the probe comes back.)
+      while (!impl()->pollDepthFormat())
+      {
+        emscripten_sleep(1);
+      }
+    }
 
     wgpu::AdapterInfo adapterInfo;
     m_adapter.GetInfo(&adapterInfo);

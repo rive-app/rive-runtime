@@ -311,7 +311,20 @@ private:
 
   void postFlush(const RenderContext::FlushResources&) override;
 
+#ifdef WITH_RIVE_TOOLS
+  ContextOptions m_contextOptions;
+
+  ShaderCompilationMode testingOnly_setShaderCompilationMode(
+      ShaderCompilationMode mode) override
+  {
+    ShaderCompilationMode oldMode = m_contextOptions.shaderCompilationMode;
+    m_contextOptions.shaderCompilationMode = mode;
+    return oldMode;
+  }
+#else
   const ContextOptions m_contextOptions;
+#endif
+
   const id<MTLDevice> m_gpu;
   id<MTLCommandQueue> m_commandQueue = nil;
 

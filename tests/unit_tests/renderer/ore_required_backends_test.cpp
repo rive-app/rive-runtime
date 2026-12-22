@@ -29,6 +29,9 @@ const std::vector<TestingWindow::Backend> kBuilt = {
 #if defined(ORE_BACKEND_WGPU)
     TestingWindow::Backend::wgpu,
 #endif
+#if defined(ORE_BACKEND_WGPU) && defined(RIVE_DAWN)
+    TestingWindow::Backend::dawn,
+#endif
 };
 
 void startOnly(TestingWindow*) {}

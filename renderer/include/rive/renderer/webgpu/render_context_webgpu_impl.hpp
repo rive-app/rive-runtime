@@ -13,6 +13,7 @@
 
 namespace rive::gpu
 {
+class DepthFormatProbe;
 class RenderTargetWebGPU;
 
 namespace wgsl
@@ -90,8 +91,19 @@ public:
 
   void* makeCommandBuffer() override;
   void commitCommandBuffer(void* commandBuffer) override;
+
   const ContextOptions& contextOptions() const { return m_contextOptions; }
   const Capabilities& capabilities() const { return m_capabilities; }
+
+  // WebGPU doesn't say whether Depth24PlusStencil8 is 24-bit unorm or 32-bit
+  // float, so:
+  //  - The first call to pollDepthFormat() launches a probe that creates a new
+  //    1x1 Depth24PlusStencil8 and infers its internal format.
+  //  - The same call or a subsequent call updates
+  //    PlatformFeatures::depthBufferIsFloat32 once the probe's (asynchronous)
+  //    readback arrives.
+  // Returns true once the format is known.
+  bool pollDepthFormat();
 
   virtual rcp<RenderTargetWebGPU> makeRenderTarget(
       wgpu::TextureFormat,
@@ -182,6 +194,8 @@ private:
   // Called outside the constructor so we can use virtual methods.
   void initGPUObjects();
 
+  void preBeginFrame(RenderContext*) override { pollDepthFormat(); }
+
   std::unique_ptr<BufferRing> makeUniformBufferRing(
       size_t capacityInBytes) override;
   std::unique_ptr<BufferRing> makeStorageBufferRing(
@@ -257,6 +271,11 @@ private:
   std::map<uint64_t, DrawPipeline> m_drawPipelines;
   wgpu::Sampler m_imageSamplers[ImageSampler::MAX_SAMPLER_PERMUTATIONS];
   wgpu::BindGroup m_samplerBindings;
+
+  // Probe that resolves PlatformFeatures::depthBufferIsFloat32.
+  std::unique_ptr<DepthFormatProbe> m_depthFormatProbe;
+  bool m_depthFormatKnown = false;
+
   wgpu::BindGroupLayout m_emptyBindingsLayout; // For when a set is unused.
   wgpu::Buffer m_pathPatchVertexBuffer;
   wgpu::Buffer m_pathPatchIndexBuffer;

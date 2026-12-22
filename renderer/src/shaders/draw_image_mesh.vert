@@ -113,7 +113,12 @@ IMAGE_MESH_VERTEX_MAIN(
   pos.y = -pos.y;
   #endif
   #ifdef @RENDER_MODE_DEPTH_STENCIL
-  pos.z = packNormalizedDepth(@a_imageDrawZIndex, 0xffu);
+  pos.z = packNormalizedDepth(
+      @a_imageDrawZIndex,
+      1.,
+      0u,
+      1u,
+      uniforms.floatDepthFullCoverage);
   #endif
 
   v_imageModulatedColor = unpackUnorm4x8(@a_imageDrawModulatedColor);

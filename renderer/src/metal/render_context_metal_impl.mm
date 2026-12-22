@@ -130,10 +130,11 @@ static MTLCullMode metalCullMode(gpu::CullFace cullFace)
 }
 
 // Depth/stencil attachment format for InterlockMode::depthStencil.
-// Depth24Unorm_Stencil8 doesn't exist on Apple GPUs, and the packed depth
-// values we emit are exact in float32, so this works everywhere.
+// Depth24Unorm_Stencil8 would be preferable, but it doesn't exist on Apple
+// family GPUs. So use MTLPixelFormatDepth32Float_Stencil8, which is supported
+// on every Metal device.
 constexpr static MTLPixelFormat
-    kDepthStencilPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
+    DepthStencilPixelFormat = MTLPixelFormatDepth32Float_Stencil8;
 
 static MTLSamplerAddressMode address_mode_for_image_wrap(ImageWrap wrap)
 {
@@ -507,8 +508,8 @@ public:
           framebuffer.writeMask = colorWriteEnabled ? MTLColorWriteMaskAll
                                                     : MTLColorWriteMaskNone;
         }
-        desc.depthAttachmentPixelFormat = kDepthStencilPixelFormat;
-        desc.stencilAttachmentPixelFormat = kDepthStencilPixelFormat;
+        desc.depthAttachmentPixelFormat = DepthStencilPixelFormat;
+        desc.stencilAttachmentPixelFormat = DepthStencilPixelFormat;
         break;
 
       case gpu::InterlockMode::clockwise:
@@ -639,6 +640,10 @@ RenderContextMetalImpl::RenderContextMetalImpl(
   m_platformFeatures.supportsPipelineDynamicState = true;
 
   m_platformFeatures.supportsCompute = true;
+
+  // Apple family GPUs don't support 24-bit depth, so Metal always uses fp32.
+  static_assert(DepthStencilPixelFormat == MTLPixelFormatDepth32Float_Stencil8);
+  m_platformFeatures.depthBufferIsFloat32 = true;
 
   // Texture compression support varies by Apple platform family.
 #if defined(RIVE_IOS) || defined(RIVE_XROS) || defined(RIVE_APPLETVOS) ||      \
@@ -943,7 +948,7 @@ id<MTLTexture> RenderTargetMetal::depthStencilTexture()
   if (m_depthStencilTexture == nil)
   {
     MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
-    desc.pixelFormat = kDepthStencilPixelFormat;
+    desc.pixelFormat = DepthStencilPixelFormat;
     desc.width = width();
     desc.height = height();
     desc.usage = MTLTextureUsageRenderTarget;
@@ -1786,7 +1791,7 @@ id<MTLRenderCommandEncoder> RenderContextMetalImpl::copyDstReadsAndRestart(
   for (const Draw* draw = batch.dstReadList; draw != nullptr;
        draw = draw->nextDstRead())
   {
-    IAABB bounds = desc.renderTargetUpdateBounds.intersect(draw->pixelBounds());
+    IAABB bounds = gpu::dstReadBounds(desc, draw);
     if (bounds.empty())
     {
       continue;

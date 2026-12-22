@@ -396,55 +396,143 @@ INLINE float4 find_clip_rect_coverage_distances(
 
   #else // !@RENDER_MODE_DEPTH_STENCIL => @RENDER_MODE_DEPTH_STENCIL
 
-// Rive's depth buffer is a packed 23-bit integer:
+// Packs a path's zIndex and coverage into a single depth value. Coverage sits
+// below the zIndex, so the depth test resolves zIndex first and max coverage
+// second, for free.
 //
-//   bits [22:8] : path zIndex (larger == on top, depth-tested with GREATER)
-//   bits [7:0]  : coverage
+// 'zIndex15' is no more than 15 bits.
 //
-// Coverage sits below the zIndex, so the depth test resolves zIndex first and
-// max coverage second, for free.
+// 'coverage' is [0, 1].
 //
-// Shaders output a normalized float32 depth, but we have to control the precise
-// 24-bit integer that lands in our D24_UNORM buffer.
+// 'passIdx' of 'passCount' describes which pass of multiple is being drawn.
+// Each pass lands strictly above the pass before it at the same coverage, and
+// after pass 0, only the single fragment with maximum coverage survives at each
+// pixel (modulo rare fp32 slop, see the DEPTH_BUFFER_IS_FLOAT32 block below).
 //
-// The hardware retires "round(z * 0xffffff)", but we can't just output
-// "z = depth / float(0xffffff)" because implementations are allowed to divide
-// via reciprocal, which could yield LSB errors on the 24-bit value retired.
-//
-// Scaling by a power of two is the only way there, with a +.5 to keep the error
-// in check.
-//
-// When we output (depth + .5) * 2^-24, what the hardware rounds is:
-//
-//     (depth + .5) * 2^-24 * 0xffffff
-//   = (depth + .5) * 2^-24 * (2^24 - 1)
-//   = (depth + .5) * (1 - 2^-24)
-//   = depth + .5 - (depth + .5) * 2^-24
-//
-// And the error is ".5 - (depth + .5) * 2^-24", which crosses beyond -.5
-// exactly between 2^24-1 and 2^24.
-//
-// So, all 24-bit values, including 0, should mathematically fall within error
-// bounds and round to the correct value. BUT, representability gets us first.
-// "depth + .5" needs a significand bit below the integer, so it isn't exact in
-// float32 after 2^23, and that is what caps the payload at 23 bits. (15 zIndex
-// + 8 coverage).
-INLINE float packNormalizedDepth(uint zIndex15, uint coverage8)
+// 'floatDepthFullCoverage' is uniforms.floatDepthFullCoverage.
+INLINE float packNormalizedDepth(
+    uint zIndex15,
+    float coverage,
+    uint passIdx,
+    uint passCount,
+    uint floatDepthFullCoverage)
 {
-  float depth = float((zIndex15 << DEPTH_COVERAGE_BIT_COUNT) | coverage8);
-    #if defined(GLSL) && !defined(@TARGET_SPIRV)
-  // GL expects depth values normalized to -1..+1:
-  //
-  //   (depth + .5) * 2^-23 - 1
-  //
-  return depth * uintBitsToFloat(0x34000000u) + uintBitsToFloat(0xbf7fffffu);
-    #else
-  // Everybody else expects depth values normalized to 0..1:
-  //
-  //   (depth + .5) * 2^-24
-  //
-  return depth * uintBitsToFloat(0x33800000u) + uintBitsToFloat(0x33000000u);
+    #ifdef @DEPTH_BUFFER_IS_FLOAT32
+  if (@DEPTH_BUFFER_IS_FLOAT32)
+  {
+    // 32-bit float depth buffer.
+    //
+    // Build the float's bit pattern directly, with zIndex straddling the
+    // exponent and mantissa, and coverage in the lower mantissa. (All coverages
+    // for a given zIndex in the same binade.) Using the exponent for zIndex
+    // frees up more mantissa bits for coverage precision. And packing by bit
+    // pattern gives every zIndex the same number of distinct depths for its
+    // coverage, no matter how large zIndex is.
+    //
+    // The GPU won't let us output depth values larger than 1 without getting
+    // clipped, so anchor the top of our range at 1.0f == 0x3f800000. (We never
+    // use float depth with GL, so the depth range is always 0..1.)
+    //
+    // zIndex is 15 bits and gets shifted another 14, so let zIndex == 0 begin
+    // at (0x3f800000 - 2^29 == 0x1f800000). This scheme:
+    //   - is safely above the denormal range (including for plane equations the
+    //     rasterizer might build to interpolate depth, which could also go
+    //     denorm and flush to zero)
+    //   - makes each zIndex's block begin on a multiple of 2^14 bit patterns
+    //   - places the max possible zIndex with full coverage at 1 ULP below 1.0f
+    //
+    // NOTE: zIndex arrives already shifted by the flush's zIndex shift, and
+    // floatDepthFullCoverage accounts for this, so a sparser flush gets more
+    // mantissa bits for coverage and fewer double hits (see below).
+    uint coverageRange = floatDepthFullCoverage -
+                         (passCount - 1u) * DEPTH_FLOAT32_PASS_ULPS;
+    uint depthBits = DEPTH_FLOAT32_MIN_BITS +
+                     (zIndex15 << DEPTH_FLOAT32_Z_INDEX_SHIFT) +
+                     uint(coverage * float(coverageRange));
+    // Position each pass so its depth falls barely above the pass before.
+    //
+    // Unfortunately, since the specs don't give specific precision requirements
+    // or rounding conventions for barycentric interpolation, we can't position
+    // each pass a single ULP above the last. On Intel Arc A370M, we observed
+    // fragments where the depth interpolated exactly halfway between two
+    // float32 values, and round-to-even landed both passes on the same value,
+    // causing the color pass to miss.
+    //
+    // So instead we bump each pass by 2 ULPs. Double hits are possible but rare
+    // (can only happen when a coverage interpolates exactly 1 ULP below the
+    // winner's AND is drawn before it), and are even more rarely noticeable.
+    // Notwithstanding, they do become slightly more common as the number of
+    // paths in the scene increases (floatDepthFullCoverage affords fewer
+    // mantissa bits for coverage).
+    depthBits += passIdx * DEPTH_FLOAT32_PASS_ULPS;
+    return uintBitsToFloat(depthBits);
+  }
+  else
     #endif
+  {
+    // 24-bit unorm depth buffer.
+    //
+    // Pack the depth buffer as a 23-bit integer:
+    //
+    //   bits [22:8] : path zIndex (larger == on top, depth-tested with GREATER)
+    //   bits [7:0]  : coverage
+    //
+    // Shaders output a normalized float32 depth, but we have to control the
+    // precise 24-bit integer that lands in our D24_UNORM buffer.
+    //
+    // The hardware retires "round(z * 0xffffff)", but we can't just output
+    // "z = depth / float(0xffffff)" because implementations are allowed to
+    // divide via reciprocal, which could yield LSB errors on the 24-bit value
+    // retired.
+    //
+    // Scaling by a power of two is the only way there, with a +.5 to keep the
+    // error in check.
+    //
+    // When we output (depth + .5) * 2^-24, what the hardware rounds is:
+    //
+    //     (depth + .5) * 2^-24 * 0xffffff
+    //   = (depth + .5) * 2^-24 * (2^24 - 1)
+    //   = (depth + .5) * (1 - 2^-24)
+    //   = depth + .5 - (depth + .5) * 2^-24
+    //
+    // And the error is ".5 - (depth + .5) * 2^-24", which crosses beyond -.5
+    // exactly between 2^24-1 and 2^24.
+    //
+    // So, all 24-bit values, including 0, should mathematically fall within
+    // error bounds and round to the correct value. BUT, representability gets
+    // us first. "depth + .5" needs a significand bit below the integer, so it
+    // isn't exact in float32 after 2^23, and that is what caps the payload at
+    // 23 bits. (15 zIndex + 8 coverage).
+    //
+    // TODO: [.75, 1) would be a stronger place to land. A float32 ULP there is
+    // one whole 24-bit step, so an interpolated depth can't land between steps
+    // at all, and every value rounds from at least 1/4 step away from a
+    // boundary. But it only holds 2^22 values, so it costs another bit of
+    // payload.
+    //
+    // We only have 8 bits for depth-coverage. So as passCount goes up, we
+    // quantize coverage to a smaller range. (This only affects the resolution
+    // we resolve depth at. Whichever fragment wins still writes its exact
+    // coverage to the renderTarget.)
+    uint maxCoverage = 0xffu - (passCount - 1u);
+    // Position each pass so its depth falls precisely 1 24-bit ULP above the
+    // pass before.
+    uint coverage8 = uint(coverage * float(maxCoverage)) + passIdx;
+    float depth = float((zIndex15 << DEPTH_COVERAGE_BIT_COUNT) | coverage8);
+    #if defined(GLSL) && !defined(@TARGET_SPIRV)
+    // GL expects depth values normalized to -1..+1:
+    //
+    //   (depth + .5) * 2^-23 - 1
+    //
+    return depth * uintBitsToFloat(0x34000000u) + uintBitsToFloat(0xbf7fffffu);
+    #else
+    // Everybody else expects depth values normalized to 0..1:
+    //
+    //   (depth + .5) * 2^-24
+    //
+    return depth * uintBitsToFloat(0x33800000u) + uintBitsToFloat(0x33000000u);
+    #endif
+  }
 }
 
     #ifdef @ENABLE_CLIP_RECT

@@ -142,17 +142,23 @@ public:
   {
     if (m_renderContext == nullptr)
     {
-      WGPUSurfaceSourceWindowsHWND surfaceDescWin = {
-          .chain = {.sType = WGPUSType_SurfaceSourceWindowsHWND},
-          .hinstance = GetModuleHandle(nullptr),
-          .hwnd = glfwGetWin32Window(window),
-      };
-      WGPUSurfaceDescriptor surfaceDesc = {
-          .nextInChain = &surfaceDescWin.chain,
-      };
-      m_surface = wgpu::Surface::Acquire(
-          wgpuInstanceCreateSurface(m_instance.Get(), &surfaceDesc));
-      assert(m_surface && "Failed to create WebGPU surface");
+      // Headless windows render offscreen and never make a surface.
+      // Configuring one can fail on machines without a display (e.g., CI),
+      // which loses the device.
+      if (!m_options.allowHeadlessRendering)
+      {
+        WGPUSurfaceSourceWindowsHWND surfaceDescWin = {
+            .chain = {.sType = WGPUSType_SurfaceSourceWindowsHWND},
+            .hinstance = GetModuleHandle(nullptr),
+            .hwnd = glfwGetWin32Window(window),
+        };
+        WGPUSurfaceDescriptor surfaceDesc = {
+            .nextInChain = &surfaceDescWin.chain,
+        };
+        m_surface = wgpu::Surface::Acquire(
+            wgpuInstanceCreateSurface(m_instance.Get(), &surfaceDesc));
+        assert(m_surface && "Failed to create WebGPU surface");
+      }
 
       WGPURequestAdapterOptions options = {
           .powerPreference = strcmp(m_options.gpuNameFilter, "i") == 0 ||
@@ -305,6 +311,22 @@ public:
           m_device,
           m_queue,
           RenderContextWebGPUImpl::ContextOptions());
+
+      if (m_options.shaderCompilationMode !=
+          rive::gpu::ShaderCompilationMode::allowAsynchronous)
+      {
+        // Wait for the depth format probe to finish if the app doesn't allow
+        // async shader compilation. (e.g., GMs and Goldens can't ever generate
+        // shaders that use the wrong depth format, whereas a normal app can
+        // tolerate a couple frames with a few bad AA pixels before recompiling
+        // once the probe comes back.)
+        auto impl = m_renderContext
+                        ->static_impl_cast<RenderContextWebGPUImpl>();
+        while (!impl->pollDepthFormat())
+        {
+          tick();
+        }
+      }
     }
 
     if (m_surfaceIsConfigured)
@@ -325,8 +347,11 @@ public:
         .presentMode = WGPUPresentMode_Immediate,
     };
 
-    wgpuSurfaceConfigure(m_surface.Get(), &surfaceConfig);
-    m_surfaceIsConfigured = true;
+    if (m_surface != nullptr)
+    {
+      wgpuSurfaceConfigure(m_surface.Get(), &surfaceConfig);
+      m_surfaceIsConfigured = true;
+    }
 
     m_renderTarget = renderContextWebGPUImpl()->makeRenderTarget(
         wgpu::TextureFormat::RGBA8Unorm,
@@ -344,13 +369,42 @@ public:
 
   void begin(const RenderContext::FrameDescriptor& frameDescriptor) override
   {
-    wgpuSurfaceGetCurrentTexture(m_surface.Get(), &m_currentSurfaceTexture);
-    assert(
-        wgpuTextureGetWidth(m_currentSurfaceTexture.texture) ==
-        m_renderTarget->width());
-    assert(
-        wgpuTextureGetHeight(m_currentSurfaceTexture.texture) ==
-        m_renderTarget->height());
+    m_currentSurfaceTexture = {};
+    if (m_surface != nullptr)
+    {
+      wgpuSurfaceGetCurrentTexture(m_surface.Get(), &m_currentSurfaceTexture);
+    }
+    m_frameIsOffscreen =
+        m_currentSurfaceTexture.texture == nullptr ||
+        (m_currentSurfaceTexture.status !=
+             WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal &&
+         m_currentSurfaceTexture.status !=
+             WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
+    if (m_frameIsOffscreen)
+    {
+      // The surface can't give us a texture (e.g., on a GPU-less CI machine),
+      // so render to an offscreen texture instead.
+      if (m_offscreenTexture == nullptr ||
+          m_offscreenTexture.GetWidth() != m_renderTarget->width() ||
+          m_offscreenTexture.GetHeight() != m_renderTarget->height())
+      {
+        wgpu::TextureDescriptor offscreenDesc = {
+            .usage = wgpu::TextureUsage::CopySrc |
+                     wgpu::TextureUsage::RenderAttachment |
+                     wgpu::TextureUsage::TextureBinding,
+            .size = {m_renderTarget->width(), m_renderTarget->height()},
+            .format = wgpu::TextureFormat::RGBA8Unorm,
+        };
+        m_offscreenTexture = m_device.CreateTexture(&offscreenDesc);
+      }
+      m_frameTexture = m_offscreenTexture.Get();
+    }
+    else
+    {
+      m_frameTexture = m_currentSurfaceTexture.texture;
+    }
+    assert(wgpuTextureGetWidth(m_frameTexture) == m_renderTarget->width());
+    assert(wgpuTextureGetHeight(m_frameTexture) == m_renderTarget->height());
     WGPUTextureViewDescriptor textureViewDesc = {
         .format = SWAPCHAIN_FORMAT,
         .dimension = WGPUTextureViewDimension_2D,
@@ -363,11 +417,11 @@ public:
                  WGPUTextureUsage_TextureBinding,
     };
     m_currentSurfaceTextureView = wgpuTextureCreateView(
-        m_currentSurfaceTexture.texture,
+        m_frameTexture,
         &textureViewDesc);
     m_renderTarget->setTargetTextureView(
         m_currentSurfaceTextureView,
-        m_currentSurfaceTexture.texture);
+        m_frameTexture);
     m_renderContext->beginFrame(std::move(frameDescriptor));
   }
 
@@ -408,7 +462,7 @@ public:
       // Blit the framebuffer into m_pixelReadBuff.
       wgpu::CommandEncoder readEncoder = m_device.CreateCommandEncoder(NULL);
       wgpu::TexelCopyTextureInfo srcTexture = {
-          .texture = m_currentSurfaceTexture.texture,
+          .texture = m_frameTexture,
           .origin = {0, 0, 0},
       };
       wgpu::TexelCopyBufferInfo dstBuffer = {
@@ -463,7 +517,10 @@ public:
     wgpuTextureViewRelease(m_currentSurfaceTextureView);
     m_currentSurfaceTextureView = nullptr;
 
-    m_surface.Present();
+    if (!m_frameIsOffscreen)
+    {
+      m_surface.Present();
+    }
   }
 
   void tick() override { wgpuInstanceProcessEvents(m_instance.Get()); }
@@ -492,6 +549,9 @@ private:
 
   WGPUSurfaceTexture m_currentSurfaceTexture = {};
   WGPUTextureView m_currentSurfaceTextureView = {};
+  WGPUTexture m_frameTexture = nullptr; // Surface texture or m_offscreenTexture
+  bool m_frameIsOffscreen = false;
+  wgpu::Texture m_offscreenTexture;
   std::unique_ptr<RenderContext> m_renderContext;
   rcp<RenderTargetWebGPU> m_renderTarget;
   wgpu::Buffer m_pixelReadBuff;

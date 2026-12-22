@@ -80,6 +80,14 @@ public:
       const IAABB* preserveBounds = nullptr,
       bool* isFBO0 = nullptr) = 0;
 
+  // Returns false if bindFramebufferForDepthStencilMode() would render into a
+  // client depth buffer that isn't 24-bit unorm. The GL shaders are built for
+  // 24-bit depth, so we refuse to draw instead of rendering incorrectly.
+  // NOTE: This is always true for TextureRenderTargetGL, where we create our
+  // own depth buffer. It can only be false for FramebufferRenderTargetGL, where
+  // the client provides depth.
+  virtual bool depthBufferIs24BitUnorm(int desiredSampleCount) = 0;
+
 #ifdef GL_ANGLE_shader_pixel_local_storage
   // ANGLE_shader_pixel_local_storage requires all backing textures in a
   // render pass to have identical dimensions, so we can't use the context's
@@ -144,6 +152,11 @@ public:
       int desiredSampleCount,
       const IAABB* preserveBounds,
       bool* isFBO0) final;
+  bool depthBufferIs24BitUnorm(int /*desiredSampleCount*/) final
+  {
+    // Texture render targets allocate their own depth/stencil.
+    return true;
+  }
 
 #ifdef GL_ANGLE_shader_pixel_local_storage
   void allocateWebGLPLSBacking(const GLCapabilities&) final;
@@ -220,6 +233,7 @@ public:
       int desiredSampleCount,
       const IAABB* preserveBounds,
       bool* isFBO0) final;
+  bool depthBufferIs24BitUnorm(int desiredSampleCount) final;
 
 #ifdef GL_ANGLE_shader_pixel_local_storage
   void allocateWebGLPLSBacking(const GLCapabilities&) final;
@@ -227,13 +241,15 @@ public:
 
 private:
   // Warns if the client's framebuffer has inadequate depth/stencil precision.
-  void validateDepthStencilPrecisionOnce();
+  // Returns false if its depth isn't 24-bit unorm.
+  bool validateDepthStencilPrecisionOnce();
 
   // Ownership of this object is not assumed; the client must delete it when
   // done.
   const GLuint m_externalFramebufferID;
   const uint32_t m_sampleCount;
   bool m_didValidateDepthStencilPrecision = false;
+  bool m_depthIs24BitUnorm = false;
 
   // Holds the PLS textures we might need.
   TextureRenderTargetGL m_textureRenderTarget;

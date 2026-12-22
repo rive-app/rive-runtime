@@ -28,6 +28,8 @@ layout(constant_id = LOAD_COLOR_FROM_DST_TEXTURE_SPECIALIZATION_IDX) const
 layout(constant_id = VULKAN_VENDOR_ARM_SPECIALIZATION_IDX) const
     bool VulkanVendorARM = false;
 layout(constant_id = DS_STROKE_SPECIALIZATION_IDX) const bool DSStroke = false;
+layout(constant_id = DEPTH_BUFFER_IS_FLOAT32_SPECIALIZATION_IDX) const
+    bool DepthBufferIsFloat32 = false;
 
 #define @ENABLE_CLIPPING EnableClipping
 #define @ENABLE_CLIP_RECT EnableClipRect
@@ -46,3 +48,4 @@ layout(constant_id = DS_STROKE_SPECIALIZATION_IDX) const bool DSStroke = false;
 #define @LOAD_COLOR_FROM_DST_TEXTURE LoadColorFromDstTexture
 #define @VULKAN_VENDOR_ARM VulkanVendorARM
 #define @DS_STROKE DSStroke
+#define @DEPTH_BUFFER_IS_FLOAT32 DepthBufferIsFloat32

@@ -1261,6 +1261,7 @@ RenderContextVulkanImpl::RenderContextVulkanImpl(
   // MakeContext() requires a queue family with compute.
   m_platformFeatures.supportsCompute = true;
   m_platformFeatures.tessellationTarget = gpu::TessellationTarget::buffer;
+  m_platformFeatures.depthBufferIsFloat32 = !m_vk->supportsD24S8();
   m_platformFeatures.clipSpaceBottomUp = false;
   m_platformFeatures.framebufferBottomUp = false;
   // Vulkan can't load color from a different texture into the transient MSAA

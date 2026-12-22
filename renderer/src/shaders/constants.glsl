@@ -412,6 +412,26 @@
 #define DEPTH_Z_INDEX_BIT_COUNT 15u
 #define DEPTH_COVERAGE_BIT_COUNT 8u
 
+// float32 depth buffers pack zIndex and coverage into the depth's bit pattern.
+// (See packNormalizedDepth().)
+//
+// This is the highest we can pack zIndex into fp32 depth that fits all 2^15
+// values between the denormals and 1.0.
+#define DEPTH_FLOAT32_Z_INDEX_SHIFT 14u
+// The bit pattern of zIndex 0 at zero coverage: the smallest depth we pack.
+#define DEPTH_FLOAT32_MIN_BITS 0x1f800000u
+// Flushes with fewer zIndices can give more mantissa to coverage, up to this
+// many bits. If we use too much mantissa, error rates increase again
+// (presumably the rasterizer's own error in interpolating that wide a range).
+// 16-20 bits measured the fewest mismatches against D24_S8 on Intel Arc A370M.
+#define DEPTH_FLOAT32_MAX_COVERAGE_BIT_COUNT 18u
+// How much to bump coverage at each pass of a multi-pass draw.
+// Too little and we get misses from both passes interpolating the same value.
+// Too much and we get double hits from near-identical fragments both falling
+// between the bump.
+// 2 ULPs measured the fewest mismatches against D24_S8 on Intel Arc A370M.
+#define DEPTH_FLOAT32_PASS_ULPS 2u
+
 // Fixed-point coverage values for atomic mode.
 // Atomic mode uses 6:11 fixed point, so the winding number breaks if a shape
 // has more than 32 levels of self overlap in either winding direction at any
@@ -468,7 +488,8 @@
 #define LOAD_COLOR_FROM_DST_TEXTURE_SPECIALIZATION_IDX 13
 #define VULKAN_VENDOR_ARM_SPECIALIZATION_IDX 14
 #define DS_STROKE_SPECIALIZATION_IDX 15
-#define SPECIALIZATION_COUNT 16
+#define DEPTH_BUFFER_IS_FLOAT32_SPECIALIZATION_IDX 16
+#define SPECIALIZATION_COUNT 17
 
 // When rendering to an r32i feather atlas, use 16:16 fixed point.
 #define ATLAS_R32I_FIXED_POINT_FACTOR 65536.

@@ -80,4 +80,8 @@ DECLARE_UNIFORM_UINT(tessWorkgroupGridWidth)
 DECLARE_UNIFORM_UINT(tessSpokeCount)
 // Number of virtual patches written by this flush.
 DECLARE_UNIFORM_UINT(virtualPatchCount)
+// For a float32 depth buffer, coverage is bit-packed into the low N bits of the
+// mantissa. This is the bit representation of 1.0 ((1 << N) - 1).
+// (See packNormalizedDepth().)
+DECLARE_UNIFORM_UINT(floatDepthFullCoverage)
 UNIFORM_BLOCK_END(uniforms)

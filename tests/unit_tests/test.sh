@@ -124,6 +124,13 @@ mkdir -p silvers/tarnished
 
 OUT_DIR="out/$CONFIG"
 
+# Dawn's D3D12 backend loads its shader compiler from the executable's folder.
+if [[ $machine = "windows" && " ${EXTRA_CONFIG[*]} " == *" --with-dawn "* ]]; then
+    cp "$RUNTIME/renderer/dependencies/dawn/out/release/dxil.dll" \
+       "$RUNTIME/renderer/dependencies/dawn/out/release/dxcompiler.dll" \
+       "$OUT_DIR/"
+fi
+
 # Run the unit tests with a watchdog that captures stacks if the binary
 # hangs (macOS only, when no other UTILITY wrapper is in use). On hang we
 # dump `sample`, `vmmap`, and `ps -M` to the log, then SIGABRT so CI fails

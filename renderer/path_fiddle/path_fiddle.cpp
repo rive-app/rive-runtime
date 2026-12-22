@@ -8,7 +8,13 @@
 #include "rive/animation/state_machine_instance.hpp"
 #include "rive/static_scene.hpp"
 #include "rive/profiler/profiler_macros.h"
+#ifdef WITH_RIVE_TEXT
+#include "assets/roboto_flex.ttf.hpp"
+#include "rive/text/font_hb.hpp"
+#include "rive/text/raw_text.hpp"
+#endif
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -100,6 +106,8 @@ static GLFWwindow* window = nullptr;
 static uint32_t msaa = 0;
 static bool forceAtomicMode = false;
 static bool inkbleed = false;
+// 0xff => full inkbleed ("cwib"). 0 => shrinkbleed ("cwsb").
+static uint8_t inkbleedOverride = 0;
 static bool wireframe = false;
 static bool disableFill = false;
 static bool disableStroke = false;
@@ -117,8 +125,7 @@ static float2 pts[] = {
     {260 + 2 * 400, 60 + 2 * 200},
     {260 + 2 * 213, 60 + 2 * 200},
     {260 + 2 * 213, 60 + 2 * 300},
-    {260 + 2 * 391, 60 + 2 * 480},
-    {1400, 1400}}; // Feather control.
+    {260 + 2 * 391, 60 + 2 * 480}};
 constexpr static int NUM_INTERACTIVE_PTS = sizeof(pts) / sizeof(*pts);
 
 static float strokeWidth = 70;
@@ -136,6 +143,62 @@ static bool unlockedLogic = true;
 
 static int dragIdx = -1;
 static float2 dragLastPos;
+
+// Sliders stacked in the bottom right corner of the window. (Not shown for
+// .riv files.)
+struct Slider
+{
+  ColorInt color;
+  float t = 0; // Normalized knob position, 0..1.
+};
+constexpr static float SliderLength = 600;
+constexpr static float SliderMargin = 60;
+constexpr static float SliderSpacing = 60;
+constexpr static float SliderHitSlop = 30;
+constexpr static float SliderLabelSize = 28;
+constexpr static float SliderLabelWidth = 400;
+// feather = MaxFeather^t. (No feather at t = 0.)
+constexpr static float MaxFeather = 1000;
+static Slider featherSlider = {.color = 0xffff0000};
+#ifdef WITH_RIVE_TOOLS
+// magnification = MaxAAMagnification^t. (Normal 1px AA at t = 0.)
+constexpr static float MaxAAMagnification = 64;
+static Slider aaMagnificationSlider = {.color = 0xff00ff00};
+#endif
+static Slider* const sliders[] = {
+    &featherSlider,
+#ifdef WITH_RIVE_TOOLS
+    &aaMagnificationSlider,
+#endif
+};
+static Slider* dragSlider = nullptr;
+
+// Returns the left end of the track of sliders[i].
+static float2 sliderLeft(size_t i)
+{
+  int width = 0, height = 0;
+  glfwGetFramebufferSize(window, &width, &height);
+  return {
+      width - SliderMargin - SliderLength,
+      height - SliderMargin - (std::size(sliders) - 1 - i) * SliderSpacing};
+}
+
+static float featherAmount() { return powf(MaxFeather, featherSlider.t); }
+
+static float aaMagnification()
+{
+#ifdef WITH_RIVE_TOOLS
+  return powf(MaxAAMagnification, aaMagnificationSlider.t);
+#else
+  // FrameDescriptor::testingOnly_magnification requires WITH_RIVE_TOOLS.
+  return 1;
+#endif
+}
+
+static void dragSliderTo(float x)
+{
+  dragSlider->t = std::clamp((x - sliderLeft(0).x) / SliderLength, 0.f, 1.f);
+}
 
 static int animation = -1;
 static int stateMachine = -1;
@@ -226,8 +289,21 @@ static void mouse_button_callback(
   if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS)
   {
     dragIdx = -1;
+    dragSlider = nullptr;
     if (!rivFile)
     {
+      for (size_t i = 0; i < std::size(sliders); ++i)
+      {
+        float2 left = sliderLeft(i);
+        if (fabsf(dragLastPos.y - left.y) < SliderHitSlop &&
+            dragLastPos.x > left.x - SliderHitSlop &&
+            dragLastPos.x < left.x + SliderLength + SliderHitSlop)
+        {
+          dragSlider = sliders[i];
+          dragSliderTo(dragLastPos.x);
+          return;
+        }
+      }
       for (int i = 0; i < NUM_INTERACTIVE_PTS; ++i)
       {
         if (simd::all(simd::abs(dragLastPos - (pts[i] + translate)) < 100))
@@ -248,7 +324,11 @@ static void mousemove_callback(GLFWwindow* window, double x, double y)
   if (glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS)
   {
     float2 pos = float2{(float)x, (float)y};
-    if (dragIdx >= 0)
+    if (dragSlider != nullptr)
+    {
+      dragSliderTo(pos.x);
+    }
+    else if (dragIdx >= 0)
     {
       pts[dragIdx] += (pos - dragLastPos);
     }
@@ -541,12 +621,20 @@ int main(int argc, const char** argv)
       api = API::gl;
       clockwiseFill = true;
     }
+    else if (!strcmp(argv[i], "--glcwsb"))
+    {
+      api = API::gl;
+      msaa = 1;
+      clockwiseFill = true;
+      inkbleed = true;
+    }
     else if (!strcmp(argv[i], "--glcwib"))
     {
       api = API::gl;
       msaa = 1;
       clockwiseFill = true;
       inkbleed = true;
+      inkbleedOverride = 0xff;
     }
     else if (!strcmp(argv[i], "--metal"))
     {
@@ -556,6 +644,13 @@ int main(int argc, const char** argv)
     {
       api = API::metal;
       clockwiseFill = true;
+    }
+    else if (!strcmp(argv[i], "--metalcwsb"))
+    {
+      api = API::metal;
+      msaa = 1;
+      clockwiseFill = true;
+      inkbleed = true;
     }
     else if (!strcmp(argv[i], "--metalatomic"))
     {
@@ -601,6 +696,7 @@ int main(int argc, const char** argv)
       msaa = 1;
       clockwiseFill = true;
       inkbleed = true;
+      inkbleedOverride = 0xff;
     }
     else if (!strcmp(argv[i], "--d3d"))
     {
@@ -633,12 +729,20 @@ int main(int argc, const char** argv)
       api = API::vulkan;
       clockwiseFill = true;
     }
+    else if (!strcmp(argv[i], "--vkcwsb"))
+    {
+      api = API::vulkan;
+      msaa = 1;
+      clockwiseFill = true;
+      inkbleed = true;
+    }
     else if (!strcmp(argv[i], "--vkcwib"))
     {
       api = API::vulkan;
       msaa = 1;
       clockwiseFill = true;
       inkbleed = true;
+      inkbleedOverride = 0xff;
     }
     else if (
         !strcmp(argv[i], "--vulkanatomic") || !strcmp(argv[i], "--vkatomic"))
@@ -893,7 +997,7 @@ static void update_window_title(
   {
     if (inkbleed)
     {
-      title << " (inkbleed)";
+      title << (inkbleedOverride != 0 ? " (inkbleed)" : " (shrinkbleed)");
     }
     else
     {
@@ -984,7 +1088,10 @@ void riveMainLoop()
 #endif
     fiddleContext->hotloadShaders();
   }
-  fiddleContext->begin({
+  // The frame draws as if each pixel were this many times bigger, which
+  // widens the AA ramps. Geometry gets scaled back down to compensate.
+  const float magnification = rivFile ? 1 : aaMagnification();
+  gpu::RenderContext::FrameDescriptor frameDescriptor = {
       .renderTargetWidth = static_cast<uint32_t>(width),
       .renderTargetHeight = static_cast<uint32_t>(height),
       .clearColor = 0xff303030,
@@ -995,8 +1102,12 @@ void riveMainLoop()
       .fillsDisabled = disableFill,
       .strokesDisabled = disableStroke,
       .clockwiseFillOverride = clockwiseFill,
-      .inkbleedOverride = static_cast<uint8_t>(inkbleed ? 0xffu : 0u),
-  });
+      .inkbleedOverride = inkbleedOverride,
+#ifdef WITH_RIVE_TOOLS
+      .testingOnly_magnification = magnification,
+#endif
+  };
+  fiddleContext->begin(frameDescriptor);
 
   int instances = 1;
   if (rivFile)
@@ -1050,6 +1161,9 @@ void riveMainLoop()
   }
   else
   {
+    renderer->save();
+    renderer->scale(1 / magnification, 1 / magnification);
+
     float2 p[9];
     for (int i = 0; i < 9; ++i)
     {
@@ -1071,7 +1185,7 @@ void riveMainLoop()
     auto path = factory->makeRenderPath(rawPath, FillRule::clockwise);
 
     auto fillPaint = factory->makeRenderPaint();
-    float feather = powf(1.5f, (1400 - pts[std::size(pts) - 1].y) / 75);
+    float feather = featherAmount();
     if (feather > 1)
     {
       fillPaint->feather(feather);
@@ -1096,7 +1210,26 @@ void riveMainLoop()
       strokePaint->strokePosition(strokePosition);
 
       renderer->drawPath(path.get(), strokePaint.get());
+    }
 
+    renderer->restore();
+
+    // Draw the controls on top in a separate flush, so they don't get
+    // magnified AA (or any other testing options).
+    fiddleContext->flushPLSContext();
+    frameDescriptor.loadAction = gpu::LoadAction::preserveRenderTarget;
+    frameDescriptor.wireframe = false;
+    frameDescriptor.fillsDisabled = false;
+    frameDescriptor.strokesDisabled = false;
+#ifdef WITH_RIVE_TOOLS
+    frameDescriptor.testingOnly_magnification = 1;
+#endif
+    // Begin on the RenderContext directly. fiddleContext->begin() would also
+    // begin a new swapchain frame on some backends.
+    fiddleContext->renderContextOrNull()->beginFrame(frameDescriptor);
+
+    if (!disableStroke)
+    {
       // Draw the interactive points.
       auto pointPaint = factory->makeRenderPaint();
       pointPaint->style(RenderPaintStyle::stroke);
@@ -1113,13 +1246,68 @@ void riveMainLoop()
         pointPath->close();
       }
       renderer->drawPath(pointPath.get(), pointPaint.get());
+    }
 
-      // Draw the feather control point.
-      pointPaint->color(0xffff0000);
-      pointPath = factory->makeEmptyRenderPath();
-      float2 pt = pts[std::size(pts) - 1] + translate;
-      pointPath->moveTo(pt.x, pt.y);
-      renderer->drawPath(pointPath.get(), pointPaint.get());
+    // Draw the sliders.
+    auto sliderPaint = factory->makeRenderPaint();
+    sliderPaint->style(RenderPaintStyle::stroke);
+    sliderPaint->cap(StrokeCap::round);
+    sliderPaint->join(StrokeJoin::round);
+#ifdef WITH_RIVE_TEXT
+    static rcp<Font> labelFont = HBFont::Decode(assets::roboto_flex_ttf());
+    auto labelPaint = factory->makeRenderPaint();
+    labelPaint->color(0xffffffff);
+#endif
+    for (size_t i = 0; i < std::size(sliders); ++i)
+    {
+      const Slider* slider = sliders[i];
+      float2 left = sliderLeft(i);
+
+      auto track = factory->makeEmptyRenderPath();
+      track->moveTo(left.x, left.y);
+      track->lineTo(left.x + SliderLength, left.y);
+      sliderPaint->color(0x80ffffff);
+      sliderPaint->thickness(4);
+      renderer->drawPath(track.get(), sliderPaint.get());
+
+      auto knob = factory->makeEmptyRenderPath();
+      knob->moveTo(left.x + SliderLength * slider->t, left.y);
+      knob->close();
+      sliderPaint->color(slider->color);
+      sliderPaint->thickness(24);
+      renderer->drawPath(knob.get(), sliderPaint.get());
+
+#ifdef WITH_RIVE_TEXT
+      // Label the slider with its current value, right-aligned against the
+      // left end of the track.
+      char label[64];
+      if (slider == &featherSlider)
+      {
+        if (feather > 1)
+          snprintf(label, sizeof(label), "Feather: %.1f", feather);
+        else
+          snprintf(label, sizeof(label), "Feather: off");
+      }
+      else
+      {
+        snprintf(
+            label,
+            sizeof(label),
+            "AA magnification: %.1fx",
+            aaMagnification());
+      }
+      RawText text(factory);
+      text.sizing(TextSizing::fixed);
+      text.maxWidth(SliderLabelWidth);
+      text.align(TextAlign::right);
+      text.append(label, labelPaint, labelFont, SliderLabelSize);
+      renderer->save();
+      renderer->translate(
+          left.x - SliderHitSlop - SliderLabelWidth,
+          left.y - SliderLabelSize * .6f);
+      text.render(renderer.get());
+      renderer->restore();
+#endif
     }
   }
 

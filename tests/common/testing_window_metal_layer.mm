@@ -3,6 +3,7 @@
  */
 
 #include "testing_window.hpp"
+#include "offscreen_render_target.hpp"
 
 #if defined(RIVE_IOS) || defined(RIVE_IOS_SIMULATOR)
 
@@ -141,6 +142,16 @@ public:
   }
 
   OreTarget oreTarget() const override { return {true, true}; }
+
+  rcp<rive_tests::OffscreenRenderTarget> makeOffscreenRenderTarget(
+      uint32_t width, uint32_t height, bool riveRenderable) const override
+  {
+    return rive_tests::OffscreenRenderTarget::MakeMetal(
+        m_renderContext->static_impl_cast<RenderContextMetalImpl>(),
+        width,
+        height,
+        riveRenderable);
+  }
 
   void flushPLSContext(RenderTarget* offscreenRenderTarget) final
   {

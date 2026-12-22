@@ -2292,6 +2292,14 @@ void RenderContextGLImpl::flush(const FlushDescriptor& desc)
   // owns can be deleted.
   glutils::ReclaimAbandonedNames();
 
+  if (desc.interlockMode == gpu::InterlockMode::depthStencil &&
+      !renderTarget->depthBufferIs24BitUnorm(desc.msaaSampleCount))
+  {
+    // Draw nothing at all rather than render incorrectly into a client depth
+    // buffer that isn't 24-bit.
+    return;
+  }
+
   // All programs use the same set of per-flush uniforms.
   glBindBufferRange(
       GL_UNIFORM_BUFFER,
@@ -2931,7 +2939,7 @@ void RenderContextGLImpl::flush(const FlushDescriptor& desc)
           {
             assert(draw->blendMode() != BlendMode::srcOver);
             glutils::BlitFramebuffer(
-                desc.renderTargetUpdateBounds.intersect(draw->pixelBounds()),
+                gpu::dstReadBounds(desc, draw),
                 renderTarget->height(),
                 renderTarget->bottomUp());
           }

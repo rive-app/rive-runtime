@@ -21,7 +21,12 @@ VERTEX_MAIN(@stencilVertexMain, Attrs, attrs, _vertexID, _instanceID)
   ATTR_UNPACK(_vertexID, attrs, @a_triangleVertex, packed_float3);
   float4 pos = RENDER_TARGET_COORD_TO_CLIP_COORD(@a_triangleVertex.xy);
   uint zIndex = floatBitsToUint(@a_triangleVertex.z) & 0xffffu;
-  pos.z = packNormalizedDepth(zIndex, 0xffu);
+  pos.z = packNormalizedDepth(
+      zIndex,
+      1.,
+      0u,
+      1u,
+      uniforms.floatDepthFullCoverage);
   EMIT_VERTEX(pos);
 }
 #endif

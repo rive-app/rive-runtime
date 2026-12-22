@@ -1,5 +1,12 @@
 dofile('rive_build_config.lua')
 
+if not _OPTIONS['with-webgpu'] then
+    -- path_fiddle uses testing-only features (e.g., AA magnification), so
+    -- building it automatically enables Rive tools. This has to be set before
+    -- the dofiles below, so every library agrees on WITH_RIVE_TOOLS.
+    _OPTIONS['with_rive_tools'] = ''
+end
+
 dofile('premake5_pls_renderer.lua')
 dofile(RIVE_RUNTIME_DIR .. '/premake5.lua')
 dofile(RIVE_RUNTIME_DIR .. '/decoders/premake5.lua')
@@ -17,6 +24,8 @@ if not _OPTIONS['with-webgpu'] then
             'include',
             RIVE_RUNTIME_DIR .. '/renderer/src',
             RIVE_RUNTIME_DIR .. '/renderer/shader_hotload',
+            -- For the embedded font ("assets/roboto_flex.ttf.hpp").
+            RIVE_RUNTIME_DIR .. '/tests/unit_tests',
         })
         
         if _OPTIONS['with_microprofile'] then
@@ -36,6 +45,8 @@ if not _OPTIONS['with-webgpu'] then
         defines({ 'YOGA_EXPORT=' })
 
         files({ 'path_fiddle/**.cpp', 'shader_hotload/**.cpp', 'path_fiddle/**.h**', 'shader_hotload/**.h**' })
+        -- Font for path_fiddle's slider labels.
+        files({ RIVE_RUNTIME_DIR .. '/tests/unit_tests/assets/roboto_flex.ttf.cpp' })
 
         links({
             'rive',

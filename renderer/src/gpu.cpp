@@ -1137,6 +1137,16 @@ FlushUniforms::FlushUniforms(
           std::get<0>(tessComputeWorkgroupGrid(flushDesc.tessSpokeSpanCount)))
     , m_tessSpokeCount(flushDesc.tessSpokeCount)
     , m_virtualPatchCount(flushDesc.virtualPatchCount)
+    , m_floatDepthFullCoverage([&]() -> uint32_t {
+      if (!platformFeatures.depthBufferIsFloat32)
+        return 0u;
+      // For a float32 depth buffer, coverage is bit-packed into the low N bits
+      // of the mantissa. Return the bit representation of 1.0 ((1 << N) - 1).
+      uint32_t coverageBitCount = std::min(
+          DEPTH_FLOAT32_Z_INDEX_SHIFT + flushDesc.depthZIndexShift,
+          DEPTH_FLOAT32_MAX_COVERAGE_BIT_COUNT);
+      return (1u << coverageBitCount) - 1u;
+    }())
 {}
 
 static uint32_t divideRoundingUp(uint32_t numerator, uint32_t denominator)

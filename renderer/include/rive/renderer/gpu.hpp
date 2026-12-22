@@ -178,6 +178,25 @@ struct PlatformFeatures
   // Where tessellated spokes go. This determines how TessSpokeSpans encode
   // their TessSpokePlacement.
   TessellationTarget tessellationTarget = TessellationTarget::texture;
+  // Depth buffers are (always) fp32 rather than the preferred 24-bit unorm.
+  // Shaders pack depth differently for fp32. (See packNormalizedDepth().)
+  // NOTE: This exists in PlatformFeatures because every depth buffer will
+  // always use the same format. Rive almost always creates its own depth
+  // buffers, so we are able to enforce this invariant --
+  //   * Vulkan: D24_UNORM_S8_UINT if supported else D32_SFLOAT_S8_UINT
+  //   * Metal: D32F_S8
+  //   * D3DXX: D24_UNORM_S8_UINT
+  //   * GL: DEPTH24_STENCIL8
+  //   * WebGPU: Depth24PlusStencil8. (A single probe is run once on a 1x1
+  //     buffer to ascertain whether "24Plus" means fp32 or unorm24. While an
+  //     implementation is not strictly required to use the same format every
+  //     time for 24Plus, this is how Dawn and Firefox are known to work.
+  //     And Safari is pretty safe since Apple silicon only supports fp32.)
+  //   * (TODO: Unreal, which uses PF_DepthStencil)
+  // When Rive is given a client-created depth buffer instead (rare; GL or
+  // Wagyu-GL), the client is expected to honor this flag. (Only enforced in
+  // native GL.)
+  bool depthBufferIsFloat32 = false;
   bool avoidFlatVaryings = false;
   // Vivo Y21 (PowerVR Rogue GE8320; OpenGL ES 3.2 build 1.13@5776728a) seems
   // to hit some sort of reset condition that corrupts pixel local storage
@@ -1751,6 +1770,8 @@ struct FlushDescriptor
   size_t firstGradSpan = 0;
   uint32_t tessSpokeSpanCount = 0;
   size_t firstTessSpokeSpan = 0;
+  // How far each zIndex is shifted up to fill its field in the packed depth.
+  uint32_t depthZIndexShift = 0;
   uint32_t gradDataHeight = 0;
   uint32_t gradTextureHeight = 0;
   uint32_t tessDataHeight = 0;
@@ -1792,6 +1813,10 @@ struct FlushDescriptor
   const BlockAllocatedLinkedList<DrawBatch>* drawList = nullptr;
   const DrawBatch* firstDstBlendBarrier = nullptr;
 };
+
+// The render target pixels a dst read must copy for 'draw', from
+// FlushDescriptor::dstReadList.
+IAABB dstReadBounds(const FlushDescriptor&, const Draw*);
 
 // Returns the area of the (potentially non-rectangular) quadrilateral that
 // results from transforming the given bounds by the given matrix.
@@ -1914,8 +1939,12 @@ private:
   WRITEONLY uint32_t m_tessSpokeCount;
   // Number of virtual patches written by this flush.
   WRITEONLY uint32_t m_virtualPatchCount;
+  // For a float32 depth buffer, coverage is bit-packed into the low N bits of
+  // the mantissa. This is the bit representation of 1.0 ((1 << N) - 1).
+  // (See packNormalizedDepth() in GLSL.)
+  WRITEONLY uint32_t m_floatDepthFullCoverage;
   // Uniform blocks must be multiples of 256 bytes in size.
-  WRITEONLY uint8_t m_padTo256Bytes[256 - 136];
+  WRITEONLY uint8_t m_padTo256Bytes[256 - 140];
 };
 static_assert(sizeof(FlushUniforms) == 256);
 

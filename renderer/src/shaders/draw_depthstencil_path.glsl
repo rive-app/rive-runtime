@@ -224,20 +224,20 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   // Depth encodes the coverage before any fading for when stroke width < 1px.
   // This way, the solid body band (which gets drawn without a depth prepass)
   // still wins every overlap.
-  uint depthCoverage8;
+  float depthCoverage;
+  uint depthPassIdx = 0u;
+  uint depthPassCount = 1u;
   if (isStroke())
   {
-    // Quantize depth coverage to 254 discrete values. This way, the color
-    // pass can be exactly 1 (8-bit) ULP larger, allowing exactly 1 fragment
-    // to pass. (The one with largest coverage.)
-    depthCoverage8 = uint(coverage * 254.);
+    depthCoverage = coverage;
+    // A depth pass, then a color pass.
     bool isStrokeDepthPass = (vertexIdx & VERTEX_FLAG_STROKE_DEPTH_PASS) != 0;
-    if (!isStrokeDepthPass)
-      ++depthCoverage8;
+    depthPassIdx = isStrokeDepthPass ? 0u : 1u;
+    depthPassCount = 2u;
   }
   else
   {
-    depthCoverage8 = 0xffu; // Fills always have full coverage.
+    depthCoverage = 1.; // Fills always have full coverage.
   }
 
   if (isStroke())
@@ -441,7 +441,12 @@ VERTEX_MAIN(@drawVertexMain, Attrs, attrs, _vertexIdx, _instanceIdx)
   #ifdef @POST_INVERT_Y
   pos.y = -pos.y;
   #endif
-  pos.z = packNormalizedDepth(pathZIndex, depthCoverage8);
+  pos.z = packNormalizedDepth(
+      pathZIndex,
+      depthCoverage,
+      depthPassIdx,
+      depthPassCount,
+      uniforms.floatDepthFullCoverage);
 
   VARYING_PACK(v_paint);
   #ifdef @ENABLE_ADVANCED_BLEND
