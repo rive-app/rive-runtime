@@ -1,7 +1,26 @@
+#include "rive/animation/linear_animation.hpp"
+#include "rive/animation/state_machine.hpp"
+#include "rive/animation/state_machine_instance.hpp"
+#include "rive/artboard.hpp"
 #include "rive/core/binary_data_reader.hpp"
 #include "rive/core/reader.h"
+#include "rive/core/vector_binary_writer.hpp"
 #include "rive/file.hpp"
+#include "rive/generated/animation/keyed_object_base.hpp"
+#include "rive/generated/animation/keyed_property_base.hpp"
+#include "rive/generated/animation/keyframe_double_base.hpp"
+#include "rive/generated/animation/linear_animation_base.hpp"
+#include "rive/generated/animation/state_machine_base.hpp"
+#include "rive/generated/animation/state_machine_bool_base.hpp"
+#include "rive/generated/artboard_base.hpp"
+#include "rive/generated/backboard_base.hpp"
+#include "rive/generated/component_base.hpp"
+#include "rive/generated/draw_rules_base.hpp"
+#include "rive/generated/node_base.hpp"
+#include "rive/generated/shapes/paint/linear_gradient_base.hpp"
+#include "rive/generated/shapes/paint/solid_color_base.hpp"
 #include "rive/nested_artboard.hpp"
+#include "rive/property_recorder.hpp"
 #include "rive/viewmodel/viewmodel.hpp"
 #include "rive_file_reader.hpp"
 #include <catch.hpp>
@@ -331,4 +350,180 @@ TEST_CASE(
   // Completing the file's own instances walks the same chain, and stops at
   // the same depth.
   file->completeViewModelProperties(file->viewModel("Node")->instance(0));
+}
+
+namespace
+{
+// Writes a file record by record, for shapes no exporter makes.
+class RivWriter
+{
+public:
+  RivWriter() : m_writer(&m_bytes)
+  {
+    m_writer.write((const uint8_t*)"RIVE", 4);
+    m_writer.writeVarUint((uint32_t)rive::File::majorVersion);
+    m_writer.writeVarUint((uint32_t)rive::File::minorVersion);
+    m_writer.writeVarUint((uint32_t)0);
+    // No table of contents: every key is one the runtime knows.
+    m_writer.writeVarUint((uint32_t)0);
+    record(rive::BackboardBase::typeKey);
+  }
+
+  struct UintProperty
+  {
+    uint16_t key;
+    uint32_t value;
+  };
+
+  void record(
+      uint16_t typeKey,
+      std::initializer_list<UintProperty> properties = {})
+  {
+    m_writer.writeVarUint((uint32_t)typeKey);
+    for (const auto& property : properties)
+    {
+      m_writer.writeVarUint((uint32_t)property.key);
+      m_writer.writeVarUint(property.value);
+    }
+    m_writer.writeVarUint((uint32_t)0);
+  }
+
+  const std::vector<uint8_t>& bytes() const { return m_bytes; }
+
+private:
+  std::vector<uint8_t> m_bytes;
+  rive::VectorBinaryWriter m_writer;
+};
+} // namespace
+
+TEST_CASE(
+    "a keyframe after the next artboard starts joins no earlier animation",
+    "[file][malformed]")
+{
+  // The first artboard's keyed object names no object, so it's dropped as
+  // that artboard initializes: when the second one's record is read.
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::LinearAnimationBase::typeKey);
+  riv.record(
+      rive::KeyedObjectBase::typeKey,
+      {{rive::KeyedObjectBase::objectIdPropertyKey, 99}});
+  riv.record(
+      rive::KeyedPropertyBase::typeKey,
+      {{rive::KeyedPropertyBase::propertyKeyPropertyKey,
+        rive::NodeBase::xPropertyKey}});
+  riv.record(rive::KeyFrameDoubleBase::typeKey);
+  riv.record(rive::ArtboardBase::typeKey);
+  // Used to be added to the dropped keyed property.
+  riv.record(rive::KeyFrameDoubleBase::typeKey);
+  CHECK(importResult(riv.bytes()) == rive::ImportResult::success);
+}
+
+TEST_CASE(
+    "a keyed object after the next artboard starts joins no earlier animation",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::LinearAnimationBase::typeKey);
+  riv.record(rive::ArtboardBase::typeKey);
+  // Used to join the first artboard's animation, past its validation.
+  riv.record(
+      rive::KeyedObjectBase::typeKey,
+      {{rive::KeyedObjectBase::objectIdPropertyKey, 0}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  REQUIRE(file->artboard(0)->animationCount() == 1);
+  CHECK(file->artboard(0)->animation(0)->numKeyedObjects() == 0);
+}
+
+TEST_CASE(
+    "draw rules with a child that isn't a draw target import",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(
+      rive::NodeBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 0}});
+  riv.record(
+      rive::DrawRulesBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 1}});
+  // Used to be read as a DrawTarget.
+  riv.record(
+      rive::SolidColorBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 2}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  REQUIRE(artboard != nullptr);
+  artboard->advance(0.0f);
+}
+
+TEST_CASE(
+    "a type this runtime doesn't know inside a state machine imports",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::StateMachineBase::typeKey);
+  // Holds an input's place as null, which used to be dereferenced.
+  riv.record(60000);
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto stateMachine = file->artboard()->stateMachine(0);
+  REQUIRE(stateMachine != nullptr);
+  CHECK(stateMachine->inputCount() == 1);
+  CHECK(stateMachine->input("missing") == nullptr);
+  auto artboard = file->artboardDefault();
+  auto instance = artboard->stateMachineAt(0);
+  REQUIRE(instance != nullptr);
+  CHECK(instance->getBool("missing") == nullptr);
+  instance->advanceAndApply(0.0f);
+}
+
+TEST_CASE(
+    "an input after an unknown one keeps its recorded default",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(60000);
+  riv.record(
+      rive::StateMachineBoolBase::typeKey,
+      {{rive::StateMachineBoolBase::valuePropertyKey, 1}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  rive::PropertyRecorder recorder;
+  recorder.recordStateMachineInputs(file->artboard()->stateMachine(0));
+  auto artboard = file->artboardDefault();
+  auto instance = artboard->stateMachineAt(0);
+  REQUIRE(instance != nullptr);
+  auto input = instance->getBool("");
+  REQUIRE(input != nullptr);
+  CHECK(input->value());
+  input->value(false);
+  recorder.apply(instance.get());
+  CHECK(input->value());
+}
+
+TEST_CASE(
+    "a gradient outside a fill or stroke imports and updates",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(
+      rive::NodeBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 0}});
+  // Gets no render paint, which its update used to write to.
+  riv.record(
+      rive::LinearGradientBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 1}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  REQUIRE(artboard != nullptr);
+  artboard->advance(0.0f);
 }

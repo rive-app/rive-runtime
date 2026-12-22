@@ -1115,6 +1115,13 @@ ImportResult File::readObjects(
         object->as<ScriptInputArtboard>()->file(this);
         break;
     }
+    // What the previous artboard's importers hold may not outlive its
+    // initialize, and nothing may attach to it afterwards.
+    if (stackType == Artboard::typeKey &&
+        importStack.resolveAddedSince(Artboard::typeKey) != StatusCode::Ok)
+    {
+      return ImportResult::malformed;
+    }
     if (importStack.makeLatest(stackType, std::move(stackObject)) !=
         StatusCode::Ok)
     {

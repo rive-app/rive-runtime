@@ -373,8 +373,8 @@ TEST_CASE("lazy artboard bodies wait for their first use", "[lazy_artboard]")
 }
 
 // Two artboards, the second's keyed records written before any animation of
-// its own (no exporter writes this): an import hangs them off the first
-// artboard's animation, the one its importer left on the stack.
+// its own (no exporter writes this): an import used to hang them off the
+// first artboard's animation, the one its importer left on the stack.
 static std::vector<uint8_t> keyedRecordsAcrossArtboards()
 {
   std::vector<uint8_t> bytes;
@@ -440,14 +440,13 @@ TEST_CASE("lazy imports decode artboards that can't wait", "[lazy_artboard]")
 {
   SECTION("records borrowing an earlier artboard's parent are dropped")
   {
-    // An exporter bug: an import hangs the second artboard's keyed records
-    // off the first artboard's animation. Decoded on its own, the second
-    // artboard has no animation for them, and doesn't borrow one.
+    // An exporter bug. The second artboard has no animation for its keyed
+    // records, and doesn't borrow the first's, which is initialized by then.
     std::vector<uint8_t> bytes = keyedRecordsAcrossArtboards();
     ImportResult result;
     auto eager = import(bytes, false, &result, &gNoOpFactory, 0);
     REQUIRE(eager != nullptr);
-    CHECK(eager->artboard(0)->animation(0)->numKeyedObjects() == 2);
+    CHECK(eager->artboard(0)->animation(0)->numKeyedObjects() == 1);
     for (int lazyAnimations : {0, 1})
     {
       INFO("lazy animations " << lazyAnimations);

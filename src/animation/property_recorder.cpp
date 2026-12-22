@@ -165,28 +165,27 @@ void PropertyRecorder::recordStateMachineInputs(
 void PropertyRecorder::recordStateMachineInput(
     const StateMachineInput* stateMachineInput)
 {
-  if (stateMachineInput != nullptr)
+  if (stateMachineInput != nullptr &&
+      stateMachineInput->is<StateMachineNumber>())
   {
-    if (stateMachineInput->is<StateMachineNumber>())
-    {
-      writePropertyValue(0, m_binaryWriterSM);
-      writePropertyValue(
-          stateMachineInput->as<StateMachineNumber>()->value(),
-          m_binaryWriterSM);
-    }
-    else if (stateMachineInput->is<StateMachineBool>())
-    {
-      writePropertyValue(1, m_binaryWriterSM);
-      writePropertyValue(
-          stateMachineInput->as<StateMachineBool>()->value(),
-          m_binaryWriterSM);
-    }
-    else if (stateMachineInput->is<StateMachineTrigger>())
-    {
-      // No need to write a value for triggers, but writing the type to
-      // keep the indexes coherent
-      writePropertyValue(2, m_binaryWriterSM);
-    }
+    writePropertyValue(0, m_binaryWriterSM);
+    writePropertyValue(
+        stateMachineInput->as<StateMachineNumber>()->value(),
+        m_binaryWriterSM);
+  }
+  else if (
+      stateMachineInput != nullptr && stateMachineInput->is<StateMachineBool>())
+  {
+    writePropertyValue(1, m_binaryWriterSM);
+    writePropertyValue(
+        stateMachineInput->as<StateMachineBool>()->value(),
+        m_binaryWriterSM);
+  }
+  else
+  {
+    // No value for a trigger or an input this runtime doesn't know, but
+    // writing the type keeps the indexes coherent.
+    writePropertyValue(2, m_binaryWriterSM);
   }
 }
 

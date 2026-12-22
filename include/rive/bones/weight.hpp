@@ -2,6 +2,7 @@
 #define _RIVE_WEIGHT_HPP_
 #include "rive/generated/bones/weight_base.hpp"
 #include "rive/math/vec2d.hpp"
+#include "rive/span.hpp"
 #include <stdio.h>
 
 namespace rive
@@ -37,7 +38,7 @@ public:
       unsigned int indices,
       unsigned int weights,
       const Mat2D& world,
-      const float* boneTransforms);
+      Span<const float> boneTransforms);
 };
 } // namespace rive
 

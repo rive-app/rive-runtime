@@ -249,7 +249,9 @@ StatusCode StateMachine::onAddedDirty(CoreContext* context)
   StatusCode status = StatusCode::Ok;
   for (auto& object : m_Inputs)
   {
-    if (!keepLoading(status, object->onAddedDirty(context)))
+    // Null stands in for a type this runtime doesn't know.
+    if (object != nullptr &&
+        !keepLoading(status, object->onAddedDirty(context)))
     {
       return status;
     }
@@ -622,7 +624,8 @@ StatusCode StateMachine::onAddedClean(CoreContext* context)
   StatusCode code;
   for (auto& object : m_Inputs)
   {
-    if ((code = object->onAddedClean(context)) != StatusCode::Ok)
+    if (object != nullptr &&
+        (code = object->onAddedClean(context)) != StatusCode::Ok)
     {
       return code;
     }
@@ -755,7 +758,7 @@ const StateMachineInput* StateMachine::input(std::string name) const
 {
   for (auto& input : m_Inputs)
   {
-    if (input->name() == name)
+    if (input != nullptr && input->name() == name)
     {
       return input.get();
     }

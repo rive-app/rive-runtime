@@ -14,7 +14,9 @@ Vec2D Vertex::renderTranslation()
 void Vertex::xChanged() { markGeometryDirty(); }
 void Vertex::yChanged() { markGeometryDirty(); }
 
-void Vertex::deform(const Mat2D& worldTransform, const float* boneTransforms)
+void Vertex::deform(
+    const Mat2D& worldTransform,
+    Span<const float> boneTransforms)
 {
   // A skinned vertex with no Weight: in the editor, a vertex authored or
   // hydrated after the skin was bound, or a Weight that missed its coop

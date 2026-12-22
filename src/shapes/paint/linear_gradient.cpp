@@ -85,7 +85,8 @@ static bool stopsComparer(GradientStop* a, GradientStop* b)
 
 void LinearGradient::update(ComponentDirt value)
 {
-#ifdef WITH_RIVE_EDITOR
+  // Null too on import when the parent isn't a ShapePaint.
+  //
   // Skip the mutator pipeline if `initPaintMutator` bailed during
   // onAddedDirty. The runtime importer returns InvalidObject when
   // a ShapePaint already has a mutator (malformed file: multiple
@@ -114,7 +115,6 @@ void LinearGradient::update(ComponentDirt value)
   {
     return;
   }
-#endif
   // Do the stops need to be re-ordered?
   bool stopsChanged = hasDirt(value, ComponentDirt::Stops);
   if (stopsChanged)

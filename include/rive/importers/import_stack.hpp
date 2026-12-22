@@ -71,6 +71,33 @@ public:
     return StatusCode::Ok;
   }
 
+  // Resolves and removes everything added since the latest [coreType], in the
+  // order resolve() would. Stops resolving at the first failure.
+  StatusCode resolveAddedSince(uint16_t coreType)
+  {
+    StatusCode returnCode = StatusCode::Ok;
+    auto scope = latest(coreType);
+    while (scope != nullptr && !m_lastAdded.empty() &&
+           m_lastAdded.back() != scope)
+    {
+      auto added = m_lastAdded.back();
+      if (returnCode == StatusCode::Ok)
+      {
+        returnCode = added->resolve();
+      }
+      m_lastAdded.pop_back();
+      for (auto itr = m_latests.begin(); itr != m_latests.end(); itr++)
+      {
+        if (itr->second.get() == added)
+        {
+          m_latests.erase(itr);
+          break;
+        }
+      }
+    }
+    return returnCode;
+  }
+
   StatusCode resolve()
   {
     StatusCode returnCode = StatusCode::Ok;

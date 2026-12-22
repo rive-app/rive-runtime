@@ -71,7 +71,7 @@ void CubicVertex::yChanged()
 
 void CubicVertex::deform(
     const Mat2D& worldTransform,
-    const float* boneTransforms)
+    Span<const float> boneTransforms)
 {
   Super::deform(worldTransform, boneTransforms);
 

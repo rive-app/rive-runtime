@@ -172,9 +172,12 @@ void Skin::buildDependencies()
 
 void Skin::deform(Span<Vertex*> vertices)
 {
+  Span<const float> boneTransforms(
+      m_BoneTransforms,
+      m_BoneTransforms == nullptr ? 0 : (m_Tendons.size() + 1) * 6);
   for (auto vertex : vertices)
   {
-    vertex->deform(m_WorldTransform, m_BoneTransforms);
+    vertex->deform(m_WorldTransform, boneTransforms);
   }
 }
 void Skin::addTendon(Tendon* tendon)

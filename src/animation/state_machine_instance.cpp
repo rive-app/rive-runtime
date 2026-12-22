@@ -6980,9 +6980,10 @@ bool StateMachineInstance::advance(float seconds, bool newFrame)
     m_needsAdvance = true;
   }
 
-  if (m_inputInstances.size() > 0)
+  for (auto inst : m_inputInstances)
   {
-    for (auto inst : m_inputInstances)
+    // Null where the machine's input is.
+    if (inst != nullptr)
     {
       inst->advanced();
     }
@@ -7295,6 +7296,10 @@ InstType* StateMachineInstance::getNamedInput(const std::string& name) const
 {
   for (const auto inst : m_inputInstances)
   {
+    if (inst == nullptr)
+    {
+      continue;
+    }
     auto input = inst->input();
     if (input->is<SMType>() && input->name() == name)
     {

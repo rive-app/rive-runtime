@@ -715,6 +715,10 @@ StatusCode Artboard::initialize()
     {
       for (auto child : rules->children())
       {
+        if (!child->is<DrawTarget>())
+        {
+          continue;
+        }
         auto target = child->as<DrawTarget>();
         root.addDependent(target);
         auto dependentRules = target->drawable()->flattenedDrawRules;

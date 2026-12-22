@@ -28,7 +28,7 @@ public:
   void xChanged() override;
   void yChanged() override;
 
-  void deform(const Mat2D& worldTransform, const float* boneTransforms)
+  void deform(const Mat2D& worldTransform, Span<const float> boneTransforms)
       override;
 };
 } // namespace rive
