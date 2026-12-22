@@ -8,6 +8,7 @@
 #include "rive/animation/state_machine_listener.hpp"
 #include "rive/scripted/scripted_object.hpp"
 #include "rive/scripted/scripted_interpolator.hpp"
+#include "rive/data_bind/bindable_property.hpp"
 #include "rive/data_bind/data_bind.hpp"
 #include "rive/animation/layer_state.hpp"
 #include "rive/animation/state_transition.hpp"
