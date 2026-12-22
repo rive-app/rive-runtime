@@ -1693,6 +1693,33 @@ bool CommandServer::processCommands()
       }
       break;
 
+      case CommandQueue::Command::setArtboardDisplayScale:
+      {
+        ArtboardHandle handle;
+        float scale;
+        uint64_t requestId;
+        commandStream >> handle;
+        commandStream >> scale;
+        commandStream >> requestId;
+        lock.unlock();
+
+        if (auto artboardInstance = getArtboardInstance(handle))
+        {
+          artboardInstance->displayScale(scale);
+        }
+        else
+        {
+          ErrorReporter<ArtboardHandle>(
+              this,
+              handle,
+              requestId,
+              CommandQueue::Message::artboardError)
+              << "artboard " << handle
+              << " not found when trying to set artboard display scale";
+        }
+      }
+      break;
+
       case CommandQueue::Command::getArtboardVolume:
       {
         ArtboardHandle handle;

@@ -3420,6 +3420,45 @@ TEST_CASE("Set Artboard Volume / Get Artboard Volume", "[CommandQueue]")
   serverThread.join();
 }
 
+TEST_CASE("Set Artboard Display Scale", "[CommandQueue]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  std::ifstream stream("assets/data_bind_test_cmdq.riv", std::ios::binary);
+  FileHandle fileHandle = commandQueue->loadFile(
+      std::vector<uint8_t>(std::istreambuf_iterator<char>(stream), {}));
+
+  auto artboardHandle = commandQueue->instantiateDefaultArtboard(fileHandle);
+
+  commandQueue->runOnce(
+      [artboardHandle = artboardHandle](CommandServer* server) {
+        auto artboard = server->getArtboardInstance(artboardHandle);
+        CHECK(artboard->displayScale() == 0.0f);
+      });
+
+  commandQueue->setArtboardDisplayScale(artboardHandle, 2.0f);
+
+  commandQueue->runOnce(
+      [artboardHandle = artboardHandle](CommandServer* server) {
+        auto artboard = server->getArtboardInstance(artboardHandle);
+        CHECK(artboard->displayScale() == 2.0f);
+      });
+
+  commandQueue->setArtboardDisplayScale(artboardHandle, 3.0f);
+
+  commandQueue->runOnce(
+      [artboardHandle = artboardHandle](CommandServer* server) {
+        auto artboard = server->getArtboardInstance(artboardHandle);
+        CHECK(artboard->displayScale() == 3.0f);
+      });
+
+  wait_for_server(commandQueue.get());
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
 TEST_CASE("View Model Property Subscriptions", "[CommandQueue]")
 {
   auto commandQueue = make_rcp<CommandQueue>();
@@ -4823,6 +4862,30 @@ TEST_CASE(
   CHECK(errorListener.m_receivedErrors == 2);
   CHECK(errorListener.m_requestIDs[0] == 0x51);
   CHECK(errorListener.m_requestIDs[1] == 0x52);
+
+  commandQueue->disconnect();
+  serverThread.join();
+}
+
+TEST_CASE(
+    "Set Artboard Display Scale errors on an invalid handle",
+    "[CommandQueue]")
+{
+  auto commandQueue = make_rcp<CommandQueue>();
+  std::thread serverThread(server_thread, commandQueue);
+
+  TestArtboardErrorListener errorListener;
+  auto invalidHandle = reinterpret_cast<rive::ArtboardHandle>(0xFF);
+  errorListener.m_handle = invalidHandle;
+  commandQueue->setGlobalArtboardListener(&errorListener);
+
+  commandQueue->setArtboardDisplayScale(invalidHandle, 2.0f, 0x53);
+
+  wait_for_server(commandQueue.get());
+  commandQueue->processMessages();
+
+  CHECK(errorListener.m_receivedErrors == 1);
+  CHECK(errorListener.m_requestIDs[0] == 0x53);
 
   commandQueue->disconnect();
   serverThread.join();

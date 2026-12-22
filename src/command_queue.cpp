@@ -215,6 +215,18 @@ void CommandQueue::requestArtboardVolume(
   m_commandStream << requestId;
 }
 
+void CommandQueue::setArtboardDisplayScale(
+    ArtboardHandle artboardHandle,
+    float scale,
+    uint64_t requestId)
+{
+  AutoLockAndNotify lock(m_commandMutex, m_commandConditionVariable);
+  m_commandStream << Command::setArtboardDisplayScale;
+  m_commandStream << artboardHandle;
+  m_commandStream << scale;
+  m_commandStream << requestId;
+}
+
 void CommandQueue::deleteArtboard(
     ArtboardHandle artboardHandle,
     uint64_t requestId)

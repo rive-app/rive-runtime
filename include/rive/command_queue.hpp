@@ -1376,6 +1376,13 @@ public:
   void setArtboardVolume(ArtboardHandle, float volume, uint64_t requestId = 0);
   void requestArtboardVolume(ArtboardHandle, uint64_t requestId = 0);
 
+  /// Device pixels per layout point where the artboard shows, as its layout
+  /// scripts are told.
+  void setArtboardDisplayScale(
+      ArtboardHandle,
+      float scale,
+      uint64_t requestId = 0);
+
   void requestArtboardSize(ArtboardHandle, uint64_t requestId = 0);
   void requestStateMachineNames(ArtboardHandle, uint64_t requestId = 0);
   void requestDefaultViewModelInfo(
@@ -1712,6 +1719,7 @@ private:
     listFileAssets,
     setArtboardVolume,
     getArtboardVolume,
+    setArtboardDisplayScale,
     getArtboardSize,
     focusNext,
     focusPrevious,
