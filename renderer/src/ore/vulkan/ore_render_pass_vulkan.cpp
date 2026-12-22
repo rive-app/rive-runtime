@@ -440,7 +440,8 @@ void RenderPassVulkan::finish()
     m_vkContext->m_vk->CmdPipelineBarrier(
         m_vkCmdBuf,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        wrapped ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+        // Rive's barrier starts at this stage, so it waits for the transition.
+        wrapped ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
                 : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         0,
         0,
@@ -490,7 +491,7 @@ void RenderPassVulkan::finish()
     m_vkContext->m_vk->CmdPipelineBarrier(
         m_vkCmdBuf,
         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-        wrapped ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+        wrapped ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
                 : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
         0,
         0,
