@@ -209,14 +209,6 @@ bool validateLayoutSlots(
 // The slot a backend that shares its slots between stages binds `entry` at.
 uint32_t stageSharedSlot(const BindGroupLayoutEntry& entry);
 
-// The same for a compute pipeline on such a backend, where a layout taken
-// from a whole file or from draw entry points names no compute slot.
-bool validateComputeLayoutSlots(
-    const BindingMap& computeMap,
-    BindGroupLayout* const* layouts,
-    uint32_t layoutCount,
-    std::string* outError);
-
 // How far a backend's native slot numbers reach. Metal / D3D11 give each
 // stage its own namespace; Vulkan numbers bindings within a descriptor set;
 // GL shares one namespace per resource kind across the whole pipeline, and

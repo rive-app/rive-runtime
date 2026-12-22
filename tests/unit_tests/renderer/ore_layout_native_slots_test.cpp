@@ -2,7 +2,7 @@
  * Copyright 2026 Rive
  *
  * WebGPU lets a pipeline use a layout reflected from another shader, so
- * backends must bind through the pipeline's own slots or refuse it.
+ * backends must bind through the pipeline's own slots.
  */
 
 #include "common/testing_window.hpp"
@@ -169,17 +169,6 @@ void runScenario(TestingWindow* window)
 
   std::string pipelineError;
   auto pipeline = ctx.makePipeline(desc, &pipelineError);
-  // D3D12 binds at the layout's registers, so it refuses this pipeline.
-  if (backend == TestingWindow::Backend::d3d12)
-  {
-    INFO("makePipeline: " << pipelineError);
-    REQUIRE(pipeline == nullptr);
-    CHECK(pipelineError.find("@group(1) @binding(0)") != std::string::npos);
-    CHECK(
-        pipelineError.find("build it from this pipeline's own shader") !=
-        std::string::npos);
-    return;
-  }
   INFO("makePipeline: " << pipelineError);
   REQUIRE(pipeline != nullptr);
 

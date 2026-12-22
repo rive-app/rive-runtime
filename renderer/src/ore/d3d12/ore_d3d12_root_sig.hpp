@@ -8,8 +8,9 @@
  * root parameters in the pipeline's root signature:
  *
  *   - One merged CBV/SRV/UAV descriptor table per group (if the group has
- *     any CBVs, SRVs, or UAVs). Ranges are packed in a canonical order
- *     (CBV → SRV → UAV) and appended contiguously into the GPU heap slice.
+ *     any CBVs, SRVs, or UAVs). Its descriptors sit in a canonical order
+ *     (CBV → SRV → UAV) by the layout's registers, and each range names the
+ *     pipeline's own register for one of them.
  *   - One sampler descriptor table per group (if the group has any samplers
  *     or comparison samplers). D3D12 requires samplers in a separate heap
  *     from CBV/SRV/UAV, so this is a distinct root parameter.
@@ -38,6 +39,7 @@
 #include <cassert>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace rive::ore
 {
@@ -63,6 +65,29 @@ struct D3D12SlotSpan
   }
 };
 
+// The kind of register a layout entry binds at.
+inline D3D12_DESCRIPTOR_RANGE_TYPE d3d12RangeType(const BindGroupLayoutEntry& e)
+{
+  switch (e.kind)
+  {
+    case BindingKind::uniformBuffer:
+      return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+    case BindingKind::sampledTexture:
+    case BindingKind::storageBufferRO:
+      return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    case BindingKind::storageBufferRW:
+      return D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+    case BindingKind::storageTexture:
+      return storageTextureStores(e.minBindingSize)
+                 ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV
+                 : D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    case BindingKind::sampler:
+    case BindingKind::comparisonSampler:
+      return D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
+  }
+  RIVE_UNREACHABLE();
+}
+
 // Walk a `BindGroupLayoutDesc`'s entries and populate the layout's
 // `D3D12GroupRootParams` shape (count + lowest register per kind).
 // HLSL SM5 numbers its registers alike in every stage, so the register
@@ -82,23 +107,18 @@ inline void tallyGroupFromLayoutDesc(
       continue;
     uint8_t slot = static_cast<uint8_t>(slot32);
 
-    switch (e.kind)
+    switch (d3d12RangeType(e))
     {
-      case BindingKind::uniformBuffer:
+      case D3D12_DESCRIPTOR_RANGE_TYPE_CBV:
         cbv.add(slot);
         break;
-      case BindingKind::sampledTexture:
-      case BindingKind::storageBufferRO:
+      case D3D12_DESCRIPTOR_RANGE_TYPE_SRV:
         srv.add(slot);
         break;
-      case BindingKind::storageBufferRW:
+      case D3D12_DESCRIPTOR_RANGE_TYPE_UAV:
         uav.add(slot);
         break;
-      case BindingKind::storageTexture:
-        (storageTextureStores(e.minBindingSize) ? uav : srv).add(slot);
-        break;
-      case BindingKind::sampler:
-      case BindingKind::comparisonSampler:
+      case D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER:
         sampler.add(slot);
         break;
     }
@@ -131,15 +151,87 @@ inline int8_t addRootConstants(
   return static_cast<int8_t>(paramCount++);
 }
 
+// One range per binding of `group` that `map` reads, views or samplers: the
+// shader's register at the table position a bind group fills for the layout's.
+inline void appendGroupRanges(
+    const BindingMap& map,
+    uint32_t group,
+    const BindGroupLayout& layout,
+    const D3D12GroupRootParams& params,
+    bool compute,
+    bool samplers,
+    std::vector<D3D12_DESCRIPTOR_RANGE>& ranges)
+{
+  const size_t first = ranges.size();
+  for (size_t i = 0; i < map.size(); ++i)
+  {
+    const BindingMap::Entry& e = map.at(i);
+    const BindGroupLayoutEntry* le = e.group == group
+                                         ? layout.findEntry(e.binding)
+                                         : nullptr;
+    if (le == nullptr)
+      continue;
+    constexpr size_t kVS = static_cast<size_t>(BindingMap::Stage::VS);
+    constexpr size_t kFS = static_cast<size_t>(BindingMap::Stage::FS);
+    constexpr size_t kCS = static_cast<size_t>(BindingMap::Stage::CS);
+    const uint16_t shaderRegister = compute ? e.backendSlot[kCS]
+                                    : e.backendSlot[kVS] != BindingMap::kAbsent
+                                        ? e.backendSlot[kVS]
+                                        : e.backendSlot[kFS];
+    const uint32_t slot = stageSharedSlot(*le);
+    const D3D12_DESCRIPTOR_RANGE_TYPE type = d3d12RangeType(*le);
+    if (shaderRegister == BindingMap::kAbsent ||
+        slot == BindGroupLayoutEntry::kNativeSlotAbsent ||
+        (type == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER) != samplers)
+    {
+      continue;
+    }
+    uint32_t offset = slot;
+    switch (type)
+    {
+      case D3D12_DESCRIPTOR_RANGE_TYPE_CBV:
+        offset -= params.cbvBaseGlobalSlot;
+        break;
+      case D3D12_DESCRIPTOR_RANGE_TYPE_SRV:
+        offset += params.cbvCount - params.srvBaseGlobalSlot;
+        break;
+      case D3D12_DESCRIPTOR_RANGE_TYPE_UAV:
+        offset += params.cbvCount + params.srvCount - params.uavBaseGlobalSlot;
+        break;
+      case D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER:
+        offset -= params.samplerBaseGlobalSlot;
+        break;
+    }
+    // Variables that share a binding share its register too.
+    bool listed = false;
+    for (size_t r = first; r < ranges.size() && !listed; ++r)
+    {
+      listed = ranges[r].RangeType == type &&
+               ranges[r].BaseShaderRegister == shaderRegister &&
+               ranges[r].OffsetInDescriptorsFromTableStart == offset;
+    }
+    if (listed)
+      continue;
+    D3D12_DESCRIPTOR_RANGE range = {};
+    range.RangeType = type;
+    range.NumDescriptors = 1;
+    range.BaseShaderRegister = shaderRegister;
+    range.OffsetInDescriptorsFromTableStart = offset;
+    ranges.push_back(range);
+  }
+}
+
 // Build a per-pipeline `ID3D12RootSignature` from user-supplied
-// BindGroupLayouts, and populate `groupOut[kD3D12MaxGroups]` with the
-// composed root-parameter indices + per-kind ranges (mirrored from each
-// layout's pre-computed shape). Returns `nullptr` on failure.
-// A compute pipeline passes `outWorkgroupCountParam` and gets the root
-// parameter its dispatches write their workgroup counts to. A draw pipeline
-// whose vertex shader reads the draw base passes `outDrawBaseParam` likewise.
+// BindGroupLayouts and the registers of the pipeline's `map`, and populate
+// `groupOut[kD3D12MaxGroups]` with the composed root-parameter indices +
+// per-kind ranges (mirrored from each layout's pre-computed shape). Returns
+// `nullptr` on failure. A compute pipeline passes `outWorkgroupCountParam` and
+// gets the root parameter its dispatches write their workgroup counts to. A
+// draw pipeline whose vertex shader reads the draw base passes
+// `outDrawBaseParam` likewise.
 inline Microsoft::WRL::ComPtr<ID3D12RootSignature> buildPerPipelineRootSig(
     ID3D12Device* device,
+    const BindingMap& map,
     BindGroupLayout* const* layouts,
     uint32_t layoutCount,
     D3D12GroupRootParams groupOut[kD3D12MaxGroups],
@@ -148,12 +240,14 @@ inline Microsoft::WRL::ComPtr<ID3D12RootSignature> buildPerPipelineRootSig(
     int8_t* outWorkgroupCountParam = nullptr,
     int8_t* outDrawBaseParam = nullptr)
 {
-  // ── Step 1: build root parameters + ranges from layouts ──
+  // ── Step 1: build root parameters + ranges from layouts and `map` ──
   constexpr uint32_t kMaxParams = 2 * kD3D12MaxGroups + 1;
   D3D12_ROOT_PARAMETER rootParams[kMaxParams]{};
-  D3D12_DESCRIPTOR_RANGE ranges[kMaxParams * 3]{};
+  // Reserved whole, since the parameters point into it.
+  std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
+  ranges.reserve(map.size());
   uint32_t paramCount = 0;
-  uint32_t rangeCount = 0;
+  const bool compute = outWorkgroupCountParam != nullptr;
 
   for (uint32_t g = 0; g < kD3D12MaxGroups; ++g)
   {
@@ -180,75 +274,25 @@ inline Microsoft::WRL::ComPtr<ID3D12RootSignature> buildPerPipelineRootSig(
     out.uavBaseGlobalSlot = src.uavBaseGlobalSlot;
     out.samplerBaseGlobalSlot = src.samplerBaseGlobalSlot;
 
-    // Merged CBV / SRV / UAV table for this group.
-    if (src.cbvCount || src.srvCount || src.uavCount)
+    // Merged CBV / SRV / UAV table for this group, then its sampler table
+    // (separate heap type).
+    for (bool samplers : {false, true})
     {
-      out.cbvSrvUavRootParamIdx = static_cast<int8_t>(paramCount);
-
-      uint32_t firstRange = rangeCount;
-      uint32_t numRanges = 0;
-      if (src.cbvCount)
-      {
-        D3D12_DESCRIPTOR_RANGE& r = ranges[rangeCount++];
-        r.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
-        r.NumDescriptors = src.cbvCount;
-        r.BaseShaderRegister = src.cbvBaseGlobalSlot;
-        r.RegisterSpace = 0;
-        r.OffsetInDescriptorsFromTableStart =
-            D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-        ++numRanges;
-      }
-      if (src.srvCount)
-      {
-        D3D12_DESCRIPTOR_RANGE& r = ranges[rangeCount++];
-        r.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        r.NumDescriptors = src.srvCount;
-        r.BaseShaderRegister = src.srvBaseGlobalSlot;
-        r.RegisterSpace = 0;
-        r.OffsetInDescriptorsFromTableStart =
-            D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-        ++numRanges;
-      }
-      if (src.uavCount)
-      {
-        D3D12_DESCRIPTOR_RANGE& r = ranges[rangeCount++];
-        r.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        r.NumDescriptors = src.uavCount;
-        r.BaseShaderRegister = src.uavBaseGlobalSlot;
-        r.RegisterSpace = 0;
-        r.OffsetInDescriptorsFromTableStart =
-            D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-        ++numRanges;
-      }
-
+      const size_t first = ranges.size();
+      appendGroupRanges(map, g, *layout, src, compute, samplers, ranges);
+      if (ranges.size() == first)
+        continue;
+      (samplers ? out.samplerRootParamIdx
+                : out.cbvSrvUavRootParamIdx) = static_cast<int8_t>(paramCount);
       D3D12_ROOT_PARAMETER& p = rootParams[paramCount++];
       p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-      p.DescriptorTable.NumDescriptorRanges = numRanges;
-      p.DescriptorTable.pDescriptorRanges = &ranges[firstRange];
-      p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-    }
-
-    // Sampler table for this group (separate heap type).
-    if (src.samplerCount)
-    {
-      out.samplerRootParamIdx = static_cast<int8_t>(paramCount);
-
-      D3D12_DESCRIPTOR_RANGE& r = ranges[rangeCount++];
-      r.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER;
-      r.NumDescriptors = src.samplerCount;
-      r.BaseShaderRegister = src.samplerBaseGlobalSlot;
-      r.RegisterSpace = 0;
-      r.OffsetInDescriptorsFromTableStart = 0;
-
-      D3D12_ROOT_PARAMETER& p = rootParams[paramCount++];
-      p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-      p.DescriptorTable.NumDescriptorRanges = 1;
-      p.DescriptorTable.pDescriptorRanges = &r;
+      p.DescriptorTable.NumDescriptorRanges = static_cast<UINT>(
+          ranges.size() - first);
+      p.DescriptorTable.pDescriptorRanges = &ranges[first];
       p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     }
   }
 
-  const bool compute = outWorkgroupCountParam != nullptr;
   if (compute)
   {
     *outWorkgroupCountParam = addRootConstants(

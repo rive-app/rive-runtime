@@ -22,6 +22,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <bitset>
 #include <cassert>
 #include <cstring>
 #include <string>
@@ -2525,7 +2526,7 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
             desc,
             pipeline->m_bindingMap,
             NativeSlotScope::perRegister,
-            LayoutSlots::bound,
+            LayoutSlots::ignored,
             &err))
     {
       if (outError)
@@ -2536,12 +2537,14 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
     }
   }
 
-  // Per-pipeline root sig: composed from user-supplied BindGroupLayouts.
+  // Per-pipeline root sig: user-supplied BindGroupLayouts at the shader's
+  // registers.
   HRESULT rootSigHr = S_OK;
   std::string rootSigErrMsg = "(none)";
   auto vertexModule = lite_rtti_cast<ShaderModuleD3D12*>(desc.vertexModule);
   pipeline->m_d3dRootSigOwned = buildPerPipelineRootSig(
       m_d3dDevice.Get(),
+      pipeline->m_bindingMap,
       desc.bindGroupLayouts,
       desc.bindGroupLayoutCount,
       pipeline->m_d3dGroupParams,
@@ -2771,9 +2774,10 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
   }
   bg->m_dynamicOffsetCount = dynamicCount;
 
-  // Native HLSL register slot per binding comes from the layout's
-  // pre-resolved native slots (D3D12 root tables are stage-shared, so
-  // whichever stage reads the resource names it).
+  // Per range type, the layout's registers this group has filled.
+  std::bitset<UINT8_MAX + 1> taken[4];
+  // A binding's place in the group's tables is its layout's native slot, of
+  // whichever stage reads it. The pipeline's root signature names the register.
   auto nativeSlot = [&](uint32_t binding,
                         BindingKind expected,
                         uint32_t* outSlot,
@@ -2824,6 +2828,19 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
       setLastError("GPUBindGroup.new: %s", err.c_str());
       return false;
     }
+    // A layout of two shaders can number a binding of each alike.
+    std::bitset<UINT8_MAX + 1>& seen = taken[d3d12RangeType(*le)];
+    if (seen[s])
+    {
+      setLastError(
+          "GPUBindGroup.new: (group=%u, binding=%u) shares register %u with "
+          "another binding of its layout, whose two shaders number them alike",
+          groupIndex,
+          binding,
+          s);
+      return false;
+    }
+    seen.set(s);
     *outSlot = s;
     return true;
   };
@@ -3253,19 +3270,10 @@ rcp<ComputePipeline> ContextD3D12::makeComputePipelineImpl(
 #if defined(ORE_BACKEND_D3D12)
   auto pipeline = rcp<ComputePipelineD3D12>(
       new ComputePipelineD3D12(m_manager, desc));
-  // The root signature takes its registers from the layouts.
-  if (std::string error; !validateComputeLayoutSlots(
-          pipeline->m_bindingMap,
-          desc.bindGroupLayouts,
-          desc.bindGroupLayoutCount,
-          &error))
-  {
-    refuse("GPUComputePipeline.new", error.c_str(), outError);
-    return nullptr;
-  }
   HRESULT hr = S_OK;
   pipeline->m_d3dRootSig = buildPerPipelineRootSig(
       m_d3dDevice.Get(),
+      pipeline->m_bindingMap,
       desc.bindGroupLayouts,
       desc.bindGroupLayoutCount,
       pipeline->m_d3dGroupParams,

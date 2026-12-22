@@ -891,30 +891,6 @@ bool validateRegisterLimit(
   return false;
 }
 
-bool validateComputeLayoutSlots(
-    const BindingMap& computeMap,
-    BindGroupLayout* const* layouts,
-    uint32_t layoutCount,
-    std::string* outError)
-{
-  const size_t compute = static_cast<size_t>(BindingMap::Stage::CS);
-  for (size_t i = 0; i < computeMap.size(); ++i)
-  {
-    const BindingMap::Entry& e = computeMap.at(i);
-    const uint16_t shaderSlot = e.backendSlot[compute];
-    if (shaderSlot == BindingMap::kAbsent || e.group >= layoutCount ||
-        layouts[e.group] == nullptr)
-      continue;
-    const BindGroupLayoutEntry* le = layouts[e.group]->findEntry(e.binding);
-    if (le == nullptr || stageSharedSlot(*le) == shaderSlot)
-      continue;
-    if (outError != nullptr)
-      *outError = slotMismatch(e, stageSharedSlot(*le), shaderSlot);
-    return false;
-  }
-  return true;
-}
-
 SlotSpace slotSpace(BindingKind kind)
 {
   switch (kind)

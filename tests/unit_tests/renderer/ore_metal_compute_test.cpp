@@ -2924,6 +2924,117 @@ void drawFromThirteenthUniform(TestingWindow* window)
     expectCenterPixel(window, canvases[d].get(), kGreen);
 }
 
+// WebGPU lets a compute pipeline take a layout reflected from another shader
+// file, whose registers a backend may number differently.
+void computeThroughBorrowedLayout(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (lacksCompute(ctx))
+    return;
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  const Shader lent = bakedShaderAt(ctx, 30);
+  const Shader borrowed = bakedShaderAt(ctx, 31);
+  rcp<BindGroupLayout> lentLayout = makeBindGroupLayoutFromBindingMap(
+      ctx,
+      bindingMapForComputeEntry(
+          lent.moduleFor("cs_lent"),
+          lent.physical("cs_lent").c_str()),
+      1);
+  REQUIRE(lentLayout != nullptr);
+  BindGroupLayout* computeLayouts[] = {nullptr, lentLayout.get()};
+  const std::string entry = borrowed.physical("cs_borrowed");
+  ComputePipelineDesc computeDesc;
+  computeDesc.module = borrowed.moduleFor("cs_borrowed");
+  computeDesc.entryPoint = entry.c_str();
+  computeDesc.bindGroupLayouts = computeLayouts;
+  computeDesc.bindGroupLayoutCount = 2;
+  std::string error;
+  rcp<ComputePipeline> compute = ctx.makeComputePipeline(computeDesc, &error);
+  INFO("makeComputePipeline: " << error);
+  REQUIRE(compute != nullptr);
+  rcp<BindGroupLayout> drawLayout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      ctx,
+      borrowed.moduleFor("vs_cover"),
+      borrowed.physical("vs_cover"),
+      borrowed.moduleFor("fs_shown"),
+      borrowed.physical("fs_shown"),
+      drawLayout);
+
+  // The layout has a uniform ahead of the scale that the pipeline never reads.
+  const uint32_t kSkipped[4] = {7, 0, 0, 0};
+  const uint32_t kScale[4] = {3, 0, 0, 0};
+  const uint32_t kInput[4] = {10, 40, 85, 0};
+  const uint32_t kOutput[4] = {};
+  rcp<Buffer> skipped = makeBuffer(
+      ctx,
+      BufferUsage::uniform,
+      kSkipped,
+      sizeof(kSkipped));
+  rcp<Buffer> scale = makeBuffer(
+      ctx,
+      BufferUsage::uniform,
+      kScale,
+      sizeof(kScale));
+  rcp<Buffer> input = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      kInput,
+      sizeof(kInput));
+  rcp<Buffer> output = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      kOutput,
+      sizeof(kOutput));
+  const BindGroupDesc::UBOEntry uniforms[] = {
+      {0, skipped.get(), 0, 0},
+      {1, scale.get(), 0, 0}};
+  const BindGroupDesc::StorageEntry storage[] = {
+      {2, input.get(), 0, 0},
+      {3, output.get(), 0, 0}};
+  BindGroupDesc computeGroupDesc;
+  computeGroupDesc.layout = lentLayout.get();
+  computeGroupDesc.ubos = uniforms;
+  computeGroupDesc.uboCount = 2;
+  computeGroupDesc.storageBuffers = storage;
+  computeGroupDesc.storageBufferCount = 2;
+  rcp<BindGroup> computeGroup = ctx.makeBindGroup(computeGroupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(computeGroup != nullptr);
+  const BindGroupDesc::StorageEntry shown[] = {{0, output.get(), 0, 0}};
+  rcp<BindGroup> drawGroup = storageGroup(ctx, drawLayout, shown, 1);
+
+  beginOreFrame(window, oreGM, renderContext);
+  ctx.clearLastError();
+  auto computePass = ctx.beginComputePass({});
+  REQUIRE(computePass != nullptr);
+  computePass->setPipeline(compute.get());
+  computePass->setBindGroup(1, computeGroup.get());
+  computePass->dispatchWorkgroups(3);
+  computePass->finish();
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(draw.get());
+  pass->setBindGroup(0, drawGroup.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+  const uint8_t kScaled[3] = {30, 120, 255};
+  expectCenterPixel(window, canvas.get(), kScaled);
+}
+
 // A draw reads one layer of an array and one face of a cube as plain 2D
 // textures, through 2D views of them.
 void sampleLayersThrough2DViews(TestingWindow* window)
@@ -7792,6 +7903,14 @@ TEST_CASE(
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE(
+    "ore metal computes through a layout from another shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, computeThroughBorrowedLayout) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, sampleLayersThrough2DViews) == 0)
@@ -8081,6 +8200,14 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawFromThirteenthUniform) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore vulkan computes through a layout from another shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, computeThroughBorrowedLayout) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -8379,6 +8506,14 @@ TEST_CASE(
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE(
+    "ore d3d11 computes through a layout from another shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, computeThroughBorrowedLayout) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, sampleLayersThrough2DViews) == 0)
@@ -8667,6 +8802,14 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawFromThirteenthUniform) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore d3d12 computes through a layout from another shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, computeThroughBorrowedLayout) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
