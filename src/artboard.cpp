@@ -391,8 +391,9 @@ bool Artboard::validateObjects()
     walk.clear();
   }
 
-  // Max iterations..
-  for (int cycle = 0; cycle < 100; cycle++)
+  // Each round that goes on drops an object, so this ends.
+  std::vector<bool> settled;
+  for (;;)
   {
     bool changed = false;
     for (size_t i = 1; i < size; i++)
@@ -414,6 +415,29 @@ bool Artboard::validateObjects()
     }
     if (changed)
     {
+      // A dropped object takes everything under it along, however deep.
+      settled.assign(size, false);
+      for (size_t i = 1; i < size; i++)
+      {
+        size_t at = i;
+        while (at != 0 && valid[at] && !settled[at] &&
+               m_Objects[at] != nullptr && m_Objects[at]->is<Component>())
+        {
+          walk.push_back(at);
+          uint32_t parent = m_Objects[at]->as<Component>()->parentId();
+          if (parent >= size)
+          {
+            break;
+          }
+          at = parent;
+        }
+        for (auto index : walk)
+        {
+          valid[index] = valid[at];
+          settled[index] = true;
+        }
+        walk.clear();
+      }
       // Delete invalid objects.
       for (size_t i = 1; i < size; i++)
       {

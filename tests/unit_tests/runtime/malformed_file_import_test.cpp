@@ -1176,6 +1176,44 @@ TEST_CASE(
   artboard->advance(0.0f);
 }
 
+TEST_CASE(
+    "a dropped object takes a chain of any depth under it along",
+    "[file][malformed]")
+{
+  const uint32_t depth = 300;
+  bool parentsFirst = GENERATE(true, false);
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  // Dropped for having no path above it. Past 100 levels the nodes under it
+  // used to stay, with no parent to attach to.
+  riv.record(rive::StraightVertexBase::typeKey);
+  for (uint32_t i = 0; i < depth; i++)
+  {
+    uint32_t id = i + 2;
+    uint32_t parent = parentsFirst ? id - 1 : id + 1;
+    if (!parentsFirst && i == depth - 1)
+    {
+      parent = 1;
+    }
+    riv.record(
+        rive::NodeBase::typeKey,
+        {{rive::ComponentBase::parentIdPropertyKey, parent}});
+  }
+  // Kept: nothing above it is dropped.
+  riv.record(rive::NodeBase::typeKey);
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto& objects = file->artboard()->objects();
+  REQUIRE(objects.size() == depth + 3);
+  for (uint32_t id = 1; id < depth + 2; id++)
+  {
+    REQUIRE(objects[id] == nullptr);
+  }
+  CHECK(objects[depth + 2] != nullptr);
+  auto artboard = file->artboardDefault();
+  artboard->advance(0.0f);
+}
+
 TEST_CASE("components whose parents loop are dropped", "[file][malformed]")
 {
   RivWriter riv;
