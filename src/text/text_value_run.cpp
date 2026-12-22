@@ -43,6 +43,12 @@ Text* TextValueRun::textComponent() const
   return parent()->as<Text>();
 }
 
+bool TextValueRun::validate(CoreContext* context)
+{
+  // A change to its text is told to the parent as a text.
+  return parentIsTypeOf(context, Text::typeKey);
+}
+
 StatusCode TextValueRun::onAddedClean(CoreContext* context)
 {
   StatusCode code = Super::onAddedClean(context);

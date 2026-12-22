@@ -13,7 +13,7 @@ void NestedNumber::applyValue()
   auto inputInstance = input();
   if (inputInstance != nullptr)
   {
-    auto numInput = static_cast<SMINumber*>(inputInstance);
+    auto numInput = SMINumber::from(inputInstance);
     if (numInput != nullptr)
     {
       numInput->value(NestedNumberBase::nestedValue());
@@ -26,7 +26,7 @@ void NestedNumber::nestedValue(float value)
   auto inputInstance = input();
   if (inputInstance != nullptr)
   {
-    auto numInput = static_cast<SMINumber*>(inputInstance);
+    auto numInput = SMINumber::from(inputInstance);
     if (numInput != nullptr && numInput->value() != value)
     {
       numInput->value(value);
@@ -45,7 +45,7 @@ float NestedNumber::nestedValue() const
   auto inputInstance = input();
   if (inputInstance != nullptr)
   {
-    auto numInput = static_cast<SMINumber*>(inputInstance);
+    auto numInput = SMINumber::from(inputInstance);
     if (numInput != nullptr)
     {
       return numInput->value();

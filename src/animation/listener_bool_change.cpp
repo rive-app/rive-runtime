@@ -33,25 +33,24 @@ void ListenerBoolChange::perform(
   {
     auto nestedInputInstance = stateMachineInstance->artboard()->resolve(
         nestedInputId());
-    if (nestedInputInstance == nullptr)
+    // An object read after this action got past the check at import.
+    if (nestedInputInstance == nullptr ||
+        !nestedInputInstance->is<NestedBool>())
     {
       return;
     }
-    auto nestedBoolInput = static_cast<NestedBool*>(nestedInputInstance);
-    if (nestedBoolInput != nullptr)
+    auto nestedBoolInput = nestedInputInstance->as<NestedBool>();
+    switch (value())
     {
-      switch (value())
-      {
-        case 0:
-          nestedBoolInput->nestedValue(false);
-          break;
-        case 1:
-          nestedBoolInput->nestedValue(true);
-          break;
-        default:
-          nestedBoolInput->nestedValue(!nestedBoolInput->nestedValue());
-          break;
-      }
+      case 0:
+        nestedBoolInput->nestedValue(false);
+        break;
+      case 1:
+        nestedBoolInput->nestedValue(true);
+        break;
+      default:
+        nestedBoolInput->nestedValue(!nestedBoolInput->nestedValue());
+        break;
     }
   }
   else
@@ -61,9 +60,8 @@ void ListenerBoolChange::perform(
     {
       return;
     }
-    // If it's not null, it must be our correct type (why we validate at
-    // load time).
-    auto boolInput = static_cast<SMIBool*>(inputInstance);
+    // An input read after this action got past the check at import.
+    auto boolInput = SMIBool::from(inputInstance);
     if (boolInput != nullptr)
     {
       switch (value())

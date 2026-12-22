@@ -10,8 +10,7 @@ void Bone::addChildBone(Bone* bone) { m_ChildBones.push_back(bone); }
 bool Bone::validate(CoreContext* context)
 {
   // Its x is read from the parent as a bone.
-  auto coreObject = context->resolve(parentId());
-  return coreObject != nullptr && coreObject->is<Bone>();
+  return parentIsTypeOf(context, Bone::typeKey);
 }
 
 StatusCode Bone::onAddedClean(CoreContext* context)

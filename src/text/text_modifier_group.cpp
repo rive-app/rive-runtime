@@ -19,6 +19,12 @@ Text* TextModifierGroup::textComponent() const
   return nullptr;
 }
 
+bool TextModifierGroup::validate(CoreContext* context)
+{
+  // A change to it is told to the parent as a text.
+  return parentIsTypeOf(context, Text::typeKey);
+}
+
 StatusCode TextModifierGroup::onAddedDirty(CoreContext* context)
 {
   StatusCode code = Super::onAddedDirty(context);

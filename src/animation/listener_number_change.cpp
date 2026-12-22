@@ -36,15 +36,13 @@ void ListenerNumberChange::perform(
   {
     auto nestedInputInstance = stateMachineInstance->artboard()->resolve(
         nestedInputId());
-    if (nestedInputInstance == nullptr)
+    // An object read after this action got past the check at import.
+    if (nestedInputInstance == nullptr ||
+        !nestedInputInstance->is<NestedNumber>())
     {
       return;
     }
-    auto nestedNumberInput = static_cast<NestedNumber*>(nestedInputInstance);
-    if (nestedNumberInput != nullptr)
-    {
-      nestedNumberInput->nestedValue(value());
-    }
+    nestedInputInstance->as<NestedNumber>()->nestedValue(value());
   }
   else
   {
@@ -53,9 +51,8 @@ void ListenerNumberChange::perform(
     {
       return;
     }
-    // If it's not null, it must be our correct type (why we validate at
-    // load time).
-    auto numberInput = static_cast<SMINumber*>(inputInstance);
+    // An input read after this action got past the check at import.
+    auto numberInput = SMINumber::from(inputInstance);
     if (numberInput != nullptr)
     {
       numberInput->value(value());

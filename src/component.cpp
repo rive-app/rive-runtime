@@ -30,8 +30,13 @@ void Component::parentIdChanged()
 
 bool Component::validate(CoreContext* context)
 {
+  return parentIsTypeOf(context, ContainerComponent::typeKey);
+}
+
+bool Component::parentIsTypeOf(CoreContext* context, uint16_t typeKey) const
+{
   auto coreObject = context->resolve(parentId());
-  return coreObject != nullptr && coreObject->is<ContainerComponent>();
+  return coreObject != nullptr && coreObject->isTypeOf(typeKey);
 }
 
 StatusCode Component::onAddedDirty(CoreContext* context)

@@ -56,6 +56,8 @@ private:
   SMIBool(const StateMachineBool* input, StateMachineInstance* machineInstance);
 
 public:
+  // Null when the input is of another kind.
+  static SMIBool* from(SMIInput* input);
   bool value() const { return m_Value; }
   void value(bool newValue);
 };
@@ -72,6 +74,8 @@ private:
       StateMachineInstance* machineInstance);
 
 public:
+  // Null when the input is of another kind.
+  static SMINumber* from(SMIInput* input);
   float value() const { return m_Value; }
   void value(float newValue);
 };
@@ -118,6 +122,8 @@ class SMITrigger : public SMIInput, public Triggerable
   }
 
 public:
+  // Null when the input is of another kind.
+  static SMITrigger* from(SMIInput* input);
   void fire();
 
 #ifdef TESTING

@@ -7,6 +7,12 @@ void MeshVertex::markGeometryDirty()
   parent()->as<Mesh>()->markDrawableDirty();
 }
 
+bool MeshVertex::validate(CoreContext* context)
+{
+  // A change to its geometry is told to the parent as a mesh.
+  return parentIsTypeOf(context, Mesh::typeKey);
+}
+
 StatusCode MeshVertex::onAddedDirty(CoreContext* context)
 {
   StatusCode code = Super::onAddedDirty(context);

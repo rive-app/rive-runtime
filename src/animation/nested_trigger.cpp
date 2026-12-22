@@ -13,7 +13,7 @@ void NestedTrigger::applyValue()
   auto inputInstance = input();
   if (inputInstance != nullptr)
   {
-    auto numInput = static_cast<SMITrigger*>(inputInstance);
+    auto numInput = SMITrigger::from(inputInstance);
     if (numInput != nullptr)
     {
       numInput->fire();

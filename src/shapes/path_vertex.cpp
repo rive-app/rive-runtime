@@ -29,8 +29,7 @@ StatusCode PathVertex::onAddedDirty(CoreContext* context)
 bool PathVertex::validate(CoreContext* context)
 {
   // A change to its geometry is told to the parent as a path.
-  auto coreObject = context->resolve(parentId());
-  return coreObject != nullptr && coreObject->is<Path>();
+  return parentIsTypeOf(context, Path::typeKey);
 }
 
 void PathVertex::markGeometryDirty()

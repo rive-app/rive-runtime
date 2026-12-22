@@ -1,6 +1,8 @@
 #include "rive/animation/layer_state_flags.hpp"
 #include "rive/animation/linear_animation.hpp"
+#include "rive/animation/nested_state_machine.hpp"
 #include "rive/animation/state_machine.hpp"
+#include "rive/animation/state_machine_input_instance.hpp"
 #include "rive/animation/state_machine_instance.hpp"
 #include "rive/artboard.hpp"
 #include "rive/core/binary_data_reader.hpp"
@@ -17,15 +19,21 @@
 #include "rive/generated/animation/keyframe_callback_base.hpp"
 #include "rive/generated/animation/keyframe_double_base.hpp"
 #include "rive/generated/animation/linear_animation_base.hpp"
+#include "rive/generated/animation/listener_bool_change_base.hpp"
+#include "rive/generated/animation/listener_number_change_base.hpp"
+#include "rive/generated/animation/listener_trigger_change_base.hpp"
+#include "rive/generated/animation/nested_number_base.hpp"
 #include "rive/generated/animation/nested_state_machine_base.hpp"
 #include "rive/generated/animation/state_machine_base.hpp"
 #include "rive/generated/animation/state_machine_bool_base.hpp"
 #include "rive/generated/animation/state_machine_layer_base.hpp"
+#include "rive/generated/animation/state_machine_listener_single_base.hpp"
 #include "rive/generated/animation/state_transition_base.hpp"
 #include "rive/generated/animation/transition_property_viewmodel_comparator_base.hpp"
 #include "rive/generated/artboard_base.hpp"
 #include "rive/generated/backboard_base.hpp"
 #include "rive/generated/component_base.hpp"
+#include "rive/generated/constraints/translation_constraint_base.hpp"
 #include "rive/generated/constraints/scrolling/scroll_constraint_base.hpp"
 #include "rive/generated/data_bind/bindable_property_number_base.hpp"
 #include "rive/generated/data_bind/converters/data_converter_group_base.hpp"
@@ -40,7 +48,15 @@
 #include "rive/generated/shapes/paint/solid_color_base.hpp"
 #include "rive/generated/shapes/paint/feather_base.hpp"
 #include "rive/generated/shapes/paint/fill_base.hpp"
+#include "rive/generated/shapes/contour_mesh_vertex_base.hpp"
+#include "rive/generated/shapes/mesh_vertex_base.hpp"
+#include "rive/generated/shapes/rectangle_base.hpp"
+#include "rive/generated/shapes/shape_base.hpp"
 #include "rive/generated/shapes/straight_vertex_base.hpp"
+#include "rive/generated/text/text_modifier_group_base.hpp"
+#include "rive/generated/text/text_modifier_range_base.hpp"
+#include "rive/generated/text/text_value_run_base.hpp"
+#include "rive/generated/text/text_variation_modifier_base.hpp"
 #include "rive/generated/viewmodel/viewmodel_instance_base.hpp"
 #include "rive/generated/viewmodel/viewmodel_instance_number_base.hpp"
 #include "rive/nested_artboard.hpp"
@@ -51,6 +67,7 @@
 #include "rive_file_reader.hpp"
 #include <catch.hpp>
 #include <algorithm>
+#include <cstring>
 
 // Importing a damaged Rive file (one that was truncated in transit, cached
 // partially, or corrupted on disk) must never crash or corrupt the heap. The
@@ -395,23 +412,54 @@ public:
     record(rive::BackboardBase::typeKey);
   }
 
-  struct UintProperty
+  struct Property
   {
     uint16_t key;
     uint32_t value;
+    bool isNumber = false;
   };
 
-  void record(
-      uint16_t typeKey,
-      std::initializer_list<UintProperty> properties = {})
+  static Property number(uint16_t key, float value)
+  {
+    Property property = {key, 0, true};
+    memcpy(&property.value, &value, sizeof(value));
+    return property;
+  }
+
+  void record(uint16_t typeKey, std::initializer_list<Property> properties = {})
   {
     m_writer.writeVarUint((uint32_t)typeKey);
     for (const auto& property : properties)
     {
       m_writer.writeVarUint((uint32_t)property.key);
-      m_writer.writeVarUint(property.value);
+      if (property.isNumber)
+      {
+        m_writer.write(property.value);
+      }
+      else
+      {
+        m_writer.writeVarUint(property.value);
+      }
     }
     m_writer.writeVarUint((uint32_t)0);
+  }
+
+  // An artboard with a shape a pointer at its center hits, as object 1.
+  void hittableShape()
+  {
+    record(
+        rive::ArtboardBase::typeKey,
+        {number(rive::LayoutComponentBase::widthPropertyKey, 500),
+         number(rive::LayoutComponentBase::heightPropertyKey, 500)});
+    record(
+        rive::ShapeBase::typeKey,
+        {number(rive::NodeBase::xPropertyKey, 250),
+         number(rive::NodeBase::yPropertyKey, 250)});
+    record(
+        rive::RectangleBase::typeKey,
+        {{rive::ComponentBase::parentIdPropertyKey, 1},
+         number(rive::ParametricPathBase::widthPropertyKey, 200),
+         number(rive::ParametricPathBase::heightPropertyKey, 200)});
   }
 
   const std::vector<uint8_t>& bytes() const { return m_bytes; }
@@ -841,6 +889,137 @@ TEST_CASE("a bone outside a bone is dropped", "[file][malformed]")
   CHECK(file->artboard()->objects()[3] == nullptr);
   auto artboard = file->artboardDefault();
   artboard->advance(0.0f);
+}
+
+TEST_CASE(
+    "a mesh vertex or a part of a text outside its parent is dropped",
+    "[file][malformed]")
+{
+  auto type = GENERATE(
+      (uint16_t)rive::MeshVertexBase::typeKey,
+      (uint16_t)rive::ContourMeshVertexBase::typeKey,
+      (uint16_t)rive::TextValueRunBase::typeKey,
+      (uint16_t)rive::TextModifierGroupBase::typeKey,
+      (uint16_t)rive::TextModifierRangeBase::typeKey,
+      (uint16_t)rive::TextVariationModifierBase::typeKey);
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::NodeBase::typeKey);
+  // Used to tell the node of a change as its mesh, text or modifier group.
+  riv.record(type, {{rive::ComponentBase::parentIdPropertyKey, 1}});
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(
+      rive::StateMachineListenerSingleBase::typeKey,
+      {{rive::StateMachineListenerBase::targetIdPropertyKey, 2}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  CHECK(file->artboard()->objects()[1] != nullptr);
+  CHECK(file->artboard()->objects()[2] == nullptr);
+  auto artboard = file->artboardDefault();
+  auto machine = artboard->stateMachineAt(0);
+  REQUIRE(machine != nullptr);
+  machine->advanceAndApply(0.1f);
+}
+
+TEST_CASE(
+    "a listener action leaves alone an object read after it",
+    "[file][malformed]")
+{
+  auto action = GENERATE(
+      (uint16_t)rive::ListenerTriggerChangeBase::typeKey,
+      (uint16_t)rive::ListenerNumberChangeBase::typeKey,
+      (uint16_t)rive::ListenerBoolChangeBase::typeKey);
+  RivWriter riv;
+  riv.hittableShape();
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(
+      rive::StateMachineListenerSingleBase::typeKey,
+      {{rive::StateMachineListenerBase::targetIdPropertyKey, 1}});
+  // Names the constraint, which the check at import has yet to see, and
+  // used to fire it or set it as a nested input.
+  riv.record(
+      action,
+      {{rive::ListenerInputChangeBase::nestedInputIdPropertyKey, 3}});
+  riv.record(
+      rive::TranslationConstraintBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 0}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  auto machine = artboard->stateMachineAt(0);
+  REQUIRE(machine != nullptr);
+  machine->advanceAndApply(0.1f);
+  CHECK(machine->pointerMove(rive::Vec2D(250, 250)) != rive::HitResult::none);
+  machine->advanceAndApply(0.1f);
+}
+
+// Its lowest byte is 1, so it reads as true where a bool is kept.
+static const float kOddNumber = 1.00000012f;
+
+TEST_CASE(
+    "a listener action leaves alone an input of another kind read after it",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.hittableShape();
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(
+      rive::StateMachineListenerSingleBase::typeKey,
+      {{rive::StateMachineListenerBase::targetIdPropertyKey, 1}});
+  // Used to set the bool below as a number.
+  riv.record(
+      rive::ListenerNumberChangeBase::typeKey,
+      {{rive::ListenerInputChangeBase::inputIdPropertyKey, 0},
+       RivWriter::number(
+           rive::ListenerNumberChangeBase::valuePropertyKey,
+           kOddNumber)});
+  riv.record(rive::StateMachineBoolBase::typeKey);
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  auto machine = artboard->stateMachineAt(0);
+  REQUIRE(machine != nullptr);
+  machine->advanceAndApply(0.1f);
+  CHECK(machine->pointerMove(rive::Vec2D(250, 250)) != rive::HitResult::none);
+  auto input = rive::SMIBool::from(machine->input(0));
+  REQUIRE(input != nullptr);
+  CHECK(!input->value());
+}
+
+TEST_CASE(
+    "a nested number leaves alone an input of another kind",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(
+      rive::NestedArtboardBase::typeKey,
+      {{rive::NestedArtboardBase::artboardIdPropertyKey, 1}});
+  riv.record(
+      rive::NestedStateMachineBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 1},
+       {rive::NestedAnimationBase::animationIdPropertyKey, 0}});
+  // Used to set the nested artboard's bool as a number.
+  riv.record(
+      rive::NestedNumberBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 2},
+       {rive::NestedInputBase::inputIdPropertyKey, 0},
+       RivWriter::number(
+           rive::NestedNumberBase::nestedValuePropertyKey,
+           kOddNumber)});
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(rive::StateMachineBoolBase::typeKey);
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  artboard->advance(0.0f);
+  auto nested = artboard->find<rive::NestedStateMachine>();
+  REQUIRE(nested.size() == 1);
+  REQUIRE(nested[0]->stateMachineInstance() != nullptr);
+  auto input = rive::SMIBool::from(nested[0]->stateMachineInstance()->input(0));
+  REQUIRE(input != nullptr);
+  CHECK(!input->value());
 }
 
 TEST_CASE(

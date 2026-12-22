@@ -37,15 +37,14 @@ void ListenerTriggerChange::perform(
   {
     auto nestedInputInstance = stateMachineInstance->artboard()->resolve(
         nestedInputId());
-    if (nestedInputInstance == nullptr)
+    // An object read after this action got past the check at import.
+    if (nestedInputInstance == nullptr ||
+        !nestedInputInstance->is<NestedTrigger>())
     {
       return;
     }
-    auto nestedTriggerInput = static_cast<NestedTrigger*>(nestedInputInstance);
-    if (nestedTriggerInput != nullptr)
-    {
-      nestedTriggerInput->fire(CallbackData(stateMachineInstance, 0));
-    }
+    nestedInputInstance->as<NestedTrigger>()->fire(
+        CallbackData(stateMachineInstance, 0));
   }
   else
   {
@@ -54,9 +53,8 @@ void ListenerTriggerChange::perform(
     {
       return;
     }
-    // If it's not null, it must be our correct type (why we validate at
-    // load time).
-    auto triggerInput = static_cast<SMITrigger*>(inputInstance);
+    // An input read after this action got past the check at import.
+    auto triggerInput = SMITrigger::from(inputInstance);
     if (triggerInput != nullptr)
     {
       triggerInput->fire();

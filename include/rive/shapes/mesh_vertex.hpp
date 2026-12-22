@@ -8,6 +8,7 @@ class MeshVertex : public MeshVertexBase
 {
 public:
   void markGeometryDirty() override;
+  bool validate(CoreContext* context) override;
   StatusCode onAddedDirty(CoreContext* context) override;
 #ifdef WITH_RIVE_EDITOR
   // See `Component::editorParentChanged` for the lifecycle

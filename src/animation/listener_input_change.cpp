@@ -27,10 +27,10 @@ StatusCode ListenerInputChange::import(ImportStack& importStack)
   }
   // First validate if this input change applies to a nested input
   auto nested = artboardImporter->artboard()->resolve(nestedInputId());
-  auto nestedInput = nested != nullptr ? nested->as<NestedInput>() : nullptr;
-  if (nestedInput != nullptr)
+  if (nested != nullptr)
   {
-    if (!validateNestedInputType(nestedInput))
+    if (!nested->is<NestedInput>() ||
+        !validateNestedInputType(nested->as<NestedInput>()))
     {
       return StatusCode::InvalidObject;
     }

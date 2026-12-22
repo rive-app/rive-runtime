@@ -4,6 +4,12 @@
 
 using namespace rive;
 
+bool TextModifier::validate(CoreContext* context)
+{
+  // A change to it is told to the parent as a modifier group.
+  return parentIsTypeOf(context, TextModifierGroup::typeKey);
+}
+
 StatusCode TextModifier::onAddedDirty(CoreContext* context)
 {
   StatusCode code = Super::onAddedDirty(context);

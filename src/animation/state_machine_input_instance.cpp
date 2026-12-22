@@ -15,6 +15,29 @@ SMIInput::SMIInput(
 
 uint16_t SMIInput::inputCoreType() const { return m_input->coreType(); }
 
+template <typename Instance, typename Input>
+static Instance* instanceOf(SMIInput* input)
+{
+  return input != nullptr && input->inputCoreType() == Input::typeKey
+             ? static_cast<Instance*>(input)
+             : nullptr;
+}
+
+SMIBool* SMIBool::from(SMIInput* input)
+{
+  return instanceOf<SMIBool, StateMachineBool>(input);
+}
+
+SMINumber* SMINumber::from(SMIInput* input)
+{
+  return instanceOf<SMINumber, StateMachineNumber>(input);
+}
+
+SMITrigger* SMITrigger::from(SMIInput* input)
+{
+  return instanceOf<SMITrigger, StateMachineTrigger>(input);
+}
+
 const std::string& SMIInput::name() const { return m_input->name(); }
 
 void SMIInput::valueChanged()

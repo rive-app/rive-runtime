@@ -84,6 +84,8 @@ public:
   virtual bool collapse(bool value);
   inline Artboard* artboard() const { return m_Artboard; }
   bool validate(CoreContext* context) override;
+  // For validate, which runs before the parent is linked.
+  bool parentIsTypeOf(CoreContext* context, uint16_t typeKey) const;
   StatusCode onAddedDirty(CoreContext* context) override;
 #ifdef WITH_RIVE_EDITOR
   // Body in `editor_native/native/src/editor/component_editor.cpp`

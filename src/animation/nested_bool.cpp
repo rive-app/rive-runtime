@@ -13,7 +13,7 @@ void NestedBool::applyValue()
   auto inputInstance = input();
   if (inputInstance != nullptr)
   {
-    auto boolInput = static_cast<SMIBool*>(inputInstance);
+    auto boolInput = SMIBool::from(inputInstance);
     if (boolInput != nullptr)
     {
       boolInput->value(NestedBoolBase::nestedValue());
@@ -26,7 +26,7 @@ void NestedBool::nestedValue(bool value)
   auto inputInstance = input();
   if (inputInstance != nullptr)
   {
-    auto boolInput = static_cast<SMIBool*>(inputInstance);
+    auto boolInput = SMIBool::from(inputInstance);
     if (boolInput != nullptr && boolInput->value() != value)
     {
       boolInput->value(value);
@@ -45,7 +45,7 @@ bool NestedBool::nestedValue() const
   auto inputInstance = input();
   if (inputInstance != nullptr)
   {
-    auto boolInput = static_cast<SMIBool*>(inputInstance);
+    auto boolInput = SMIBool::from(inputInstance);
     if (boolInput != nullptr)
     {
       return boolInput->value();

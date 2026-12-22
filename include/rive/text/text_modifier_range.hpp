@@ -107,6 +107,7 @@ class CubicInterpolatorComponent;
 class TextModifierRange : public TextModifierRangeBase
 {
 public:
+  bool validate(CoreContext* context) override;
   StatusCode onAddedDirty(CoreContext* context) override;
 
   void clearRangeMap();

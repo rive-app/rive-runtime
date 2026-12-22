@@ -20,6 +20,7 @@ public:
   // Out of line: m_boundStyleValue's type is only forward declared here.
   TextValueRun();
   ~TextValueRun() override;
+  bool validate(CoreContext* context) override;
   StatusCode onAddedClean(CoreContext* context) override;
   StatusCode onAddedDirty(CoreContext* context) override;
   bool deserialize(uint16_t propertyKey, BinaryReader& reader) override;
