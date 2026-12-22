@@ -80,6 +80,19 @@ StatusCode DataBind::import(ImportStack& importStack)
   {
     return StatusCode::MissingObject;
   }
+  // Applying the bind reads the target as the type that has the property.
+  uint16_t owner = CoreRegistry::propertyOwnerTypeKey(propertyKey());
+  if (owner != 0 && !target()->isTypeOf(owner))
+  {
+    // The editor gives a bindable view model the key of an instance's.
+    if (!target()->is<BindablePropertyViewModel>() ||
+        propertyKey() !=
+            ViewModelInstanceViewModelBase::propertyValuePropertyKey)
+    {
+      return StatusCode::MissingObject;
+    }
+    propertyKey(BindablePropertyIdBase::propertyValuePropertyKey);
+  }
   file(backboardImporter->file());
   // Nothing may refer to a bind this import is about to free.
   if (!attachToOwner(importStack))

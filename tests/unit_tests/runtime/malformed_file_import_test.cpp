@@ -423,6 +423,53 @@ private:
 } // namespace
 
 TEST_CASE(
+    "a bind to a property its target doesn't have is dropped",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::NodeBase::typeKey);
+  riv.record(
+      rive::DataBindBase::typeKey,
+      {{rive::DataBindBase::propertyKeyPropertyKey,
+        rive::NodeBase::xPropertyKey}});
+  riv.record(rive::NodeBase::typeKey);
+  // Applying it used to write the node as draw rules.
+  riv.record(
+      rive::DataBindBase::typeKey,
+      {{rive::DataBindBase::propertyKeyPropertyKey,
+        rive::DrawRulesBase::drawTargetIdPropertyKey}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  REQUIRE(file->artboard()->dataBinds().size() == 1);
+  CHECK(
+      file->artboard()->dataBinds()[0]->propertyKey() ==
+      (uint32_t)rive::NodeBase::xPropertyKey);
+}
+
+TEST_CASE(
+    "a bind to a bindable view model is kept with a key of its own",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(rive::BindablePropertyViewModelBase::typeKey);
+  // The editor writes these with the key of an instance's value.
+  riv.record(
+      rive::DataBindBase::typeKey,
+      {{rive::DataBindBase::propertyKeyPropertyKey,
+        rive::ViewModelInstanceViewModelBase::propertyValuePropertyKey}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto machine = file->artboard()->stateMachine(0);
+  REQUIRE(machine->dataBindCount() == 1);
+  CHECK(
+      machine->dataBind(0)->propertyKey() ==
+      (uint32_t)rive::BindablePropertyIdBase::propertyValuePropertyKey);
+}
+
+TEST_CASE(
     "a keyframe after the next artboard starts joins no earlier animation",
     "[file][malformed]")
 {
