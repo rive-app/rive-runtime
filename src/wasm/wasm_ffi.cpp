@@ -61,18 +61,26 @@ EM_JS(uint32_t, riveWebFfiCreateGrantSet, (const void* grants, uint32_t count), 
     return runner['createGrantSet'](list) >>> 0;
 });
 
+// No ?. or ?? in inline JS, the emscripten Unity up to 6.4 links cannot parse them.
 EM_JS(void, riveWebFfiRetainGrantSet, (uint32_t id), {
-    Module['riveScripting']?.['retainGrantSet']?.(id >>> 0);
+    const runner = Module['riveScripting'];
+    if (runner && runner['retainGrantSet']) {
+        runner['retainGrantSet'](id >>> 0);
+    }
 });
 
 EM_JS(void, riveWebFfiReleaseGrantSet, (uint32_t id), {
-    Module['riveScripting']?.['releaseGrantSet']?.(id >>> 0);
+    const runner = Module['riveScripting'];
+    if (runner && runner['releaseGrantSet']) {
+        runner['releaseGrantSet'](id >>> 0);
+    }
 });
 
 // A malloc'd run of name and config pairs, each zero terminated, for the
 // grants a VM made now would hold. Null when it would hold none.
 EM_JS(char*, riveWebFfiGrantList, (uint32_t id, uint32_t* outSize), {
-    const pairs = Module['riveScripting']?.['ffiGrantList']?.(id >>> 0) ?? [];
+    const runner = Module['riveScripting'];
+    const pairs = (runner && runner['ffiGrantList'] && runner['ffiGrantList'](id >>> 0)) || [];
     // As a C string ends: at its first zero.
     const cut = (part) => part.split("\0")[0];
     let text = "";

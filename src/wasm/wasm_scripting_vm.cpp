@@ -127,8 +127,10 @@ extern "C" EM_IMPORT(riveWebFfiFinishWake) void riveWebFfiFinishWake(
 
 #ifdef __EMSCRIPTEN__
 #include "rive/async/browser_image_decode.hpp"
-#elif defined(RIVE_DECODERS)
+#else
+#ifdef RIVE_DECODERS
 #include "rive/decoders/bitmap_decoder.hpp"
+#endif
 
 #include <chrono>
 #include <sys/stat.h>

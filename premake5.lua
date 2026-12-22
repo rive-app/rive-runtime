@@ -325,6 +325,11 @@ do
                 'options:with_rive_tools',
             })
             includedirs(wamrInternalIncludes)
+            -- So may a build that takes prelinked modules, to validate them.
+            if table.contains(wamrConfigDefines, 'WASM_ENABLE_PRELINKED_AOT=1') then
+                filter({ 'options:with_rive_scripting' })
+                includedirs(wamrInternalIncludes)
+            end
             filter({ 'options:with_rive_scripting', 'system:macosx' })
             defines({ 'BH_PLATFORM_DARWIN' })
             filter({ 'options:with_rive_scripting', 'system:linux' })

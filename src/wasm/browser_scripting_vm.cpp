@@ -21,9 +21,16 @@
 using namespace rive;
 
 // clang-format off
+// Unity up to 6.4 links us with an emscripten before 4. It cannot parse ?. or
+// ?? in inline JS and names no library symbol for the stack and table helpers.
+#if __EMSCRIPTEN_major__ >= 4
 EM_JS_DEPS(riveWebScripting,
            "$UTF8ToString,$stringToUTF8,$stringToNewUTF8,"
            "$stackSave,$stackAlloc,$stackRestore,$wasmTable,malloc,free");
+#else
+EM_JS_DEPS(riveWebScripting,
+           "$UTF8ToString,$stringToUTF8,$stringToNewUTF8,malloc,free");
+#endif
 
 EM_JS(double, riveWebTimeOrigin, (), { return performance.timeOrigin; });
 
@@ -101,15 +108,24 @@ EM_JS(void, riveWebRegister,
 });
 
 EM_JS(void, riveWebFfiCancelWait, (uint32_t vm, uint32_t token), {
-    Module['riveScripting']?.['ffiCancelWait']?.(vm >>> 0, token >>> 0);
+    const runner = Module['riveScripting'];
+    if (runner && runner['ffiCancelWait']) {
+        runner['ffiCancelWait'](vm >>> 0, token >>> 0);
+    }
 });
 
 EM_JS(void, riveWebFfiFinishWake, (uint32_t vm, uint32_t token), {
-    Module['riveScripting']?.['ffiFinishWake']?.(vm >>> 0, token >>> 0);
+    const runner = Module['riveScripting'];
+    if (runner && runner['ffiFinishWake']) {
+        runner['ffiFinishWake'](vm >>> 0, token >>> 0);
+    }
 });
 
 EM_JS(void, riveWebRelease, (uint32_t vm), {
-    Module['riveScripting']?.release(vm);
+    const runner = Module['riveScripting'];
+    if (runner) {
+        runner.release(vm);
+    }
 });
 
 // Null when the VM has an instance, else a malloc'd error.

@@ -76,6 +76,12 @@ if os.target() == 'windows' and not isNx then
     -- for msvc targets even though it supports computed goto.
     table.insert(wamrConfigDefines, 'WASM_ENABLE_LABELS_AS_VALUES=1')
 end
+-- A runtime's shared library exports its own API alone, and wasm_export.h
+-- marks WAMR's visible unless told otherwise. Tools builds keep their exports.
+local hideWamr = _OPTIONS['with_rive_tools'] == nil and os.target() ~= 'windows'
+if hideWamr then
+    table.insert(wamrConfigDefines, 'WASM_RUNTIME_API_EXTERN=')
+end
 
 -- os.target() stays the host under --for_android; the option is the
 -- truth for the platform dir.
@@ -147,6 +153,9 @@ do
         filter({})
     end
     defines(wamrConfigDefines)
+    if hideWamr then
+        buildoptions({ '-fvisibility=hidden' })
+    end
     filter({ 'system:macosx or system:ios' })
     defines({ 'BH_PLATFORM_DARWIN' })
     filter({ 'system:linux' })
@@ -217,7 +226,7 @@ do
     -- clang's integrated assembler handles without ml64 or armasm64.
     local archDir = wamr .. '/core/iwasm/common/arch/'
     local relocDir = wamr .. '/core/iwasm/aot/arch/'
-    local invokeNative = isUniversal and 'wamr_universal_invoke.S'
+    local invokeNative = (isUniversal or hideWamr) and 'wamr_invoke.S'
         or archDir
             .. (
                 isArm32 and 'invokeNative_arm.s'
@@ -234,9 +243,7 @@ do
                 or isArm64 and 'aot_reloc_aarch64.c'
                 or 'aot_reloc_x86_64.c'
             )
-    if isUniversal then
-        includedirs({ archDir, relocDir })
-    end
+    includedirs({ archDir, relocDir })
     includedirs({
         wamr .. '/core/iwasm/include',
         wamr .. '/core/iwasm/common',
