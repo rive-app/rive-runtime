@@ -344,6 +344,8 @@ void rive::forEachKeptKeyedProperty(
   bool propertyKept = false;
   // The type of the property's first keyframe, 0 while it has none.
   uint16_t propertyKeyFrameType = 0;
+  // Whether the import keeps the last keyframe read, and so a bind on it.
+  bool keyFrameKept = false;
   auto endProperty = [&]() {
     if (propertyKept && propertyKeyFrameType != 0)
     {
@@ -450,11 +452,11 @@ void rive::forEachKeptKeyedProperty(
                                          propertyKey);
         break;
       case BodyRecord::keyFrame:
-        // The import drops it (KeyFrame::import).
-        if (!KeyedProperty::takesKeyFrame(
-                propertyKey,
-                (uint16_t)typeKey,
-                propertyKeyFrameType))
+        keyFrameKept = KeyedProperty::takesKeyFrame(
+            propertyKey,
+            (uint16_t)typeKey,
+            propertyKeyFrameType);
+        if (!keyFrameKept)
         {
           break;
         }
@@ -477,7 +479,7 @@ void rive::forEachKeptKeyedProperty(
         break;
       case BodyRecord::dataBind:
         // On the property's last keyframe (the skim deferred no other bind).
-        if (propertyKept && visitBind != nullptr)
+        if (propertyKept && keyFrameKept && visitBind != nullptr)
         {
           objectBindConverters.push_back(converterId);
         }

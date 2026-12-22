@@ -42,8 +42,10 @@
 #include "rive/generated/constraints/scrolling/scroll_constraint_base.hpp"
 #include "rive/generated/data_bind/bindable_property_boolean_base.hpp"
 #include "rive/generated/data_bind/bindable_property_number_base.hpp"
+#include "rive/generated/data_bind/converters/data_converter_boolean_negate_base.hpp"
 #include "rive/generated/data_bind/converters/data_converter_group_base.hpp"
 #include "rive/generated/data_bind/converters/data_converter_group_item_base.hpp"
+#include "rive/generated/data_bind/converters/data_converter_number_to_list_base.hpp"
 #include "rive/generated/data_bind/data_bind_base.hpp"
 #include "rive/generated/data_bind/data_bind_context_base.hpp"
 #include "rive/generated/draw_rules_base.hpp"
@@ -69,6 +71,7 @@
 #include "rive/generated/viewmodel/viewmodel_instance_base.hpp"
 #include "rive/generated/viewmodel/viewmodel_instance_boolean_base.hpp"
 #include "rive/generated/viewmodel/viewmodel_instance_number_base.hpp"
+#include "rive/generated/viewmodel/viewmodel_property_boolean_base.hpp"
 #include "rive/nested_artboard.hpp"
 #include "rive/node.hpp"
 #include "rive/property_recorder.hpp"
@@ -1113,13 +1116,18 @@ TEST_CASE(
   machine->advanceAndApply(0.1f);
   CHECK(machine->pointerMove(rive::Vec2D(250, 250)) != rive::HitResult::none);
   machine->advanceAndApply(0.1f);
+  CHECK(artboard->x() == 0.0f);
+  CHECK(artboard->y() == 0.0f);
 }
 
 TEST_CASE(
     "a listener's bind with no value to give is skipped",
     "[file][malformed]")
 {
+  // A converter used to be handed the missing value.
+  bool converts = GENERATE(false, true);
   RivWriter riv;
+  riv.record(rive::DataConverterBooleanNegateBase::typeKey);
   riv.record(rive::ViewModelBase::typeKey);
   riv.record(rive::ViewModelInstanceBase::typeKey);
   riv.record(
@@ -1136,6 +1144,8 @@ TEST_CASE(
   riv.record(
       rive::DataBindContextBase::typeKey,
       {{rive::DataBindBase::flagsPropertyKey, 1},
+       {rive::DataBindBase::converterIdPropertyKey,
+        converts ? 0 : rive::Core::emptyId},
        RivWriter::path(
            rive::DataBindContextBase::sourcePathIdsPropertyKey,
            0,
@@ -1153,6 +1163,48 @@ TEST_CASE(
   machine->advanceAndApply(0.1f);
   CHECK(machine->pointerMove(rive::Vec2D(250, 250)) != rive::HitResult::none);
   machine->advanceAndApply(0.1f);
+}
+
+TEST_CASE(
+    "a converter group stops at a converter that takes no such value",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::DataConverterGroupBase::typeKey);
+  riv.record(
+      rive::DataConverterGroupItemBase::typeKey,
+      {{rive::DataConverterGroupItemBase::converterIdPropertyKey, 1}});
+  riv.record(
+      rive::DataConverterGroupItemBase::typeKey,
+      {{rive::DataConverterGroupItemBase::converterIdPropertyKey, 2}});
+  // Gives back nothing for a boolean, which the next converter used to read.
+  riv.record(rive::DataConverterNumberToListBase::typeKey);
+  riv.record(rive::DataConverterBooleanNegateBase::typeKey);
+  riv.record(rive::ViewModelBase::typeKey);
+  riv.record(rive::ViewModelPropertyBooleanBase::typeKey);
+  riv.record(rive::ViewModelInstanceBase::typeKey);
+  riv.record(rive::ViewModelInstanceBooleanBase::typeKey);
+  riv.record(
+      rive::ArtboardBase::typeKey,
+      {{rive::ArtboardBase::viewModelIdPropertyKey, 0}});
+  riv.record(rive::NodeBase::typeKey);
+  riv.record(
+      rive::DataBindContextBase::typeKey,
+      {{rive::DataBindBase::propertyKeyPropertyKey,
+        rive::NodeBase::xPropertyKey},
+       {rive::DataBindBase::converterIdPropertyKey, 0},
+       RivWriter::path(
+           rive::DataBindContextBase::sourcePathIdsPropertyKey,
+           0,
+           0)});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  auto instance = file->createDefaultViewModelInstance(artboard.get());
+  REQUIRE(instance != nullptr);
+  artboard->bindViewModelInstance(instance);
+  artboard->advance(0.0f);
+  CHECK(artboard->resolve(1)->as<rive::Node>()->x() == 0.0f);
 }
 
 TEST_CASE(
@@ -1385,6 +1437,52 @@ TEST_CASE(
   auto keyedObject = artboard->animation(0)->getObject(0);
   REQUIRE(keyedObject->numKeyedProperties() == 1);
   CHECK(keyedObject->getProperty(0)->numKeyFrames() == 2);
+}
+
+TEST_CASE(
+    "a bind on a keyframe the import drops names no converter",
+    "[file][malformed]")
+{
+  bool deferDecoding = GENERATE(false, true);
+  RivWriter riv;
+  riv.record(rive::DataConverterBooleanNegateBase::typeKey);
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::NodeBase::typeKey);
+  riv.record(rive::LinearAnimationBase::typeKey);
+  riv.record(
+      rive::KeyedObjectBase::typeKey,
+      {{rive::KeyedObjectBase::objectIdPropertyKey, 1}});
+  riv.record(
+      rive::KeyedPropertyBase::typeKey,
+      {{rive::KeyedPropertyBase::propertyKeyPropertyKey,
+        rive::NodeBase::xPropertyKey}});
+  riv.record(rive::KeyFrameDoubleBase::typeKey);
+  riv.record(
+      rive::KeyFrameColorBase::typeKey,
+      {{rive::KeyFrameBase::framePropertyKey, 60}});
+  // Dropped with the color keyframe it's on, but a body not yet decoded
+  // used to report its converter.
+  riv.record(
+      rive::DataBindBase::typeKey,
+      {{rive::DataBindBase::converterIdPropertyKey, 0}});
+  rive::FileImportOptions options;
+  options.deferDecoding = deferDecoding;
+  auto file = rive::File::import(
+      riv.bytes(),
+      &gNoOpFactory,
+      nullptr,
+      nullptr,
+      nullptr,
+      false,
+      options);
+  REQUIRE(file != nullptr);
+  REQUIRE(file->artboardAt(1) != nullptr);
+  auto animation = file->artboard(1)->animation(0);
+  REQUIRE(animation != nullptr);
+  CHECK(animation->hasDeferredBody() == deferDecoding);
+  CHECK(!animation->anyKeyFrameBindConverter(
+      [](rive::DataConverter*) { return true; }));
 }
 
 TEST_CASE(

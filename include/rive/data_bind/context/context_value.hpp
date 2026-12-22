@@ -73,6 +73,11 @@ public:
       bool isMainDirection,
       DataBind* dataBind)
   {
+    // A bind that never got a value has none to convert.
+    if (input == nullptr)
+    {
+      return nullptr;
+    }
     auto converter = dataBind->converter();
     auto dataValue = converter != nullptr
                          ? isMainDirection

@@ -26,7 +26,8 @@ DataValue* DataConverterGroup::convert(DataValue* input, DataBind* dataBind)
   DataValue* value = input;
   for (auto& item : m_items)
   {
-    if (item->converter() != nullptr)
+    // A converter gives back none for a value it doesn't take.
+    if (value != nullptr && item->converter() != nullptr)
     {
       value = item->converter()->convert(value, dataBind);
     }
@@ -41,7 +42,7 @@ DataValue* DataConverterGroup::reverseConvert(
   DataValue* value = input;
   for (auto it = m_items.rbegin(); it != m_items.rend(); ++it)
   {
-    if ((*it)->converter() != nullptr)
+    if (value != nullptr && (*it)->converter() != nullptr)
     {
       value = (*it)->converter()->reverseConvert(value, dataBind);
     }

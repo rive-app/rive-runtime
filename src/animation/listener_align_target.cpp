@@ -23,7 +23,9 @@ void ListenerAlignTarget::perform(
     previousPosition = Vec2D(0, 0);
   }
   auto coreTarget = stateMachineInstance->artboard()->resolve(targetId());
-  if (coreTarget == nullptr || !coreTarget->is<Node>())
+  // The artboard has no parent to be aligned within.
+  if (coreTarget == nullptr || !coreTarget->is<Node>() ||
+      coreTarget->as<Node>()->parent() == nullptr)
   {
     return;
   }
