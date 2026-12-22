@@ -1,4 +1,4 @@
-#ifdef WITH_RIVE_SCRIPTING_WASM
+#if defined(WITH_RIVE_SCRIPTING_WASM) && !defined(_WIN32)
 
 #include "rive/wasm/aot_compile_process.hpp"
 #include "rive/wasm/module_tier_ladder.hpp"

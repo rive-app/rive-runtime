@@ -33,8 +33,15 @@
 #include <memory>
 #include <string>
 #include <thread>
-#include <unistd.h>
 #include <utility>
+#ifdef _WIN32
+#include <process.h>
+#include <windows.h>
+// A type's name there, and a variable's here.
+#undef small
+#else
+#include <unistd.h>
+#endif
 
 using namespace rive;
 using namespace splice_test;
@@ -82,10 +89,112 @@ ViewModelInstanceNumber* number(
   return value->as<ViewModelInstanceNumber>();
 }
 
+#ifdef _WIN32
+bool alive(int process)
+{
+  HANDLE opened = OpenProcess(SYNCHRONIZE, FALSE, process);
+  bool alive = opened != nullptr &&
+               WaitForSingleObject(opened, 0) == WAIT_TIMEOUT;
+  if (opened != nullptr)
+  {
+    CloseHandle(opened);
+  }
+  return alive;
+}
+#else
 bool alive(int process) { return kill(process, 0) == 0 || errno != ESRCH; }
+#endif
 
-// Set by the signal that has a child that reads nothing begin to.
+// What a child that is not this code does with its end of the stream, and
+// how its host has one that reads nothing begin to.
+#ifdef _WIN32
+HANDLE childPipe()
+{
+  static HANDLE pipe = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(
+      _strtoui64(getenv("RIVE_SCENE_PIPE"), nullptr, 10)));
+  return pipe;
+}
+
+// The pipe is opened for overlapped use, so each call waits out its own.
+template <typename Move> ptrdiff_t childMoves(Move move)
+{
+  OVERLAPPED moving{};
+  moving.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  DWORD moved = 0;
+  bool done = (move(&moving) || GetLastError() == ERROR_IO_PENDING) &&
+              GetOverlappedResult(childPipe(), &moving, &moved, TRUE);
+  CloseHandle(moving.hEvent);
+  return done ? static_cast<ptrdiff_t>(moved) : -1;
+}
+
+ptrdiff_t childWrite(const uint8_t* from, size_t size)
+{
+  return childMoves([&](OVERLAPPED* moving) {
+    return WriteFile(
+        childPipe(),
+        from,
+        static_cast<DWORD>(size),
+        nullptr,
+        moving);
+  });
+}
+
+ptrdiff_t childRead(uint8_t* into, size_t room)
+{
+  return childMoves([&](OVERLAPPED* moving) {
+    return ReadFile(
+        childPipe(),
+        into,
+        static_cast<DWORD>(room),
+        nullptr,
+        moving);
+  });
+}
+
+HANDLE listenEvent(int child)
+{
+  std::string name = "rive-scene-test-listen-" + std::to_string(child);
+  return CreateEventA(nullptr, TRUE, FALSE, name.c_str());
+}
+
+void listenForHost() {}
+bool toldToListen()
+{
+  static HANDLE told = listenEvent(static_cast<int>(GetCurrentProcessId()));
+  return WaitForSingleObject(told, 0) == WAIT_OBJECT_0;
+}
+void tellToListen(int child) { SetEvent(listenEvent(child)); }
+// Its host's job ends it with its host.
+bool hostGone() { return false; }
+void setVariable(const char* name, const char* value)
+{
+  _putenv_s(name, value);
+}
+#else
+ptrdiff_t childWrite(const uint8_t* from, size_t size)
+{
+  return write(cmd::kSceneChildSocket, from, size);
+}
+
+ptrdiff_t childRead(uint8_t* into, size_t room)
+{
+  return read(cmd::kSceneChildSocket, into, room);
+}
+
 volatile sig_atomic_t listens = 0;
+void listenForHost()
+{
+  signal(SIGUSR1, [](int) { listens = 1; });
+}
+bool toldToListen() { return listens != 0; }
+void tellToListen(int child) { kill(child, SIGUSR1); }
+// A host that went may leave it to a parent not the first.
+bool hostGone() { return getppid() == 1; }
+void setVariable(const char* name, const char* value)
+{
+  setenv(name, value, 1);
+}
+#endif
 
 #ifdef WITH_RIVE_SCRIPTNET
 // A network that answers each request at once, with its address as the body
@@ -195,7 +304,7 @@ std::string fetched(
 
 TEST_CASE("a scene's child process", "[.scene-child]")
 {
-  _exit(cmd::runSceneChild(cmd::kSceneChildSocket));
+  _exit(cmd::runSceneChild());
 }
 
 // A child with an import of its own, which logs its host's note as an error,
@@ -455,10 +564,7 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
   auto say = [&] {
     for (size_t sent = 0; sent < out.size();)
     {
-      ssize_t wrote = write(
-          cmd::kSceneChildSocket,
-          out.data() + sent,
-          out.size() - sent);
+      ptrdiff_t wrote = childWrite(out.data() + sent, out.size() - sent);
       if (wrote <= 0)
       {
         _exit(1);
@@ -467,19 +573,19 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
     }
     out.clear();
   };
-  signal(SIGUSR1, [](int) { listens = 1; });
+  listenForHost();
   say();
   if (lie == "deaf")
   {
     // Until its host says to read, ends it or is gone itself, and no longer
-    // than a minute: a host that went may leave it to a parent not the first.
+    // than a minute.
     auto began = Clock::now();
-    while (listens == 0 && getppid() != 1 &&
+    while (!toldToListen() && !hostGone() &&
            Clock::now() - began < std::chrono::minutes(1))
     {
       std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    if (listens == 0)
+    if (!toldToListen())
     {
       _exit(0);
     }
@@ -488,8 +594,8 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
   uint8_t part[1 << 16];
   uint32_t opened = 0;
   bool fired = false;
-  ssize_t got;
-  while ((got = read(cmd::kSceneChildSocket, part, sizeof(part))) > 0)
+  ptrdiff_t got;
+  while ((got = childRead(part, sizeof(part))) > 0)
   {
     in.insert(in.end(), part, part + got);
     size_t taken = cmd::scene_wire::takeMessages(
@@ -945,7 +1051,7 @@ struct Lied
 {
   explicit Lied(const char* lie)
   {
-    setenv("RIVE_SCENE_LIE", lie, 1);
+    setVariable("RIVE_SCENE_LIE", lie);
     ArtboardLane::Options options;
     options.process = true;
     options.childArguments = {"[scene-child-liar]"};
@@ -1513,11 +1619,24 @@ void say(const char* what, std::vector<double> times)
 
 void showPriority(const char* whose, int process)
 {
+#ifdef _WIN32
+  HANDLE opened = OpenProcess(
+      PROCESS_QUERY_LIMITED_INFORMATION,
+      FALSE,
+      process);
+  fprintf(
+      stderr,
+      "  %s priority class: 0x%lx\n",
+      whose,
+      GetPriorityClass(opened));
+  CloseHandle(opened);
+#else
   std::string command = "ps -M -p " + std::to_string(process) +
                         " | grep -oE '[0-9]+[TRF] ' | tr '\\n' ' ' >&2";
   fprintf(stderr, "  %s thread priorities: ", whose);
   (void)system(command.c_str());
   fprintf(stderr, "\n");
+#endif
 }
 } // namespace
 
@@ -1649,7 +1768,9 @@ TEST_CASE("what a scene's frame costs to reach its host", "[.scene-bench]")
   }
 
   double load[1] = {0};
+#ifndef _WIN32
   getloadavg(load, 1);
+#endif
   fprintf(
       stderr,
       "\n%s  %.0f Hz  game %.1f ms  input %s, %d moves  patience %lld us  "
@@ -1849,7 +1970,7 @@ TEST_CASE(
 
   SECTION("it hears that it left those past what may wait unread")
   {
-    kill(lied.child, SIGUSR1);
+    tellToListen(lied.child);
     CHECK(lied.until([&] {
       return lied.lines.size() >= 8;
     }) == ArtboardLane::State::ready);

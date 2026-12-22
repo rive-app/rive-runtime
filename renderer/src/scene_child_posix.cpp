@@ -5,7 +5,7 @@
 #include "rive/renderer/cmd/process_scene.hpp"
 
 // A scene's child as a process of this executable, over a socket.
-#if defined(RIVE_PROCESS_SCENE) && !defined(__EMSCRIPTEN__)
+#if defined(RIVE_PROCESS_SCENE) && !defined(__EMSCRIPTEN__) && !defined(_WIN32)
 #include <atomic>
 #include <cerrno>
 #include <csignal>
