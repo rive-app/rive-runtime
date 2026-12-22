@@ -91,7 +91,7 @@ public:
         input,
         isMainDirection,
         dataBind);
-    if (dataValue->is<T>())
+    if (dataValue != nullptr && dataValue->is<T>())
     {
       return dataValue;
     }

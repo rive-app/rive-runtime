@@ -48,6 +48,7 @@ public:
   // ArtboardReferencer
   int referencedArtboardId() override;
   void referencedArtboard(Artboard* artboard) override;
+  Artboard* nestingArtboard() override { return artboard(); }
   void updateArtboard(
       ViewModelInstanceArtboard* viewModelInstanceArtboard) override;
 

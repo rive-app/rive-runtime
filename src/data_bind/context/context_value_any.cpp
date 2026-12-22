@@ -21,6 +21,10 @@ void DataBindContextValueAny::apply(
       m_dataValue,
       isMainDirection,
       dataBind);
+  if (dataValue == nullptr)
+  {
+    return;
+  }
   switch (CoreRegistry::propertyFieldId(propertyKey))
   {
     case CoreDoubleType::id:

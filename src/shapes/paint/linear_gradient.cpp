@@ -31,8 +31,6 @@ void LinearGradient::buildDependencies()
   if (p != nullptr && p->parent() != nullptr)
   {
     ContainerComponent* grandParent = p->parent();
-    // Parent's parent must be a shape paint container.
-    assert(ShapePaintContainer::from(grandParent) != nullptr);
 
     // We need to find the container that owns our world space transform.
     // This is the first node up the chain (or none, meaning we are in world

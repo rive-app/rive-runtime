@@ -171,13 +171,14 @@ void AnimationReset::build(
         case CoreDoubleType::id:
           writePropertyKey(propertyKey);
           writePropertyValue(
-              first != nullptr ? first->as<KeyFrameDouble>()->value()
-                               : CoreRegistry::getDouble(object, propertyKey));
+              first != nullptr && first->is<KeyFrameDouble>()
+                  ? first->as<KeyFrameDouble>()->value()
+                  : CoreRegistry::getDouble(object, propertyKey));
           break;
         case CoreColorType::id:
           writePropertyKey(propertyKey);
           writePropertyValue(
-              first != nullptr
+              first != nullptr && first->is<KeyFrameColor>()
                   ? (float)first->as<KeyFrameColor>()->value()
                   : (float)CoreRegistry::getColor(object, propertyKey));
           break;

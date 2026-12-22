@@ -1,3 +1,5 @@
+#include "rive/animation/keyed_object.hpp"
+#include "rive/animation/keyed_property.hpp"
 #include "rive/animation/layer_state_flags.hpp"
 #include "rive/animation/linear_animation.hpp"
 #include "rive/animation/nested_state_machine.hpp"
@@ -17,11 +19,14 @@
 #include "rive/generated/animation/keyed_object_base.hpp"
 #include "rive/generated/animation/keyed_property_base.hpp"
 #include "rive/generated/animation/keyframe_callback_base.hpp"
+#include "rive/generated/animation/keyframe_color_base.hpp"
 #include "rive/generated/animation/keyframe_double_base.hpp"
 #include "rive/generated/animation/linear_animation_base.hpp"
+#include "rive/generated/animation/listener_align_target_base.hpp"
 #include "rive/generated/animation/listener_bool_change_base.hpp"
 #include "rive/generated/animation/listener_number_change_base.hpp"
 #include "rive/generated/animation/listener_trigger_change_base.hpp"
+#include "rive/generated/animation/listener_viewmodel_change_base.hpp"
 #include "rive/generated/animation/nested_number_base.hpp"
 #include "rive/generated/animation/nested_state_machine_base.hpp"
 #include "rive/generated/animation/state_machine_base.hpp"
@@ -35,10 +40,12 @@
 #include "rive/generated/component_base.hpp"
 #include "rive/generated/constraints/translation_constraint_base.hpp"
 #include "rive/generated/constraints/scrolling/scroll_constraint_base.hpp"
+#include "rive/generated/data_bind/bindable_property_boolean_base.hpp"
 #include "rive/generated/data_bind/bindable_property_number_base.hpp"
 #include "rive/generated/data_bind/converters/data_converter_group_base.hpp"
 #include "rive/generated/data_bind/converters/data_converter_group_item_base.hpp"
 #include "rive/generated/data_bind/data_bind_base.hpp"
+#include "rive/generated/data_bind/data_bind_context_base.hpp"
 #include "rive/generated/draw_rules_base.hpp"
 #include "rive/generated/foreground_layout_drawable_base.hpp"
 #include "rive/generated/nested_artboard_base.hpp"
@@ -55,15 +62,21 @@
 #include "rive/generated/shapes/straight_vertex_base.hpp"
 #include "rive/generated/text/text_modifier_group_base.hpp"
 #include "rive/generated/text/text_modifier_range_base.hpp"
+#include "rive/generated/text/text_style_global_base.hpp"
 #include "rive/generated/text/text_value_run_base.hpp"
 #include "rive/generated/text/text_variation_modifier_base.hpp"
+#include "rive/generated/viewmodel/viewmodel_base.hpp"
 #include "rive/generated/viewmodel/viewmodel_instance_base.hpp"
+#include "rive/generated/viewmodel/viewmodel_instance_boolean_base.hpp"
 #include "rive/generated/viewmodel/viewmodel_instance_number_base.hpp"
 #include "rive/nested_artboard.hpp"
 #include "rive/node.hpp"
 #include "rive/property_recorder.hpp"
 #include "rive/generated/core_registry.hpp"
 #include "rive/viewmodel/viewmodel.hpp"
+#include "rive/viewmodel/viewmodel_instance.hpp"
+#include "rive/viewmodel/viewmodel_instance_list_item.hpp"
+#include "rive/viewmodel/viewmodel_instance_number.hpp"
 #include "rive_file_reader.hpp"
 #include <catch.hpp>
 #include <algorithm>
@@ -416,14 +429,25 @@ public:
   {
     uint16_t key;
     uint32_t value;
-    bool isNumber = false;
+    enum : uint8_t
+    {
+      uint,
+      number,
+      path
+    } kind = uint;
   };
 
   static Property number(uint16_t key, float value)
   {
-    Property property = {key, 0, true};
+    Property property = {key, 0, Property::number};
     memcpy(&property.value, &value, sizeof(value));
     return property;
+  }
+
+  // A path of two ids, as its bytes.
+  static Property path(uint16_t key, uint8_t first, uint8_t second)
+  {
+    return {key, (uint32_t)first | (uint32_t)second << 8, Property::path};
   }
 
   void record(uint16_t typeKey, std::initializer_list<Property> properties = {})
@@ -432,25 +456,32 @@ public:
     for (const auto& property : properties)
     {
       m_writer.writeVarUint((uint32_t)property.key);
-      if (property.isNumber)
+      switch (property.kind)
       {
-        m_writer.write(property.value);
-      }
-      else
-      {
-        m_writer.writeVarUint(property.value);
+        case Property::uint:
+          m_writer.writeVarUint(property.value);
+          break;
+        case Property::number:
+          m_writer.write(property.value);
+          break;
+        case Property::path:
+          m_writer.writeVarUint((uint32_t)2);
+          m_writer.write((uint8_t)property.value);
+          m_writer.write((uint8_t)(property.value >> 8));
+          break;
       }
     }
     m_writer.writeVarUint((uint32_t)0);
   }
 
   // An artboard with a shape a pointer at its center hits, as object 1.
-  void hittableShape()
+  void hittableShape(uint32_t viewModelId = rive::Core::emptyId)
   {
     record(
         rive::ArtboardBase::typeKey,
         {number(rive::LayoutComponentBase::widthPropertyKey, 500),
-         number(rive::LayoutComponentBase::heightPropertyKey, 500)});
+         number(rive::LayoutComponentBase::heightPropertyKey, 500),
+         {rive::ArtboardBase::viewModelIdPropertyKey, viewModelId}});
     record(
         rive::ShapeBase::typeKey,
         {number(rive::NodeBase::xPropertyKey, 250),
@@ -688,15 +719,20 @@ TEST_CASE(
     "a gradient outside a fill or stroke imports and updates",
     "[file][malformed]")
 {
+  // Under a second node, building its dependencies used to assert.
+  uint32_t parent = GENERATE(1, 2);
   RivWriter riv;
   riv.record(rive::ArtboardBase::typeKey);
   riv.record(
       rive::NodeBase::typeKey,
       {{rive::ComponentBase::parentIdPropertyKey, 0}});
+  riv.record(
+      rive::NodeBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 1}});
   // Gets no render paint, which its update used to write to.
   riv.record(
       rive::LinearGradientBase::typeKey,
-      {{rive::ComponentBase::parentIdPropertyKey, 1}});
+      {{rive::ComponentBase::parentIdPropertyKey, parent}});
   auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
   REQUIRE(file != nullptr);
   auto artboard = file->artboardDefault();
@@ -1023,6 +1059,118 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a ping pong animation with nothing to cross finishes its advance",
+    "[file][malformed]")
+{
+  bool workArea = GENERATE(false, true);
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  // Each pass of its advance used to land outside the range again.
+  if (workArea)
+  {
+    riv.record(
+        rive::LinearAnimationBase::typeKey,
+        {{rive::LinearAnimationBase::loopValuePropertyKey, 2},
+         {rive::LinearAnimationBase::enableWorkAreaPropertyKey, 1},
+         {rive::LinearAnimationBase::workStartPropertyKey, 10},
+         {rive::LinearAnimationBase::workEndPropertyKey, 5}});
+  }
+  else
+  {
+    riv.record(
+        rive::LinearAnimationBase::typeKey,
+        {{rive::LinearAnimationBase::loopValuePropertyKey, 2},
+         {rive::LinearAnimationBase::durationPropertyKey, 0}});
+  }
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  auto animation = artboard->animationAt(0);
+  REQUIRE(animation != nullptr);
+  animation->advanceAndApply(1.0f / 60.0f);
+  animation->advanceAndApply(1.0f / 60.0f);
+}
+
+TEST_CASE(
+    "a listener that aligns the artboard itself does nothing",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.hittableShape();
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(
+      rive::StateMachineListenerSingleBase::typeKey,
+      {{rive::StateMachineListenerBase::targetIdPropertyKey, 1}});
+  // The artboard has no parent, whose transform this used to read.
+  riv.record(
+      rive::ListenerAlignTargetBase::typeKey,
+      {{rive::ListenerAlignTargetBase::targetIdPropertyKey, 0}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  auto machine = artboard->stateMachineAt(0);
+  REQUIRE(machine != nullptr);
+  machine->advanceAndApply(0.1f);
+  CHECK(machine->pointerMove(rive::Vec2D(250, 250)) != rive::HitResult::none);
+  machine->advanceAndApply(0.1f);
+}
+
+TEST_CASE(
+    "a listener's bind with no value to give is skipped",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ViewModelBase::typeKey);
+  riv.record(rive::ViewModelInstanceBase::typeKey);
+  riv.record(
+      rive::ViewModelInstanceBooleanBase::typeKey,
+      {{rive::ViewModelInstanceValueBase::viewModelPropertyIdPropertyKey, 1}});
+  riv.hittableShape(0);
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(
+      rive::StateMachineListenerSingleBase::typeKey,
+      {{rive::StateMachineListenerBase::targetIdPropertyKey, 1}});
+  riv.record(rive::BindablePropertyBooleanBase::typeKey);
+  // Names a property the view model doesn't have, so it never gets a value,
+  // which the listener's change used to read.
+  riv.record(
+      rive::DataBindContextBase::typeKey,
+      {{rive::DataBindBase::flagsPropertyKey, 1},
+       RivWriter::path(
+           rive::DataBindContextBase::sourcePathIdsPropertyKey,
+           0,
+           1)});
+  riv.record(rive::ListenerViewModelChangeBase::typeKey);
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  auto instance = file->createDefaultViewModelInstance(artboard.get());
+  REQUIRE(instance != nullptr);
+  artboard->bindViewModelInstance(instance);
+  auto machine = artboard->stateMachineAt(0);
+  REQUIRE(machine != nullptr);
+  machine->bindViewModelInstance(instance);
+  machine->advanceAndApply(0.1f);
+  CHECK(machine->pointerMove(rive::Vec2D(250, 250)) != rive::HitResult::none);
+  machine->advanceAndApply(0.1f);
+}
+
+TEST_CASE(
+    "a list item leaves alone an index symbol of another kind",
+    "[file][malformed]")
+{
+  rive::ViewModelInstanceNumber number;
+  number.propertyValue(2.0f);
+  auto instance = rive::make_rcp<rive::ViewModelInstance>();
+  instance->propertyValue(rive::SymbolType::itemIndex, &number);
+  rive::ViewModelInstanceListItem item;
+  item.viewModelInstance(instance);
+  // Used to write the index into the number as a list index.
+  item.assignListIndex(7);
+  CHECK(number.propertyValue() == 2.0f);
+}
+
+TEST_CASE(
     "a scroll bar constraint with no parent is dropped",
     "[file][malformed]")
 {
@@ -1125,6 +1273,10 @@ TEST_CASE(
     "a blend state resets a keyed property with no keyframes to its own value",
     "[file][malformed]")
 {
+  // The reset used to read a color keyframe on a number as a number's.
+  auto keyFrame = GENERATE(
+      (uint16_t)rive::KeyFrameDoubleBase::typeKey,
+      (uint16_t)rive::KeyFrameColorBase::typeKey);
   RivWriter riv;
   riv.record(rive::ArtboardBase::typeKey);
   riv.record(
@@ -1143,7 +1295,7 @@ TEST_CASE(
       rive::KeyedPropertyBase::typeKey,
       {{rive::KeyedPropertyBase::propertyKeyPropertyKey,
         rive::NodeBase::yPropertyKey}});
-  riv.record(rive::KeyFrameDoubleBase::typeKey);
+  riv.record(keyFrame);
   riv.record(rive::StateMachineBase::typeKey);
   riv.record(rive::StateMachineLayerBase::typeKey);
   riv.record(rive::EntryStateBase::typeKey);
@@ -1167,6 +1319,106 @@ TEST_CASE(
   machine->advanceAndApply(0.1f);
   machine->advanceAndApply(0.1f);
   CHECK(artboard->resolve(1)->as<rive::Node>()->x() == 0.0f);
+}
+
+// Imports eagerly or with deferred decoding, where the first artboard is never
+// deferred, and returns the second.
+static rive::Artboard* importSecondArtboard(
+    const RivWriter& riv,
+    bool deferDecoding,
+    rive::rcp<rive::File>& file)
+{
+  rive::FileImportOptions options;
+  options.deferDecoding = deferDecoding;
+  file = rive::File::import(
+      riv.bytes(),
+      &gNoOpFactory,
+      nullptr,
+      nullptr,
+      nullptr,
+      false,
+      options);
+  REQUIRE(file != nullptr);
+  REQUIRE(file->artboardCount() == 2);
+  auto instance = file->artboardAt(1);
+  REQUIRE(instance != nullptr);
+  for (size_t i = 0; i < instance->animationCount(); i++)
+  {
+    auto animation = instance->animationAt(i);
+    animation->advanceAndApply(0.5f);
+    animation->advanceAndApply(0.5f);
+  }
+  return file->artboard(1);
+}
+
+TEST_CASE(
+    "a keyframe of another type than its property's first is dropped",
+    "[file][malformed]")
+{
+  bool deferDecoding = GENERATE(false, true);
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::NodeBase::typeKey);
+  riv.record(rive::LinearAnimationBase::typeKey);
+  riv.record(
+      rive::KeyedObjectBase::typeKey,
+      {{rive::KeyedObjectBase::objectIdPropertyKey, 1}});
+  riv.record(
+      rive::KeyedPropertyBase::typeKey,
+      {{rive::KeyedPropertyBase::propertyKeyPropertyKey,
+        rive::NodeBase::xPropertyKey}});
+  riv.record(
+      rive::KeyFrameDoubleBase::typeKey,
+      {{rive::InterpolatingKeyFrameBase::interpolationTypePropertyKey, 1}});
+  // Interpolating to it used to read it as a number keyframe.
+  riv.record(
+      rive::KeyFrameColorBase::typeKey,
+      {{rive::KeyFrameBase::framePropertyKey, 60}});
+  riv.record(
+      rive::KeyFrameDoubleBase::typeKey,
+      {{rive::KeyFrameBase::framePropertyKey, 120}});
+  rive::rcp<rive::File> file;
+  auto artboard = importSecondArtboard(riv, deferDecoding, file);
+  REQUIRE(artboard->animationCount() == 1);
+  REQUIRE(artboard->animation(0)->numKeyedObjects() == 1);
+  auto keyedObject = artboard->animation(0)->getObject(0);
+  REQUIRE(keyedObject->numKeyedProperties() == 1);
+  CHECK(keyedObject->getProperty(0)->numKeyFrames() == 2);
+}
+
+TEST_CASE(
+    "a keyframe after the next animation starts joins no earlier property",
+    "[file][malformed]")
+{
+  bool deferDecoding = GENERATE(false, true);
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::NodeBase::typeKey);
+  riv.record(rive::LinearAnimationBase::typeKey);
+  riv.record(
+      rive::KeyedObjectBase::typeKey,
+      {{rive::KeyedObjectBase::objectIdPropertyKey, 1}});
+  riv.record(
+      rive::KeyedPropertyBase::typeKey,
+      {{rive::KeyedPropertyBase::propertyKeyPropertyKey,
+        rive::NodeBase::xPropertyKey}});
+  riv.record(rive::KeyFrameDoubleBase::typeKey);
+  riv.record(rive::LinearAnimationBase::typeKey);
+  // Used to join the first animation's property, unless decoding was
+  // deferred.
+  riv.record(
+      rive::KeyFrameDoubleBase::typeKey,
+      {{rive::KeyFrameBase::framePropertyKey, 30}});
+  rive::rcp<rive::File> file;
+  auto artboard = importSecondArtboard(riv, deferDecoding, file);
+  REQUIRE(artboard->animationCount() == 2);
+  REQUIRE(artboard->animation(0)->numKeyedObjects() == 1);
+  auto keyedObject = artboard->animation(0)->getObject(0);
+  REQUIRE(keyedObject->numKeyedProperties() == 1);
+  CHECK(keyedObject->getProperty(0)->numKeyFrames() == 1);
+  CHECK(artboard->animation(1)->numKeyedObjects() == 0);
 }
 
 TEST_CASE(
@@ -1352,6 +1604,34 @@ TEST_CASE(
   REQUIRE(file != nullptr);
   CHECK(file->artboard()->objects()[2] == nullptr);
   auto artboard = file->artboardDefault();
+  artboard->advance(0.0f);
+}
+
+TEST_CASE(
+    "a text style that names its own artboard gets no artboard",
+    "[file][malformed]")
+{
+  bool deferDecoding = GENERATE(false, true);
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::ArtboardBase::typeKey);
+  // Each instance of the artboard used to make another for the style.
+  riv.record(
+      rive::TextStyleGlobalBase::typeKey,
+      {{rive::TextStyleGlobalBase::artboardIdPropertyKey, 1}});
+  rive::FileImportOptions options;
+  options.deferDecoding = deferDecoding;
+  auto file = rive::File::import(
+      riv.bytes(),
+      &gNoOpFactory,
+      nullptr,
+      nullptr,
+      nullptr,
+      false,
+      options);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardAt(1);
+  REQUIRE(artboard != nullptr);
   artboard->advance(0.0f);
 }
 

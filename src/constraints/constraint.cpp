@@ -56,7 +56,7 @@ static Mat2D identity;
 const Mat2D& rive::getParentWorld(const TransformComponent& component)
 {
   auto parent = component.parent();
-  if (parent->is<WorldTransformComponent>())
+  if (parent != nullptr && parent->is<WorldTransformComponent>())
   {
     return parent->as<WorldTransformComponent>()->worldTransform();
   }

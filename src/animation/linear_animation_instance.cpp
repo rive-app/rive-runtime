@@ -418,6 +418,13 @@ bool LinearAnimationInstance::advance(
       }
       break;
     case Loop::pingPong:
+      // With no range to cross, each pass below lands on the other side.
+      if (range <= 0)
+      {
+        m_time = end / fps;
+        didLoop = true;
+        break;
+      }
       bool fromPong = true;
       while (true)
       {

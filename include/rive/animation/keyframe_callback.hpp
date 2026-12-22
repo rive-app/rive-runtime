@@ -7,7 +7,6 @@ namespace rive
 class KeyFrameCallback : public KeyFrameCallbackBase
 {
 public:
-  StatusCode import(ImportStack& importStack) override;
 };
 } // namespace rive
 

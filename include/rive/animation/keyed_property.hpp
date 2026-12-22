@@ -45,6 +45,12 @@ public:
       InterpolatorHost* interpolatorHost);
 
   StatusCode import(ImportStack& importStack) override;
+  // Whether a keyframe of a type joins a property whose first keyframe is of
+  // firstType, 0 when it has none yet.
+  static bool takesKeyFrame(
+      uint32_t propertyKey,
+      uint16_t type,
+      uint16_t firstType);
   KeyFrame* first() const
   {
     if (m_keyFrames.size() > 0)

@@ -21,6 +21,15 @@ StatusCode KeyFrame::import(ImportStack& importStack)
   {
     return StatusCode::MissingObject;
   }
+  auto property = importer->keyedProperty();
+  auto first = property->first();
+  if (!KeyedProperty::takesKeyFrame(
+          property->propertyKey(),
+          coreType(),
+          first != nullptr ? first->coreType() : 0))
+  {
+    return StatusCode::MissingObject;
+  }
   importer->addKeyFrame(std::unique_ptr<KeyFrame>(this));
   return Super::import(importStack);
 }

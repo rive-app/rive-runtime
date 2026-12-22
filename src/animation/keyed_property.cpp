@@ -216,6 +216,21 @@ void KeyedProperty::apply(
   }
 }
 
+bool KeyedProperty::takesKeyFrame(
+    uint32_t propertyKey,
+    uint16_t type,
+    uint16_t firstType)
+{
+  // Applying reads every keyframe as an interpolating one, and each reads
+  // the next as its own type.
+  if (type == KeyFrameCallbackBase::typeKey &&
+      !CoreRegistry::isCallback(propertyKey))
+  {
+    return false;
+  }
+  return firstType == 0 || firstType == type;
+}
+
 StatusCode KeyedProperty::onAddedDirty(CoreContext* context)
 {
   StatusCode code;

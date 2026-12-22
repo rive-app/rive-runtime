@@ -23,6 +23,7 @@
 #include "rive/nested_artboard.hpp"
 #include "rive/selection_style.hpp"
 #include "rive/shapes/paint/paint_image.hpp"
+#include "rive/text/text_style_global.hpp"
 #include "rive/text/text_style_paint.hpp"
 #include "rive/viewmodel/data_enum.hpp"
 #include "rive/viewmodel/data_enum_value.hpp"
@@ -49,6 +50,7 @@ enum class Kind : uint8_t
   // Nesting references: an edge in the file's nesting graph.
   nestedArtboard,
   paintImage,
+  textStyleGlobal,
   // Kept eager (see ArtboardBodySkim).
   fileLevel,
 };
@@ -79,6 +81,10 @@ Kind classify(const Core* object)
   if (object->is<PaintImage>())
   {
     return Kind::paintImage;
+  }
+  if (object->is<TextStyleGlobal>())
+  {
+    return Kind::textStyleGlobal;
   }
   if (object->is<DataConverter>() || object->is<DataConverterGroupItem>() ||
       object->is<FormulaToken>() || object->is<StringTemplateArgument>() ||
@@ -174,6 +180,9 @@ ArtboardBodySkimResult rive::skimArtboardBody(
         break;
       case Kind::paintImage:
         nestedIdKey = PaintImageBase::artboardIdPropertyKey;
+        break;
+      case Kind::textStyleGlobal:
+        nestedIdKey = TextStyleGlobalBase::artboardIdPropertyKey;
         break;
       case Kind::fileLevel:
         // Not expected in any exported file, only a guard (see

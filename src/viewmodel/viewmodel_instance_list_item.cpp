@@ -18,7 +18,7 @@ void ViewModelInstanceListItem::assignListIndex(uint32_t index)
     return;
   }
   auto symbol = vmi->propertyValue(SymbolType::itemIndex);
-  if (symbol != nullptr)
+  if (symbol != nullptr && symbol->is<ViewModelInstanceSymbolListIndex>())
   {
     symbol->as<ViewModelInstanceSymbolListIndex>()->propertyValue(index);
   }

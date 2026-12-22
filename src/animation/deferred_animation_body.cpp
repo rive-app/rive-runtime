@@ -1,4 +1,5 @@
 #include "rive/animation/deferred_animation_body.hpp"
+#include "rive/animation/keyed_property.hpp"
 #include "rive/animation/keyframe_interpolator.hpp"
 #include "rive/artboard.hpp"
 #include "rive/core/binary_reader.hpp"
@@ -341,14 +342,15 @@ void rive::forEachKeptKeyedProperty(
   std::vector<uint32_t> objectBindConverters;
   uint32_t propertyKey = Core::invalidPropertyKey;
   bool propertyKept = false;
-  bool propertyHasKeyFrame = false;
+  // The type of the property's first keyframe, 0 while it has none.
+  uint16_t propertyKeyFrameType = 0;
   auto endProperty = [&]() {
-    if (propertyKept && propertyHasKeyFrame)
+    if (propertyKept && propertyKeyFrameType != 0)
     {
       objectKeys.push_back(propertyKey);
     }
     propertyKept = false;
-    propertyHasKeyFrame = false;
+    propertyKeyFrameType = 0;
   };
   auto endObject = [&]() {
     endProperty();
@@ -448,7 +450,18 @@ void rive::forEachKeptKeyedProperty(
                                          propertyKey);
         break;
       case BodyRecord::keyFrame:
-        propertyHasKeyFrame = true;
+        // The import drops it (KeyFrame::import).
+        if (!KeyedProperty::takesKeyFrame(
+                propertyKey,
+                (uint16_t)typeKey,
+                propertyKeyFrameType))
+        {
+          break;
+        }
+        if (propertyKeyFrameType == 0)
+        {
+          propertyKeyFrameType = (uint16_t)typeKey;
+        }
         // Every keyframe but a callback interpolates (InterpolatingKeyFrame,
         // whose onAddedDirty resolves its interpolator).
         if (propertyKept && typeKey != KeyFrameCallbackBase::typeKey &&
