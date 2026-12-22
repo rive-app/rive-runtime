@@ -28,6 +28,7 @@
 #include "rive/renderer/ore/ore_render_pass.hpp"
 #include "rive/renderer/ore/ore_rstb_entry_bindings.hpp"
 #include "rive/renderer/ore/ore_rstb_workgroups.hpp"
+#include "rive/renderer/ore/ore_script_guards.hpp"
 #include "rive/renderer/ore/ore_shader_asset_modules.hpp"
 #include "rive/renderer/ore/ore_shader_module.hpp"
 #include "ore_compute_shaders.rstb.hpp"
@@ -5107,6 +5108,34 @@ void drawAgainstDepthLayers(TestingWindow* window)
   }
 }
 
+// The device makes a render target of every multisampled format at the most
+// samples it reports, which every one of these backends has at four or more.
+void makeEveryFormatAtMaxSamples(TestingWindow* window)
+{
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  TextureDesc desc{};
+  desc.width = 4;
+  desc.height = 4;
+  desc.sampleCount = ctx.features().maxSamples;
+  desc.renderTarget = true;
+  CHECK(desc.sampleCount >= 4);
+  for (TextureFormat format : kMultisampledFormats)
+  {
+    desc.format = format;
+    CAPTURE(static_cast<int>(format), desc.sampleCount);
+    // A format the device renders to at all, as r11g11b10float may not be.
+    if (!validateScriptTexture(&ctx, desc, nullptr))
+      continue;
+    ctx.clearLastError();
+    rcp<ore::Texture> texture = ctx.makeTexture(desc);
+    INFO("makeTexture: " << ctx.lastError());
+    CHECK(texture != nullptr);
+  }
+}
+
 // A multisampled pass resolves into the mip, layer or face its resolve view
 // picks, each read back by a copy or a view that names it. It needs no
 // compute, so it runs on GL too.
@@ -8000,6 +8029,12 @@ TEST_CASE("ore metal attaches the layer a view picks", "[ore]")
   ore_test::runOnBackends(kMetal, resolveIntoLayers);
 }
 
+TEST_CASE("ore metal makes every format at its most samples", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, makeEveryFormatAtMaxSamples) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, sampleVolume) == 0)
@@ -8303,6 +8338,12 @@ TEST_CASE("ore vulkan attaches the layer a view picks", "[ore]")
   ore_test::runOnBackends(kVulkan, resolveTwiceIntoCanvases);
 }
 
+TEST_CASE("ore vulkan makes every format at its most samples", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, makeEveryFormatAtMaxSamples) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
 TEST_CASE("ore vulkan draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, sampleVolume) == 0)
@@ -8602,6 +8643,12 @@ TEST_CASE("ore d3d11 attaches the layer a view picks", "[ore]")
   ore_test::runOnBackends(kD3D11, resolveIntoLayers);
 }
 
+TEST_CASE("ore d3d11 makes every format at its most samples", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, makeEveryFormatAtMaxSamples) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 draws every slice of a 3d texture", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, sampleVolume) == 0)
@@ -8899,6 +8946,12 @@ TEST_CASE("ore d3d12 attaches the layer a view picks", "[ore]")
   if (ore_test::runOnBackends(kD3D12, drawAgainstDepthLayers) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
   ore_test::runOnBackends(kD3D12, resolveIntoLayers);
+}
+
+TEST_CASE("ore d3d12 makes every format at its most samples", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, makeEveryFormatAtMaxSamples) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
 }
 
 TEST_CASE("ore d3d12 draws every slice of a 3d texture", "[ore]")

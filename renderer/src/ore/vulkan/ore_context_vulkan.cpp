@@ -496,6 +496,23 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
       static_cast<uint32_t>(props.limits.minUniformBufferOffsetAlignment));
   f.maxVertexAttributes = props.limits.maxVertexInputAttributes;
   f.maxSamplers = props.limits.maxPerStageDescriptorSamplers;
+  // Every image is made sampled, so a shader has to read the count too.
+  const VkSampleCountFlags
+      sampleCounts = props.limits.framebufferColorSampleCounts &
+                     props.limits.framebufferDepthSampleCounts &
+                     props.limits.framebufferStencilSampleCounts &
+                     props.limits.sampledImageColorSampleCounts &
+                     props.limits.sampledImageDepthSampleCounts &
+                     props.limits.sampledImageStencilSampleCounts;
+  f.maxSamples = 1;
+  for (uint32_t count : {8u, 4u, 2u})
+  {
+    if ((sampleCounts & count) != 0)
+    {
+      f.maxSamples = count;
+      break;
+    }
+  }
 
   return ctx;
 }

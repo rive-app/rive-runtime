@@ -506,6 +506,25 @@ TEST_CASE("a compute pass refuses what it cannot dispatch", "[ore][compute]")
   CHECK(orphan.dispatched.empty());
 }
 
+// WebGPU has 1 and 4 samples alone, and lavapipe has 8 without 2.
+TEST_CASE("ore takes 1, 4 or the device's most samples", "[ore][compute]")
+{
+  ComputeContext ctx;
+  ctx.editableFeatures().maxSamples = 8;
+  std::string error;
+  for (uint32_t samples : {1u, 4u, 8u})
+    CHECK(validateSampleCount(&ctx, samples, &error));
+  CHECK_FALSE(validateSampleCount(&ctx, 2, &error));
+  CHECK(
+      contains(error, "sampleCount 2 is not 1, 4 or the device maximum of 8"));
+  CHECK_FALSE(validateSampleCount(&ctx, 16, &error));
+  CHECK(contains(error, "exceeds device maximum of 8"));
+  // A device that says 2 has it.
+  ctx.editableFeatures().maxSamples = 2;
+  CHECK(validateSampleCount(&ctx, 2, &error));
+  CHECK_FALSE(validateSampleCount(&ctx, 4, &error));
+}
+
 TEST_CASE("a texture's sides are held to the device's", "[ore][compute]")
 {
   ComputeContext ctx;

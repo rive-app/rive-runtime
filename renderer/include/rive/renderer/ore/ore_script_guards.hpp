@@ -38,7 +38,7 @@ constexpr char kGuardFirstInstanceFormat[] =
 // Checks both lanes run on what a script hands the device; each returns false
 // with the message in outError.
 
-// A power of two, within the device's maximum once its features are known.
+// A power of two, and 1, 4 or the device's maximum once its features are known.
 bool validateSampleCount(
     const Context* context,
     uint32_t sampleCount,

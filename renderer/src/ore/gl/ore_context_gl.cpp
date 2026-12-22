@@ -612,7 +612,11 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       kMaxColorAttachments);
   f.maxVertexAttributes = maxVertexAttribs;
   f.maxSamplers = maxTexUnits;
-  f.maxSamples = std::max(maxSamples, 1);
+  // One of the counts every backend reports, the only ones a script may ask.
+  f.maxSamples = maxSamples >= 8   ? 8
+                 : maxSamples >= 4 ? 4
+                 : maxSamples >= 2 ? 2
+                                   : 1;
 #ifndef RIVE_WEBGL
   // GL and GLES render to every float format with no extension from 3.2.
   GLint major = 0, minor = 0;

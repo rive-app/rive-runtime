@@ -485,6 +485,31 @@ ContextD3D12::~ContextD3D12()
 // ContextD3D12::Make
 // ============================================================================
 
+// The most samples the device takes in every format a script multisamples.
+static uint32_t measureMaxSamples(ID3D12Device* device)
+{
+  for (UINT count : {8u, 4u, 2u})
+  {
+    bool everyFormat = true;
+    for (TextureFormat format : kMultisampledFormats)
+    {
+      const D3D12FormatInfo info = oreFormatInfoD3D12(format);
+      D3D12_FEATURE_DATA_MULTISAMPLE_QUALITY_LEVELS levels = {};
+      levels.Format = info.isDepth ? info.dsv : info.rtv;
+      levels.SampleCount = count;
+      everyFormat = everyFormat &&
+                    SUCCEEDED(device->CheckFeatureSupport(
+                        D3D12_FEATURE_MULTISAMPLE_QUALITY_LEVELS,
+                        &levels,
+                        sizeof(levels))) &&
+                    levels.NumQualityLevels > 0;
+    }
+    if (everyFormat)
+      return count;
+  }
+  return 1;
+}
+
 std::unique_ptr<ContextD3D12> ContextD3D12::Make(
     rcp<rive::gpu::D3D12ResourceManager> manager,
     ID3D12Device* device)
@@ -648,6 +673,7 @@ std::unique_ptr<ContextD3D12> ContextD3D12::Make(
   f.maxUniformBufferSize = 65536;
   f.maxVertexAttributes = 16;
   f.maxSamplers = 16;
+  f.maxSamples = measureMaxSamples(device);
 
   return ctx;
 }

@@ -149,6 +149,24 @@ inline bool textureFormatHasStencil(TextureFormat fmt)
          fmt == TextureFormat::depth32floatStencil8;
 }
 
+// The formats a multisampled texture takes.
+constexpr TextureFormat kMultisampledFormats[] = {
+    TextureFormat::r8unorm,
+    TextureFormat::rg8unorm,
+    TextureFormat::rgba8unorm,
+    TextureFormat::bgra8unorm,
+    TextureFormat::rgba16float,
+    TextureFormat::rg16float,
+    TextureFormat::r16float,
+    TextureFormat::r32float,
+    TextureFormat::rgb10a2unorm,
+    TextureFormat::r11g11b10float,
+    TextureFormat::depth16unorm,
+    TextureFormat::depth24plusStencil8,
+    TextureFormat::depth32float,
+    TextureFormat::depth32floatStencil8,
+};
+
 // The formats core WebGPU writes through a storage texture.
 constexpr TextureFormat kStorageTextureFormats[] = {
     TextureFormat::rgba8unorm,

@@ -2189,8 +2189,10 @@ bool validateSampleCount(
         sampleCount);
     return scriptGuardFailed(message, outError);
   }
-  if (sampleCount > 1 && context != nullptr && context->featuresKnown() &&
-      sampleCount > context->features().maxSamples)
+  if (sampleCount <= 1 || context == nullptr || !context->featuresKnown())
+    return true;
+  const uint32_t maxSamples = context->features().maxSamples;
+  if (sampleCount > maxSamples)
   {
     snprintf(
         message,
@@ -2198,7 +2200,18 @@ bool validateSampleCount(
         "sampleCount %u exceeds device maximum of %u; query "
         "features().maxSamples before creating MSAA textures",
         sampleCount,
-        context->features().maxSamples);
+        maxSamples);
+    return scriptGuardFailed(message, outError);
+  }
+  // WebGPU has 1 and 4 alone, and a device can lack a count under its most.
+  if (sampleCount != 4 && sampleCount != maxSamples)
+  {
+    snprintf(
+        message,
+        sizeof(message),
+        "sampleCount %u is not 1, 4 or the device maximum of %u",
+        sampleCount,
+        maxSamples);
     return scriptGuardFailed(message, outError);
   }
   return true;

@@ -2668,6 +2668,29 @@ ContextD3D11::~ContextD3D11()
   m_d3d11Device.Reset();
 }
 
+// The most samples the device takes in every format a script multisamples.
+static uint32_t measureMaxSamples(ID3D11Device* device)
+{
+  for (UINT count : {8u, 4u, 2u})
+  {
+    bool everyFormat = true;
+    for (TextureFormat format : kMultisampledFormats)
+    {
+      const D3D11FormatInfo info = oreFormatInfo(format);
+      UINT levels = 0;
+      everyFormat = everyFormat &&
+                    SUCCEEDED(device->CheckMultisampleQualityLevels(
+                        info.isDepth ? info.dsv : info.rtv,
+                        count,
+                        &levels)) &&
+                    levels > 0;
+    }
+    if (everyFormat)
+      return count;
+  }
+  return 1;
+}
+
 std::unique_ptr<ContextD3D11> ContextD3D11::Make(
     ID3D11Device* device,
     ID3D11DeviceContext* context)
@@ -2750,6 +2773,7 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
   f.maxUniformBufferSize = 64 * 1024; // D3D11 CBs capped at 65536 bytes.
   f.maxVertexAttributes = 16;
   f.maxSamplers = 16;
+  f.maxSamples = measureMaxSamples(device);
 
   return ctx;
 }
