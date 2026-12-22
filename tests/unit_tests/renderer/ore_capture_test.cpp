@@ -240,6 +240,72 @@ TEST_CASE("an ore capture holds a buffer as last written", "[ore][cmd]")
       std::vector<uint8_t>{1, 2, 3, 4, 5, 6, 9, 9, 9, 9});
 }
 
+TEST_CASE("the tracker says what a live buffer holds", "[ore][cmd]")
+{
+  OreCaptureTracker tracker;
+  OreCommandBuffer setup;
+  recordSetup(setup);
+  const uint8_t made[4] = {7, 7, 7, 7};
+  BufferDesc scratch;
+  scratch.usage = BufferUsage::uniform;
+  scratch.size = sizeof(made);
+  scratch.data = made;
+  recordMakeBuffer(setup, kScratch, 1, scratch);
+  const uint8_t written[4] = {1, 2, 3, 4};
+  recordBufferUpdate(setup, kVertices, written, sizeof(written), 2);
+  // Past the buffer's end, so it lands nowhere.
+  recordBufferUpdate(setup, kVertices, written, sizeof(written), 14);
+  consume(tracker, setup);
+
+  auto bytes = [](const OreCaptureTracker::BufferContents& held) {
+    return std::vector<uint8_t>(held.written.begin(), held.written.end());
+  };
+  // As far as the stream wrote, of the size it was made with.
+  OreCaptureTracker::BufferContents held;
+  REQUIRE(tracker.bufferContents(kVertices, held));
+  CHECK(held.size == 16);
+  CHECK(!held.gpuWritten);
+  CHECK(bytes(held) == std::vector<uint8_t>{0, 0, 1, 2, 3, 4});
+  // What it was made with, until a write lands over it.
+  REQUIRE(tracker.bufferContents(kScratch, held));
+  CHECK(bytes(held) == std::vector<uint8_t>{7, 7, 7, 7});
+
+  OreCommandBuffer frame;
+  recordBufferUpdate(frame, kScratch, written, 2, 1);
+  recordCopyBuffer(frame, kVertices, 0, kScratch, 0, 4);
+  recordDestroyResource(frame, kVertices, 1);
+  consume(tracker, frame);
+  REQUIRE(tracker.bufferContents(kScratch, held));
+  CHECK(bytes(held) == std::vector<uint8_t>{7, 1, 2, 7});
+  CHECK(held.gpuWritten);
+  CHECK(!tracker.bufferContents(kVertices, held));
+  CHECK(!tracker.bufferContents(kTexture, held));
+}
+
+TEST_CASE("the tracker drops a long chain of the destroyed", "[ore][cmd]")
+{
+  // Each view made from the one before, then destroyed first to last, so
+  // the last to go frees them all at once.
+  constexpr ResourceHandle kLinks = 100000;
+  OreCommandBuffer frame;
+  TextureDesc texture;
+  texture.width = 4;
+  texture.height = 4;
+  recordMakeTexture(frame, 0, 1, texture);
+  for (ResourceHandle id = 1; id <= kLinks; id++)
+  {
+    recordMakeTextureView(frame, id, 1, TextureViewDesc{}, id - 1);
+  }
+  for (ResourceHandle id = 0; id <= kLinks; id++)
+  {
+    recordDestroyResource(frame, id, 1);
+  }
+  OreCaptureTracker tracker;
+  consume(tracker, frame);
+  CHECK(tracker.liveCount() == 0);
+  CHECK(walk(capture(tracker, OreCommandBuffer())).commands.empty());
+}
+
 TEST_CASE("an ore capture drops what was destroyed", "[ore][cmd]")
 {
   OreCaptureTracker tracker;

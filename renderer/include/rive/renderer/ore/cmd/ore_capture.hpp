@@ -539,6 +539,40 @@ public:
 
   size_t liveCount() const { return m_live.size(); }
 
+  // A buffer as the stream wrote it. Bytes past `written` and short of
+  // `size` are zero. A pass or a copy that wrote it too is not shown.
+  struct BufferContents
+  {
+    Span<const uint8_t> written;
+    uint32_t size = 0;
+    bool gpuWritten = false;
+  };
+
+  // False for what is no live buffer. What it hands back lasts until the
+  // next consume.
+  bool bufferContents(ResourceHandle handle, BufferContents& out) const
+  {
+    auto found = m_live.find(handle);
+    if (found == m_live.end())
+    {
+      return false;
+    }
+    const Resident& buffer = m_made.find(found->second)->second;
+    if (buffer.make != CommandType::makeBuffer)
+    {
+      return false;
+    }
+    out.size = madeWith(buffer, out.written);
+    if (!buffer.bytes.empty())
+    {
+      out.written = Span<const uint8_t>(
+          buffer.bytes.data(),
+          buffer.bytes.size());
+    }
+    out.gpuWritten = buffer.gpuWritten;
+    return true;
+  }
+
 private:
   struct Upload
   {
@@ -586,21 +620,37 @@ private:
   // Drops a destroyed resident once nothing made from it is left.
   void forget(uint64_t order)
   {
-    auto found = m_made.find(order);
-    if (found->second.users != 0)
+    // A list, since a chain of them can be as long as a file says.
+    std::vector<uint64_t> unused{order};
+    while (!unused.empty())
     {
-      return;
-    }
-    std::vector<uint64_t> uses = std::move(found->second.uses);
-    m_made.erase(found);
-    for (uint64_t used : uses)
-    {
-      Resident& resident = m_made.find(used)->second;
-      if (--resident.users == 0 && resident.destroyed)
+      auto found = m_made.find(unused.back());
+      unused.pop_back();
+      if (found->second.users != 0)
       {
-        forget(used);
+        continue;
+      }
+      std::vector<uint64_t> uses = std::move(found->second.uses);
+      m_made.erase(found);
+      for (uint64_t used : uses)
+      {
+        Resident& resident = m_made.find(used)->second;
+        if (--resident.users == 0 && resident.destroyed)
+        {
+          unused.push_back(used);
+        }
       }
     }
+  }
+
+  // A buffer's size, and what it was made holding.
+  static uint32_t madeWith(const Resident& buffer, Span<const uint8_t>& data)
+  {
+    OreCommandReader reader = describing(buffer.create);
+    auto desc = reader.read<BufferDescPOD>();
+    data = desc.data.absent() ? Span<const uint8_t>()
+                              : reader.blobAt(desc.data.offset, desc.data.size);
+    return desc.size;
   }
 
   // Past its opcode and its id, at its description.
@@ -723,22 +773,16 @@ private:
     }
     Resident& buffer = *found;
     uint64_t end = static_cast<uint64_t>(update.offset) + bytes.size();
-    if (end > UINT32_MAX)
+    Span<const uint8_t> made;
+    // A write past the buffer's end lands nowhere.
+    if (end > madeWith(buffer, made))
     {
       return;
     }
     if (buffer.bytes.empty())
     {
       // What it was made with shows between the ranges written since.
-      OreCommandReader reader = describing(buffer.create);
-      auto desc = reader.read<BufferDescPOD>();
-      if (!desc.data.absent())
-      {
-        Span<const uint8_t> data = reader.blobAt(
-            desc.data.offset,
-            desc.data.size);
-        buffer.bytes.assign(data.data(), data.data() + data.size());
-      }
+      buffer.bytes.assign(made.begin(), made.end());
     }
     if (buffer.bytes.size() < end)
     {
