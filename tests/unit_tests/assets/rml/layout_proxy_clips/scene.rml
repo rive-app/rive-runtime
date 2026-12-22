@@ -1,0 +1,88 @@
+<Rive version="1" kind="fragment">
+    <!--
+      Source markup for assets/layout_proxy_clips.riv. Rebuild the .riv from
+      this file with the CLI, from a directory holding this scene.rml and a
+      rive.yaml naming it, then copy build/layout_proxy_clips.riv into assets/.
+
+          rive . --unsigned-riv
+
+      What it is for: a layout draws its background through a stand-in placed
+      before its children, which has to sit inside the clips the layout sits in
+      (see layout_proxy_clip_test.cpp).
+      - Sibling: Group, clipped to ClipSource (the left half), holds Above, a
+        blue strip across the top drawn over Panel, and Panel, a clipping
+        layout with a green background holding Inside, a red square.
+      - Unclipped: the same, but Panel doesn't clip.
+      - OwnClip: Panel, a layout with a green background, holds its own clip,
+        to ClipSource.
+    -->
+    <Artboard width="300" height="200" styleId="0:2" name="Sibling" id="0:1">
+        <LayoutComponentStyle name="Artboard Style" id="0:2"/>
+        <Node name="Group" id="0:10">
+            <ClippingShape sourceId="0:30" name="Group Clip" id="0:11"/>
+            <Shape x="150" y="20" name="Above" id="0:12">
+                <Rectangle width="300" height="40" name="Above Rect" id="0:13"/>
+                <Fill>
+                    <SolidColor colorValue="FF0000FF"/>
+                </Fill>
+            </Shape>
+            <LayoutComponent clip="true" x="100" y="60" width="150" height="100" styleId="0:21" name="Panel" id="0:20">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Panel Style" id="0:21"/>
+                <Fill>
+                    <SolidColor colorValue="FF00FF00"/>
+                </Fill>
+                <Shape x="25" y="25" name="Inside" id="0:22">
+                    <Rectangle width="50" height="50" name="Inside Rect" id="0:23"/>
+                    <Fill>
+                        <SolidColor colorValue="FFFF0000"/>
+                    </Fill>
+                </Shape>
+            </LayoutComponent>
+        </Node>
+        <Shape x="75" y="100" name="ClipSource" id="0:30">
+            <Rectangle width="150" height="200" name="Clip Rect" id="0:31"/>
+        </Shape>
+    </Artboard>
+    <Artboard x="400" width="300" height="200" styleId="1:2" name="Unclipped" id="1:1">
+        <LayoutComponentStyle name="Artboard Style" id="1:2"/>
+        <Node name="Group" id="1:10">
+            <ClippingShape sourceId="1:30" name="Group Clip" id="1:11"/>
+            <Shape x="150" y="20" name="Above" id="1:12">
+                <Rectangle width="300" height="40" name="Above Rect" id="1:13"/>
+                <Fill>
+                    <SolidColor colorValue="FF0000FF"/>
+                </Fill>
+            </Shape>
+            <LayoutComponent x="100" y="60" width="150" height="100" styleId="1:21" name="Panel" id="1:20">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Panel Style" id="1:21"/>
+                <Fill>
+                    <SolidColor colorValue="FF00FF00"/>
+                </Fill>
+                <Shape x="25" y="25" name="Inside" id="1:22">
+                    <Rectangle width="50" height="50" name="Inside Rect" id="1:23"/>
+                    <Fill>
+                        <SolidColor colorValue="FFFF0000"/>
+                    </Fill>
+                </Shape>
+            </LayoutComponent>
+        </Node>
+        <Shape x="75" y="100" name="ClipSource" id="1:30">
+            <Rectangle width="150" height="200" name="Clip Rect" id="1:31"/>
+        </Shape>
+    </Artboard>
+    <Artboard x="800" width="300" height="200" styleId="2:2" name="OwnClip" id="2:1">
+        <LayoutComponentStyle name="Artboard Style" id="2:2"/>
+        <Node name="Group" id="2:10">
+            <LayoutComponent x="100" y="60" width="150" height="100" styleId="2:21" name="Panel" id="2:20">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Panel Style" id="2:21"/>
+                <ClippingShape sourceId="2:30" name="Panel Clip" id="2:11"/>
+                <Fill>
+                    <SolidColor colorValue="FF00FF00"/>
+                </Fill>
+            </LayoutComponent>
+        </Node>
+        <Shape x="75" y="100" name="ClipSource" id="2:30">
+            <Rectangle width="150" height="200" name="Clip Rect" id="2:31"/>
+        </Shape>
+    </Artboard>
+</Rive>

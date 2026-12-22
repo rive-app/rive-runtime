@@ -173,7 +173,11 @@ public:
       bool skipOnUnclipped,
       bool isPrimaryHit) override;
   void addClippingShape(ClippingShape* shape);
-  inline const std::vector<ClippingShape*>& clippingShapes() const
+  // The clipping shapes that apply to this drawable. Virtual for the same
+  // reason as layerMasks(): a LayoutComponent's proxy draws the layout's
+  // background and opens its save() + clipPath(), so it has to sit inside the
+  // clips the layout sits in.
+  virtual const std::vector<ClippingShape*>& clippingShapes() const
   {
     return m_ClippingShapes.view();
   }
@@ -398,6 +402,13 @@ public:
   // save would land outside the offscreen frame and the restore inside it.
   const std::vector<LayerMask*>& layerMasks() const override;
   const std::vector<LayerMask*>& sourceOfLayerMasks() const override;
+
+  // The clips of the component it stands in for. With none of its own, every
+  // ancestor clip closed before the proxy and opened again after it: the
+  // background drew unclipped, and the layout's restore() in
+  // LayoutComponent::draw() popped the ancestor clip's save instead of its
+  // own, leaving what drew next clipped to the layout's box.
+  const std::vector<ClippingShape*>& clippingShapes() const override;
 
   ProxyDrawing* proxyDrawing() const { return m_proxyDrawing; }
 };

@@ -232,6 +232,13 @@ const std::vector<LayerMask*>& DrawableProxy::layerMasks() const
   return const_cast<DrawableProxy*>(this)->hittableComponent()->layerMasks();
 }
 
+const std::vector<ClippingShape*>& DrawableProxy::clippingShapes() const
+{
+  return const_cast<DrawableProxy*>(this)
+      ->hittableComponent()
+      ->clippingShapes();
+}
+
 const std::vector<LayerMask*>& DrawableProxy::sourceOfLayerMasks() const
 {
   return const_cast<DrawableProxy*>(this)
