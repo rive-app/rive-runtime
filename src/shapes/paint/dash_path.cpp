@@ -53,6 +53,9 @@ ShapePaintPath* PathDasher::dash(
   destination->rewind();
   return applyDash(destination, source, pathMeasure, offset, dashes);
 }
+// Skia gives up dashing a path at the same count.
+static constexpr float kMaxDashes = 1000000.0f;
+
 ShapePaintPath* PathDasher::applyDash(
     ShapePaintPath* destination,
     const RawPath* source,
@@ -60,17 +63,21 @@ ShapePaintPath* PathDasher::applyDash(
     Dash* offset,
     Span<Dash*> dashes)
 {
-  // Make sure dashes have some length.
-  bool hasValidDash = false;
+  // Dashes need some length, and not so little that walking the path all
+  // but never ends. Past the limit they draw nothing.
+  // A dash is walked no longer than the path.
+  auto lengthOf = [pathMeasure](const Dash* dash) {
+    return std::min(
+        dash->normalizedLength(pathMeasure->length(), false),
+        pathMeasure->length());
+  };
+  float patternLength = 0.0f;
   for (auto dash : dashes)
   {
-    if (dash->normalizedLength(pathMeasure->length(), false) > 0.0f)
-    {
-      hasValidDash = true;
-      break;
-    }
+    patternLength += lengthOf(dash);
   }
-  if (hasValidDash)
+  if (patternLength > 0.0f &&
+      pathMeasure->length() / patternLength * dashes.size() <= kMaxDashes)
   {
     int dashIndex = 0;
     auto rawPath = destination->mutableRawPath();
@@ -80,11 +87,7 @@ ShapePaintPath* PathDasher::applyDash(
     while (dashed < pathMeasure->length())
     {
       const Dash* dash = dashes[dashIndex++ % dashes.size()];
-      float dashLength = dash->normalizedLength(pathMeasure->length(), false);
-      if (dashLength > pathMeasure->length())
-      {
-        dashLength = pathMeasure->length();
-      }
+      float dashLength = lengthOf(dash);
       float endLength = distance + dashLength;
       if (endLength > pathMeasure->length())
       {

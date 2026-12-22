@@ -261,6 +261,9 @@ TEST_CASE("Hidden stroke picks up path changes once shown", "[trim]")
 
 TEST_CASE("A trim spanning many loops finishes", "[trim]")
 {
+  auto mode = GENERATE(
+      rive::TrimPathMode::sequential,
+      rive::TrimPathMode::synchronized);
   auto file = ReadRiveFile("assets/trim.riv");
   auto artboard = file->artboard();
   int trims = 0;
@@ -269,7 +272,7 @@ TEST_CASE("A trim spanning many loops finishes", "[trim]")
     if (object != nullptr && object->is<rive::TrimPath>())
     {
       auto trim = object->as<rive::TrimPath>();
-      trim->modeValue((uint32_t)rive::TrimPathMode::sequential);
+      trim->modeValue((uint32_t)mode);
       trim->start(1e12f);
       trim->end(1e13f);
       trims++;

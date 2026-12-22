@@ -169,11 +169,16 @@ void TrimPath::trimPath(
           endLength = length;
         }
 
-        if (startLength >= contourLength)
+        if (contourLength > 0.0f && startLength >= contourLength)
         {
-          startLength -= contourLength;
-          endLength -= contourLength;
+          float wrapped = std::fmod(startLength, contourLength);
+          endLength -= startLength - wrapped;
+          startLength = wrapped;
         }
+        // As for the sequential span above.
+        endLength = std::min(
+            endLength,
+            std::max(startLength, 0.0f) + contourLength);
         contour->getSegment(startLength, endLength, rawPath, true);
         while (endLength > contourLength)
         {
