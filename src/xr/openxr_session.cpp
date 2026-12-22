@@ -39,6 +39,7 @@
 #include <mutex>
 #include <optional>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <unistd.h>
 #include <sstream>
@@ -71,6 +72,13 @@ bool failed(XrResult result, const char* what)
   {
     XR_ERROR("%s failed: %d", what, (int)result);
     return true;
+  }
+  // A frame the runtime discards succeeds, and shows nothing.
+  static int odd = 0;
+  if (result != XR_SUCCESS && odd < 32)
+  {
+    odd++;
+    XR_LOG("%s answered %d", what, (int)result);
   }
   return false;
 }
@@ -172,6 +180,8 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
   std::condition_variable laneChanged;
   std::deque<Latched> queued;
   bool replaying = false;
+  // A frame taken from the queue that the runtime has not yet begun.
+  bool beginning = false;
   // The frame being replayed. It, the swapchains and what is shown of them
   // belong to the thread that replays until waitForLane returns.
   Latched current;
@@ -634,7 +644,7 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
         current = queued.front();
         queued.pop_front();
       }
-      replaying = true;
+      replaying = beginning = true;
     }
     finished = false;
     drewViews = false;
@@ -644,6 +654,11 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     beginMsTotal += std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - frameStarted)
                         .count();
+    {
+      std::lock_guard<std::mutex> lock(laneMutex);
+      beginning = false;
+    }
+    laneChanged.notify_all();
   }
 
   void endReplay() override
@@ -1614,11 +1629,16 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
     }
     // The compositor treats a plain image as linear and brightens it, so the
     // swapchain is sRGB and written through a plain view to keep our values.
-    const bool encoded = hasSrgb;
+    // RIVE_XR_PLAIN_SWAPCHAINS trades that for a compositor's faster path.
+    const bool plain = hasUnorm &&
+                       getenv("RIVE_XR_PLAIN_SWAPCHAINS") != nullptr;
+    const bool encoded = hasSrgb && !plain;
     if (!encoded)
     {
       XR_ERROR(
-          "no sRGB swapchain to write through: colors will look washed out");
+          "%s: colors will look washed out",
+          plain ? "plain swapchains asked for"
+                : "no sRGB swapchain to write through");
     }
     XR_LOG(
         "views %ux%u, swapchain formats%s",
@@ -2045,6 +2065,12 @@ struct OpenXRSession::Impl : public XRPresenter, public XRHost
       // Nothing paces the loop while no session runs.
       usleep(11000);
       return false;
+    }
+    {
+      // A runtime need not hold a wait until the frame before it has begun,
+      // and one that does not would pair the frames wrongly.
+      std::unique_lock<std::mutex> lock(laneMutex);
+      laneChanged.wait(lock, [this] { return queued.empty() && !beginning; });
     }
     frame = {XR_TYPE_FRAME_STATE};
     const auto asked = std::chrono::steady_clock::now();
