@@ -85,6 +85,9 @@ struct ViewModelEnum
 class CommandQueue : public RefCnt<CommandQueue>
 {
 public:
+  // Registration follows the listener when it moves and ends when it is
+  // destroyed. Keep the listener alive until its callbacks have returned.
+  // See processMessages() for the client-side serialization rules.
   template <typename ListenerType, typename HandleType> class ListenerBase
   {
   public:
@@ -1390,7 +1393,11 @@ public:
       FileHandle,
       uint64_t requestId = 0);
 
-  // Consume all messages received from the server.
+  // Dispatch pending server messages to listeners on the calling thread.
+  // Use a single client thread, or externally serialize this call with other
+  // client operations that register, move, unregister, or destroy listeners.
+  // Callbacks may enqueue commands. Defer recursive message pumping and
+  // moving or destroying the active listener until this call returns.
   void processMessages();
 
   // Whether the server has posted messages processMessages() has yet to
