@@ -1087,8 +1087,8 @@ public:
     PointerButton button = PointerButton::primary; // mouse button for
                                                    // down/up events
     // Non-primary presses reach the state machine only over a listener for
-    // that button (script nodes don't count), and releases only if their
-    // press did. Send both with the same pointerId and flag.
+    // that button (not script nodes), and releases only if their press did.
+    // Give both the same pointerId and flag. See kMaxDeliveredPressPointers.
     bool requireButtonListener = false;
     Vec2D movement; // how far a locked cursor went, for pointerMoveRelative
   };
