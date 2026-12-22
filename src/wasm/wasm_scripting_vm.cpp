@@ -1143,6 +1143,11 @@ void WasmScriptingVM::recordTrap(const char* where, const char* exception)
 #ifdef WITH_RIVE_TOOLS
   nameTrapFrames();
 #endif
+  // A throw or a spent budget ends only its call.
+  if (m_stopOnTrap && !m_lastTrap.budget && !m_lastTrap.thrown)
+  {
+    poison();
+  }
   if (exception == nullptr || m_quietTraps || letGo())
   {
     return;
@@ -17591,6 +17596,10 @@ void WasmScriptingVM::laneTierLines(std::vector<std::string>& lines) const
 
 void WasmScriptingVM::poison()
 {
+  if (m_poisoned)
+  {
+    return;
+  }
   m_poisoned = true;
   closeSockets();
   auto stopAll = [](auto* set) {

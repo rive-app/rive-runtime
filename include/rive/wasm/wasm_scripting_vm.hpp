@@ -1317,6 +1317,11 @@ public:
   /// and modules started after it lands use it.
   static void bootQuickTier(bool on);
 
+  /// Hosts that retire an entire module on its first trap can forbid
+  /// further guest calls, including disposal hooks during teardown. A
+  /// thrown error or a spent budget still ends only its call.
+  void setStopOnTrap(bool stop) { m_stopOnTrap = stop; }
+
   /// The module can never run again.
   bool poisoned() const { return m_poisoned; }
 
@@ -1716,8 +1721,10 @@ private:
   bool m_fetchStreamBody = false;
   /// Module exports __riveFetchBlobBody: a fetched body crosses as a blob.
   bool m_fetchBlobBody = false;
-  /// Set once the collector traps; the module never runs again.
+  /// A collector trap is always fatal. Hosts can also opt into stopping
+  /// on traps the script did not raise itself.
   bool m_poisoned = false;
+  bool m_stopOnTrap = false;
   bool m_budgetRaised = false;
   bool m_thrownRaised = false;
   bool m_quietTraps = false;
