@@ -25,7 +25,11 @@ StatusCode ViewModelInstanceValue::onAddedDirty(CoreContext* context)
   // If parent is a ViewModelInstance, register with it.
   // This handles stateful ViewModelInstances (children of NestedArtboard)
   // where values are cloned separately during artboard cloning.
-  if (parent() != nullptr && parent()->is<ViewModelInstance>())
+  //
+  // On a source artboard the import already gave this to the instance it
+  // was read under, which a damaged file can make a different one.
+  if (parent() != nullptr && parent()->is<ViewModelInstance>() &&
+      (viewModelInstance() == nullptr || artboard()->isInstance()))
   {
     parent()->as<ViewModelInstance>()->addValue(this);
   }

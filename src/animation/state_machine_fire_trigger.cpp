@@ -20,8 +20,14 @@ void StateMachineFireTrigger::perform(
 
 StatusCode StateMachineFireTrigger::import(ImportStack& importStack)
 {
-  importDataBindPath(importStack);
-  return Super::import(importStack);
+  // Claimed last: were this discarded it would free the path under the data
+  // bind that targets it.
+  StatusCode code = Super::import(importStack);
+  if (code == StatusCode::Ok)
+  {
+    importDataBindPath(importStack);
+  }
+  return code;
 }
 
 void StateMachineFireTrigger::decodeViewModelPathIds(Span<const uint8_t> value)

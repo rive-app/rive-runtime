@@ -244,6 +244,13 @@ Artboard::~Artboard()
       object->as<FocusData>()->detachFocusable();
       return;
     }
+    if (object->is<NestedArtboard>())
+    {
+      // Its destructor expects them alive, and a damaged file can list
+      // one before it.
+      object->as<NestedArtboard>()->clearNestedAnimations();
+      return;
+    }
     if (object->is<ViewModelInstance>())
     {
       vmObjects.insert(object);

@@ -115,7 +115,6 @@ bool ScriptInputViewModelProperty::hydrateScriptInput()
 
 StatusCode ScriptInputViewModelProperty::import(ImportStack& importStack)
 {
-  importDataBindPath(importStack);
   auto importer = ScriptInput::ownerImporter(importStack, this);
   if (importer == nullptr)
   {
@@ -123,15 +122,22 @@ StatusCode ScriptInputViewModelProperty::import(ImportStack& importStack)
   }
   importer->addInput(this);
 
+  StatusCode code = StatusCode::Ok;
   auto obj = scriptedObject();
   if (obj && obj->component() != nullptr)
   {
     // If the ScriptedObject is a Component, this input is an artboard
     // child (File::readObjects gave it a slot, see takesArtboardSlot), so
     // import it as a Component, otherwise, return Ok
-    return Super::import(importStack);
+    code = Super::import(importStack);
   }
-  return StatusCode::Ok;
+  // Claimed last: were this discarded it would free the path under the data
+  // bind that targets it.
+  if (code == StatusCode::Ok)
+  {
+    importDataBindPath(importStack);
+  }
+  return code;
 }
 
 StatusCode ScriptInputViewModelProperty::onAddedClean(CoreContext* context)

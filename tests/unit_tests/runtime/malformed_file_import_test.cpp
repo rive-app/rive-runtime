@@ -10,15 +10,23 @@
 #include "rive/generated/animation/keyed_property_base.hpp"
 #include "rive/generated/animation/keyframe_double_base.hpp"
 #include "rive/generated/animation/linear_animation_base.hpp"
+#include "rive/generated/animation/nested_state_machine_base.hpp"
 #include "rive/generated/animation/state_machine_base.hpp"
 #include "rive/generated/animation/state_machine_bool_base.hpp"
+#include "rive/generated/animation/transition_property_viewmodel_comparator_base.hpp"
 #include "rive/generated/artboard_base.hpp"
 #include "rive/generated/backboard_base.hpp"
 #include "rive/generated/component_base.hpp"
+#include "rive/generated/data_bind/bindable_property_number_base.hpp"
+#include "rive/generated/data_bind/data_bind_base.hpp"
 #include "rive/generated/draw_rules_base.hpp"
+#include "rive/generated/foreground_layout_drawable_base.hpp"
+#include "rive/generated/nested_artboard_base.hpp"
 #include "rive/generated/node_base.hpp"
 #include "rive/generated/shapes/paint/linear_gradient_base.hpp"
 #include "rive/generated/shapes/paint/solid_color_base.hpp"
+#include "rive/generated/viewmodel/viewmodel_instance_base.hpp"
+#include "rive/generated/viewmodel/viewmodel_instance_number_base.hpp"
 #include "rive/nested_artboard.hpp"
 #include "rive/property_recorder.hpp"
 #include "rive/viewmodel/viewmodel.hpp"
@@ -525,5 +533,87 @@ TEST_CASE(
   REQUIRE(file != nullptr);
   auto artboard = file->artboardDefault();
   REQUIRE(artboard != nullptr);
+  artboard->advance(0.0f);
+}
+
+TEST_CASE(
+    "a nested animation listed before its nested artboard is torn down",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  // Deleted first, and the nested artboard's destructor used to read it.
+  riv.record(
+      rive::NestedStateMachineBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 2}});
+  riv.record(
+      rive::NestedArtboardBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 0}});
+  importResult(riv.bytes());
+}
+
+TEST_CASE(
+    "a view model value read under one instance and parented to another has "
+    "one owner",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(
+      rive::ViewModelInstanceBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 0}});
+  riv.record(
+      rive::ViewModelInstanceBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 0}});
+  // Used to be freed by both.
+  riv.record(
+      rive::ViewModelInstanceNumberBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 1}});
+  importResult(riv.bytes());
+}
+
+TEST_CASE(
+    "a comparator that fails to import leaves its bindable property alive",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(rive::BindablePropertyNumberBase::typeKey);
+  // Targets the property, and the machine keeps it.
+  riv.record(rive::DataBindBase::typeKey);
+  // No condition to join, so it fails, and used to free the property.
+  riv.record(rive::TransitionPropertyViewModelComparatorBase::typeKey);
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  REQUIRE(artboard->stateMachineAt(0) != nullptr);
+}
+
+TEST_CASE("a bindable property nothing takes is freed", "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::BindablePropertyNumberBase::typeKey);
+  importResult(riv.bytes());
+}
+
+TEST_CASE(
+    "a foreground drawable outside a layout is dropped",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(
+      rive::NodeBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 0}});
+  // Used to read the node as a layout.
+  riv.record(
+      rive::ForegroundLayoutDrawableBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 1}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  CHECK(file->artboard()->objects()[2] == nullptr);
+  auto artboard = file->artboardDefault();
   artboard->advance(0.0f);
 }

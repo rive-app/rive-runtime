@@ -39,6 +39,15 @@ void ViewModelInstanceViewModel::setRoot(rcp<ViewModelInstance> value)
 
 StatusCode ViewModelInstanceViewModel::import(ImportStack& importStack)
 {
+  auto artboardImporter = importStack.latest<ArtboardImporter>(
+      ArtboardBase::typeKey);
+  auto backboardImporter = importStack.latest<BackboardImporter>(
+      Backboard::typeKey);
+  // Before Super, which hands this to its instance.
+  if (artboardImporter != nullptr && backboardImporter == nullptr)
+  {
+    return StatusCode::MissingObject;
+  }
   auto status = Super::import(importStack);
   if (status != StatusCode::Ok)
   {
@@ -46,17 +55,8 @@ StatusCode ViewModelInstanceViewModel::import(ImportStack& importStack)
     // below dereferences.
     return status;
   }
-  auto artboardImporter = importStack.latest<ArtboardImporter>(
-      ArtboardBase::typeKey);
   if (artboardImporter != nullptr)
   {
-
-    auto backboardImporter = importStack.latest<BackboardImporter>(
-        Backboard::typeKey);
-    if (backboardImporter == nullptr)
-    {
-      return StatusCode::MissingObject;
-    }
     auto file = backboardImporter->file();
     // Look for the referenced view model instance of this property
     // In order to find it we need to go through some steps:

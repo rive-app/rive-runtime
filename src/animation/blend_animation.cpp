@@ -12,20 +12,16 @@ StatusCode BlendAnimation::import(ImportStack& importStack)
 {
   auto importer = importStack.latest<LayerStateImporter>(
       LayerStateBase::typeKey);
-  if (importer == nullptr)
-  {
-    return StatusCode::MissingObject;
-  }
-  else if (!importer->addBlendAnimation(this))
-  {
-    return StatusCode::InvalidObject;
-  }
-
   auto artboardImporter = importStack.latest<ArtboardImporter>(
       ArtboardBase::typeKey);
-  if (artboardImporter == nullptr)
+  if (importer == nullptr || artboardImporter == nullptr)
   {
     return StatusCode::MissingObject;
+  }
+  // Last thing that can fail: the state owns what it's given.
+  if (!importer->addBlendAnimation(this))
+  {
+    return StatusCode::InvalidObject;
   }
 
   auto artboard = artboardImporter->artboard();

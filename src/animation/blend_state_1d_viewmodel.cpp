@@ -29,6 +29,12 @@ StatusCode BlendState1DViewModel::import(ImportStack& importStack)
   {
     return StatusCode::MissingObject;
   }
-  m_bindableProperty = bindablePropertyImporter->bindableProperty();
-  return Super::import(importStack);
+  // Taken last: were this discarded it would free the property under the
+  // data bind that targets it.
+  StatusCode code = Super::import(importStack);
+  if (code == StatusCode::Ok)
+  {
+    m_bindableProperty = bindablePropertyImporter->bindableProperty();
+  }
+  return code;
 }

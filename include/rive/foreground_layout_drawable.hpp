@@ -9,6 +9,7 @@ class ForegroundLayoutDrawable : public ForegroundLayoutDrawableBase,
                                  public ShapePaintContainer
 {
 public:
+  bool validate(CoreContext* context) override;
   void draw(Renderer* renderer) override;
   void update(ComponentDirt value) override;
   void buildDependencies() override;

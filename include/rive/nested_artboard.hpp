@@ -87,7 +87,6 @@ private:
   // (clearDataContext, unbind).
   void forgetDeferredDataContext();
   MeshDrawable* hostedMesh() const;
-  void clearNestedAnimations();
   float m_cumulatedSeconds = 0;
   // True if m_activeViewModelInstance is a dynamically-created bound VMI
   // that must be unref'd by this NestedArtboard.
@@ -178,6 +177,7 @@ public:
   bool willDraw() override;
   Core* hitTest(HitInfo*, const Mat2D&) override;
   void addNestedAnimation(NestedAnimation* nestedAnimation);
+  void clearNestedAnimations();
 #ifdef WITH_RIVE_EDITOR
   /// Idempotent add — `NestedAnimation::editorParentChanged`
   /// calls this when transitioning into us as the parent.

@@ -11,19 +11,14 @@ StatusCode KeyboardInput::import(ImportStack& importStack)
 {
   auto* litImporter = importStack.latest<ListenerInputTypeKeyboardImporter>(
       ListenerInputTypeKeyboardBase::typeKey);
-  if (litImporter == nullptr)
-  {
-    return StatusCode::MissingObject;
-  }
-  litImporter->listenerInputTypeKeyboard()->addKeyboardInput(this);
-
   // File::readObjects already put this in the artboard's object list (see
   // UserInput::claimsArtboardSlot), which owns it.
   auto artboardImporter = importStack.latest<ArtboardImporter>(
       ArtboardBase::typeKey);
-  if (artboardImporter == nullptr)
+  if (litImporter == nullptr || artboardImporter == nullptr)
   {
     return StatusCode::MissingObject;
   }
+  litImporter->listenerInputTypeKeyboard()->addKeyboardInput(this);
   return Super::import(importStack);
 }

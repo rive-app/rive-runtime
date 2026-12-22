@@ -91,8 +91,13 @@ StatusCode ScriptedListenerAction::import(ImportStack& importStack)
   {
     return StatusCode::MissingObject;
   }
-  stateMachineImporter->addScriptedObject(this);
-  return Super::import(importStack);
+  // The machine keeps what it's given, so only once nothing can fail.
+  result = Super::import(importStack);
+  if (result == StatusCode::Ok)
+  {
+    stateMachineImporter->addScriptedObject(this);
+  }
+  return result;
 }
 
 Core* ScriptedListenerAction::clone() const

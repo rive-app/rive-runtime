@@ -838,7 +838,6 @@ Mat2D NestedArtboard::worldTransformForArtboard(ArtboardInstance*)
 
 StatusCode NestedArtboard::import(ImportStack& importStack)
 {
-  importDataBindPath(importStack);
   auto backboardImporter = importStack.latest<BackboardImporter>(
       Backboard::typeKey);
   if (backboardImporter == nullptr)
@@ -850,7 +849,9 @@ StatusCode NestedArtboard::import(ImportStack& importStack)
   {
     return code;
   }
-  // Registered last, and only once this object is certain to survive.
+  // Claimed and registered last, and only once this object is certain to
+  // survive.
+  importDataBindPath(importStack);
   backboardImporter->addArtboardReferencer(this);
   return StatusCode::Ok;
 }

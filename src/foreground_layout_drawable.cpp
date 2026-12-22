@@ -1,10 +1,18 @@
 
 #include "rive/foreground_layout_drawable.hpp"
+#include "rive/core_context.hpp"
 #include "rive/layout_component.hpp"
 #include "rive/shapes/paint/fill.hpp"
 #include "rive/shapes/paint/stroke.hpp"
 
 using namespace rive;
+
+bool ForegroundLayoutDrawable::validate(CoreContext* context)
+{
+  // Everything here reads the parent as a layout.
+  auto coreObject = context->resolve(parentId());
+  return coreObject != nullptr && coreObject->is<LayoutComponent>();
+}
 
 void ForegroundLayoutDrawable::buildDependencies()
 {

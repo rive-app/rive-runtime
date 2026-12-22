@@ -1043,10 +1043,17 @@ ImportResult File::readObjects(
       case BindablePropertyTrigger::typeKey:
       case BindablePropertyInteger::typeKey:
       case BindablePropertyList::typeKey:
+      {
+        auto stateMachineImporter = importStack.latest<StateMachineImporter>(
+            StateMachineBase::typeKey);
         stackObject = std::make_unique<BindablePropertyImporter>(
-            object->as<BindableProperty>());
+            object->as<BindableProperty>(),
+            stateMachineImporter == nullptr
+                ? nullptr
+                : stateMachineImporter->stateMachine());
         stackType = BindablePropertyBase::typeKey;
         break;
+      }
       case DataConverterGroupBase::typeKey:
         stackObject = std::make_unique<DataConverterGroupImporter>(
             object->as<DataConverterGroup>());

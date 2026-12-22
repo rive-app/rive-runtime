@@ -14,15 +14,19 @@ class StateMachineListener;
 class StateMachineImporter;
 class ScriptedObject;
 class DataBind;
+class BindableProperty;
 class LayerState;
 class StateMachine : public StateMachineBase
 {
   friend class StateMachineImporter;
+  friend class BindablePropertyImporter;
 
 private:
   std::vector<std::unique_ptr<StateMachineLayer>> m_Layers;
   std::vector<std::unique_ptr<StateMachineInput>> m_Inputs;
   std::vector<std::unique_ptr<StateMachineListener>> m_Listeners;
+  // Declared before the binds so it outlives them.
+  std::vector<std::unique_ptr<BindableProperty>> m_untakenBindableProperties;
   std::vector<std::unique_ptr<DataBind>> m_dataBinds;
   std::vector<ScriptedObject*> m_scriptedObjects;
 

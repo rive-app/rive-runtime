@@ -19,6 +19,7 @@ private:
 public:
   StateMachineImporter(StateMachine* machine);
   const StateMachine* stateMachine() const { return m_StateMachine; }
+  StateMachine* stateMachine() { return m_StateMachine; }
 
   void addLayer(std::unique_ptr<StateMachineLayer>);
   void addInput(std::unique_ptr<StateMachineInput>);

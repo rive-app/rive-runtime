@@ -48,16 +48,22 @@ StatusCode BlendAnimationDirect::import(ImportStack& importStack)
       return StatusCode::InvalidObject;
     }
   }
-  else if (blendSource() == static_cast<int>(DirectBlendSource::dataBindId))
+  BindablePropertyImporter* bindablePropertyImporter = nullptr;
+  if (blendSource() == static_cast<int>(DirectBlendSource::dataBindId))
   {
-    auto bindablePropertyImporter = importStack
-                                        .latest<BindablePropertyImporter>(
-                                            BindablePropertyBase::typeKey);
+    bindablePropertyImporter = importStack.latest<BindablePropertyImporter>(
+        BindablePropertyBase::typeKey);
     if (bindablePropertyImporter == nullptr)
     {
       return StatusCode::MissingObject;
     }
+  }
+  // Taken last: were this discarded it would free the property under the
+  // data bind that targets it.
+  StatusCode code = Super::import(importStack);
+  if (code == StatusCode::Ok && bindablePropertyImporter != nullptr)
+  {
     m_bindableProperty = bindablePropertyImporter->bindableProperty();
   }
-  return Super::import(importStack);
+  return code;
 }
