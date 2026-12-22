@@ -67,6 +67,7 @@ compile_commands.json
 
 # running tests results in this
 tests/unit_tests/dependencies
+tests/fuzz/dependencies
 tests/unit_tests/default.profraw
 
 # Local Skia checkouts from before we removed Skia
