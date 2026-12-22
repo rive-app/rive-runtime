@@ -28,8 +28,8 @@ bool ComputePassD3D12::setGroupTables(const ComputePipelineD3D12& pipeline)
   for (uint32_t g = 0; g < kMaxBindGroups; ++g)
   {
     const D3D12GroupRootParams& params = pipeline.m_d3dGroupParams[g];
-    const bool views = params.cbvSrvUavRootParamIdx >= 0;
-    const bool samplers = params.samplerRootParamIdx >= 0;
+    const bool views = params.hasViews();
+    const bool samplers = params.hasSamplers();
     if (!views && !samplers)
       continue;
     auto* group = lite_rtti_cast<BindGroupD3D12*>(m_groups[g].get());

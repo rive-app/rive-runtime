@@ -51,13 +51,13 @@ inline void RenderPassD3D12::d3d12ApplyBindGroup(uint32_t groupIndex)
   // which drops the tables already set.
   UINT srvStart = 0;
   UINT samplerStart = 0;
-  if (gp.cbvSrvUavRootParamIdx >= 0)
+  if (gp.hasViews())
   {
     srvStart = m_d3dContext->d3d12AllocGpuSlots(
         m_d3dContext->m_d3dGpuSrvHeap,
         uint32_t(gp.cbvCount) + uint32_t(gp.srvCount) + uint32_t(gp.uavCount));
   }
-  if (gp.samplerRootParamIdx >= 0)
+  if (gp.hasSamplers())
   {
     samplerStart = m_d3dContext->d3d12AllocGpuSlots(
         m_d3dContext->m_d3dGpuSamplerHeap,

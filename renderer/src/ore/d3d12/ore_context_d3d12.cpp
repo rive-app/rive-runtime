@@ -22,7 +22,6 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
-#include <bitset>
 #include <cassert>
 #include <cstring>
 #include <string>
@@ -2538,11 +2537,19 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
 
 #if defined(ORE_BACKEND_D3D12)
 // Our own cbuffers take the registers from kHlslDrawBaseRegister up, and a
-// layout from another shader file can number a shader's own lower.
+// layout places a binding whatever register the shader reads it from.
 static uint32_t d3d12RegisterLimit(const BindingMap::Entry& entry)
 {
-  return entry.kind == ResourceKind::UniformBuffer ? kHlslDrawBaseRegister
-                                                   : UINT32_MAX;
+  switch (entry.kind)
+  {
+    case ResourceKind::UniformBuffer:
+      return kHlslDrawBaseRegister;
+    case ResourceKind::Sampler:
+    case ResourceKind::ComparisonSampler:
+      return D3D12_COMMONSHADER_SAMPLER_SLOT_COUNT;
+    default:
+      return UINT32_MAX;
+  }
 }
 #endif
 
@@ -2561,7 +2568,7 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
     if (!validatePipelineDesc(
             desc,
             pipeline->m_bindingMap,
-            NativeSlotScope::perRegister,
+            NativeSlotScope::perStage,
             LayoutSlots::ignored,
             &err) ||
         !validateRegisterLimits(
@@ -2815,10 +2822,8 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
   }
   bg->m_dynamicOffsetCount = dynamicCount;
 
-  // Per range type, the layout's registers this group has filled.
-  std::bitset<UINT8_MAX + 1> taken[4];
-  // A binding's place in the group's tables is its layout's native slot, of
-  // whichever stage reads it. The pipeline's root signature names the register.
+  // A binding's place in the group's tables comes from its layout alone. The
+  // pipeline's root signature names the register.
   auto nativeSlot = [&](uint32_t binding,
                         BindingKind expected,
                         uint32_t* outSlot,
@@ -2847,42 +2852,20 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
           binding);
       return false;
     }
-    uint32_t s = stageSharedSlot(*le);
-    if (s == BindGroupLayoutEntry::kNativeSlotAbsent)
+    const uint32_t place = d3d12TablePlace(*layout, *le);
+    if (place >= slotLimit)
     {
       setLastError(
-          "GPUBindGroup.new: (group=%u, binding=%u) layout has "
-          "no resolved native slot — call "
-          "makeLayoutFromShader",
-          groupIndex,
-          binding);
-      return false;
-    }
-    if (std::string err; !validateRegisterLimit(
-            groupIndex,
-            binding,
-            s,
-            slotLimit,
-            "Direct3D 12",
-            &err))
-    {
-      setLastError("GPUBindGroup.new: %s", err.c_str());
-      return false;
-    }
-    // A layout of two shaders can number a binding of each alike.
-    std::bitset<UINT8_MAX + 1>& seen = taken[d3d12RangeType(*le)];
-    if (seen[s])
-    {
-      setLastError(
-          "GPUBindGroup.new: (group=%u, binding=%u) shares register %u with "
-          "another binding of its layout, whose two shaders number them alike",
+          "GPUBindGroup.new: @group(%u) @binding(%u) has %u bindings of its "
+          "kind ahead of it in the layout, and a group holds %u of a kind on "
+          "Direct3D 12",
           groupIndex,
           binding,
-          s);
+          place,
+          slotLimit);
       return false;
     }
-    seen.set(s);
-    *outSlot = s;
+    *outSlot = place;
     return true;
   };
 
@@ -2892,12 +2875,11 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     const auto& entry = desc.ubos[i];
     assert(entry.buffer != nullptr);
     uint32_t slot = 0;
-    // Our own cbuffers take the registers from kHlslDrawBaseRegister up.
     if (!nativeSlot(
             entry.slot,
             BindingKind::uniformBuffer,
             &slot,
-            kHlslDrawBaseRegister))
+            BindGroupD3D12::kSlots))
     {
       return nullptr;
     }
@@ -3024,12 +3006,11 @@ rcp<BindGroup> ContextD3D12::d3d12MakeBindGroup(const BindGroupDesc& desc)
     auto sampler = lite_rtti_cast<SamplerD3D12*>(entry.sampler);
     assert(sampler != nullptr);
     uint32_t slot = 0;
-    // FXC compiles no sampler register past these.
     if (!nativeSlot(
             entry.slot,
             BindingKind::sampler,
             &slot,
-            D3D12_COMMONSHADER_SAMPLER_SLOT_COUNT))
+            BindGroupD3D12::kSlots))
     {
       return nullptr;
     }
@@ -3137,6 +3118,25 @@ rcp<BindGroupLayout> ContextD3D12::d3d12MakeBindGroupLayout(
 // ============================================================================
 
 #if defined(ORE_BACKEND_D3D12)
+// Every stage's table of a group reads the same descriptors.
+static void d3d12SetStageTables(
+    ID3D12GraphicsCommandList* list,
+    const int8_t* params,
+    D3D12_GPU_DESCRIPTOR_HANDLE table,
+    bool compute)
+{
+  for (uint32_t s = 0; s < D3D12GroupRootParams::kStages; ++s)
+  {
+    if (params[s] < 0)
+      continue;
+    const UINT param = static_cast<UINT>(params[s]);
+    if (compute)
+      list->SetComputeRootDescriptorTable(param, table);
+    else
+      list->SetGraphicsRootDescriptorTable(param, table);
+  }
+}
+
 void ContextD3D12::d3d12SetGroupTables(
     const D3D12GroupRootParams& gp,
     BindGroupD3D12* bg,
@@ -3149,38 +3149,37 @@ void ContextD3D12::d3d12SetGroupTables(
   uint32_t dynIdx = 0;
 
   // Merged CBV/SRV/UAV table.
-  if (gp.cbvSrvUavRootParamIdx >= 0)
+  if (gp.hasViews())
   {
     gpu::D3D12DescriptorHeap* srvHeap = m_d3dGpuSrvHeap.heap.get();
     uint32_t offset = 0;
 
     // CBVs: create D3D12_CONSTANT_BUFFER_VIEW_DESC descriptors in
-    // the shader-visible heap on the fly, one per slot covered by
-    // this group's CBV range. Null CBVs are left as default-init
+    // the shader-visible heap on the fly, one per uniform buffer of
+    // this group's layout. Null CBVs are left as default-init
     // descriptor slots (CreateConstantBufferView(nullptr, ...)
     // writes the D3D12-defined null CBV per the spec).
-    for (uint8_t i = 0; i < gp.cbvCount; ++i)
+    for (uint8_t place = 0; place < gp.cbvCount; ++place)
     {
-      uint8_t globalSlot = gp.cbvBaseGlobalSlot + i;
       D3D12_CPU_DESCRIPTOR_HANDLE dst = srvHeap->cpuHandleForUpload(
           srvStart + offset++);
-      if (globalSlot < BindGroupD3D12::kSlots &&
-          (bg->m_d3dUBOSlotMask & (1u << globalSlot)))
+      if (place < BindGroupD3D12::kSlots &&
+          (bg->m_d3dUBOSlotMask & (1u << place)))
       {
         // Resolve the live backing now and mark it bound so a later
         // update() orphans instead of racing this draw.
-        BufferD3D12* ubo = bg->m_d3dUBOBuffers[globalSlot];
+        BufferD3D12* ubo = bg->m_d3dUBOBuffers[place];
         ubo->markBound();
         D3D12_GPU_VIRTUAL_ADDRESS gpuVA = ubo->currentGpuVA() +
-                                          bg->m_d3dUBOOffsets[globalSlot];
-        if ((bg->m_d3dUBODynamicOffsetMask & (1u << globalSlot)) &&
+                                          bg->m_d3dUBOOffsets[place];
+        if ((bg->m_d3dUBODynamicOffsetMask & (1u << place)) &&
             dynIdx < dynamicOffsetCount)
         {
           gpuVA += dynamicOffsets[dynIdx];
           ++dynIdx;
         }
         // CBV sizes must be 256-byte aligned per D3D12 spec.
-        uint32_t size = bg->m_d3dUBOSizes[globalSlot];
+        uint32_t size = bg->m_d3dUBOSizes[place];
         size = (size + 255u) & ~255u;
         D3D12_CONSTANT_BUFFER_VIEW_DESC cbv = {};
         cbv.BufferLocation = gpuVA;
@@ -3196,38 +3195,35 @@ void ContextD3D12::d3d12SetGroupTables(
     // Ore owned textures already rest in both shader resource states, so
     // this only moves external or never uploaded ones, which a pass does
     // not also attach.
-    for (uint8_t i = 0; i < gp.srvCount; ++i)
+    for (uint8_t place = 0; place < gp.srvCount; ++place)
     {
-      uint8_t globalSlot = gp.srvBaseGlobalSlot + i;
-      if (globalSlot >= BindGroupD3D12::kSlots ||
-          !(bg->m_d3dSrvSlotMask & (1u << globalSlot)))
+      if (place >= BindGroupD3D12::kSlots ||
+          !(bg->m_d3dSrvSlotMask & (1u << place)))
       {
         continue;
       }
       TextureD3D12* tex = lite_rtti_cast<TextureD3D12*>(
-          bg->m_d3dSrvTextures[globalSlot]);
+          bg->m_d3dSrvTextures[place]);
       if (tex != nullptr)
         d3d12ReadFrom(tex);
     }
 
-    // SRVs, then UAVs: copy each register's CPU descriptor into the heap.
-    // A register nothing binds takes the null descriptor, so the table
+    // SRVs, then UAVs: copy each binding's CPU descriptor into the heap.
+    // One nothing binds takes the null descriptor, so the table
     // stays well defined.
     const uint32_t viewCount = uint32_t(gp.srvCount) + gp.uavCount;
     for (uint32_t i = 0; i < viewCount; ++i)
     {
       const bool writable = i >= gp.srvCount;
-      const uint32_t globalSlot = writable
-                                      ? gp.uavBaseGlobalSlot + (i - gp.srvCount)
-                                      : gp.srvBaseGlobalSlot + i;
+      const uint32_t place = writable ? i - gp.srvCount : i;
       D3D12_CPU_DESCRIPTOR_HANDLE src = writable ? m_d3dNullUavSlot.handle()
                                                  : m_d3dNullSrvSlot.handle();
-      if (!writable && globalSlot < BindGroupD3D12::kSlots &&
-          (bg->m_d3dSrvSlotMask & (1u << globalSlot)))
+      if (!writable && place < BindGroupD3D12::kSlots &&
+          (bg->m_d3dSrvSlotMask & (1u << place)))
       {
-        src = bg->m_d3dSrvHandles[globalSlot];
+        src = bg->m_d3dSrvHandles[place];
       }
-      else if (const auto* storage = bg->d3d12Storage(globalSlot, writable))
+      else if (const auto* storage = bg->d3d12Storage(place, writable))
       {
         if (storage->texture != nullptr && !writable)
         {
@@ -3260,28 +3256,25 @@ void ContextD3D12::d3d12SetGroupTables(
           D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     }
 
-    const D3D12_GPU_DESCRIPTOR_HANDLE gpuHandle = srvHeap->gpuHandleForIndex(
-        srvStart);
-    const UINT param = static_cast<UINT>(gp.cbvSrvUavRootParamIdx);
-    if (compute)
-      m_d3dCmdList->SetComputeRootDescriptorTable(param, gpuHandle);
-    else
-      m_d3dCmdList->SetGraphicsRootDescriptorTable(param, gpuHandle);
+    d3d12SetStageTables(
+        m_d3dCmdList,
+        gp.cbvSrvUavRootParamIdx,
+        srvHeap->gpuHandleForIndex(srvStart),
+        compute);
   }
 
   // Sampler table (separate heap type).
-  if (gp.samplerRootParamIdx >= 0)
+  if (gp.hasSamplers())
   {
     gpu::D3D12DescriptorHeap* samplerHeap = m_d3dGpuSamplerHeap.heap.get();
-    for (uint8_t i = 0; i < gp.samplerCount; ++i)
+    for (uint8_t place = 0; place < gp.samplerCount; ++place)
     {
-      uint8_t globalSlot = gp.samplerBaseGlobalSlot + i;
       D3D12_CPU_DESCRIPTOR_HANDLE dst = samplerHeap->cpuHandleForUpload(
-          samplerStart + i);
+          samplerStart + place);
       D3D12_CPU_DESCRIPTOR_HANDLE
-      src = globalSlot < BindGroupD3D12::kSlots &&
-                    (bg->m_d3dSamplerSlotMask & (1u << globalSlot))
-                ? bg->m_d3dSamplerHandles[globalSlot]
+      src = place < BindGroupD3D12::kSlots &&
+                    (bg->m_d3dSamplerSlotMask & (1u << place))
+                ? bg->m_d3dSamplerHandles[place]
                 : m_d3dNullSamplerSlot.handle();
       m_d3dDevice->CopyDescriptorsSimple(
           1,
@@ -3289,13 +3282,11 @@ void ContextD3D12::d3d12SetGroupTables(
           src,
           D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
     }
-    const D3D12_GPU_DESCRIPTOR_HANDLE
-        gpuHandle = samplerHeap->gpuHandleForIndex(samplerStart);
-    const UINT param = static_cast<UINT>(gp.samplerRootParamIdx);
-    if (compute)
-      m_d3dCmdList->SetComputeRootDescriptorTable(param, gpuHandle);
-    else
-      m_d3dCmdList->SetGraphicsRootDescriptorTable(param, gpuHandle);
+    d3d12SetStageTables(
+        m_d3dCmdList,
+        gp.samplerRootParamIdx,
+        samplerHeap->gpuHandleForIndex(samplerStart),
+        compute);
   }
 }
 #endif

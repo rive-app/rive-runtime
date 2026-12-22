@@ -862,15 +862,9 @@ bool validateLayoutSlots(
   return true;
 }
 
-uint32_t stageSharedSlot(const BindGroupLayoutEntry& entry)
-{
-  constexpr uint32_t kAbsent = BindGroupLayoutEntry::kNativeSlotAbsent;
-  return entry.nativeSlotVS != kAbsent   ? entry.nativeSlotVS
-         : entry.nativeSlotFS != kAbsent ? entry.nativeSlotFS
-                                         : entry.nativeSlotCS;
-}
-
-bool validateRegisterLimit(
+// False with `outError` set where the register `slot` is not below `limit`,
+// how many of its kind a shader file can bind on `backend`.
+static bool validateRegisterLimit(
     uint32_t group,
     uint32_t binding,
     uint32_t slot,
@@ -949,31 +943,7 @@ struct SlotUse
   BindingKind kind;
   uint32_t vs;
   uint32_t fs;
-  // A storage texture's format and access.
-  uint32_t minBindingSize;
 };
-
-// HLSL's b, t, s and u registers, in that order.
-uint32_t hlslRegisterLetter(const SlotUse& use)
-{
-  switch (use.kind)
-  {
-    case BindingKind::uniformBuffer:
-      return 0;
-    case BindingKind::sampledTexture:
-    case BindingKind::storageBufferRO:
-      return 1;
-    case BindingKind::sampler:
-    case BindingKind::comparisonSampler:
-      return 2;
-    case BindingKind::storageBufferRW:
-      return 3;
-    case BindingKind::storageTexture:
-      // One only loaded from is a texture to HLSL.
-      return storageTextureStores(use.minBindingSize) ? 3 : 1;
-  }
-  return 0;
-}
 
 // The namespace `use` draws its slot from.
 uint32_t slotNamespace(const SlotUse& use, NativeSlotScope scope)
@@ -982,8 +952,6 @@ uint32_t slotNamespace(const SlotUse& use, NativeSlotScope scope)
   {
     case NativeSlotScope::perGroup:
       return use.group;
-    case NativeSlotScope::perRegister:
-      return hlslRegisterLetter(use);
     default:
       return static_cast<uint32_t>(slotSpace(use.kind));
   }
@@ -1073,8 +1041,7 @@ bool validateSplitStageSlots(
            e.binding,
            e.kind,
            e.nativeSlotVS,
-           e.nativeSlotFS,
-           e.minBindingSize});
+           e.nativeSlotFS});
     }
   }
   return checkSplitStageUses(uses, scope, outError);
@@ -1102,8 +1069,7 @@ bool validateSplitStageSlots(
          e.binding,
          bindingKindFromResource(e.kind),
          widen(e.backendSlot[static_cast<size_t>(BindingMap::Stage::VS)]),
-         widen(e.backendSlot[static_cast<size_t>(BindingMap::Stage::FS)]),
-         e.minBindingSize});
+         widen(e.backendSlot[static_cast<size_t>(BindingMap::Stage::FS)])});
   }
   return checkSplitStageUses(uses, scope, outError);
 }

@@ -22,11 +22,11 @@ public:
 private:
   friend class ContextD3D12;
   friend class RenderPassD3D12;
-  // Registers of one kind across a shader file's groups, one per mask bit.
+  // Bindings of one kind a group holds, one per mask bit.
   static constexpr uint32_t kSlots = 32;
-  // UBO slots. Live buffer back-refs, offsets and sizes indexed by native
-  // slot. The GPU-VA is resolved from the buffer at apply time so a post-bind
-  // update that orphaned the backing is seen. Buffers kept alive by
+  // UBO slots. Live buffer back-refs, offsets and sizes indexed by place in
+  // the layout. The GPU-VA is resolved from the buffer at apply time so a
+  // post-bind update that orphaned the backing is seen. Buffers kept alive by
   // m_retainedBuffers.
   BufferD3D12* m_d3dUBOBuffers[kSlots] = {};
   uint32_t m_d3dUBOOffsets[kSlots] = {};

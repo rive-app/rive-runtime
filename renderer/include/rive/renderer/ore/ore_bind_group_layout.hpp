@@ -188,16 +188,6 @@ enum class LayoutSlots : uint8_t
   ignored,
 };
 
-// False with `outError` set where the register `slot` is not below `limit`,
-// how many of its kind a shader file can bind on `backend`.
-bool validateRegisterLimit(
-    uint32_t group,
-    uint32_t binding,
-    uint32_t slot,
-    uint32_t limit,
-    const char* backend,
-    std::string* outError);
-
 // Past its kind's count a register binds nothing or collides with our own.
 bool validateRegisterLimits(
     const BindingMap& map,
@@ -213,20 +203,13 @@ bool validateLayoutSlots(
     uint32_t layoutCount,
     std::string* outError);
 
-// The slot a backend that shares its slots between stages binds `entry` at.
-uint32_t stageSharedSlot(const BindGroupLayoutEntry& entry);
-
-// How far a backend's native slot numbers reach. Metal / D3D11 give each
-// stage its own namespace; Vulkan numbers bindings within a descriptor set;
-// GL shares one namespace per resource kind across the whole pipeline, and
-// D3D12 one per HLSL register letter, where a read only storage buffer sits
-// among the textures.
+// How far a backend's native slot numbers reach: a stage on Metal and
+// Direct3D, a descriptor set on Vulkan, a resource kind of the pipeline on GL.
 enum class NativeSlotScope : uint8_t
 {
   perStage,
   perGroup,
   perKind,
-  perRegister,
 };
 
 // A pipeline whose stages come from different modules draws its slots from

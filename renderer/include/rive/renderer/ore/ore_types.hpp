@@ -885,13 +885,11 @@ struct BindGroupLayoutEntry
   // the shader's binding map (typically via
   // `makeBindGroupLayoutFromShader(ctx, shader, group)`). Vulkan binds at
   // the layout's slots and rejects a pipeline whose shader numbers them
-  // differently; D3D12 places a binding in its tables by them; Metal, GL and
-  // D3D11 resolve them through the bound pipeline, and WebGPU uses `binding`
-  // directly.
+  // differently; Metal, GL, D3D11 and D3D12 resolve them through the bound
+  // pipeline, and WebGPU uses `binding` directly.
   //
   // 0xFFFFFFFF = `kAbsent` (binding not visible to that stage). Default
-  // is "absent in all stages" so a layout-without-shader-resolution
-  // works on Metal/GL/D3D11/Vulkan/WebGPU but fails loudly on D3D12.
+  // is "absent in all stages".
   static constexpr uint32_t kNativeSlotAbsent = 0xFFFFFFFFu;
   uint32_t nativeSlotVS = kNativeSlotAbsent;
   uint32_t nativeSlotFS = kNativeSlotAbsent;

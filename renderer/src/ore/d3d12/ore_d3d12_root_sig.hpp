@@ -4,21 +4,23 @@
  * Private helper for building a per-pipeline ID3D12RootSignature from the
  * pipeline's ore::BindingMap (RFC v5 §3.2.2 / "Commit 7b").
  *
- * The rule: each `@group(g)` that has any bindings gets one or two dedicated
- * root parameters in the pipeline's root signature:
+ * The rule: each `@group(g)` that has any bindings gets dedicated root
+ * parameters in the pipeline's root signature, for each stage that reads it:
  *
  *   - One merged CBV/SRV/UAV descriptor table per group (if the group has
  *     any CBVs, SRVs, or UAVs). Its descriptors sit in a canonical order
- *     (CBV → SRV → UAV) by the layout's registers, and each range names the
- *     pipeline's own register for one of them.
+ *     (CBV → SRV → UAV), each kind in the layout's binding order, and each
+ *     range names the stage's own register for one of them.
  *   - One sampler descriptor table per group (if the group has any samplers
  *     or comparison samplers). D3D12 requires samplers in a separate heap
  *     from CBV/SRV/UAV, so this is a distinct root parameter.
  *
+ * A draw's vertex and pixel stages each get their own tables over the same
+ * descriptors, since the two can read one binding from different registers.
+ *
  * All ranges use `RegisterSpace = 0` — the allocator emits SM5.0 HLSL with a
- * single `space=0`, and the per-group isolation comes from each group's
- * descriptor table spanning a disjoint `BaseShaderRegister` range. See RFC
- * v5 §3.2.2 for the full rationale and comparison to Dawn's SM5.1+ approach.
+ * single `space=0`. See RFC v5 §3.2.2 for the full rationale and comparison
+ * to Dawn's SM5.1+ approach.
  *
  * `SetGraphicsRootDescriptorTable(groupRootParamIdx, ...)` called at
  * `setBindGroup(g, bg)` time is scoped to group g's root parameters only —
@@ -35,7 +37,6 @@
 
 #include <d3d12.h>
 #include <wrl/client.h>
-#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <string>
@@ -46,24 +47,6 @@ namespace rive::ore
 
 // D3D12-side alias for Ore's central `kMaxBindGroups`.
 constexpr uint32_t kD3D12MaxGroups = kMaxBindGroups;
-
-// The registers one kind takes in a group. An entry point may use only some
-// of a group's bindings, so the table covers the ones between them too.
-struct D3D12SlotSpan
-{
-  uint8_t min = 0xFF;
-  uint8_t max = 0;
-  void add(uint8_t slot)
-  {
-    min = std::min(min, slot);
-    max = std::max(max, slot);
-  }
-  uint8_t base() const { return min == 0xFF ? 0 : min; }
-  uint8_t count() const
-  {
-    return min == 0xFF ? 0 : static_cast<uint8_t>(max - min + 1);
-  }
-};
 
 // The kind of register a layout entry binds at.
 inline D3D12_DESCRIPTOR_RANGE_TYPE d3d12RangeType(const BindGroupLayoutEntry& e)
@@ -88,51 +71,49 @@ inline D3D12_DESCRIPTOR_RANGE_TYPE d3d12RangeType(const BindGroupLayoutEntry& e)
   RIVE_UNREACHABLE();
 }
 
+// Where a layout's entry sits among those of its kind of range, in binding
+// order, so layouts built from different shaders place equal entries alike.
+inline uint32_t d3d12TablePlace(
+    const BindGroupLayout& layout,
+    const BindGroupLayoutEntry& entry)
+{
+  uint32_t place = 0;
+  for (const BindGroupLayoutEntry& other : layout.entries())
+  {
+    if (other.binding < entry.binding &&
+        d3d12RangeType(other) == d3d12RangeType(entry))
+    {
+      ++place;
+    }
+  }
+  return place;
+}
+
 // Walk a `BindGroupLayoutDesc`'s entries and populate the layout's
-// `D3D12GroupRootParams` shape (count + lowest register per kind).
-// HLSL SM5 numbers its registers alike in every stage, so the register
-// can come from whichever stage's nativeSlot field is set.
+// `D3D12GroupRootParams` shape (count per kind).
 inline void tallyGroupFromLayoutDesc(
     const BindGroupLayoutDesc& desc,
     D3D12GroupRootParams* out)
 {
   *out = D3D12GroupRootParams{};
-  D3D12SlotSpan cbv, srv, uav, sampler;
-
   for (uint32_t i = 0; i < desc.entryCount; ++i)
   {
-    const BindGroupLayoutEntry& e = desc.entries[i];
-    const uint32_t slot32 = stageSharedSlot(e);
-    if (slot32 == BindGroupLayoutEntry::kNativeSlotAbsent)
-      continue;
-    uint8_t slot = static_cast<uint8_t>(slot32);
-
-    switch (d3d12RangeType(e))
+    switch (d3d12RangeType(desc.entries[i]))
     {
       case D3D12_DESCRIPTOR_RANGE_TYPE_CBV:
-        cbv.add(slot);
+        ++out->cbvCount;
         break;
       case D3D12_DESCRIPTOR_RANGE_TYPE_SRV:
-        srv.add(slot);
+        ++out->srvCount;
         break;
       case D3D12_DESCRIPTOR_RANGE_TYPE_UAV:
-        uav.add(slot);
+        ++out->uavCount;
         break;
       case D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER:
-        sampler.add(slot);
+        ++out->samplerCount;
         break;
     }
   }
-  out->cbvCount = cbv.count();
-  out->srvCount = srv.count();
-  out->uavCount = uav.count();
-  out->samplerCount = sampler.count();
-  out->cbvBaseGlobalSlot = cbv.base();
-  out->srvBaseGlobalSlot = srv.base();
-  out->uavBaseGlobalSlot = uav.base();
-  out->samplerBaseGlobalSlot = sampler.base();
-  out->cbvSrvUavRootParamIdx = -1;
-  out->samplerRootParamIdx = -1;
 }
 
 // Appends root constants a backend writes itself and returns their parameter.
@@ -151,14 +132,14 @@ inline int8_t addRootConstants(
   return static_cast<int8_t>(paramCount++);
 }
 
-// One range per binding of `group` that `map` reads, views or samplers: the
-// shader's register at the table position a bind group fills for the layout's.
+// One range per binding of `group` that `stage` reads in `map`: its register
+// at the table position a bind group fills for the layout's entry.
 inline void appendGroupRanges(
     const BindingMap& map,
     uint32_t group,
     const BindGroupLayout& layout,
     const D3D12GroupRootParams& params,
-    bool compute,
+    BindingMap::Stage stage,
     bool samplers,
     std::vector<D3D12_DESCRIPTOR_RANGE>& ranges)
 {
@@ -171,37 +152,18 @@ inline void appendGroupRanges(
                                          : nullptr;
     if (le == nullptr)
       continue;
-    constexpr size_t kVS = static_cast<size_t>(BindingMap::Stage::VS);
-    constexpr size_t kFS = static_cast<size_t>(BindingMap::Stage::FS);
-    constexpr size_t kCS = static_cast<size_t>(BindingMap::Stage::CS);
-    const uint16_t shaderRegister = compute ? e.backendSlot[kCS]
-                                    : e.backendSlot[kVS] != BindingMap::kAbsent
-                                        ? e.backendSlot[kVS]
-                                        : e.backendSlot[kFS];
-    const uint32_t slot = stageSharedSlot(*le);
+    const uint16_t shaderRegister = e.backendSlot[static_cast<size_t>(stage)];
     const D3D12_DESCRIPTOR_RANGE_TYPE type = d3d12RangeType(*le);
     if (shaderRegister == BindingMap::kAbsent ||
-        slot == BindGroupLayoutEntry::kNativeSlotAbsent ||
         (type == D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER) != samplers)
     {
       continue;
     }
-    uint32_t offset = slot;
-    switch (type)
-    {
-      case D3D12_DESCRIPTOR_RANGE_TYPE_CBV:
-        offset -= params.cbvBaseGlobalSlot;
-        break;
-      case D3D12_DESCRIPTOR_RANGE_TYPE_SRV:
-        offset += params.cbvCount - params.srvBaseGlobalSlot;
-        break;
-      case D3D12_DESCRIPTOR_RANGE_TYPE_UAV:
-        offset += params.cbvCount + params.srvCount - params.uavBaseGlobalSlot;
-        break;
-      case D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER:
-        offset -= params.samplerBaseGlobalSlot;
-        break;
-    }
+    uint32_t offset = d3d12TablePlace(layout, *le);
+    if (type == D3D12_DESCRIPTOR_RANGE_TYPE_SRV)
+      offset += params.cbvCount;
+    else if (type == D3D12_DESCRIPTOR_RANGE_TYPE_UAV)
+      offset += params.cbvCount + params.srvCount;
     // Variables that share a binding share its register too.
     bool listed = false;
     for (size_t r = first; r < ranges.size() && !listed; ++r)
@@ -241,13 +203,27 @@ inline Microsoft::WRL::ComPtr<ID3D12RootSignature> buildPerPipelineRootSig(
     int8_t* outDrawBaseParam = nullptr)
 {
   // ── Step 1: build root parameters + ranges from layouts and `map` ──
-  constexpr uint32_t kMaxParams = 2 * kD3D12MaxGroups + 1;
+  constexpr uint32_t kMaxParams = 2 * D3D12GroupRootParams::kStages *
+                                      kD3D12MaxGroups +
+                                  1;
   D3D12_ROOT_PARAMETER rootParams[kMaxParams]{};
   // Reserved whole, since the parameters point into it.
   std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
-  ranges.reserve(map.size());
+  ranges.reserve(D3D12GroupRootParams::kStages * map.size());
   uint32_t paramCount = 0;
   const bool compute = outWorkgroupCountParam != nullptr;
+  struct StageTables
+  {
+    BindingMap::Stage stage;
+    D3D12_SHADER_VISIBILITY visibility;
+  };
+  const StageTables kDrawStages[] = {
+      {BindingMap::Stage::VS, D3D12_SHADER_VISIBILITY_VERTEX},
+      {BindingMap::Stage::FS, D3D12_SHADER_VISIBILITY_PIXEL}};
+  const StageTables kComputeStages[] = {
+      {BindingMap::Stage::CS, D3D12_SHADER_VISIBILITY_ALL}};
+  const StageTables* const stages = compute ? kComputeStages : kDrawStages;
+  const uint32_t stageCount = compute ? 1 : D3D12GroupRootParams::kStages;
 
   for (uint32_t g = 0; g < kD3D12MaxGroups; ++g)
   {
@@ -263,33 +239,37 @@ inline Microsoft::WRL::ComPtr<ID3D12RootSignature> buildPerPipelineRootSig(
     const D3D12GroupRootParams& src = layout->d3dGroupParams();
     D3D12GroupRootParams& out = groupOut[g];
 
-    // Mirror counts + base global slots from the layout. Indices get
-    // assigned below based on insertion order in the root sig.
-    out.cbvCount = src.cbvCount;
-    out.srvCount = src.srvCount;
-    out.uavCount = src.uavCount;
-    out.samplerCount = src.samplerCount;
-    out.cbvBaseGlobalSlot = src.cbvBaseGlobalSlot;
-    out.srvBaseGlobalSlot = src.srvBaseGlobalSlot;
-    out.uavBaseGlobalSlot = src.uavBaseGlobalSlot;
-    out.samplerBaseGlobalSlot = src.samplerBaseGlobalSlot;
+    // Mirror counts from the layout. Indices get assigned below based on
+    // insertion order in the root sig.
+    out = src;
 
-    // Merged CBV / SRV / UAV table for this group, then its sampler table
-    // (separate heap type).
-    for (bool samplers : {false, true})
+    // Each stage's merged CBV / SRV / UAV table for this group, then its
+    // sampler table (separate heap type).
+    for (uint32_t s = 0; s < stageCount; ++s)
     {
-      const size_t first = ranges.size();
-      appendGroupRanges(map, g, *layout, src, compute, samplers, ranges);
-      if (ranges.size() == first)
-        continue;
-      (samplers ? out.samplerRootParamIdx
-                : out.cbvSrvUavRootParamIdx) = static_cast<int8_t>(paramCount);
-      D3D12_ROOT_PARAMETER& p = rootParams[paramCount++];
-      p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-      p.DescriptorTable.NumDescriptorRanges = static_cast<UINT>(
-          ranges.size() - first);
-      p.DescriptorTable.pDescriptorRanges = &ranges[first];
-      p.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+      for (bool samplers : {false, true})
+      {
+        const size_t first = ranges.size();
+        appendGroupRanges(
+            map,
+            g,
+            *layout,
+            src,
+            stages[s].stage,
+            samplers,
+            ranges);
+        if (ranges.size() == first)
+          continue;
+        (samplers
+             ? out.samplerRootParamIdx
+             : out.cbvSrvUavRootParamIdx)[s] = static_cast<int8_t>(paramCount);
+        D3D12_ROOT_PARAMETER& p = rootParams[paramCount++];
+        p.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        p.DescriptorTable.NumDescriptorRanges = static_cast<UINT>(
+            ranges.size() - first);
+        p.DescriptorTable.pDescriptorRanges = &ranges[first];
+        p.ShaderVisibility = stages[s].visibility;
+      }
     }
   }
 

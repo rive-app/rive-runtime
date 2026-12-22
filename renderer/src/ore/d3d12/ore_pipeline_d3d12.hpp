@@ -18,13 +18,19 @@ struct D3D12GroupRootParams
   uint8_t srvCount = 0;
   uint8_t uavCount = 0;
   uint8_t samplerCount = 0;
-  uint8_t cbvBaseGlobalSlot = 0;
-  uint8_t srvBaseGlobalSlot = 0;
-  uint8_t uavBaseGlobalSlot = 0;
-  uint8_t samplerBaseGlobalSlot = 0;
+  // A draw's vertex stage then its pixel stage, or a compute stage alone.
+  static constexpr uint32_t kStages = 2;
   // Root-parameter indices assigned at PSO build time (-1 = absent).
-  int8_t cbvSrvUavRootParamIdx = -1;
-  int8_t samplerRootParamIdx = -1;
+  int8_t cbvSrvUavRootParamIdx[kStages] = {-1, -1};
+  int8_t samplerRootParamIdx[kStages] = {-1, -1};
+  bool hasViews() const
+  {
+    return cbvSrvUavRootParamIdx[0] >= 0 || cbvSrvUavRootParamIdx[1] >= 0;
+  }
+  bool hasSamplers() const
+  {
+    return samplerRootParamIdx[0] >= 0 || samplerRootParamIdx[1] >= 0;
+  }
 };
 
 // The first vertex and first instance an indirect draw's record leads with
@@ -57,8 +63,7 @@ private:
     uint8_t mask = 0;
     for (uint32_t g = 0; g < kMaxBindGroups; ++g)
     {
-      if (m_d3dGroupParams[g].cbvSrvUavRootParamIdx >= 0 ||
-          m_d3dGroupParams[g].samplerRootParamIdx >= 0)
+      if (m_d3dGroupParams[g].hasViews() || m_d3dGroupParams[g].hasSamplers())
       {
         mask |= static_cast<uint8_t>(1u << g);
       }
