@@ -110,6 +110,7 @@ Core* ScriptInputArtboard::clone() const
   if (m_referencedArtboard != nullptr)
   {
     twin->referencedArtboard(m_referencedArtboard);
+    twin->m_bindable = m_bindable;
     twin->file(m_file);
   }
   return twin;
@@ -120,6 +121,7 @@ void ScriptInputArtboard::artboardIdChanged()
   if (m_file)
   {
     m_referencedArtboard = m_file->artboard(artboardId());
+    m_bindable = nullptr;
     syncReferencedArtboard();
   }
 }
@@ -134,6 +136,16 @@ void ScriptInputArtboard::updateArtboard(
   if (referencedArtboard)
   {
     m_referencedArtboard = referencedArtboard;
+    m_bindable = viewModelInstanceArtboard->asset();
+    if (m_bindable != nullptr && m_file != nullptr &&
+        m_bindable->file() == m_file)
+    {
+      // Holding what holds our own file would keep the file from ever being
+      // freed. Its definition of the artboard lasts as long as it does.
+      m_referencedArtboard = const_cast<Artboard*>(
+          referencedArtboard->artboardSource());
+      m_bindable = nullptr;
+    }
     syncReferencedArtboard();
   }
 }

@@ -289,6 +289,10 @@ ListPath::~ListPath()
 
 void ListPath::updateList(std::vector<rcp<ViewModelInstanceListItem>>* list)
 {
+  if (list == nullptr)
+  {
+    return;
+  }
   auto currentVertexSize = m_vertexListeners.size();
   size_t index = 0;
   for (auto& listItem : *list)

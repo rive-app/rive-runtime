@@ -396,6 +396,53 @@ TEST_CASE(
   artboard->draw(renderer.get());
   CHECK(silver.matches("data_bind_artboard_input"));
 }
+
+TEST_CASE(
+    "a script's artboard input outlives the artboard its view model gave it",
+    "[data binding]")
+{
+  auto file = ReadRiveFile("assets/data_bind_artboard_input.riv");
+  auto sourceFile = ReadRiveFile(
+      "assets/data_binding_artboards_source_test.riv");
+  auto artboard = file->artboardDefault();
+  REQUIRE(artboard != nullptr);
+  auto stateMachine = artboard->stateMachineAt(0);
+  auto vmi = file->createViewModelInstance(artboard.get());
+  stateMachine->bindViewModelInstance(vmi);
+  auto vmiArtboard = vmi->propertyValue("artboardProperty")
+                         ->as<ViewModelInstanceArtboard>();
+
+  // An artboard of another file is held, with its file, while the input
+  // refers to it.
+  auto foreign = sourceFile->bindableArtboardDefault();
+  vmiArtboard->asset(foreign);
+  int unbound = foreign->debugging_refcnt();
+  stateMachine->advanceAndApply(0.1f);
+  CHECK(foreign->debugging_refcnt() == unbound + 1);
+
+  // One that holds the input's own file isn't, or the file would never be
+  // freed: the input refers to the file's definition of it.
+  auto own = file->bindableArtboardNamed("child2");
+  vmiArtboard->asset(own);
+  unbound = own->debugging_refcnt();
+  stateMachine->advanceAndApply(0.1f);
+  CHECK(own->debugging_refcnt() == unbound);
+  CHECK(foreign->debugging_refcnt() == 1);
+
+  // The value is the artboard's only owner here, and replacing it used to
+  // free what the input goes on to give its script again.
+  own = nullptr;
+  foreign = nullptr;
+  vmiArtboard->asset(
+      file->internalBindableArtboardFromArtboard(file->artboard("child1")));
+  stateMachine->advanceAndApply(0.1f);
+  vmiArtboard->asset(file->bindableArtboardNamed("child2"));
+  auto second = artboard->stateMachineAt(0);
+  second->bindViewModelInstance(vmi);
+  second->advanceAndApply(0.1f);
+  // A bindable holds its file, whose scripts hold the view model instance.
+  vmiArtboard->asset(nullptr);
+}
 #endif
 
 TEST_CASE(

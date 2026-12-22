@@ -16,6 +16,9 @@ class ScriptInputArtboard : public ScriptInputArtboardBase,
 {
 private:
   File* m_file = nullptr;
+  // Keeps a view model's artboard alive while this refers to it, unless it
+  // holds our own file.
+  rcp<BindableArtboard> m_bindable;
   void syncReferencedArtboard();
 
 public:

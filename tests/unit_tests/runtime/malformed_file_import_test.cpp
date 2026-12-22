@@ -36,6 +36,7 @@
 #include "rive/generated/animation/state_transition_base.hpp"
 #include "rive/generated/animation/transition_property_viewmodel_comparator_base.hpp"
 #include "rive/generated/artboard_base.hpp"
+#include "rive/generated/artboard_component_list_base.hpp"
 #include "rive/generated/backboard_base.hpp"
 #include "rive/generated/component_base.hpp"
 #include "rive/generated/constraints/translation_constraint_base.hpp"
@@ -58,10 +59,12 @@
 #include "rive/generated/shapes/paint/feather_base.hpp"
 #include "rive/generated/shapes/paint/fill_base.hpp"
 #include "rive/generated/shapes/contour_mesh_vertex_base.hpp"
+#include "rive/generated/shapes/list_path_base.hpp"
 #include "rive/generated/shapes/mesh_vertex_base.hpp"
 #include "rive/generated/shapes/rectangle_base.hpp"
 #include "rive/generated/shapes/shape_base.hpp"
 #include "rive/generated/shapes/straight_vertex_base.hpp"
+#include "rive/generated/text/text_base.hpp"
 #include "rive/generated/text/text_modifier_group_base.hpp"
 #include "rive/generated/text/text_modifier_range_base.hpp"
 #include "rive/generated/text/text_style_global_base.hpp"
@@ -1205,6 +1208,56 @@ TEST_CASE(
   artboard->bindViewModelInstance(instance);
   artboard->advance(0.0f);
   CHECK(artboard->resolve(1)->as<rive::Node>()->x() == 0.0f);
+}
+
+TEST_CASE(
+    "a list bound through a converter that gives no list is left alone",
+    "[file][malformed]")
+{
+  struct Consumer
+  {
+    uint16_t type;
+    uint16_t listKey;
+  };
+  auto consumer = GENERATE(
+      Consumer{
+          rive::ArtboardComponentListBase::typeKey,
+          rive::ArtboardComponentListBase::listSourcePropertyKey},
+      Consumer{
+          rive::ListPathBase::typeKey,
+          rive::ListPathBase::listSourcePropertyKey},
+      Consumer{
+          rive::TextBase::typeKey,
+          rive::TextBase::textRunListSourcePropertyKey});
+  RivWriter riv;
+  // Gives back nothing for a boolean, which the list used to read as its
+  // rows.
+  riv.record(rive::DataConverterNumberToListBase::typeKey);
+  riv.record(rive::ViewModelBase::typeKey);
+  riv.record(rive::ViewModelPropertyBooleanBase::typeKey);
+  riv.record(rive::ViewModelInstanceBase::typeKey);
+  riv.record(rive::ViewModelInstanceBooleanBase::typeKey);
+  riv.record(
+      rive::ArtboardBase::typeKey,
+      {{rive::ArtboardBase::viewModelIdPropertyKey, 0}});
+  riv.record(rive::ShapeBase::typeKey);
+  riv.record(consumer.type, {{rive::ComponentBase::parentIdPropertyKey, 1}});
+  riv.record(
+      rive::DataBindContextBase::typeKey,
+      {{rive::DataBindBase::propertyKeyPropertyKey, consumer.listKey},
+       {rive::DataBindBase::converterIdPropertyKey, 0},
+       RivWriter::path(
+           rive::DataBindContextBase::sourcePathIdsPropertyKey,
+           0,
+           0)});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  REQUIRE(file->artboard()->objects()[2] != nullptr);
+  auto artboard = file->artboardDefault();
+  auto instance = file->createDefaultViewModelInstance(artboard.get());
+  REQUIRE(instance != nullptr);
+  artboard->bindViewModelInstance(instance);
+  artboard->advance(0.0f);
 }
 
 TEST_CASE(

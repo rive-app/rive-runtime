@@ -1374,7 +1374,8 @@ bool ArtboardComponentList::listsAreEqual(
 void ArtboardComponentList::updateList(
     std::vector<rcp<ViewModelInstanceListItem>>* list)
 {
-  if (listsAreEqual(&m_listItems, list))
+  // A bind with no list to give, as when its converter takes another value.
+  if (list == nullptr || listsAreEqual(&m_listItems, list))
   {
     return;
   }

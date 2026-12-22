@@ -3351,6 +3351,10 @@ TextAlign Text::align() const
 void Text::updateList(std::vector<rcp<ViewModelInstanceListItem>>* list)
 {
 #ifdef WITH_RIVE_TEXT
+  if (list == nullptr)
+  {
+    return;
+  }
   buildTextStylePaints();
   m_allRuns.clear();
   m_allRuns.assign(m_runs.begin(), m_runs.end());
