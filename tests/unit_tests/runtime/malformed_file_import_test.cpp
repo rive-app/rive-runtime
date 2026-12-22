@@ -430,6 +430,61 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "a state after a new state machine joins no earlier layer",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(rive::StateMachineLayerBase::typeKey);
+  riv.record(rive::AnyStateBase::typeKey);
+  riv.record(rive::ExitStateBase::typeKey);
+  riv.record(rive::EntryStateBase::typeKey);
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(rive::StateMachineNumberBase::typeKey);
+  // Both used to join the first machine's layer, the blend state checked
+  // against the second machine's input.
+  riv.record(
+      rive::StateTransitionBase::typeKey,
+      {{rive::StateTransitionBase::stateToIdPropertyKey, 3}});
+  riv.record(
+      rive::BlendState1DInputBase::typeKey,
+      {{rive::BlendState1DInputBase::inputIdPropertyKey, 0}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  CHECK(file->artboard()->stateMachine(0)->layer(0)->stateCount() == 3);
+  auto artboard = file->artboardDefault();
+  auto machine = artboard->stateMachineAt(0);
+  REQUIRE(machine != nullptr);
+  machine->advanceAndApply(0.1f);
+  machine->advanceAndApply(0.1f);
+}
+
+TEST_CASE(
+    "a transition after a new layer joins no earlier state",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(rive::StateMachineLayerBase::typeKey);
+  riv.record(rive::AnyStateBase::typeKey);
+  riv.record(rive::ExitStateBase::typeKey);
+  riv.record(rive::EntryStateBase::typeKey);
+  riv.record(rive::StateMachineLayerBase::typeKey);
+  // Used to join the first layer's entry state.
+  riv.record(rive::StateTransitionBase::typeKey);
+  riv.record(rive::AnyStateBase::typeKey);
+  riv.record(rive::ExitStateBase::typeKey);
+  riv.record(rive::EntryStateBase::typeKey);
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto machine = file->artboard()->stateMachine(0);
+  REQUIRE(machine->layerCount() == 2);
+  CHECK(machine->layer(0)->state(2)->transitionCount() == 0);
+}
+
+TEST_CASE(
     "a keyed object after the next artboard starts joins no earlier animation",
     "[file][malformed]")
 {

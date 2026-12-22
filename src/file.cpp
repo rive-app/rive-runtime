@@ -1142,9 +1142,11 @@ ImportResult File::readObjects(
         break;
     }
     // What the previous artboard's importers hold may not outlive its
-    // initialize, and nothing may attach to it afterwards.
-    if (stackType == Artboard::typeKey &&
-        importStack.resolveAddedSince(Artboard::typeKey) != StatusCode::Ok)
+    // initialize, and nothing may attach to it afterwards. Nor to the state
+    // machine or the layer before a new one.
+    if ((stackType == Artboard::typeKey || stackType == StateMachine::typeKey ||
+         stackType == StateMachineLayer::typeKey) &&
+        importStack.resolveAddedSince(stackType) != StatusCode::Ok)
     {
       return ImportResult::malformed;
     }
