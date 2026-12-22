@@ -720,6 +720,14 @@ ImportResult File::readObjects(
       delete object;
       return ImportResult::malformed;
     }
+    // A second backboard would resolve the first's references before the
+    // artboards they sit on are ready, which lets one nest itself.
+    if (object->is<Backboard>() &&
+        importStack.latest<BackboardImporter>(Backboard::typeKey) != nullptr)
+    {
+      delete object;
+      return ImportResult::malformed;
+    }
     if (!object->is<DataBind>())
     {
       lastBindableObject = object;

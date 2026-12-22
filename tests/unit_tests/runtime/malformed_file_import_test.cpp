@@ -23,6 +23,7 @@
 #include "rive/generated/foreground_layout_drawable_base.hpp"
 #include "rive/generated/nested_artboard_base.hpp"
 #include "rive/generated/node_base.hpp"
+#include "rive/generated/shapes/shape_base.hpp"
 #include "rive/generated/shapes/paint/linear_gradient_base.hpp"
 #include "rive/generated/shapes/paint/solid_color_base.hpp"
 #include "rive/generated/viewmodel/viewmodel_instance_base.hpp"
@@ -616,4 +617,50 @@ TEST_CASE(
   CHECK(file->artboard()->objects()[2] == nullptr);
   auto artboard = file->artboardDefault();
   artboard->advance(0.0f);
+}
+
+TEST_CASE("components whose parents loop are dropped", "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(
+      rive::NodeBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 1}});
+  riv.record(
+      rive::NodeBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 3}});
+  riv.record(
+      rive::NodeBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 2}});
+  // Hangs off the loop without being part of it.
+  riv.record(
+      rive::ShapeBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 3}});
+  riv.record(
+      rive::NodeBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 0}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  const auto& objects = file->artboard()->objects();
+  for (size_t i = 1; i <= 4; i++)
+  {
+    CHECK(objects[i] == nullptr);
+  }
+  CHECK(objects[5] != nullptr);
+  auto artboard = file->artboardDefault();
+  artboard->advance(0.0f);
+}
+
+TEST_CASE("a second backboard is refused", "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  // Nests its own artboard, which the first backboard would let through if
+  // the second made it resolve now.
+  riv.record(
+      rive::NestedArtboardBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 0},
+       {rive::NestedArtboardBase::artboardIdPropertyKey, 0}});
+  riv.record(rive::BackboardBase::typeKey);
+  CHECK(importResult(riv.bytes()) == rive::ImportResult::malformed);
 }

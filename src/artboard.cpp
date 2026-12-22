@@ -343,6 +343,54 @@ bool Artboard::validateObjects()
   // all fail never changed, so its orphans survived into initialize().
   std::vector<bool> valid(size, true);
 
+  // A damaged file can loop a parent chain, and whatever walks it then never
+  // ends. Drop every object whose chain leads into a loop.
+  enum : uint8_t
+  {
+    unvisited,
+    walking,
+    ends,
+    loops
+  };
+  std::vector<uint8_t> chains(size, unvisited);
+  std::vector<size_t> walk;
+  for (size_t i = 1; i < size; i++)
+  {
+    uint8_t chain = ends;
+    for (size_t at = i;;)
+    {
+      if (chains[at] != unvisited)
+      {
+        chain = chains[at] == ends ? ends : loops;
+        break;
+      }
+      chains[at] = walking;
+      walk.push_back(at);
+      auto object = m_Objects[at];
+      if (at == 0 || object == nullptr || !object->is<Component>())
+      {
+        break;
+      }
+      uint32_t parent = object->as<Component>()->parentId();
+      if (parent >= size)
+      {
+        break;
+      }
+      at = parent;
+    }
+    for (auto index : walk)
+    {
+      chains[index] = chain;
+      if (chain == loops)
+      {
+        m_sourceState.ensureAllocated()->invalidObjects.push_back(
+            m_Objects[index]);
+        m_Objects[index] = nullptr;
+      }
+    }
+    walk.clear();
+  }
+
   // Max iterations..
   for (int cycle = 0; cycle < 100; cycle++)
   {
