@@ -2654,6 +2654,68 @@ void drawFromNineTextures(TestingWindow* window)
   expectCenterPixel(window, canvas.get(), kGreen);
 }
 
+// Both shaders of a pass read a canvas an earlier pass of the frame drew,
+// through a view wrapped before that pass, as a script's kept Image:view is.
+void sampleACanvasAPassDrew(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  rcp<RenderCanvas> drawn = renderContext->makeRenderCanvas(kSize, kSize);
+  rcp<RenderCanvas> shown = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(drawn != nullptr);
+  REQUIRE(shown != nullptr);
+  rcp<TextureView> drawnTarget = ctx.wrapCanvasTexture(drawn.get());
+  rcp<TextureView> shownTarget = ctx.wrapCanvasTexture(shown.get());
+  REQUIRE(drawnTarget != nullptr);
+  REQUIRE(shownTarget != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 29);
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_seen"),
+      shader.physical("vs_seen"),
+      shader.moduleFor("fs_seen"),
+      shader.physical("fs_seen"),
+      layout);
+
+  beginOreFrame(window, oreGM, renderContext);
+  rcp<TextureView> sampled = ctx.wrapCanvasSampleView(drawn.get());
+  INFO("wrapCanvasSampleView: " << ctx.lastError());
+  REQUIRE(sampled != nullptr);
+  const BindGroupDesc::TexEntry entry = {0, sampled.get()};
+  BindGroupDesc groupDesc;
+  groupDesc.layout = layout.get();
+  groupDesc.textures = &entry;
+  groupDesc.textureCount = 1;
+  ctx.clearLastError();
+  rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(group != nullptr);
+
+  RenderPassDesc green = clearInto(drawnTarget.get());
+  green.colorAttachments[0].clearColor = {0.f, 1.f, 0.f, 1.f};
+  auto pass = ctx.beginRenderPass(green);
+  REQUIRE(pass != nullptr);
+  pass->finish();
+  pass = ctx.beginRenderPass(clearInto(shownTarget.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(draw.get());
+  pass->setBindGroup(0, group.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  expectCenterPixel(window, shown.get(), kGreen);
+}
+
 // A draw reads nine uniform buffers and nine samplers over three bind groups,
 // one more of each than Direct3D 12 once bound for a shader file.
 void drawFromNinthRegisters(TestingWindow* window)
@@ -7708,6 +7770,12 @@ TEST_CASE("ore metal draws from nine textures of one bind group", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal samples a canvas an earlier pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, sampleACanvasAPassDrew) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE(
     "ore metal draws from a ninth uniform buffer and a ninth sampler",
     "[ore]")
@@ -7991,6 +8059,12 @@ TEST_CASE(
 TEST_CASE("ore vulkan draws from nine textures of one bind group", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawFromNineTextures) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan samples a canvas an earlier pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, sampleACanvasAPassDrew) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -8283,6 +8357,12 @@ TEST_CASE("ore d3d11 draws from nine textures of one bind group", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 samples a canvas an earlier pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, sampleACanvasAPassDrew) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE(
     "ore d3d11 draws from a ninth uniform buffer and a ninth sampler",
     "[ore]")
@@ -8568,6 +8648,12 @@ TEST_CASE("ore d3d12 draws from nine textures of one bind group", "[ore]")
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 samples a canvas an earlier pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, sampleACanvasAPassDrew) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
 TEST_CASE(
     "ore d3d12 draws from a ninth uniform buffer and a ninth sampler",
     "[ore]")
@@ -8850,6 +8936,12 @@ TEST_CASE(
 TEST_CASE("ore wgpu draws from nine textures of one bind group", "[ore]")
 {
   if (ore_test::runOnBackends(kWGPU, drawFromNineTextures) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu samples a canvas an earlier pass drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, sampleACanvasAPassDrew) == 0)
     WARN("WebGPU is not available; skipping");
 }
 

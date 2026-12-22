@@ -1605,12 +1605,23 @@ uint32_t ContextVulkan::vkBeginProfilePass(std::string label)
   return query;
 }
 
+// A compute pass orders its own reads when it begins.
+static void prepareForOreRead(
+    gpu::vkutil::Texture2D* texture,
+    VkCommandBuffer commandBuffer)
+{
+  texture->prepareForShaderRead(
+      commandBuffer,
+      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+}
+
 // Rive's own barrier helper no-ops once its tracker already says shader read.
 void ContextVulkan::vkSyncRiveTextures()
 {
   for (TextureVulkan* tex : m_vkRiveWrapped)
   {
-    tex->m_vkRiveTexture->prepareForFragmentShaderRead(m_vkCommandBuffer);
+    prepareForOreRead(tex->m_vkRiveTexture.get(), m_vkCommandBuffer);
   }
 }
 
@@ -2779,6 +2790,8 @@ std::unique_ptr<RenderPass> ContextVulkan::beginRenderPass(
       return nullptr;
     }
   }
+  // A pass of this frame may have drawn a canvas this one samples.
+  vkSyncRiveTextures();
   // Rive may have drawn into a wrapped target since Ore last saw it, so
   // Rive's tracker, not Ore's, knows what the barrier into the pass waits on.
   auto acquireRiveTarget = [this](
@@ -3360,7 +3373,7 @@ rcp<TextureView> ContextVulkan::wrapRiveTexture(
   assert(
       m_vkCommandBuffer != VK_NULL_HANDLE &&
       "wrapRiveTexture requires an open frame: call beginFrame() first");
-  vkTex->prepareForFragmentShaderRead(m_vkCommandBuffer);
+  prepareForOreRead(vkTex, m_vkCommandBuffer);
 
   auto texture = rcp<TextureVulkan>(new TextureVulkan(m_manager, texDesc));
   texture->m_vkImage = image;
