@@ -14,6 +14,7 @@ private:
 
 public:
   DataBindPathImporter(DataBindPath* object);
+  ~DataBindPathImporter() override;
   DataBindPath* claim();
 };
 } // namespace rive

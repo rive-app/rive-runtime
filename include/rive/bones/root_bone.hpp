@@ -7,6 +7,7 @@ namespace rive
 class RootBone : public RootBoneBase
 {
 public:
+  bool validate(CoreContext* context) override;
   StatusCode onAddedClean(CoreContext* context) override;
 
 protected:

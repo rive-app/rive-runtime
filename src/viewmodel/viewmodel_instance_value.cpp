@@ -14,6 +14,13 @@
 
 using namespace rive;
 
+bool ViewModelInstanceValue::validate(CoreContext* context)
+{
+  // Only an instance takes the clone an artboard instance makes of this.
+  auto coreObject = context->resolve(parentId());
+  return coreObject != nullptr && coreObject->is<ViewModelInstance>();
+}
+
 StatusCode ViewModelInstanceValue::onAddedDirty(CoreContext* context)
 {
   StatusCode result = Super::onAddedDirty(context);

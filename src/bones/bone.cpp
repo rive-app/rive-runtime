@@ -1,10 +1,18 @@
 #include "rive/bones/bone.hpp"
+#include "rive/core_context.hpp"
 #include "rive/math/vec2d.hpp"
 #include <algorithm>
 
 using namespace rive;
 
 void Bone::addChildBone(Bone* bone) { m_ChildBones.push_back(bone); }
+
+bool Bone::validate(CoreContext* context)
+{
+  // Its x is read from the parent as a bone.
+  auto coreObject = context->resolve(parentId());
+  return coreObject != nullptr && coreObject->is<Bone>();
+}
 
 StatusCode Bone::onAddedClean(CoreContext* context)
 {

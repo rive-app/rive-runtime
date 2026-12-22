@@ -137,6 +137,9 @@ public:
 #endif
 
 private:
+  // Hands the bind to what keeps it, false when nothing does.
+  bool attachToOwner(ImportStack& importStack);
+
   // State bits packed into one byte. Each bool used to live in its own
   // 1B slot with up to 7B of padding between fields, costing ~16B per
   // DataBind across the flags. Packed they fit in one byte.

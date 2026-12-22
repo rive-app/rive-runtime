@@ -17,7 +17,7 @@ private:
 public:
   TransitionViewModelConditionImporter(
       TransitionViewModelCondition* transitionViewModelCondition);
-  void setComparator(TransitionComparator* comparator);
+  bool setComparator(TransitionComparator* comparator);
   StatusCode resolve() override;
 };
 } // namespace rive

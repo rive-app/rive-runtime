@@ -81,130 +81,135 @@ StatusCode DataBind::import(ImportStack& importStack)
     return StatusCode::MissingObject;
   }
   file(backboardImporter->file());
-  backboardImporter->addDataConverterReferencer(this);
-  if (target())
+  // Nothing may refer to a bind this import is about to free.
+  if (!attachToOwner(importStack))
   {
-    initialize();
-    auto input = ScriptInput::from(target());
-    if (input != nullptr)
+    return StatusCode::MissingObject;
+  }
+  initialize();
+  backboardImporter->addDataConverterReferencer(this);
+  return Super::import(importStack);
+}
+
+bool DataBind::attachToOwner(ImportStack& importStack)
+{
+  auto input = ScriptInput::from(target());
+  if (input != nullptr)
+  {
+    bool ownsDataBind = true;
+    if (input->scriptedObject() != nullptr)
     {
-      bool ownsDataBind = true;
-      if (input->scriptedObject() != nullptr)
+      if (input->scriptedObject()->component() != nullptr)
       {
-        if (input->scriptedObject()->component() != nullptr)
-        {
-          auto importer = importStack.latest<ArtboardImporter>(
-              ArtboardBase::typeKey);
-          if (importer != nullptr)
-          {
-            ownsDataBind = false;
-            importer->addDataBind(this);
-          }
-        }
-        else if (input->scriptedObject()->addDataBindFromScriptedObject(this))
+        auto importer = importStack.latest<ArtboardImporter>(
+            ArtboardBase::typeKey);
+        if (importer != nullptr)
         {
           ownsDataBind = false;
+          importer->addDataBind(this);
         }
       }
-      input->dataBind(this, ownsDataBind);
-    }
-    else if (target()->is<DataConverter>())
-    {
-      target()->as<DataConverter>()->addDataBind(this);
-    }
-    else if (target()->is<FormulaToken>())
-    {
-      target()->as<FormulaToken>()->addDataBind(this);
-    }
-    else if (target()->is<StringTemplateArgument>())
-    {
-      target()->as<StringTemplateArgument>()->addDataBind(this);
-    }
-    else
-    {
-      switch (target()->coreType())
+      else if (input->scriptedObject()->addDataBindFromScriptedObject(this))
       {
-        case BindablePropertyNumberBase::typeKey:
-        case BindablePropertyStringBase::typeKey:
-        case BindablePropertyBooleanBase::typeKey:
-        case BindablePropertyEnumBase::typeKey:
-        case BindablePropertyArtboardBase::typeKey:
-        case BindablePropertyColorBase::typeKey:
-        case BindablePropertyTriggerBase::typeKey:
-        case BindablePropertyIntegerBase::typeKey:
-        case BindablePropertyAssetBase::typeKey:
-        case BindablePropertyViewModelBase::typeKey:
-        case BindablePropertyListBase::typeKey:
-        case TransitionPropertyViewModelComparatorBase::typeKey:
-        case StateTransitionBase::typeKey:
-        {
-          auto stateMachineImporter = importStack.latest<StateMachineImporter>(
-              StateMachineBase::typeKey);
-          if (stateMachineImporter != nullptr)
-          {
-            stateMachineImporter->addDataBind(std::unique_ptr<DataBind>(this));
-            return Super::import(importStack);
-          }
-          break;
-        }
-        default:
-        {
-          // A keyframe's binds belong to its animation, which is the one
-          // being read: playing it clones them per instance (see
-          // LinearAnimation::addKeyFrameBind).
-          if (target()->is<KeyFrame>())
-          {
-            auto animationImporter = importStack
-                                         .latest<LinearAnimationImporter>(
-                                             LinearAnimationBase::typeKey);
-            if (animationImporter != nullptr)
-            {
-              animationImporter->animation()->addKeyFrameBind(this);
-              return Super::import(importStack);
-            }
-          }
-          // Prefer the artboard that actually owns the target object.
-          // Relying on latest<ArtboardImporter> can attach binds to
-          // the wrong source artboard when multiple artboards are
-          // loaded.
-          if (target()->is<Component>())
-          {
-            auto comp = target()->as<Component>();
-            auto parentArtboard = comp->artboard();
-            if (parentArtboard != nullptr)
-            {
-              parentArtboard->addDataBind(this);
-              return Super::import(importStack);
-            }
-          }
-
-          auto artboardImporter = importStack.latest<ArtboardImporter>(
-              ArtboardBase::typeKey);
-          if (artboardImporter != nullptr)
-          {
-            artboardImporter->addDataBind(this);
-            return Super::import(importStack);
-          }
-          // A file level instance value owns its binds; they clone
-          // with the instance and bind wherever it is bound.
-          if (target()->is<ViewModelInstanceValue>())
-          {
-            auto instanceImporter = importStack
-                                        .latest<ViewModelInstanceImporter>(
-                                            ViewModelInstance::typeKey);
-            if (instanceImporter != nullptr)
-            {
-              instanceImporter->viewModelInstance()->addValueDataBind(this);
-              return Super::import(importStack);
-            }
-          }
-          break;
-        }
+        ownsDataBind = false;
       }
     }
+    input->dataBind(this, ownsDataBind);
   }
+  else if (target()->is<DataConverter>())
+  {
+    target()->as<DataConverter>()->addDataBind(this);
+  }
+  else if (target()->is<FormulaToken>())
+  {
+    target()->as<FormulaToken>()->addDataBind(this);
+  }
+  else if (target()->is<StringTemplateArgument>())
+  {
+    target()->as<StringTemplateArgument>()->addDataBind(this);
+  }
+  else
+  {
+    switch (target()->coreType())
+    {
+      case BindablePropertyNumberBase::typeKey:
+      case BindablePropertyStringBase::typeKey:
+      case BindablePropertyBooleanBase::typeKey:
+      case BindablePropertyEnumBase::typeKey:
+      case BindablePropertyArtboardBase::typeKey:
+      case BindablePropertyColorBase::typeKey:
+      case BindablePropertyTriggerBase::typeKey:
+      case BindablePropertyIntegerBase::typeKey:
+      case BindablePropertyAssetBase::typeKey:
+      case BindablePropertyViewModelBase::typeKey:
+      case BindablePropertyListBase::typeKey:
+      case TransitionPropertyViewModelComparatorBase::typeKey:
+      case StateTransitionBase::typeKey:
+      {
+        auto stateMachineImporter = importStack.latest<StateMachineImporter>(
+            StateMachineBase::typeKey);
+        if (stateMachineImporter != nullptr)
+        {
+          stateMachineImporter->addDataBind(std::unique_ptr<DataBind>(this));
+          return true;
+        }
+        break;
+      }
+      default:
+      {
+        // A keyframe's binds belong to its animation, which is the one
+        // being read: playing it clones them per instance (see
+        // LinearAnimation::addKeyFrameBind).
+        if (target()->is<KeyFrame>())
+        {
+          auto animationImporter = importStack.latest<LinearAnimationImporter>(
+              LinearAnimationBase::typeKey);
+          if (animationImporter != nullptr)
+          {
+            animationImporter->animation()->addKeyFrameBind(this);
+            return true;
+          }
+        }
+        // Prefer the artboard that actually owns the target object.
+        // Relying on latest<ArtboardImporter> can attach binds to
+        // the wrong source artboard when multiple artboards are
+        // loaded.
+        if (target()->is<Component>())
+        {
+          auto comp = target()->as<Component>();
+          auto parentArtboard = comp->artboard();
+          if (parentArtboard != nullptr)
+          {
+            parentArtboard->addDataBind(this);
+            return true;
+          }
+        }
 
-  return Super::import(importStack);
+        auto artboardImporter = importStack.latest<ArtboardImporter>(
+            ArtboardBase::typeKey);
+        if (artboardImporter != nullptr)
+        {
+          artboardImporter->addDataBind(this);
+          return true;
+        }
+        // A file level instance value owns its binds; they clone
+        // with the instance and bind wherever it is bound.
+        if (target()->is<ViewModelInstanceValue>())
+        {
+          auto instanceImporter = importStack.latest<ViewModelInstanceImporter>(
+              ViewModelInstance::typeKey);
+          if (instanceImporter != nullptr)
+          {
+            instanceImporter->viewModelInstance()->addValueDataBind(this);
+            return true;
+          }
+        }
+        break;
+      }
+    }
+    return false;
+  }
+  return true;
 }
 
 DataType DataBind::outputType()

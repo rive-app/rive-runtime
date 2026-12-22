@@ -10,10 +10,16 @@ TransitionViewModelConditionImporter::TransitionViewModelConditionImporter(
     : m_TransitionViewModelCondition(transitionViewModelCondition)
 {}
 
-void TransitionViewModelConditionImporter::setComparator(
+bool TransitionViewModelConditionImporter::setComparator(
     TransitionComparator* comparator)
 {
+  // A condition keeps two sides, a third would replace one and leak it.
+  if (m_TransitionViewModelCondition->rightComparator() != nullptr)
+  {
+    return false;
+  }
   m_TransitionViewModelCondition->comparator(comparator);
+  return true;
 }
 
 StatusCode TransitionViewModelConditionImporter::resolve()

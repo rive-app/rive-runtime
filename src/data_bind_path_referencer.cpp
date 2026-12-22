@@ -23,23 +23,23 @@ void DataBindPathReferencer::copyDataBindPath(DataBindPath* dataBindPath)
 
 void DataBindPathReferencer::importDataBindPath(ImportStack& importStack)
 {
+  // A path decoded from the object's own record stands.
+  if (m_dataBindPath != nullptr)
+  {
+    return;
+  }
   auto dataBindPathImporter = importStack.latest<DataBindPathImporter>(
       DataBindPathBase::typeKey);
   if (dataBindPathImporter)
   {
-    auto dataBindPath = dataBindPathImporter->claim();
-    if (dataBindPath != nullptr)
-    {
-      // If a DataBindPath is claimed, the core object shouldn't have a
-      // path already created
-      assert(m_dataBindPath == nullptr);
-      m_dataBindPath = dataBindPath;
-    }
+    m_dataBindPath = dataBindPathImporter->claim();
   }
 }
 
 void DataBindPathReferencer::decodeDataBindPath(Span<const uint8_t>& value)
 {
+  // A damaged record can hold the path twice.
+  delete m_dataBindPath;
   m_dataBindPath = new DataBindPath();
   m_dataBindPath->decodePath(value);
   m_dataBindPath->resolved(true);

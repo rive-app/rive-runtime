@@ -14,6 +14,9 @@ StatusCode TransitionComparator::import(ImportStack& importStack)
   {
     return StatusCode::MissingObject;
   }
-  transitionViewModelConditionImporter->setComparator(this);
+  if (!transitionViewModelConditionImporter->setComparator(this))
+  {
+    return StatusCode::MissingObject;
+  }
   return Super::import(importStack);
 }

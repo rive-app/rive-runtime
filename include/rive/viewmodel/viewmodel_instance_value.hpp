@@ -80,6 +80,7 @@ public:
   void deferDelegation() { m_changeFlags |= ValueFlags::deferring; }
   void flushDeferredDelegation();
 
+  bool validate(CoreContext* context) override;
   StatusCode onAddedDirty(CoreContext* context) override;
   StatusCode import(ImportStack& importStack) override;
   void viewModelProperty(ViewModelProperty* value);

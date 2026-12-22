@@ -15,6 +15,7 @@ private:
   std::vector<Constraint*> m_PeerConstraints;
 
 public:
+  bool validate(CoreContext* context) override;
   StatusCode onAddedClean(CoreContext* context) override;
   float x() const override;
   float y() const override;

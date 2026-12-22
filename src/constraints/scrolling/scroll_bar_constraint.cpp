@@ -238,6 +238,10 @@ void ScrollBarConstraint::dragThumb(Vec2D delta, float timeStamp)
 
 bool ScrollBarConstraint::validate(CoreContext* context)
 {
+  if (!Super::validate(context))
+  {
+    return false;
+  }
   auto coreObject = context->resolve(scrollConstraintId());
   return coreObject != nullptr && coreObject->is<ScrollConstraint>();
 }

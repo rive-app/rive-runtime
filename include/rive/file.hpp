@@ -735,8 +735,12 @@ private:
       std::unordered_map<const Artboard*, int> nestingComponents);
   friend class Artboard;
   friend class BackboardImporter;
+  friend class DataBindPathImporter;
   friend class LinearAnimation;
   friend class ViewModel;
+
+  /// Objects read from the file that nothing else took.
+  std::vector<std::unique_ptr<Core>> m_unowned;
 
   /// List of view models in the file. They may outlive the file if viewmodel
   /// instances are still needed after the file is destroyed

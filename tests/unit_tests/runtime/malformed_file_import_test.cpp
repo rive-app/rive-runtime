@@ -30,6 +30,7 @@
 #include "rive/generated/viewmodel/viewmodel_instance_number_base.hpp"
 #include "rive/nested_artboard.hpp"
 #include "rive/property_recorder.hpp"
+#include "rive/generated/core_registry.hpp"
 #include "rive/viewmodel/viewmodel.hpp"
 #include "rive_file_reader.hpp"
 #include <catch.hpp>
@@ -589,6 +590,206 @@ TEST_CASE(
   REQUIRE(file != nullptr);
   auto artboard = file->artboardDefault();
   REQUIRE(artboard->stateMachineAt(0) != nullptr);
+}
+
+TEST_CASE(
+    "every object type is freed wherever a damaged file puts it",
+    "[file][malformed]")
+{
+  // What takes a record depends on the records before it.
+  const std::vector<std::vector<uint16_t>> contexts = {
+      {},
+      {rive::ArtboardBase::typeKey},
+      {rive::ArtboardBase::typeKey,
+       rive::LinearAnimationBase::typeKey,
+       rive::KeyedObjectBase::typeKey,
+       rive::KeyedPropertyBase::typeKey},
+      {rive::ArtboardBase::typeKey,
+       rive::StateMachineBase::typeKey,
+       rive::StateMachineLayerBase::typeKey,
+       rive::AnimationStateBase::typeKey,
+       rive::StateTransitionBase::typeKey,
+       rive::TransitionViewModelConditionBase::typeKey},
+      {rive::ViewModelBase::typeKey, rive::ViewModelInstanceBase::typeKey},
+      {rive::ViewModelBase::typeKey,
+       rive::ViewModelInstanceBase::typeKey,
+       rive::ArtboardBase::typeKey},
+  };
+  for (int typeKey = 0; typeKey <= UINT16_MAX; typeKey++)
+  {
+    std::unique_ptr<rive::Core> known(
+        rive::CoreRegistry::makeCoreInstance(typeKey));
+    // A second backboard is a case of its own.
+    if (known == nullptr || typeKey == rive::BackboardBase::typeKey)
+    {
+      continue;
+    }
+    // Alone, three in a row, and with a bind on it.
+    const std::vector<std::vector<uint16_t>> shapes = {
+        {(uint16_t)typeKey},
+        {(uint16_t)typeKey, (uint16_t)typeKey, (uint16_t)typeKey},
+        {(uint16_t)typeKey, rive::DataBindContextBase::typeKey},
+    };
+    for (const auto& context : contexts)
+    {
+      for (const auto& shape : shapes)
+      {
+        RivWriter riv;
+        for (auto key : context)
+        {
+          riv.record(key);
+        }
+        for (auto key : shape)
+        {
+          riv.record(key);
+        }
+        auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+        if (file == nullptr)
+        {
+          continue;
+        }
+        for (size_t i = 0; i < file->artboardCount(); i++)
+        {
+          if (auto artboard = file->artboardAt(i))
+          {
+            artboard->advance(0.0f);
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE(
+    "an instance value outside an instance is dropped",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ViewModelBase::typeKey);
+  riv.record(rive::ViewModelInstanceBase::typeKey);
+  riv.record(rive::ArtboardBase::typeKey);
+  // Nothing took the copy each artboard instance made of it.
+  riv.record(rive::ViewModelInstanceNumberBase::typeKey);
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  CHECK(file->artboard()->objects()[1] == nullptr);
+  CHECK(file->artboardAt(0) != nullptr);
+}
+
+TEST_CASE(
+    "a view model instance doesn't refer back to itself",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ViewModelBase::typeKey);
+  riv.record(
+      rive::ViewModelPropertyViewModelBase::typeKey,
+      {{rive::ViewModelPropertyViewModelBase::viewModelReferenceIdPropertyKey,
+        0}});
+  riv.record(
+      rive::ViewModelInstanceBase::typeKey,
+      {{rive::ViewModelInstanceBase::viewModelIdPropertyKey, 0}});
+  riv.record(rive::ArtboardBase::typeKey);
+  // Joins the instance above and names it as its own value.
+  riv.record(
+      rive::ViewModelInstanceViewModelBase::typeKey,
+      {{rive::ViewModelInstanceValueBase::viewModelPropertyIdPropertyKey, 0},
+       {rive::ViewModelInstanceViewModelBase::propertyValuePropertyKey, 0}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto instance = file->viewModel((size_t)0)->instance(0);
+  REQUIRE(instance != nullptr);
+  REQUIRE(instance->propertyValues().size() == 1);
+  CHECK(
+      instance->propertyValues()[0]
+          ->as<rive::ViewModelInstanceViewModel>()
+          ->referenceViewModelInstance() == nullptr);
+}
+
+TEST_CASE("a bone outside a bone is dropped", "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::RootBoneBase::typeKey);
+  riv.record(
+      rive::BoneBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 1}});
+  // Used to read the artboard as a bone for its length.
+  riv.record(rive::BoneBase::typeKey);
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  CHECK(file->artboard()->objects()[1] != nullptr);
+  CHECK(file->artboard()->objects()[2] != nullptr);
+  CHECK(file->artboard()->objects()[3] == nullptr);
+  auto artboard = file->artboardDefault();
+  artboard->advance(0.0f);
+}
+
+TEST_CASE(
+    "a scroll bar constraint with no parent is dropped",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::LayoutComponentBase::typeKey);
+  riv.record(
+      rive::LayoutComponentBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 1}});
+  riv.record(
+      rive::ScrollConstraintBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 2}});
+  // Its scroll constraint is there, which used to be all it checked.
+  riv.record(
+      rive::ScrollBarConstraintBase::typeKey,
+      {{rive::ComponentBase::parentIdPropertyKey, 99},
+       {rive::ScrollBarConstraintBase::scrollConstraintIdPropertyKey, 3}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  CHECK(file->artboard()->objects()[3] != nullptr);
+  CHECK(file->artboard()->objects()[4] == nullptr);
+}
+
+TEST_CASE(
+    "a direct blend animation with an unknown source needs its input",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::StateMachineBase::typeKey);
+  riv.record(rive::StateMachineLayerBase::typeKey);
+  riv.record(rive::AnyStateBase::typeKey);
+  riv.record(rive::ExitStateBase::typeKey);
+  riv.record(rive::EntryStateBase::typeKey);
+  riv.record(
+      rive::StateTransitionBase::typeKey,
+      {{rive::StateTransitionBase::stateToIdPropertyKey, 3}});
+  riv.record(rive::BlendStateDirectBase::typeKey);
+  // Plays as an input, and the machine has none.
+  riv.record(
+      rive::BlendAnimationDirectBase::typeKey,
+      {{rive::BlendAnimationDirectBase::blendSourcePropertyKey, 3}});
+  auto file = rive::File::import(riv.bytes(), &gNoOpFactory);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardDefault();
+  auto machine = artboard->stateMachineAt(0);
+  REQUIRE(machine != nullptr);
+  machine->advanceAndApply(0.1f);
+  machine->advanceAndApply(0.1f);
+}
+
+TEST_CASE(
+    "a nested artboard keeps one bind path however many it is given",
+    "[file][malformed]")
+{
+  RivWriter riv;
+  riv.record(rive::ArtboardBase::typeKey);
+  riv.record(rive::DataBindPathBase::typeKey);
+  // Two empty paths of its own, after the path record above.
+  riv.record(
+      rive::NestedArtboardBase::typeKey,
+      {{rive::NestedArtboardBase::dataBindPathIdsPropertyKey, 0},
+       {rive::NestedArtboardBase::dataBindPathIdsPropertyKey, 0}});
+  CHECK(importResult(riv.bytes()) == rive::ImportResult::success);
 }
 
 TEST_CASE("a bindable property nothing takes is freed", "[file][malformed]")

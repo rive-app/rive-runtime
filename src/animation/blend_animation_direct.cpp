@@ -35,8 +35,10 @@ StatusCode BlendAnimationDirect::import(ImportStack& importStack)
     return StatusCode::MissingObject;
   }
 
-  // Make sure the inputId doesn't overflow the input buffer.
-  if (blendSource() == static_cast<int>(DirectBlendSource::inputId))
+  // Make sure the inputId doesn't overflow the input buffer. Every source
+  // but these two is played as an input.
+  if (blendSource() != static_cast<int>(DirectBlendSource::mixValue) &&
+      blendSource() != static_cast<int>(DirectBlendSource::dataBindId))
   {
     if ((size_t)inputId() >= stateMachineImporter->stateMachine()->inputCount())
     {

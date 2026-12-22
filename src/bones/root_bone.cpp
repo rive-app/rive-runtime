@@ -2,6 +2,12 @@
 
 using namespace rive;
 
+bool RootBone::validate(CoreContext* context)
+{
+  // Unlike a bone it sits under any container.
+  return SkeletalComponent::validate(context);
+}
+
 StatusCode RootBone::onAddedClean(CoreContext* context)
 {
   // Intentionally doesn't call Super(Bone)::onAddedClean and goes straight to

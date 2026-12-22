@@ -827,6 +827,17 @@ ImportResult File::readObjects(
           }
         }
         break;
+        case UserInput::typeKey:
+          if (slotImporter == nullptr)
+          {
+            m_unowned.emplace_back(object);
+          }
+          break;
+        case Animation::typeKey:
+        case ViewModelComponent::typeKey:
+        case DataEnumSystem::typeKey:
+          m_unowned.emplace_back(object);
+          break;
       }
     }
     else
