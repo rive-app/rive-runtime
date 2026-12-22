@@ -386,6 +386,9 @@ struct SMIInputExtras
   /// A pointer event a host is walking this machine through a pass at a
   /// time, between its first pass and its last.
   std::unique_ptr<ListenerEvent> passEvent;
+  /// How many walks of passEvent are under way. A listener can send this
+  /// machine another event from inside one, which must not end it.
+  uint8_t passEventWalks = 0;
   /// The dispatch whose event this machine took whole on its first pass
   /// (an exit or a miss) and sits out for the rest of.
   uint32_t passEventTakenWhole = 0;

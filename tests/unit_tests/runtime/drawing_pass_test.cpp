@@ -867,3 +867,54 @@ TEST_CASE(
   CHECK(rest < rowsAndRest);
   CHECK(drawCalls(artboard.get()).size() == rowsAndRest);
 }
+
+TEST_CASE(
+    "an event a listener sends its own machine leaves the pass's event alive",
+    "[drawing_pass]")
+{
+  // A fuzzed file: nested artboards that scroll, hosted where a shape sets a
+  // drawing pass. A drag ending in one sends its machine a move while the
+  // host still walks the up through its passes, which used to free the
+  // event that walk was using.
+  // One of its later artboards is damaged, so it only imports deferred.
+  auto bytes = ReadFile("assets/pass_event_reentry.riv");
+  FileImportOptions options;
+  options.deferDecoding = true;
+  auto file = File::import(
+      bytes,
+      &gNoOpFactory,
+      nullptr,
+      nullptr,
+      nullptr,
+      false,
+      options);
+  REQUIRE(file != nullptr);
+  auto artboard = file->artboardAt(0);
+  REQUIRE(artboard != nullptr);
+  NoOpRenderer renderer;
+  const float frame = 1.0f / 60.0f;
+  artboard->advance(frame);
+  artboard->draw(&renderer);
+  auto machine = artboard->stateMachineAt(0);
+  REQUIRE(machine != nullptr);
+  machine->advanceAndApply(0.0f);
+  machine->advanceAndApply(frame);
+  artboard->draw(&renderer);
+  machine->advanceAndApply(frame);
+  const float width = artboard->width();
+  const float height = artboard->height();
+  for (auto point :
+       {Vec2D(width * 0.5f, height * 0.5f),
+        Vec2D(width * 0.25f, height * 0.25f),
+        Vec2D(1.0f, 1.0f),
+        Vec2D(width * 0.75f, height * 0.6f)})
+  {
+    Vec2D dragged(point.x + 13.0f, point.y + 7.0f);
+    machine->pointerMove(point);
+    machine->pointerDown(point);
+    machine->advanceAndApply(frame);
+    machine->pointerMove(dragged);
+    machine->pointerUp(dragged);
+    machine->advanceAndApply(frame);
+  }
+}

@@ -4307,6 +4307,7 @@ void StateMachineInstance::endStalePassEvent()
 {
   auto* extras = inputExtras();
   if (extras != nullptr && extras->passEvent != nullptr &&
+      extras->passEventWalks == 0 &&
       extras->passEvent->dispatch != s_hitPass.dispatch)
   {
     auto stale = std::move(extras->passEvent);
@@ -4350,12 +4351,14 @@ HitResult StateMachineInstance::listenerPass(
     beginListeners(*extras.passEvent);
   }
   ListenerEvent& event = *extras.passEvent;
+  extras.passEventWalks++;
   const HitResult result = processListeners(
       event,
       pass,
       drawing_pass::highest(event.passes),
       covered);
-  if (pass == drawing_pass::lowest(event.passes))
+  extras.passEventWalks--;
+  if (extras.passEventWalks == 0 && pass == drawing_pass::lowest(event.passes))
   {
     auto done = std::move(extras.passEvent);
     endListeners(*done);
