@@ -833,6 +833,15 @@ uint32_t coreAllCountImpl(WasmScriptingVM* vm, uint32_t typeKey);
 #ifdef WITH_RIVE_TOOLS
 uint32_t coreAllAtImpl(WasmScriptingVM* vm, uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount);
 #endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreWorldTransformImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object, float* out, uint32_t outCount);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreBoundsImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object, uint32_t world, float* out, uint32_t outCount);
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreDrawImpl(WasmScriptingVM* vm, uint32_t client, uint32_t object, uint32_t renderer);
+#endif
 uint32_t ffiHasImpl(WasmScriptingVM* vm, const char* module, uint32_t moduleLength, const char* field, uint32_t fieldLength);
 uint32_t ffiTakeImpl(WasmScriptingVM* vm, uint32_t token, uint8_t* out, uint32_t outByteCount);
 void ffiReleaseImpl(WasmScriptingVM* vm, uint32_t handle);
@@ -3829,6 +3838,35 @@ uint32_t coreAllAt(wasm_exec_env_t env, uint32_t typeKey, uint32_t index, uint32
     return coreAllAtImpl(vm, typeKey, index, out, outCount);
 }
 #endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreWorldTransform(wasm_exec_env_t env, uint32_t client, uint32_t object, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return coreWorldTransformImpl(vm, client, object, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreBounds(wasm_exec_env_t env, uint32_t client, uint32_t object, uint32_t world, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    if (outCount != 0 && !wasm_runtime_validate_native_addr(wasm_runtime_get_module_inst(env), (void*)out, (uint64_t)outCount * 4))
+    {
+        return {};
+    }
+    return coreBoundsImpl(vm, client, object, world, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t coreDraw(wasm_exec_env_t env, uint32_t client, uint32_t object, uint32_t renderer)
+{
+    WasmScriptingVM* vm = vmFromEnv(env);
+    return coreDrawImpl(vm, client, object, renderer);
+}
+#endif
 uint32_t ffiHas(wasm_exec_env_t env, const char* module, uint32_t moduleLength, const char* field, uint32_t fieldLength)
 {
     WasmScriptingVM* vm = bootVmFromEnv(env);
@@ -4532,6 +4570,15 @@ NativeSymbol kCoreNatives[] = {
 #endif
 #ifdef WITH_RIVE_TOOLS
     {"all_at", (void*)coreAllAt, "(ii*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"world_transform", (void*)coreWorldTransform, "(ii*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"bounds", (void*)coreBounds, "(iii*~)i", nullptr},
+#endif
+#ifdef WITH_RIVE_TOOLS
+    {"draw", (void*)coreDraw, "(iii)i", nullptr},
 #endif
 };
 

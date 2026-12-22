@@ -147,6 +147,33 @@ const riveScriptingTools = {
                         stackRestore(mark);
                     }
                 },
+                'world_transform': (client, object, out, outCount) => {
+                    const mark = stackSave();
+                    let out_p = 0;
+                    try {
+                        out_p = stageOut(out, outCount * 4);
+                        const ret = calls.rive_core_world_transform(client, object, out_p, outCount);
+                        copyOut(out_p, out, ret !== 0 ? outCount * 4 : 0);
+                        return ret;
+                    } finally {
+                        unstage(out_p, outCount * 4);
+                        stackRestore(mark);
+                    }
+                },
+                'bounds': (client, object, world, out, outCount) => {
+                    const mark = stackSave();
+                    let out_p = 0;
+                    try {
+                        out_p = stageOut(out, outCount * 4);
+                        const ret = calls.rive_core_bounds(client, object, world, out_p, outCount);
+                        copyOut(out_p, out, ret !== 0 ? outCount * 4 : 0);
+                        return ret;
+                    } finally {
+                        unstage(out_p, outCount * 4);
+                        stackRestore(mark);
+                    }
+                },
+                'draw': calls.rive_core_draw,
             },
         });
     },
@@ -171,6 +198,9 @@ const riveScriptingTools = {
         calls.rive_core_owned_at = want('rive_core_v1') && guard(hostCall(504), 'rive_core_v1', 'owned_at');
         calls.rive_core_all_count = want('rive_core_v1') && guard(hostCall(505), 'rive_core_v1', 'all_count');
         calls.rive_core_all_at = want('rive_core_v1') && guard(hostCall(506), 'rive_core_v1', 'all_at');
+        calls.rive_core_world_transform = want('rive_core_v1') && guard(hostCall(507), 'rive_core_v1', 'world_transform');
+        calls.rive_core_bounds = want('rive_core_v1') && guard(hostCall(508), 'rive_core_v1', 'bounds');
+        calls.rive_core_draw = want('rive_core_v1') && guard(hostCall(509), 'rive_core_v1', 'draw');
     },
 };
 

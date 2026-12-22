@@ -12692,6 +12692,56 @@ uint32_t coreAllAtImpl(
              ? 0
              : fillCoreId(source->allAt(typeKey, index), out, outCount);
 }
+
+// A caller copies back all it asked for.
+static uint32_t zeroCoreFloats(float* out, uint32_t written, uint32_t outCount)
+{
+  std::fill(out + written, out + outCount, 0.0f);
+  return 1;
+}
+
+uint32_t coreWorldTransformImpl(
+    WasmScriptingVM* vm,
+    uint32_t client,
+    uint32_t object,
+    float* out,
+    uint32_t outCount)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source != nullptr && outCount >= 6 &&
+                 source->worldTransform({client, object}, out)
+             ? zeroCoreFloats(out, 6, outCount)
+             : 0;
+}
+
+uint32_t coreBoundsImpl(
+    WasmScriptingVM* vm,
+    uint32_t client,
+    uint32_t object,
+    uint32_t world,
+    float* out,
+    uint32_t outCount)
+{
+  WasmCoreSource* source = coreSource(vm);
+  return source != nullptr && outCount >= 4 &&
+                 source->bounds({client, object}, world != 0, out)
+             ? zeroCoreFloats(out, 4, outCount)
+             : 0;
+}
+
+uint32_t coreDrawImpl(
+    WasmScriptingVM* vm,
+    uint32_t client,
+    uint32_t object,
+    uint32_t rendererHandle)
+{
+  WasmCoreSource* source = coreSource(vm);
+  Renderer* renderer = resolveRenderer(vm, rendererHandle);
+  return source != nullptr && renderer != nullptr &&
+                 source->draw({client, object}, renderer)
+             ? 1
+             : 0;
+}
 #endif
 
 uint32_t blobAssetVersionImpl(

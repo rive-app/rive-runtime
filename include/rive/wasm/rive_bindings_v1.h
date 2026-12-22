@@ -16,7 +16,7 @@
 // one contract and run against another links its imports to
 // nothing, so a build that carries this can be told apart from one
 // that predates a change to it.
-#define RIVE_BINDINGS_V1_CONTRACT "062a45ac9e71c49c"
+#define RIVE_BINDINGS_V1_CONTRACT "f3478de5eda969d6"
 
 // The bits rive_rt_features answers.
 #define RIVE_HOST_FEATURE_PARALLEL_CALLS (1u << 0)
@@ -1353,6 +1353,12 @@ RIVE_BINDING_IMPORT("rive_core_v1", "all_count")
 uint32_t rive_core_all_count(uint32_t typeKey);
 RIVE_BINDING_IMPORT("rive_core_v1", "all_at")
 uint32_t rive_core_all_at(uint32_t typeKey, uint32_t index, uint32_t* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_core_v1", "world_transform")
+uint32_t rive_core_world_transform(uint32_t client, uint32_t object, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_core_v1", "bounds")
+uint32_t rive_core_bounds(uint32_t client, uint32_t object, uint32_t world, float* out, uint32_t outCount);
+RIVE_BINDING_IMPORT("rive_core_v1", "draw")
+uint32_t rive_core_draw(uint32_t client, uint32_t object, uint32_t renderer);
 
 // rive_ffi_v1
 RIVE_BINDING_IMPORT("rive_ffi_v1", "has")

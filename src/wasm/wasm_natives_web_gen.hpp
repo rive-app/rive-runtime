@@ -2691,6 +2691,27 @@ uint32_t rive_web_core_all_at(uint32_t vmHandle, uint32_t typeKey, uint32_t inde
     return coreAllAtImpl(vm, typeKey, index, out, outCount);
 }
 #endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_world_transform(uint32_t vmHandle, uint32_t client, uint32_t object, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreWorldTransformImpl(vm, client, object, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_bounds(uint32_t vmHandle, uint32_t client, uint32_t object, uint32_t world, float* out, uint32_t outCount)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreBoundsImpl(vm, client, object, world, out, outCount);
+}
+#endif
+#ifdef WITH_RIVE_TOOLS
+uint32_t rive_web_core_draw(uint32_t vmHandle, uint32_t client, uint32_t object, uint32_t renderer)
+{
+    WasmScriptingVM* vm = vmFromHandle(vmHandle);
+    return coreDrawImpl(vm, client, object, renderer);
+}
+#endif
 uint32_t rive_web_ffi_has(uint32_t vmHandle, const char* module, uint32_t moduleLength, const char* field, uint32_t fieldLength)
 {
     WasmScriptingVM* vm = bootVmFromHandle(vmHandle);
@@ -3378,6 +3399,21 @@ static void* const kRiveWebCalls[] = {
 #endif
 #ifdef WITH_RIVE_TOOLS
     (void*)rive_web_core_all_at,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_world_transform,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_bounds,
+#else
+    nullptr,
+#endif
+#ifdef WITH_RIVE_TOOLS
+    (void*)rive_web_core_draw,
 #else
     nullptr,
 #endif

@@ -1994,6 +1994,23 @@ NAMESPACES = [
         op('all_at', [u32('typeKey'), u32('index'),
                       mutbuf('uint32_t', 'out', 'outCount', written='whole')],
            ret='u32', guard='WITH_RIVE_TOOLS'),
+        # What the editor computes from the objects, as it shows them. A
+        # world transform is xx, xy, yx, yy, tx, ty in the object's
+        # artboard; answers 0 with nothing written for an object with none.
+        op('world_transform', [u32('client'), u32('object'),
+                               mutbuf('float', 'out', 'outCount',
+                                      written='whole')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+        # minX, minY, maxX, maxY in the object's own space or, with
+        # `world`, its artboard's.
+        op('bounds', [u32('client'), u32('object'), u32('world'),
+                      mutbuf('float', 'out', 'outCount', written='whole')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
+        # Draws an artboard as the file has it, its origin at the
+        # renderer's. Answers 0 with nothing drawn for one the editor
+        # cannot show.
+        op('draw', [u32('client'), u32('object'), handle('renderer')],
+           ret='u32', guard='WITH_RIVE_TOOLS'),
     ], as_class=False),
     # Host FFI extensions: capability check, overflow and settled async result
     # reads, and extension resource release.

@@ -54,6 +54,7 @@ class Factory;
 class File;
 class RenderPaint;
 class RenderPath;
+class Renderer;
 class TransformComponent;
 class ViewModel;
 class WorkTask;
@@ -219,6 +220,15 @@ public:
   /// Every object of typeKey or a type derived from it.
   virtual uint32_t allCount(uint32_t typeKey) = 0;
   virtual Id allAt(uint32_t typeKey, uint32_t index) = 0;
+  /// xx, xy, yx, yy, tx, ty of a transform component in its artboard, as
+  /// the editor shows it. False for an object with none.
+  virtual bool worldTransform(Id object, float out[6]) = 0;
+  /// minX, minY, maxX, maxY in the object's own space or, with `world`,
+  /// its artboard's.
+  virtual bool bounds(Id object, bool world, float out[4]) = 0;
+  /// Draws an artboard as the file has it, its origin at the renderer's.
+  /// False with nothing drawn for one the editor cannot show.
+  virtual bool draw(Id artboard, Renderer* renderer) = 0;
 };
 #endif
 
