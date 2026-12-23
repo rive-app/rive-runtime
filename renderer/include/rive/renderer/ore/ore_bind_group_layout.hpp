@@ -95,6 +95,14 @@ BindingMap bindingMapForEntries(
     const ShaderModule* fragment,
     const char* fragmentEntry);
 
+// Moves a pipeline's map from the file's numbers, which layouts keep, to the
+// registers each stage's entry reads, where a bake numbered them per entry.
+void applyEntryRegisters(
+    BindingMap& map,
+    const ShaderModule* vertex,
+    const ShaderModule* fragment,
+    const ShaderModule* compute);
+
 // The pairs a pipeline's entry points sample, unioned since each GLSL entry
 // point knows only its own.
 std::vector<TextureSamplerPair> pipelineSamplerPairs(const PipelineDesc& desc);
@@ -187,6 +195,11 @@ enum class LayoutSlots : uint8_t
   bound,
   ignored,
 };
+
+// How many registers of `entry`'s kind a shader baked to HLSL can bind, by
+// Direct3D 11's counts. Our own cbuffers take those from
+// kHlslDrawBaseRegister up.
+uint32_t hlslRegisterLimit(const BindingMap::Entry& entry);
 
 // Past its kind's count a register binds nothing or collides with our own.
 bool validateRegisterLimits(

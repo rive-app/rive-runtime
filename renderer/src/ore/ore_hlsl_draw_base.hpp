@@ -26,7 +26,7 @@ constexpr uint32_t kHlslDrawBaseFirstWord = 2;
 // does with that option on. Done here, not in the bake, so files already
 // exported gain it and no shipped runtime meets a cbuffer its root signature
 // lacks. False, with `hlsl` as it was, for an entry that reads neither or
-// whose file has a uniform buffer on the register.
+// whose registers, `map`, have a uniform buffer on ours.
 inline bool addHlslDrawBase(std::string& hlsl, const BindingMap& map)
 {
   for (size_t i = 0; i < map.size(); ++i)

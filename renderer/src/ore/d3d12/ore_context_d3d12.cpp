@@ -2499,7 +2499,7 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
   module->m_d3dIsVertex = (desc.stage == ShaderStage::vertex);
   module->applyBindingMapFromDesc(desc);
   module->m_d3dReadsDrawBase = module->m_d3dIsVertex &&
-                               addHlslDrawBase(source, module->m_bindingMap);
+                               addHlslDrawBase(source, module->hlslRegisters());
 
   // Identical source compiles to identical bytecode, so a source this context
   // already compiled is served from the cache instead of running fxc again.
@@ -2535,24 +2535,6 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
 // d3d12MakePipeline
 // ============================================================================
 
-#if defined(ORE_BACKEND_D3D12)
-// Our own cbuffers take the registers from kHlslDrawBaseRegister up, and a
-// layout places a binding whatever register the shader reads it from.
-static uint32_t d3d12RegisterLimit(const BindingMap::Entry& entry)
-{
-  switch (entry.kind)
-  {
-    case ResourceKind::UniformBuffer:
-      return kHlslDrawBaseRegister;
-    case ResourceKind::Sampler:
-    case ResourceKind::ComparisonSampler:
-      return D3D12_COMMONSHADER_SAMPLER_SLOT_COUNT;
-    default:
-      return UINT32_MAX;
-  }
-}
-#endif
-
 rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
     const PipelineDesc& desc,
     std::string* outError)
@@ -2573,7 +2555,7 @@ rcp<Pipeline> ContextD3D12::d3d12MakePipeline(
             &err) ||
         !validateRegisterLimits(
             pipeline->m_bindingMap,
-            d3d12RegisterLimit,
+            hlslRegisterLimit,
             "Direct3D 12",
             &err))
     {
@@ -3304,7 +3286,7 @@ rcp<ComputePipeline> ContextD3D12::makeComputePipelineImpl(
       new ComputePipelineD3D12(m_manager, desc));
   if (std::string err; !validateRegisterLimits(
           pipeline->m_bindingMap,
-          d3d12RegisterLimit,
+          hlslRegisterLimit,
           "Direct3D 12",
           &err))
   {

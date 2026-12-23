@@ -16,7 +16,7 @@
 //
 // Two shapes. Whole-module targets (WGSL=0, MSL=2, SPIR-V=5) share one source:
 //   u8 count, count*{u8 stage, str logical, str physical}, u32 srcLen, src
-// Per-entry targets (GLSL=1, HLSL=3) carry a source per entry:
+// Per-entry targets (GLSL=1, HLSL=3 and 18) carry a source per entry:
 //   u8 count, count*{u8 stage, str logical, str physical, u32 srcLen, src}
 // where str is u16 len + bytes (no NUL). Order is naga declaration order, so
 // the first vertex/fragment entry is the WebGPU "no entryPoint" default.
@@ -28,6 +28,12 @@ namespace rive
 {
 namespace ore
 {
+
+// HLSL whose entries each count their registers alone, and those registers as
+// a binding map blob per entry. Target 3 numbers over the file, for older
+// bakes.
+constexpr uint8_t kHlslEntriesTarget = 18;
+constexpr uint8_t kHlslEntryRegistersTarget = 19;
 
 // ---------------------------------------------------------------------------
 // Encode (producer)

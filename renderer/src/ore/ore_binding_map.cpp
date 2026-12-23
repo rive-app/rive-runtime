@@ -208,7 +208,47 @@ bool BindingMap::fromBlob(const uint8_t* data, size_t size, BindingMap* out)
   return true;
 }
 
-void BindingMap::replaceStage(const BindingMap& other, Stage stage)
+static bool sameBinding(const BindingMap::Entry& a, const BindingMap::Entry& b)
+{
+  return a.group == b.group && a.binding == b.binding;
+}
+
+static bool isSampler(ResourceKind kind)
+{
+  return kind == ResourceKind::Sampler ||
+         kind == ResourceKind::ComparisonSampler;
+}
+
+static bool isInteger(TextureSampleType type)
+{
+  return type == TextureSampleType::Sint || type == TextureSampleType::Uint;
+}
+
+// False where validateLayoutsAgainstBindingMap refuses one of the two
+// against any layout entry that takes the other.
+static bool oneLayoutEntryTakesBoth(
+    const BindingMap::Entry& a,
+    const BindingMap::Entry& b)
+{
+  if (a.kind != b.kind)
+    return isSampler(a.kind) && isSampler(b.kind);
+  if (a.kind == ResourceKind::StorageTexture &&
+      a.minBindingSize != b.minBindingSize)
+    return false;
+  if (a.textureViewDim != b.textureViewDim &&
+      a.textureViewDim != TextureViewDim::Undefined &&
+      b.textureViewDim != TextureViewDim::Undefined)
+    return false;
+  return a.textureSampleType == b.textureSampleType ||
+         a.textureSampleType == TextureSampleType::Undefined ||
+         b.textureSampleType == TextureSampleType::Undefined ||
+         !(isInteger(a.textureSampleType) || isInteger(b.textureSampleType));
+}
+
+void BindingMap::replaceStage(
+    const BindingMap& other,
+    Stage stage,
+    StageRows rows)
 {
   const size_t slotIndex = static_cast<size_t>(stage);
   const uint8_t stageBit = static_cast<uint8_t>(1u << slotIndex);
@@ -239,8 +279,14 @@ void BindingMap::replaceStage(const BindingMap& other, Stage stage)
         [](const Entry& e, const std::pair<uint32_t, uint32_t>& key) {
           return std::pair<uint32_t, uint32_t>{e.group, e.binding} < key;
         });
-    if (it != m_entries.end() && it->group == src.group &&
-        it->binding == src.binding)
+    // A stage reading what the row's layout entry cannot take keeps a row of
+    // its own, for the pipeline's layout check to refuse.
+    while (rows == StageRows::perResource && it != m_entries.end() &&
+           sameBinding(*it, src) && !oneLayoutEntryTakesBoth(*it, src))
+    {
+      ++it;
+    }
+    if (it != m_entries.end() && sameBinding(*it, src))
     {
       it->stageMask |= stageBit;
       it->backendSlot[slotIndex] = src.backendSlot[slotIndex];
@@ -324,11 +370,6 @@ void BindingMap::dropStorageStage(Stage stage)
     if (g.layoutId == kNoLayoutId)
       g.layoutId = 1;
   }
-}
-
-static bool sameBinding(const BindingMap::Entry& a, const BindingMap::Entry& b)
-{
-  return a.group == b.group && a.binding == b.binding;
 }
 
 // True when one layout entry can describe both; block size may differ.

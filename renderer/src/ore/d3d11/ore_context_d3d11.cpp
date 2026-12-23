@@ -1005,37 +1005,13 @@ rcp<ShaderModule> ContextD3D11::d3d11MakeShaderModule(
   module->m_readsDrawBase = desc.stage == ShaderStage::vertex &&
                             addHlslDrawBase(
                                 module->m_hlslSource,
-                                module->m_bindingMap);
+                                module->hlslRegisters());
   return module;
 }
 
 // ============================================================================
 // d3d11MakePipeline
 // ============================================================================
-
-// How many registers of `entry`'s kind a shader file can bind. Our own
-// cbuffers take those from kHlslDrawBaseRegister up.
-static uint32_t d3d11RegisterLimit(const BindingMap::Entry& entry)
-{
-  switch (entry.kind)
-  {
-    case ResourceKind::UniformBuffer:
-      return kHlslDrawBaseRegister;
-    case ResourceKind::Sampler:
-    case ResourceKind::ComparisonSampler:
-      return D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
-    case ResourceKind::SampledTexture:
-    case ResourceKind::StorageBufferRO:
-      return D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
-    case ResourceKind::StorageBufferRW:
-      return D3D11_1_UAV_SLOT_COUNT;
-    case ResourceKind::StorageTexture:
-      return storageTextureStores(entry.minBindingSize)
-                 ? D3D11_1_UAV_SLOT_COUNT
-                 : D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
-  }
-  RIVE_UNREACHABLE();
-}
 
 rcp<Pipeline> ContextD3D11::d3d11MakePipeline(
     const PipelineDesc& desc,
@@ -1054,7 +1030,7 @@ rcp<Pipeline> ContextD3D11::d3d11MakePipeline(
             &err) ||
         !validateRegisterLimits(
             pipeline->m_bindingMap,
-            d3d11RegisterLimit,
+            hlslRegisterLimit,
             "Direct3D 11",
             &err))
     {
@@ -1513,7 +1489,7 @@ rcp<ComputePipeline> ContextD3D11::makeComputePipelineImpl(
   assert(module != nullptr);
   if (std::string err; !validateRegisterLimits(
           pipeline->m_bindingMap,
-          d3d11RegisterLimit,
+          hlslRegisterLimit,
           "Direct3D 11",
           &err))
   {

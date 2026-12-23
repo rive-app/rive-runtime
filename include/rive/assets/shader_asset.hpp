@@ -28,6 +28,7 @@ namespace rive
 ///   0 = WGSL passthrough, 1 = GLSL ES3, 2 = MSL, 3 = HLSL SM5, 5 = SPIR-V
 ///   10..13, 16 = binding-map sidecars (per source target)
 ///   14, 15 = GL program-link fixup tables (VS, FS)
+///   18, 19 = HLSL SM5 numbered per entry point, and each entry's registers
 class ShaderAsset : public ShaderAssetBase
 {
 public:

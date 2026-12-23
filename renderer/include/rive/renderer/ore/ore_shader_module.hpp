@@ -14,6 +14,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -110,6 +111,15 @@ public:
   // fragment modules at construction.
   BindingMap m_bindingMap;
 
+  // The registers an HLSL entry reads its bindings from, where its bake
+  // numbered them per entry. Layouts still come from m_bindingMap, the file's.
+  std::optional<BindingMap> m_entryRegisters;
+
+  const BindingMap& hlslRegisters() const
+  {
+    return m_entryRegisters ? *m_entryRegisters : m_bindingMap;
+  }
+
 #ifdef TRACK_RIVE_SHADER_ID
   uint32_t m_shaderAssetId = 0;
   uint32_t shaderAssetId() const { return m_shaderAssetId; }
@@ -130,6 +140,15 @@ public:
         &m_bindingMap);
     assert(ok && "binding-map sidecar failed to parse");
     (void)ok;
+    if (desc.hlslRegisterBytes != nullptr)
+    {
+      const bool parsed = BindingMap::fromBlob(
+          desc.hlslRegisterBytes,
+          desc.hlslRegisterSize,
+          &m_entryRegisters.emplace());
+      assert(parsed && "entry register sidecar failed to parse");
+      (void)parsed;
+    }
     applyGLFixupFromDesc(desc);
     m_textureSamplerPairs.clear();
     for (uint32_t i = 0; i + 4 <= desc.texSamplerPairSize; i += 4)

@@ -125,8 +125,8 @@ TEST_CASE("the baked hlsl of a vertex entry is one the rewrite reads", "[ore]")
           return true;
         BindingMap map;
         REQUIRE(BindingMap::fromBlob(
-            desc.bindingMapBytes,
-            desc.bindingMapSize,
+            desc.hlslRegisterBytes,
+            desc.hlslRegisterSize,
             &map));
         std::string hlsl(desc.hlslSource, desc.hlslSourceSize);
         REQUIRE(addHlslDrawBase(hlsl, map));
@@ -137,4 +137,47 @@ TEST_CASE("the baked hlsl of a vertex entry is one the rewrite reads", "[ore]")
       });
   REQUIRE(visited);
   CHECK(rewritten == 1);
+}
+
+// The file's thirteenth uniform buffer is on our register by the file's
+// count, which once left every vertex entry of the file as it was.
+TEST_CASE("a vertex entry is rewritten whatever else its file binds", "[ore]")
+{
+  const uint32_t* offsets = ore_compute_shaders::kShaderOffsets;
+  constexpr size_t kThirteenth = 28;
+  ShaderAsset asset;
+  REQUIRE(decodeBareRstb(
+      asset,
+      ore_compute_shaders::kShaderData + offsets[kThirteenth],
+      offsets[kThirteenth + 1] - offsets[kThirteenth]));
+  uint32_t vertexEntries = 0;
+  const bool visited = visitShaderAssetModules(
+      ShaderTarget::hlsl,
+      asset,
+      [&](const ShaderModuleDesc& desc,
+          uint32_t,
+          uint32_t,
+          const std::vector<RstbEntryView>&) {
+        if (desc.stage != ShaderStage::vertex)
+          return true;
+        BindingMap file;
+        REQUIRE(BindingMap::fromBlob(
+            desc.bindingMapBytes,
+            desc.bindingMapSize,
+            &file));
+        BindingMap own;
+        REQUIRE(BindingMap::fromBlob(
+            desc.hlslRegisterBytes,
+            desc.hlslRegisterSize,
+            &own));
+        const std::string baked(desc.hlslSource, desc.hlslSourceSize);
+        std::string hlsl = baked;
+        CHECK(!addHlslDrawBase(hlsl, file));
+        CHECK(hlsl == baked);
+        CHECK(addHlslDrawBase(hlsl, own));
+        vertexEntries++;
+        return true;
+      });
+  REQUIRE(visited);
+  CHECK(vertexEntries == 1);
 }

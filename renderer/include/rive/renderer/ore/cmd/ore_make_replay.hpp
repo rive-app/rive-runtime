@@ -638,6 +638,10 @@ inline bool replayOreLifecycle(
           bytesOf(pod.fragmentOutputBytes));
       d.fragmentOutputBytesSize = static_cast<uint32_t>(
           blob(pod.fragmentOutputBytes).size());
+      d.hlslRegisterBytes = static_cast<const uint8_t*>(
+          bytesOf(pod.hlslRegisterBytes));
+      d.hlslRegisterSize = static_cast<uint32_t>(
+          blob(pod.hlslRegisterBytes).size());
       d.shaderAssetId = pod.shaderAssetId;
       d.deferBuildCheck = true;
       // The note carries full compiler output; deferred recording

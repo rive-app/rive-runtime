@@ -219,7 +219,17 @@ public:
   //
   // Clears the baked group layout ids, which described the map before the
   // swap and would otherwise intern this as a layout it no longer is.
-  void replaceStage(const BindingMap& other, Stage stage);
+  enum class StageRows : uint8_t
+  {
+    // A stage's row joins the first row of its binding.
+    perBinding,
+    // It joins a row one layout entry can describe with it, else stays apart.
+    perResource,
+  };
+  void replaceStage(
+      const BindingMap& other,
+      Stage stage,
+      StageRows rows = StageRows::perBinding);
 
   // Per-stage backend-slot lookup. Returns kAbsent when the resource
   // is not in the map, or not visible to the requested stage, or the

@@ -686,6 +686,11 @@ struct ShaderModuleDesc
   uint32_t hlslSourceSize = 0;
   const char* hlslEntryPoint = nullptr;
 
+  // D3D only: the registers that entry reads its bindings from, as a binding
+  // map blob. Absent for older bakes, which read at the file's.
+  const uint8_t* hlslRegisterBytes = nullptr;
+  uint32_t hlslRegisterSize = 0;
+
   // Required binding-map sidecar bytes from the RSTB (target IDs 10-13,
   // 16, one per source backend). `makeShaderModule` parses them via
   // `ore::BindingMap::fromBlob` into `ShaderModule::m_bindingMap`. The

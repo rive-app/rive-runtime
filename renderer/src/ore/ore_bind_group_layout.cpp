@@ -10,6 +10,7 @@
 #include "rive/renderer/ore/ore_script_guards.hpp"
 #include "rive/renderer/ore/ore_shader_module.hpp"
 #include "rive/renderer/ore/ore_texture.hpp"
+#include "ore_hlsl_draw_base.hpp"
 
 #include <algorithm>
 #include <cstdarg>
@@ -258,6 +259,36 @@ BindingMap bindingMapForEntries(
   // Again, for a row only compute read that the fragment stage joined.
   merged.dropStorageStage(BindingMap::Stage::CS);
   return merged;
+}
+
+void applyEntryRegisters(
+    BindingMap& map,
+    const ShaderModule* vertex,
+    const ShaderModule* fragment,
+    const ShaderModule* compute)
+{
+  const ShaderModule* const modules[] = {vertex, fragment, compute};
+  const bool perEntry = std::any_of(
+      std::begin(modules),
+      std::end(modules),
+      [](const ShaderModule* module) {
+        return module != nullptr && module->m_entryRegisters;
+      });
+  if (!perEntry)
+    return;
+  const BindingMap none;
+  for (size_t stage = 0; stage < std::size(modules); ++stage)
+  {
+    const ShaderModule* module = modules[stage];
+    // An older bake's stage stays at its file's numbers. A stage the pipeline
+    // does not run reads nothing, where the file's map still numbers it.
+    if (module != nullptr && !module->m_entryRegisters)
+      continue;
+    map.replaceStage(
+        module != nullptr ? *module->m_entryRegisters : none,
+        static_cast<BindingMap::Stage>(stage),
+        BindingMap::StageRows::perResource);
+  }
 }
 
 static uint32_t nativeSlot(const BindingMap::Entry& e, BindingMap::Stage stage)
@@ -863,7 +894,7 @@ bool validateLayoutSlots(
 }
 
 // False with `outError` set where the register `slot` is not below `limit`,
-// how many of its kind a shader file can bind on `backend`.
+// how many of its kind a shader can bind on `backend`.
 static bool validateRegisterLimit(
     uint32_t group,
     uint32_t binding,
@@ -872,7 +903,7 @@ static bool validateRegisterLimit(
     const char* backend,
     std::string* outError)
 {
-  // Registers count across a shader file's groups, and read only storage
+  // Registers count across a shader's groups, and read only storage
   // buffers share the textures'.
   if (slot < limit)
     return true;
@@ -880,9 +911,33 @@ static bool validateRegisterLimit(
   {
     *outError = bindingTag(group, binding) + " is register " +
                 std::to_string(slot) + ", past the " + std::to_string(limit) +
-                " of a kind a shader file can bind on " + backend;
+                " of a kind a shader can bind on " + backend;
   }
   return false;
+}
+
+uint32_t hlslRegisterLimit(const BindingMap::Entry& entry)
+{
+  constexpr uint32_t kSamplers = 16;
+  constexpr uint32_t kShaderResources = 128;
+  constexpr uint32_t kUnorderedAccess = 64;
+  switch (entry.kind)
+  {
+    case ResourceKind::UniformBuffer:
+      return kHlslDrawBaseRegister;
+    case ResourceKind::Sampler:
+    case ResourceKind::ComparisonSampler:
+      return kSamplers;
+    case ResourceKind::SampledTexture:
+    case ResourceKind::StorageBufferRO:
+      return kShaderResources;
+    case ResourceKind::StorageBufferRW:
+      return kUnorderedAccess;
+    case ResourceKind::StorageTexture:
+      return storageTextureStores(entry.minBindingSize) ? kUnorderedAccess
+                                                        : kShaderResources;
+  }
+  RIVE_UNREACHABLE();
 }
 
 bool validateRegisterLimits(

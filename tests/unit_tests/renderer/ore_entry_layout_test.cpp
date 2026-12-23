@@ -1417,3 +1417,459 @@ TEST_CASE("a context without compute gets no compute modules", "[ore]")
     CHECK(drawModules == 2);
   }
 }
+
+namespace
+{
+struct BakedModule : ShaderModule
+{
+  explicit BakedModule(const ShaderModuleDesc& desc)
+  {
+    applyBindingMapFromDesc(desc);
+  }
+};
+
+constexpr size_t kThirteenth = 28;
+
+std::vector<uint8_t> bakedFixture(size_t index)
+{
+  const uint32_t* offsets = ore_compute_shaders::kShaderOffsets;
+  const uint8_t* data = ore_compute_shaders::kShaderData;
+  return {data + offsets[index], data + offsets[index + 1]};
+}
+
+// `rstb` with its variant for target `from` filed under `to`.
+std::vector<uint8_t> retargeted(
+    std::vector<uint8_t> rstb,
+    uint8_t from,
+    uint8_t to)
+{
+  constexpr size_t kVariantCount = 6;
+  constexpr size_t kVariants = 8;
+  constexpr size_t kVariantSize = 9;
+  for (size_t i = 0; i < rstb[kVariantCount]; ++i)
+  {
+    uint8_t& target = rstb[kVariants + i * kVariantSize];
+    if (target == from)
+      target = to;
+  }
+  return rstb;
+}
+
+struct BakedEntry
+{
+  std::string name;
+  ShaderStage stage;
+  rcp<ShaderModule> module;
+};
+
+// The HLSL module of each entry point of `rstb`, by the name it was written
+// with. Empty when the asset has no HLSL a runtime can read.
+std::vector<BakedEntry> hlslModules(const std::vector<uint8_t>& rstb)
+{
+  ShaderAsset asset;
+  REQUIRE(decodeBareRstb(asset, rstb.data(), (uint32_t)rstb.size()));
+  std::vector<BakedEntry> modules;
+  const bool visited = visitShaderAssetModules(
+      ShaderTarget::hlsl,
+      asset,
+      [&](const ShaderModuleDesc& desc,
+          uint32_t first,
+          uint32_t,
+          const std::vector<RstbEntryView>& entries) {
+        modules.push_back(
+            {entries[first].logical,
+             desc.stage,
+             rcp<ShaderModule>(new BakedModule(desc))});
+        return true;
+      });
+  if (!visited)
+    modules.clear();
+  return modules;
+}
+
+ShaderModule* named(const std::vector<BakedEntry>& modules, const char* entry)
+{
+  for (const BakedEntry& baked : modules)
+  {
+    if (baked.name == entry)
+      return baked.module.get();
+  }
+  FAIL("no entry point " << entry);
+  return nullptr;
+}
+
+struct HandModule : ShaderModule
+{};
+
+// `e` at `slot` in each stage of its mask.
+BindingMap::Entry slotted(BindingMap::Entry e, uint16_t slot)
+{
+  for (size_t stage = 0; stage < 3; ++stage)
+  {
+    e.backendSlot[stage] = (e.stageMask & (1u << stage)) != 0
+                               ? slot
+                               : BindingMap::kAbsent;
+  }
+  return e;
+}
+
+BindingMap registersOf(const BindingMap::Entry& e)
+{
+  BindingMap map;
+  map.push(e);
+  map.finalize();
+  return map;
+}
+
+bool sameLayoutRow(const BindingMap::Entry& a, const BindingMap::Entry& b)
+{
+  return a.group == b.group && a.binding == b.binding && a.kind == b.kind &&
+         a.textureViewDim == b.textureViewDim &&
+         a.textureSampleType == b.textureSampleType &&
+         a.textureMultisampled == b.textureMultisampled &&
+         a.minBindingSize == b.minBindingSize;
+}
+
+// `file` at its entries' registers, which must keep each of its rows.
+void checkRowsKept(
+    const BindingMap& file,
+    const ShaderModule* vertex,
+    const ShaderModule* fragment,
+    const ShaderModule* compute)
+{
+  BindingMap map = file;
+  applyEntryRegisters(map, vertex, fragment, compute);
+  REQUIRE(map.size() == file.size());
+  for (size_t i = 0; i < map.size(); ++i)
+    CHECK(sameLayoutRow(map.at(i), file.at(i)));
+}
+} // namespace
+
+// The file's count puts its thirteenth uniform buffer on the register our
+// draw base cbuffer takes, in every stage.
+TEST_CASE(
+    "a pipeline reads each stage at its entry's hlsl registers",
+    "[ore][entry_layout]")
+{
+  const auto modules = hlslModules(bakedFixture(kThirteenth));
+  ShaderModule* vertex = named(modules, "vs_cover");
+  ShaderModule* fragment = named(modules, "fs_thirteenth");
+  using Stage = BindingMap::Stage;
+  const ResourceKind kUniform = ResourceKind::UniformBuffer;
+
+  const BindingMap file = bindingMapForEntries(
+      vertex,
+      "main",
+      fragment,
+      "main");
+  CHECK(file.lookup(1, 11, kUniform, Stage::FS) == 12);
+  std::string error;
+  CHECK(!validateRegisterLimits(file, hlslRegisterLimit, "Direct3D", &error));
+
+  BindingMap map = file;
+  applyEntryRegisters(map, vertex, fragment, nullptr);
+  CHECK(map.size() == 2);
+  CHECK(map.lookup(0, 0, kUniform, Stage::FS) == 0);
+  CHECK(map.lookup(1, 11, kUniform, Stage::FS) == 1);
+  for (Stage unread : {Stage::VS, Stage::CS})
+  {
+    CHECK(map.lookup(0, 0, kUniform, unread) == BindingMap::kAbsent);
+    CHECK(map.lookup(1, 11, kUniform, unread) == BindingMap::kAbsent);
+  }
+  error.clear();
+  INFO(error);
+  CHECK(validateRegisterLimits(map, hlslRegisterLimit, "Direct3D", &error));
+
+  // Layouts keep the file's numbers, which the pipeline does not bind at.
+  DeferredOreContext ctx(nullptr);
+  rcp<BindGroupLayout> owned[2];
+  BindGroupLayout* layouts[2];
+  for (uint32_t g = 0; g < 2; ++g)
+  {
+    owned[g] = makeBindGroupLayoutFromBindingMap(ctx, file, g);
+    REQUIRE(owned[g] != nullptr);
+    layouts[g] = owned[g].get();
+  }
+  CHECK(layouts[1]->findEntry(11)->nativeSlotFS == 12);
+  PipelineDesc desc;
+  desc.vertexModule = vertex;
+  desc.vertexEntryPoint = "main";
+  desc.fragmentModule = fragment;
+  desc.fragmentEntryPoint = "main";
+  desc.colorTargets[0].format = TextureFormat::rgba8unorm;
+  desc.colorCount = 1;
+  desc.bindGroupLayouts = layouts;
+  desc.bindGroupLayoutCount = 2;
+  CHECK(validatePipelineDesc(
+      desc,
+      map,
+      NativeSlotScope::perStage,
+      LayoutSlots::ignored,
+      &error));
+  CHECK(error.empty());
+}
+
+TEST_CASE(
+    "an asset from before per entry hlsl registers reads at its file's",
+    "[ore][entry_layout]")
+{
+  const std::vector<uint8_t> baked = bakedFixture(kThirteenth);
+  const uint8_t kUnread = 200;
+  // The registers are missing, so the HLSL beside them cannot be bound.
+  CHECK(hlslModules(retargeted(baked, kHlslEntryRegistersTarget, kUnread))
+            .empty());
+
+  const auto older = hlslModules(retargeted(
+      retargeted(baked, kHlslEntryRegistersTarget, kUnread),
+      kHlslEntriesTarget,
+      static_cast<uint8_t>(ShaderTarget::hlsl)));
+  REQUIRE(older.size() == 3);
+  ShaderModule* vertex = named(older, "vs_cover");
+  ShaderModule* fragment = named(older, "fs_thirteenth");
+  CHECK(!vertex->m_entryRegisters);
+  const BindingMap file = bindingMapForEntries(
+      vertex,
+      "main",
+      fragment,
+      "main");
+  BindingMap map = file;
+  applyEntryRegisters(map, vertex, fragment, nullptr);
+  CHECK(map.toBlob() == file.toBlob());
+}
+
+TEST_CASE(
+    "an asset whose entry registers do not parse has no hlsl to bind",
+    "[ore][entry_layout]")
+{
+  std::vector<uint8_t> baked = bakedFixture(kThirteenth);
+  ShaderAsset asset;
+  REQUIRE(decodeBareRstb(asset, baked.data(), (uint32_t)baked.size()));
+  const auto registers = asset.findShader(kHlslEntryRegistersTarget);
+  REQUIRE(!registers.empty());
+  const auto at = std::search(
+      baked.begin(),
+      baked.end(),
+      registers.data(),
+      registers.data() + registers.size());
+  REQUIRE(at != baked.end());
+  std::vector<RstbEntryView> maps;
+  REQUIRE(parsePerEntryContainer(&*at, (uint32_t)registers.size(), maps));
+  REQUIRE(!maps.empty());
+  REQUIRE(maps[0].sourceSize > 0);
+  REQUIRE(!hlslModules(baked).empty());
+
+  // A map's first byte is its blob version.
+  baked[maps[0].source - baked.data()] ^= 0xff;
+  CHECK(hlslModules(baked).empty());
+}
+
+// Two variables on one binding, each stage reading its own, stay two rows of
+// the file's map.
+TEST_CASE(
+    "entry registers leave no row for a stage the pipeline does not run",
+    "[ore][entry_layout]")
+{
+  HandModule vertex;
+  vertex.m_entryRegisters = registersOf(
+      slotted(row(0, 0, ResourceKind::Sampler, BindingMap::kStageVertex), 0));
+  HandModule fragment;
+  fragment.m_entryRegisters = registersOf(slotted(
+      row(0, 0, ResourceKind::ComparisonSampler, BindingMap::kStageFragment),
+      0));
+
+  BindingMap map;
+  map.push(slotted(row(0, 0, ResourceKind::Sampler), 0));
+  map.push(slotted(row(0, 0, ResourceKind::ComparisonSampler), 1));
+  map.finalize();
+  applyEntryRegisters(map, &vertex, &fragment, nullptr);
+  REQUIRE(map.size() == 1);
+  CHECK(
+      map.at(0).stageMask ==
+      (BindingMap::kStageVertex | BindingMap::kStageFragment));
+  CHECK(map.at(0).backendSlot[0] == 0);
+  CHECK(map.at(0).backendSlot[1] == 0);
+  CHECK(map.at(0).backendSlot[2] == BindingMap::kAbsent);
+}
+
+// Direct3D 11 binds a binding from one row, so two rows may only be left
+// where the layout check refuses the pipeline, as it does at the file's
+// numbers.
+TEST_CASE(
+    "entry registers keep stages apart only where one layout entry cannot "
+    "take both",
+    "[ore][entry_layout]")
+{
+  const auto texture = [](TextureViewDim dim, TextureSampleType type) {
+    BindingMap::Entry e = row(0, 0, ResourceKind::SampledTexture);
+    e.textureViewDim = dim;
+    e.textureSampleType = type;
+    return e;
+  };
+  const auto sized = [](ResourceKind kind, uint32_t size) {
+    BindingMap::Entry e = row(0, 0, kind);
+    e.minBindingSize = size;
+    return e;
+  };
+  const auto stored = [&](TextureFormat format) {
+    BindingMap::Entry e = sized(
+        ResourceKind::StorageTexture,
+        static_cast<uint32_t>(format) | (2u << 8));
+    e.textureViewDim = TextureViewDim::D2;
+    return e;
+  };
+  const BindingMap::Entry flat = row(0, 0, ResourceKind::SampledTexture);
+  BindingMap::Entry multisampled = flat;
+  multisampled.textureMultisampled = true;
+  struct Pair
+  {
+    BindingMap::Entry rows[2];
+    bool apart;
+  };
+  const Pair kPairs[] = {
+      {{row(0, 0, ResourceKind::UniformBuffer), flat}, true},
+      {{row(0, 0, ResourceKind::UniformBuffer),
+        row(0, 0, ResourceKind::Sampler)},
+       true},
+      {{row(0, 0, ResourceKind::UniformBuffer),
+        sized(ResourceKind::StorageBufferRO, 16)},
+       true},
+      {{flat, row(0, 0, ResourceKind::Sampler)}, true},
+      {{flat, texture(TextureViewDim::Cube, TextureSampleType::Float)}, true},
+      {{flat, texture(TextureViewDim::D2, TextureSampleType::Sint)}, true},
+      {{texture(TextureViewDim::D2, TextureSampleType::Uint),
+        texture(TextureViewDim::D2, TextureSampleType::Sint)},
+       true},
+      {{sized(ResourceKind::StorageBufferRW, 16),
+        sized(ResourceKind::StorageBufferRO, 16)},
+       true},
+      {{stored(TextureFormat::rgba8unorm), stored(TextureFormat::r32float)},
+       true},
+      {{stored(TextureFormat::r32float), stored(TextureFormat::r32float)},
+       false},
+      {{flat, texture(TextureViewDim::Undefined, TextureSampleType::Float)},
+       false},
+      {{flat, texture(TextureViewDim::D2, TextureSampleType::Undefined)},
+       false},
+      {{sized(ResourceKind::StorageBufferRO, 16),
+        sized(ResourceKind::StorageBufferRO, 32)},
+       false},
+      {{flat, texture(TextureViewDim::D2, TextureSampleType::Depth)}, false},
+      {{flat, multisampled}, false},
+      {{row(0, 0, ResourceKind::Sampler),
+        row(0, 0, ResourceKind::ComparisonSampler)},
+       false},
+      {{sized(ResourceKind::UniformBuffer, 16),
+        sized(ResourceKind::UniformBuffer, 32)},
+       false},
+  };
+  DeferredOreContext ctx(nullptr);
+  size_t index = 0;
+  for (const Pair& pair : kPairs)
+  {
+    for (size_t first : {0, 1})
+    {
+      INFO("pair " << index << ", the vertex stage reads row " << first);
+      // The file numbers its two variables apart; each entry counts one.
+      BindingMap file;
+      file.push(slotted(pair.rows[0], 0));
+      file.push(slotted(pair.rows[1], 1));
+      file.finalize();
+      BindingMap::Entry read[2] = {pair.rows[first], pair.rows[1 - first]};
+      read[0].stageMask = BindingMap::kStageVertex;
+      read[1].stageMask = BindingMap::kStageFragment;
+      HandModule vertex;
+      vertex.m_entryRegisters = registersOf(slotted(read[0], 0));
+      HandModule fragment;
+      fragment.m_entryRegisters = registersOf(slotted(read[1], 0));
+
+      BindingMap map = file;
+      applyEntryRegisters(map, &vertex, &fragment, nullptr);
+      REQUIRE(map.size() == (pair.apart ? 2 : 1));
+      uint8_t stages = 0;
+      for (size_t i = 0; i < map.size(); ++i)
+      {
+        const BindingMap::Entry& e = map.at(i);
+        if (pair.apart)
+        {
+          const size_t reader = sameLayoutRow(e, read[0]) ? 0 : 1;
+          CHECK(sameLayoutRow(e, read[reader]));
+          CHECK(e.stageMask == read[reader].stageMask);
+        }
+        for (size_t stage = 0; stage < 3; ++stage)
+        {
+          const bool reads = (e.stageMask & (1u << stage)) != 0;
+          CHECK(e.backendSlot[stage] == (reads ? 0 : BindingMap::kAbsent));
+        }
+        stages |= e.stageMask;
+      }
+      CHECK(stages == (BindingMap::kStageVertex | BindingMap::kStageFragment));
+      if (!pair.apart)
+      {
+        CHECK(
+            map.at(0).minBindingSize ==
+            std::max(pair.rows[0].minBindingSize, pair.rows[1].minBindingSize));
+      }
+
+      // Rows left apart are rows no one layout entry passes the check with.
+      bool taken = false;
+      for (const BindingMap::Entry& e : pair.rows)
+      {
+        rcp<BindGroupLayout> layout = makeBindGroupLayoutFromBindingMap(
+            ctx,
+            registersOf(e),
+            0);
+        REQUIRE(layout != nullptr);
+        BindGroupLayout* layouts[] = {layout.get()};
+        taken = taken ||
+                validateLayoutsAgainstBindingMap(file, layouts, 1, nullptr);
+      }
+      CHECK(taken != pair.apart);
+    }
+    ++index;
+  }
+}
+
+// A row the registers describe differently from the file would leave the
+// pipeline with a row no stage binds.
+TEST_CASE(
+    "entry registers keep every row of a baked file's pipelines",
+    "[ore][entry_layout]")
+{
+  size_t pipelines = 0;
+  for (size_t i = 0; i < ore_compute_shaders::kShaderCount; ++i)
+  {
+    const auto modules = hlslModules(bakedFixture(i));
+    for (const BakedEntry& a : modules)
+    {
+      INFO(ore_compute_shaders::kShaderNames[i] << " " << a.name);
+      if (a.stage == ShaderStage::compute)
+      {
+        checkRowsKept(
+            bindingMapForComputeEntry(a.module.get(), "main"),
+            nullptr,
+            nullptr,
+            a.module.get());
+        ++pipelines;
+      }
+      if (a.stage != ShaderStage::vertex)
+        continue;
+      for (const BakedEntry& b : modules)
+      {
+        if (b.stage != ShaderStage::fragment)
+          continue;
+        INFO(b.name);
+        checkRowsKept(
+            bindingMapForEntries(
+                a.module.get(),
+                "main",
+                b.module.get(),
+                "main"),
+            a.module.get(),
+            b.module.get(),
+            nullptr);
+        ++pipelines;
+      }
+    }
+  }
+  CHECK(pipelines > 20);
+}

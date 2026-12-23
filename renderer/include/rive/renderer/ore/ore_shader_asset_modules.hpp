@@ -123,6 +123,24 @@ std::vector<Record> moduleRecords(
   return module;
 }
 
+// Whether `registers` holds one map for each of `entries`, in their order.
+inline bool registersMatchEntries(
+    const std::vector<RstbEntryView>& registers,
+    const std::vector<RstbEntryView>& entries)
+{
+  return registers.size() == entries.size() &&
+         std::equal(
+             registers.begin(),
+             registers.end(),
+             entries.begin(),
+             [](const RstbEntryView& a, const RstbEntryView& b) {
+               // A map that does not parse would leave its stage unbound.
+               BindingMap map;
+               return a.stage == b.stage && a.logical == b.logical &&
+                      BindingMap::fromBlob(a.source, a.sourceSize, &map);
+             });
+}
+
 // Calls visit(desc, first, count, entries) once per module the asset's variant
 // for target builds: one per entry on per entry targets (GLSL, HLSL), else
 // one shared by entries [first, first + count). visit returns false to stop.
@@ -137,6 +155,25 @@ bool visitShaderAssetModules(
     bool observed = true)
 {
   auto blob = asset.findShader(static_cast<uint8_t>(target));
+  std::vector<RstbEntryView> entryRegisters;
+  bool ownRegisters = false;
+  if (target == ShaderTarget::hlsl)
+  {
+    auto perEntry = asset.findShader(kHlslEntriesTarget);
+    if (!perEntry.empty())
+    {
+      blob = perEntry;
+      ownRegisters = true;
+      auto registers = asset.findShader(kHlslEntryRegistersTarget);
+      if (!parsePerEntryContainer(
+              registers.data(),
+              static_cast<uint32_t>(registers.size()),
+              entryRegisters))
+      {
+        return false;
+      }
+    }
+  }
   if (blob.empty())
   {
     return false;
@@ -170,7 +207,8 @@ bool visitShaderAssetModules(
   const uint32_t blobSize = static_cast<uint32_t>(blob.size());
   if (target == ShaderTarget::glsl || target == ShaderTarget::hlsl)
   {
-    if (!parsePerEntryContainer(blob.data(), blobSize, entries))
+    if (!parsePerEntryContainer(blob.data(), blobSize, entries) ||
+        (ownRegisters && !registersMatchEntries(entryRegisters, entries)))
     {
       return false;
     }
@@ -199,6 +237,11 @@ bool visitShaderAssetModules(
         entryDesc.hlslSource = reinterpret_cast<const char*>(entry.source);
         entryDesc.hlslSourceSize = entry.sourceSize;
         entryDesc.hlslEntryPoint = entry.physical.c_str();
+        if (ownRegisters)
+        {
+          entryDesc.hlslRegisterBytes = entryRegisters[i].source;
+          entryDesc.hlslRegisterSize = entryRegisters[i].sourceSize;
+        }
       }
       else
       {

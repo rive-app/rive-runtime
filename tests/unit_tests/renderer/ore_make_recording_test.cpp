@@ -152,7 +152,7 @@ TEST_CASE(
 TEST_CASE("shader module desc fields are all accounted for", "[ore][cmd]")
 {
   ShaderModuleDesc desc{};
-  auto& [code, codeSize, language, stage, label, hlslSource, hlslSourceSize, hlslEntryPoint, bindingMapBytes, bindingMapSize, texSamplerPairBytes, texSamplerPairSize, entryBindingBytes, entryBindingSize, workgroupBytes, workgroupBytesSize, fragmentOutputBytes, fragmentOutputBytesSize, glFixupBytes, glFixupSize, shaderAssetId, deferBuildCheck] =
+  auto& [code, codeSize, language, stage, label, hlslSource, hlslSourceSize, hlslEntryPoint, hlslRegisterBytes, hlslRegisterSize, bindingMapBytes, bindingMapSize, texSamplerPairBytes, texSamplerPairSize, entryBindingBytes, entryBindingSize, workgroupBytes, workgroupBytesSize, fragmentOutputBytes, fragmentOutputBytesSize, glFixupBytes, glFixupSize, shaderAssetId, deferBuildCheck] =
       desc;
   (void)code;
   (void)codeSize;
@@ -162,6 +162,8 @@ TEST_CASE("shader module desc fields are all accounted for", "[ore][cmd]")
   (void)hlslSource;
   (void)hlslSourceSize;
   (void)hlslEntryPoint;
+  (void)hlslRegisterBytes;
+  (void)hlslRegisterSize;
   (void)bindingMapBytes;
   (void)bindingMapSize;
   (void)texSamplerPairBytes;
@@ -192,7 +194,7 @@ public:
   bool captured = false;
   ShaderModuleDesc desc{};
   std::vector<uint8_t> code, bindingMap, texSamplerPair, entryBindings, glFixup;
-  std::vector<uint8_t> workgroups, fragmentOutputs;
+  std::vector<uint8_t> workgroups, fragmentOutputs, hlslRegisters;
   std::string label, hlslSource, hlslEntryPoint;
 
   rive::rcp<ShaderModule> makeShaderModule(const ShaderModuleDesc& d) override
@@ -211,6 +213,7 @@ public:
     copy(d.workgroupBytes, d.workgroupBytesSize, workgroups);
     copy(d.fragmentOutputBytes, d.fragmentOutputBytesSize, fragmentOutputs);
     copy(d.glFixupBytes, d.glFixupSize, glFixup);
+    copy(d.hlslRegisterBytes, d.hlslRegisterSize, hlslRegisters);
     label = d.label != nullptr ? d.label : "";
     hlslSource = d.hlslSource != nullptr ? d.hlslSource : "";
     hlslEntryPoint = d.hlslEntryPoint != nullptr ? d.hlslEntryPoint : "";
@@ -278,6 +281,7 @@ TEST_CASE(
   const uint8_t uses[4] = {1, 1, 0, 0};
   const uint8_t groups[5] = {1, 0, 0, 6, 6};
   const uint8_t written[3] = {1, 0, 0};
+  const uint8_t registers[2] = {7, 8};
 
   ShaderModuleDesc sent{};
   sent.code = code;
@@ -288,6 +292,8 @@ TEST_CASE(
   sent.hlslSource = "float4 main() : SV_Target { return 0; }";
   sent.hlslSourceSize = (uint32_t)strlen(sent.hlslSource);
   sent.hlslEntryPoint = "main";
+  sent.hlslRegisterBytes = registers;
+  sent.hlslRegisterSize = sizeof(registers);
   sent.bindingMapBytes = bmap;
   sent.bindingMapSize = sizeof(bmap);
   sent.texSamplerPairBytes = pairs;
@@ -330,6 +336,10 @@ TEST_CASE(
   CHECK(ctx.label == "every_field");
   CHECK(ctx.hlslSource == sent.hlslSource);
   CHECK(ctx.hlslEntryPoint == "main");
+  CHECK(got.hlslRegisterSize == sent.hlslRegisterSize);
+  CHECK(
+      ctx.hlslRegisters ==
+      std::vector<uint8_t>(registers, registers + sizeof(registers)));
   CHECK(got.bindingMapSize == sent.bindingMapSize);
   CHECK(ctx.bindingMap == std::vector<uint8_t>(bmap, bmap + sizeof(bmap)));
   CHECK(got.texSamplerPairSize == sent.texSamplerPairSize);

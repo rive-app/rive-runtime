@@ -236,8 +236,19 @@ Shader handWrittenShader(Context& ctx)
 }
 #endif
 
+// How a baked shader's HLSL entries are numbered. `perFile` drops their own
+// registers, as a bake from before them reads.
+enum class Registers
+{
+  perEntry,
+  perFile,
+};
+
 // Shader `index` of ore_compute_shaders.rstb.hpp, baked from WGSL.
-Shader bakedShaderAt(Context& ctx, size_t index)
+Shader bakedShaderAt(
+    Context& ctx,
+    size_t index,
+    Registers registers = Registers::perEntry)
 {
   const uint32_t* offsets = ore_compute_shaders::kShaderOffsets;
   ShaderAsset asset;
@@ -270,8 +281,14 @@ Shader bakedShaderAt(Context& ctx, size_t index)
           }
           shader.modules.resize(entries.size());
         }
+        ShaderModuleDesc numbered = desc;
+        if (registers == Registers::perFile)
+        {
+          numbered.hlslRegisterBytes = nullptr;
+          numbered.hlslRegisterSize = 0;
+        }
         // Direct3D compiles each entry point as a module of its own.
-        rcp<ShaderModule> module = ctx.makeShaderModule(desc);
+        rcp<ShaderModule> module = ctx.makeShaderModule(numbered);
         for (uint32_t i = first; i < first + count; ++i)
           shader.modules[i] = module;
         return true;
@@ -2827,8 +2844,8 @@ void drawFromNinthRegisters(TestingWindow* window)
   expectCenterPixel(window, canvas.get(), kGreen);
 }
 
-// A shader file's thirteenth uniform buffer lands on the register our own
-// cbuffers start at on Direct3D, which refuses a pipeline that reads it.
+// A file may hold more uniform buffers than Direct3D leaves one shader, each
+// entry counting its own. Numbered per file the thirteenth is refused there.
 void drawFromThirteenthUniform(TestingWindow* window)
 {
   window->resize(kSize, kSize);
@@ -2854,10 +2871,6 @@ void drawFromThirteenthUniform(TestingWindow* window)
     uniforms[i] = {i == 0 ? 0 : i - 1, values[i].get(), 0, 0};
   }
 
-  const TestingWindow::Backend backend = TestingWindow::backend();
-  const bool pipelineRefused = backend == TestingWindow::Backend::d3d ||
-                               backend == TestingWindow::Backend::d3d12;
-  const char* const kRefusal = "is register 12, past the 12";
   const Shader shader = bakedShaderAt(ctx, 28);
   rcp<RenderCanvas> canvases[kDraws];
   rcp<TextureView> targets[kDraws];
@@ -2881,15 +2894,7 @@ void drawFromThirteenthUniform(TestingWindow* window)
         kGroups,
         &error);
     INFO("makePipeline " << d << ": " << error);
-    if (pipelineRefused && d == 1)
-    {
-      CHECK(pipelines[d] == nullptr);
-      CHECK(error.find(kRefusal) != std::string::npos);
-    }
-    else
-    {
-      REQUIRE(pipelines[d] != nullptr);
-    }
+    REQUIRE(pipelines[d] != nullptr);
     BindGroupDesc descs[kGroups];
     descs[0].ubos = uniforms;
     descs[0].uboCount = 1;
@@ -2905,8 +2910,11 @@ void drawFromThirteenthUniform(TestingWindow* window)
     }
   }
 
-  if (pipelineRefused)
+  const TestingWindow::Backend backend = TestingWindow::backend();
+  if (backend == TestingWindow::Backend::d3d ||
+      backend == TestingWindow::Backend::d3d12)
   {
+    const Shader old = bakedShaderAt(ctx, 28, Registers::perFile);
     // A layout from another shader file can number the thirteenth lower.
     std::vector<BindGroupLayoutEntry> entries = layouts[1][1]->entries();
     for (BindGroupLayoutEntry& entry : entries)
@@ -2918,11 +2926,11 @@ void drawFromThirteenthUniform(TestingWindow* window)
     rcp<BindGroupLayout> lower = ctx.makeBindGroupLayout(lowerDesc);
     REQUIRE(lower != nullptr);
     BindGroupLayout* borrowed[kGroups] = {layouts[1][0].get(), lower.get()};
-    const std::string vertex = shader.physical("vs_cover");
-    const std::string fragment = shader.physical(kFragments[1]);
+    const std::string vertex = old.physical("vs_cover");
+    const std::string fragment = old.physical(kFragments[1]);
     PipelineDesc desc{};
-    desc.vertexModule = shader.moduleFor("vs_cover");
-    desc.fragmentModule = shader.moduleFor(kFragments[1]);
+    desc.vertexModule = old.moduleFor("vs_cover");
+    desc.fragmentModule = old.moduleFor(kFragments[1]);
     desc.vertexEntryPoint = vertex.c_str();
     desc.fragmentEntryPoint = fragment.c_str();
     desc.topology = PrimitiveTopology::triangleList;
@@ -2934,12 +2942,11 @@ void drawFromThirteenthUniform(TestingWindow* window)
     rcp<Pipeline> refused = ctx.makePipeline(desc, &error);
     INFO("makePipeline with a borrowed layout: " << error);
     CHECK(refused == nullptr);
-    CHECK(error.find(kRefusal) != std::string::npos);
+    CHECK(error.find("is register 12, past the 12") != std::string::npos);
   }
 
-  const uint32_t drawn = pipelineRefused ? 1 : kDraws;
   beginOreFrame(window, oreGM, renderContext);
-  for (uint32_t d = 0; d < drawn; ++d)
+  for (uint32_t d = 0; d < kDraws; ++d)
   {
     auto pass = ctx.beginRenderPass(clearInto(targets[d].get()));
     REQUIRE(pass != nullptr);
@@ -2947,7 +2954,8 @@ void drawFromThirteenthUniform(TestingWindow* window)
     pass->setPipeline(pipelines[d].get());
     for (uint32_t g = 0; g < kGroups; ++g)
       pass->setBindGroup(g, groups[d][g].get());
-    pass->draw(3);
+    // Counted from 0, as Direct3D does without our rewrite, nothing covers.
+    pass->draw(3, 1, 3);
     pass->finish();
   }
   INFO("frame: " << ctx.lastError());
@@ -2955,7 +2963,7 @@ void drawFromThirteenthUniform(TestingWindow* window)
   oreGM.endFrame(renderContext);
   window->endFrame();
   const uint8_t kGreen[3] = {0, 255, 0};
-  for (uint32_t d = 0; d < drawn; ++d)
+  for (uint32_t d = 0; d < kDraws; ++d)
     expectCenterPixel(window, canvases[d].get(), kGreen);
 }
 
@@ -2967,21 +2975,49 @@ void drawFromFilesNumberedApart(TestingWindow* window)
   ore_gm::OreGMContext oreGM;
   REQUIRE(oreGM.ensureContext(renderContext));
   Context& ctx = *renderContext->getOreContext();
-  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
-  REQUIRE(canvas != nullptr);
-  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
-  REQUIRE(target != nullptr);
+  constexpr uint32_t kDraws = 2;
+  rcp<RenderCanvas> canvases[kDraws];
+  rcp<TextureView> targets[kDraws];
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    canvases[d] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvases[d] != nullptr);
+    targets[d] = ctx.wrapCanvasTexture(canvases[d].get());
+    REQUIRE(targets[d] != nullptr);
+  }
 
   const Shader vertex = bakedShaderAt(ctx, 32);
   const Shader fragment = bakedShaderAt(ctx, 33);
   rcp<BindGroupLayout> layout;
-  rcp<Pipeline> pipeline = drawPipelineFor(
+  rcp<Pipeline> pipelines[kDraws];
+  pipelines[0] = drawPipelineFor(
       ctx,
       vertex.moduleFor("vs_both"),
       vertex.physical("vs_both"),
       fragment.moduleFor("fs_both"),
       fragment.physical("fs_both"),
       layout);
+
+  // The same layout, and so the same bind group, serves a fragment entry that
+  // reads the shared uniform alone, from the first register where registers
+  // count per entry point.
+  const std::string both = vertex.physical("vs_both");
+  const std::string plain = fragment.physical("fs_plain");
+  BindGroupLayout* shared = layout.get();
+  PipelineDesc plainDesc{};
+  plainDesc.vertexModule = vertex.moduleFor("vs_both");
+  plainDesc.fragmentModule = fragment.moduleFor("fs_plain");
+  plainDesc.vertexEntryPoint = both.c_str();
+  plainDesc.fragmentEntryPoint = plain.c_str();
+  plainDesc.topology = PrimitiveTopology::triangleList;
+  plainDesc.colorTargets[0].format = TextureFormat::rgba8unorm;
+  plainDesc.colorCount = 1;
+  plainDesc.bindGroupLayouts = &shared;
+  plainDesc.bindGroupLayoutCount = 1;
+  std::string plainError;
+  pipelines[1] = ctx.makePipeline(plainDesc, &plainError);
+  INFO("makePipeline for fs_plain: " << plainError);
+  REQUIRE(pipelines[1] != nullptr);
 
   // Read from the other's register, the vertex stage would scale by 0 and
   // the fragment stage would show red.
@@ -2992,14 +3028,14 @@ void drawFromFilesNumberedApart(TestingWindow* window)
       BufferUsage::uniform,
       kTint,
       sizeof(kTint));
-  rcp<Buffer> both = makeBuffer(
+  rcp<Buffer> scale = makeBuffer(
       ctx,
       BufferUsage::uniform,
       kBoth,
       sizeof(kBoth));
   const BindGroupDesc::UBOEntry uniforms[] = {
       {0, tint.get(), 0, 0},
-      {1, both.get(), 0, 0}};
+      {1, scale.get(), 0, 0}};
   BindGroupDesc groupDesc;
   groupDesc.layout = layout.get();
   groupDesc.ubos = uniforms;
@@ -3009,19 +3045,23 @@ void drawFromFilesNumberedApart(TestingWindow* window)
   REQUIRE(group != nullptr);
 
   beginOreFrame(window, oreGM, renderContext);
-  auto pass = ctx.beginRenderPass(clearInto(target.get()));
-  REQUIRE(pass != nullptr);
-  pass->setViewport(0, 0, kSize, kSize);
-  pass->setPipeline(pipeline.get());
-  pass->setBindGroup(0, group.get());
-  pass->draw(3);
-  pass->finish();
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    auto pass = ctx.beginRenderPass(clearInto(targets[d].get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(pipelines[d].get());
+    pass->setBindGroup(0, group.get());
+    pass->draw(3);
+    pass->finish();
+  }
   INFO("frame: " << ctx.lastError());
   CHECK(ctx.lastError().empty());
   oreGM.endFrame(renderContext);
   window->endFrame();
-  const uint8_t kShown[3] = {0, 102, 204};
-  expectCenterPixel(window, canvas.get(), kShown);
+  const uint8_t kShown[kDraws][3] = {{0, 102, 204}, {0, 102, 0}};
+  for (uint32_t d = 0; d < kDraws; ++d)
+    expectCenterPixel(window, canvases[d].get(), kShown[d]);
 }
 
 // WebGPU lets a compute pipeline take a layout reflected from another shader
@@ -8050,7 +8090,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "ore metal refuses a thirteenth uniform buffer only on Direct3D",
+    "ore metal draws from the thirteenth uniform buffer of a shader file",
     "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, drawFromThirteenthUniform) == 0)
@@ -8364,7 +8404,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "ore vulkan refuses a thirteenth uniform buffer only on Direct3D",
+    "ore vulkan draws from the thirteenth uniform buffer of a shader file",
     "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawFromThirteenthUniform) == 0)
@@ -8681,7 +8721,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "ore d3d11 refuses a thirteenth uniform buffer only on Direct3D",
+    "ore d3d11 draws from the thirteenth uniform buffer of a shader file",
     "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, drawFromThirteenthUniform) == 0)
@@ -8994,7 +9034,7 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "ore d3d12 refuses a thirteenth uniform buffer only on Direct3D",
+    "ore d3d12 draws from the thirteenth uniform buffer of a shader file",
     "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawFromThirteenthUniform) == 0)
