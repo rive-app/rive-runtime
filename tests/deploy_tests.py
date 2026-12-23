@@ -388,6 +388,10 @@ class ToolServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
         else:
             self.host = "localhost" # Desktop and Android (with "adb reverse") can use local ports.
         address = (self.host, 0) # let the kernel give us a port
+        # Optional comma list of client IPs allowed to connect (e.g. the phone, with --remote).
+        self.allowed_clients = {c.strip() for c in
+                                os.environ.get("RIVE_TEST_HARNESS_ALLOWED_CLIENTS", "").split(",")
+                                if c.strip()}
         self.shutdown_event = None
         self.claimed_gm_tests_lock = threading.Lock()
         # "Claim" the skipped tests upfront so they don't get drawn.
@@ -443,6 +447,12 @@ class ToolServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
                 print("ADB reverse port forwarding established on port %u for HTTP server" % http_port,
                       flush=True)
 
+
+    def verify_request(self, request, client_address):
+        if self.allowed_clients and client_address[0] not in self.allowed_clients:
+            print("[server] Rejected connection from %s" % client_address[0], flush=True)
+            return False
+        return True
 
     # Simple utility to wait until a TCP client tells the server it has finished.
     def wait_for_shutdown_event(self, timeout=threading.TIMEOUT_MAX):
@@ -509,7 +519,10 @@ class TestHarnessRequestHandler(socketserver.BaseRequestHandler):
                     break
 
                 elif requesttype == TestHarnessRequestHandler.REQUEST_TYPE_IMAGE_UPLOAD:
-                    destination = os.path.join(args.outdir, self.recv_string())
+                    outdir = os.path.realpath(args.outdir)
+                    destination = os.path.realpath(os.path.join(outdir, self.recv_string()))
+                    if not destination.startswith(outdir + os.sep):
+                        raise ValueError("upload outside %s: %s" % (outdir, destination))
 
                     with open(destination, "wb") as pngfile:
                         while True:
