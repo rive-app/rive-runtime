@@ -1747,7 +1747,6 @@ DepthState get_depth_state(
     case DrawType::stencilMidpointFanWinding:
     case DrawType::stencilOuterCubicBorrowedCoverage:
     case DrawType::stencilOuterCubicWinding:
-    case DrawType::clipReset:
       return {.depthTestEnabled = true, .depthWriteEnabled = false};
       break;
 
@@ -1776,8 +1775,22 @@ DepthState get_depth_state(
 
     case DrawType::depthStrokes:
     case DrawType::depthAAStrokes:
-      return {.depthTestEnabled = true, .depthWriteEnabled = true};
+      return {
+          .depthTestEnabled = true,
+          // Clip updates can't write depth or else they would occlude their
+          // readers. (Their Z index, for the sake of Hi-Z depth rejection
+          // optimizations, is the max Z index of all readers.)
+          .depthWriteEnabled = !enums::is_flag_set(
+              drawContents,
+              DrawContents::clipUpdate),
+      };
       break;
+
+    case DrawType::clipReset:
+      // Clip resets work entirely in stencil. The existing stencil data was
+      // already occluded by depth, so now we just need to look at what ended up
+      // in the stencil buffer.
+      return {.depthTestEnabled = false, .depthWriteEnabled = false};
 
     case DrawType::renderPassInitialize:
     case DrawType::renderPassResolve:

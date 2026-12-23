@@ -2047,7 +2047,22 @@ void RenderContext::LogicalFlush::writeResources()
       assert(baseDrawGroupIdx > 0);
       assert(size_t(baseDrawGroupIdx) < baseDrawGroupContents.size());
       baseDrawGroupContents[baseDrawGroupIdx] |= draw->combinedDrawContents();
-      maxZIndex = std::max(maxZIndex, baseDrawGroupIdx);
+      // All subpasses share the same Z index, even if they are in different
+      // drawGroups.
+      const int16_t drawZIndex = baseDrawGroupIdx;
+      // Update any clips we read so they account for our Z index.
+      for (uint32_t clipID = draw->isClipUpdate() ? 0 : draw->clipID();
+           clipID != 0;)
+      {
+        auto& clipInfo = getWritableClipInfo(clipID);
+        clipInfo.maxReaderZIndex = std::max(
+            clipInfo.maxReaderZIndex,
+            drawZIndex);
+        // Clips also need to consider Z indices of draws that read their nested
+        // clips.
+        clipID = clipInfo.parentClipID;
+      }
+      maxZIndex = std::max(maxZIndex, drawZIndex);
       const auto textureHash = (draw->imageTexture() != nullptr)
                                    ? draw->imageTexture()->textureResourceHash()
                                    : 0;
@@ -2319,15 +2334,23 @@ void RenderContext::LogicalFlush::writeResources()
                                         ? drawGroup
                                         : drawGroup - keySubpassIdx;
       assert(baseDrawGroup > 0);
-      const uint32_t zIndex = uint32_t(baseDrawGroup) << zIndexShift;
+      Draw* draw = m_perFrame->m_draws[drawIndex].get();
+      int16_t drawZIndex = baseDrawGroup;
+      if (draw->isClipUpdate() && draw->clipID() != 0)
+      {
+        // A clip update can only be Z-occluded by paths that also Z-occlude
+        // every one of its readers.
+        drawZIndex = getClipInfo(draw->clipID()).maxReaderZIndex;
+        // Every clip has a reader. And readers are always at a higher Z index.
+        assert(drawZIndex > baseDrawGroup);
+      }
+      const uint32_t zIndex = uint32_t(drawZIndex) << zIndexShift;
       assert(zIndex < (1u << DEPTH_Z_INDEX_BIT_COUNT));
 
       // Negative keys are a prepass, which pushToRenderContext() indexes
       // negatively.
       const int8_t signedSubpassIdx = signedKey < 0 ? -1 - keySubpassIdx
                                                     : keySubpassIdx;
-
-      Draw* draw = m_perFrame->m_draws[drawIndex].get();
 
       assert(
           (allSubpassesInSameDrawGroup

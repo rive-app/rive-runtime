@@ -699,6 +699,12 @@ private:
       // (Initialized with a maximally negative rectangle whose union with
       // any other rectangle will be equal to that same rectangle.)
       AABBu16 readBounds = AABBu16::makeMaximallyNegative();
+
+      // Highest Z index (before zIndexShift) of any draw that reads the clip
+      // (including readers of clips nested inside it). Clip updates can only be
+      // occluded by a solid front-to-back path if every reader will also be
+      // occluded.
+      int16_t maxReaderZIndex = 0;
     };
 
     const ClipInfo& getClipInfo(uint32_t clipID)
