@@ -1,4 +1,5 @@
 #ifdef WITH_RIVE_TEXT
+#include <functional>
 #include "rive/animation/listener_fire_event.hpp"
 #include "rive/animation/listener_types/listener_input_type_keyboard.hpp"
 #include "rive/animation/listener_types/listener_input_type_text.hpp"
@@ -866,6 +867,37 @@ TEST_CASE("a capture drag's release stays off the claimed field", "[capture]")
   scene.machine->advanceAndApply(0.0f);
   CHECK_FALSE(scene.a.flag("fieldReleased"));
   // Then the field's hover catches up with the pointer.
+  CHECK(scene.a.flag("fieldHovered"));
+}
+
+TEST_CASE(
+    "a capture drag released under an outside host's pass leaves its event "
+    "alive",
+    "[capture][drawing_pass]")
+{
+  auto file = ReadRiveFile("assets/capture_listeners.riv");
+  capture(file.get(), "Host", "Slot A Drag");
+  stopPropagation(file.get(), "Host", "Slot A Drag");
+  HostScene scene(file.get());
+  // As the editor's Dart root walks it, a pass named for each event. The
+  // release ends the drag while the event is still beginning, and the move
+  // that follows used to end that event under it.
+  auto hosted = [&](const std::function<void()>& send) {
+    auto dispatch = StateMachineInstance::beginHostHitDispatch();
+    StateMachineInstance::hostHitPass(0, dispatch);
+    send();
+    StateMachineInstance::hostHitPass(drawing_pass::none, 0);
+  };
+  const Vec2D dragged = kOnFieldAViewport + Vec2D(5.0f, 0.0f);
+  hosted([&] { scene.machine->pointerDown(kOnFieldAViewport); });
+  hosted([&] { scene.machine->pointerMove(dragged); });
+  scene.machine->advanceAndApply(0.0f);
+  CHECK(scene.flag("slotADragged"));
+  hosted([&] { scene.machine->pointerUp(dragged); });
+  scene.machine->advanceAndApply(0.0f);
+  // Later events still arrive.
+  hosted([&] { scene.machine->pointerMove(kOnFieldAViewport); });
+  scene.machine->advanceAndApply(0.0f);
   CHECK(scene.a.flag("fieldHovered"));
 }
 

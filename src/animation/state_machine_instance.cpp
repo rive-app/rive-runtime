@@ -4342,6 +4342,8 @@ HitResult StateMachineInstance::listenerPass(
     // its rows again in each of its other passes.
     extras.passEventTakenWhole = s_hitPass.dispatch;
   }
+  // Beginning the event runs capture listeners, which can send one too.
+  extras.passEventWalks++;
   if (extras.passEvent == nullptr)
   {
     extras.passEvent = std::make_unique<ListenerEvent>(
@@ -4351,7 +4353,6 @@ HitResult StateMachineInstance::listenerPass(
     beginListeners(*extras.passEvent);
   }
   ListenerEvent& event = *extras.passEvent;
-  extras.passEventWalks++;
   const HitResult result = processListeners(
       event,
       pass,
