@@ -41,12 +41,12 @@ static bool isPlainDepthSampler(GLenum type)
          type == GL_SAMPLER_CUBE;
 }
 
-static uint32_t firstFreeTextureUnit(const Pipeline& pipeline)
+static uint32_t firstFreeTextureUnit(const BindingMap& map)
 {
   uint32_t free = 0;
-  for (size_t i = 0; i < pipeline.m_bindingMap.size(); ++i)
+  for (size_t i = 0; i < map.size(); ++i)
   {
-    const BindingMap::Entry& e = pipeline.m_bindingMap.at(i);
+    const BindingMap::Entry& e = map.at(i);
     if (slotSpace(e.kind) != SlotSpace::texture)
       continue;
     for (uint16_t slot : e.backendSlot)
@@ -69,13 +69,15 @@ struct SamplerUniform
 };
 } // namespace
 
-bool PipelineGL::separateShadowUnits(std::string* error)
+bool GLShadowUnits::separate(
+    GLuint program,
+    const BindingMap& map,
+    std::string* error)
 {
-  const GLuint program = m_glProgram;
   GLint count = 0;
   glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
   std::vector<SamplerUniform> uniforms;
-  bool shadows = false;
+  bool anyShadow = false;
   for (GLint i = 0; i < count; ++i)
   {
     char name[256] = {};
@@ -86,10 +88,10 @@ bool PipelineGL::separateShadowUnits(std::string* error)
     if (size != 1 || (!shadow && !isPlainDepthSampler(type)))
       continue;
     uniforms.push_back({name, shadow});
-    shadows |= shadow;
+    anyShadow |= shadow;
   }
   // Querying a uniform is a round trip on WebGL, so only where it can matter.
-  if (!shadows)
+  if (!anyShadow)
     return true;
   // Emscripten resolves a uniform location against the current program, not
   // the one passed in, so the program is current before the first query.
@@ -102,13 +104,13 @@ bool PipelineGL::separateShadowUnits(std::string* error)
 
   GLint units = 0;
   glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
-  uint32_t next = firstFreeTextureUnit(*this);
+  uint32_t next = firstFreeTextureUnit(map);
   for (const SamplerUniform& shadow : uniforms)
   {
     const auto unit = static_cast<uint16_t>(shadow.unit);
     if (!shadow.shadow || comparesAt(unit))
       continue;
-    m_shadowUnits.push_back(unit);
+    shadows.push_back(unit);
     bool moved = false;
     for (const SamplerUniform& plain : uniforms)
     {
@@ -126,7 +128,7 @@ bool PipelineGL::separateShadowUnits(std::string* error)
       moved = true;
     }
     if (moved)
-      m_unitTwins.push_back({unit, static_cast<uint16_t>(next++)});
+      twins.push_back({unit, static_cast<uint16_t>(next++)});
   }
   glUseProgram(0);
   return true;

@@ -9,10 +9,9 @@
 
 #include "ore_test_backends.hpp"
 
-// Ore's GL runs no compute, so a build with GL alone takes only what draws.
 #if defined(ORE_BACKEND_METAL) || defined(ORE_BACKEND_VK) ||                   \
     defined(ORE_BACKEND_D3D11) || defined(ORE_BACKEND_D3D12) ||                \
-    defined(ORE_BACKEND_WGPU)
+    defined(ORE_BACKEND_GL) || defined(ORE_BACKEND_WGPU)
 #define ORE_TEST_COMPUTE
 #endif
 
@@ -494,18 +493,24 @@ rcp<Buffer> makeBuffer(
   return buffer;
 }
 
-// Only an old Android driver may keep compute off, and the tests skip there.
+// Only an old Android driver or a GL context below OpenGL ES 3.1 may keep
+// compute off, and the tests skip there.
 bool lacksCompute(Context& ctx)
 {
   const Features& features = ctx.features();
   REQUIRE(features.computeShaders == features.storageBuffers);
 #ifdef __ANDROID__
-  if (!features.computeShaders)
+  const bool mayLack = true;
+#else
+  const bool mayLack = TestingWindow::backend() == TestingWindow::Backend::gl ||
+                       TestingWindow::backend() ==
+                           TestingWindow::Backend::angle;
+#endif
+  if (mayLack && !features.computeShaders)
   {
     WARN("this driver keeps compute and storage off; skipping");
     return true;
   }
-#endif
   REQUIRE(features.computeShaders);
   return false;
 }
@@ -605,8 +610,11 @@ void computeIntoStorage(
   error.clear();
 
   const RenderPassDesc passDesc = clearInto(target.get());
-  // Direct3D 11 has no command buffer for a frame to open, so it draws.
-  if (TestingWindow::backend() != TestingWindow::Backend::d3d)
+  // Direct3D 11, GL and ANGLE have no command buffer for a frame to open, so
+  // they draw.
+  if (TestingWindow::backend() != TestingWindow::Backend::d3d &&
+      TestingWindow::backend() != TestingWindow::Backend::gl &&
+      TestingWindow::backend() != TestingWindow::Backend::angle)
   {
     CHECK(ctx.beginRenderPass(passDesc, &error) == nullptr);
     CHECK(error.find("no frame is open") != std::string::npos);
@@ -5707,12 +5715,20 @@ void writeStorageTextures(TestingWindow* window, bool refusesLateStorageTexture)
   besideView.baseMipLevel = 1;
   rcp<TextureView> seen = ctx.makeTextureView(besideView);
   REQUIRE(seen != nullptr);
+  TextureViewDesc firstMipDesc{};
+  firstMipDesc.texture = beside.get();
+  firstMipDesc.mipCount = 1;
+  rcp<TextureView> firstMip = ctx.makeTextureView(firstMipDesc);
+  REQUIRE(firstMip != nullptr);
 
   // An array, then a cube whose first two faces stand in for its layers.
   for (const TextureType layeredType :
        {TextureType::array2D, TextureType::cube})
   {
     const bool cube = layeredType == TextureType::cube;
+    // The check samples the cube's faces through a 2D array view.
+    if (cube && !ctx.features().textureViewSampling)
+      continue;
     // Two layers of known texels, so a store to the wrong one shows.
     TextureDesc layeredDesc{};
     layeredDesc.width = kStored;
@@ -5811,6 +5827,23 @@ void writeStorageTextures(TestingWindow* window, bool refusesLateStorageTexture)
     rcp<BindGroup> seeGroup = groupOf(seeLayout.get(), {{2, seen.get()}});
 
     beginOreFrame(window, oreGM, renderContext);
+    // Sampled by its first mip alone, the texture still takes the store to
+    // its second.
+    rcp<BindGroup> firstMipGroup = groupOf(
+        checkLayout.get(),
+        {{3, marks.get()},
+         {4, ids.get()},
+         {5, firstMip.get()},
+         {6, layers.get()},
+         {8, ids.get()}});
+    auto sampling = ctx.beginRenderPass(clearInto(target.get()));
+    REQUIRE(sampling != nullptr);
+    sampling->setPipeline(check.get());
+    sampling->setBindGroup(0, firstMipGroup.get());
+    sampling->draw(3);
+    sampling->finish();
+    INFO("sampling: " << ctx.lastError());
+    CHECK(ctx.lastError().empty());
     std::string error;
     auto compute = ctx.beginComputePass({}, &error);
     INFO("beginComputePass: " << error);
@@ -5921,7 +5954,8 @@ void writeStorageTextures(TestingWindow* window, bool refusesLateStorageTexture)
 }
 
 #if defined(ORE_BACKEND_METAL) || defined(ORE_BACKEND_D3D11) ||                \
-    defined(ORE_BACKEND_D3D12) || defined(ORE_BACKEND_WGPU)
+    defined(ORE_BACKEND_D3D12) || defined(ORE_BACKEND_GL) ||                   \
+    defined(ORE_BACKEND_WGPU)
 void writeStorageTexturesFreely(TestingWindow* window)
 {
   writeStorageTextures(window, false);
@@ -9459,6 +9493,160 @@ TEST_CASE("ore wgpu settles a read its device leaves waiting", "[ore]")
 #endif // ORE_BACKEND_WGPU
 
 #if defined(ORE_BACKEND_GL)
+// Our bake writes ES 3.10 only for modules that need it, and GLSL ES links
+// stages of one version.
+static void linkStagesOfTwoVersions(TestingWindow* window)
+{
+  Context& ctx = *window->renderContext()->getOreContext();
+  if (!ctx.features().computeShaders)
+    return;
+  BindingMap empty;
+  empty.finalize();
+  const std::vector<uint8_t> map = empty.toBlob();
+  std::vector<rcp<ShaderModule>> keep;
+  auto module = [&](const char* code, ShaderStage stage) {
+    ShaderModuleDesc d{};
+    d.code = code;
+    d.codeSize = static_cast<uint32_t>(strlen(code));
+    d.stage = stage;
+    d.bindingMapBytes = map.data();
+    d.bindingMapSize = static_cast<uint32_t>(map.size());
+    keep.push_back(ctx.makeShaderModule(d));
+    REQUIRE(keep.back() != nullptr);
+    return keep.back().get();
+  };
+  static const char
+      kVS300[] = "#version 300 es\nvoid main() { gl_Position = vec4(0.0); }\n";
+  static const char
+      kVS310[] = "#version 310 es\nvoid main() { gl_Position = vec4(0.0); }\n";
+  static const char kFS310[] = "#version 310 es\nprecision mediump float;\n"
+                               "out vec4 o;\nvoid main() { o = vec4(1.0); }\n";
+
+  PipelineDesc mixed{};
+  mixed.vertexModule = module(kVS300, ShaderStage::vertex);
+  mixed.fragmentModule = module(kFS310, ShaderStage::fragment);
+  mixed.vertexEntryPoint = "main";
+  mixed.fragmentEntryPoint = "main";
+  mixed.colorTargets[0].format = TextureFormat::rgba8unorm;
+  mixed.colorCount = 1;
+  ctx.clearLastError();
+  rcp<Pipeline> mixedPipeline = ctx.makePipeline(mixed);
+  INFO(ctx.lastError());
+  CHECK(mixedPipeline != nullptr);
+
+  PipelineDesc vertexOnly{};
+  vertexOnly.vertexModule = module(kVS310, ShaderStage::vertex);
+  vertexOnly.vertexEntryPoint = "main";
+  vertexOnly.colorCount = 0;
+  vertexOnly.depthStencil.format = TextureFormat::depth32float;
+  vertexOnly.depthStencil.depthCompare = CompareFunction::always;
+  vertexOnly.depthStencil.depthWriteEnabled = true;
+  ctx.clearLastError();
+  rcp<Pipeline> vertexOnlyPipeline = ctx.makePipeline(vertexOnly);
+  INFO(ctx.lastError());
+  CHECK(vertexOnlyPipeline != nullptr);
+}
+
+TEST_CASE("ore gl links stages our bake wrote at two versions", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, linkStagesOfTwoVersions) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl computes from a shader baked from WGSL", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, computeFromBakedWGSL) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl replays recorded compute in order", "[ore][gl]")
+{
+  SECTION("from a recording context")
+  {
+    if (ore_test::runOnBackends(
+            ore_test::kGLBackends,
+            computeThroughRecorder) == 0)
+      WARN("no Ore GL backend available headless; skipping");
+  }
+  SECTION("as each pass finishes")
+  {
+    if (ore_test::runOnBackends(ore_test::kGLBackends, computeReplayedInline) ==
+        0)
+      WARN("no Ore GL backend available headless; skipping");
+  }
+}
+
+TEST_CASE("ore gl draws zeros from a fresh storage buffer", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, freshStorageReadsZero) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl writes one buffer from two pipelines of a pass", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, writeAcrossPipelines) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl sizes runtime arrays from the bound buffers", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          sizeArraysFromWhatIsBound) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl draws vertices a dispatch wrote", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, drawComputedVertices) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl dispatches by counts a dispatch wrote", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          dispatchWithComputedCounts) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl compute reads textures a pass drew", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, computeReadsTextures) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl stores to textures from a dispatch and a draw", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          writeStorageTexturesFreely) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl stores to array layers and volume slices", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, storeToLayersAndSlices) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl loads from storage textures", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, loadFromStorageTextures) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl traces a bvh with a stack in either stage", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, traceBvhInCompute) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+  ore_test::runOnBackends(ore_test::kGLBackends, traceBvhInFragment);
+}
+
 TEST_CASE(
     "ore gl leaves depth unclipped and filters 32 bit floats",
     "[ore][gl]")
@@ -9531,6 +9719,14 @@ TEST_CASE("ore gl renders and reads integer textures exactly", "[ore][gl]")
 {
   if (ore_test::runOnBackends(ore_test::kGLBackends, renderIntegers) == 0)
     WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl reads buffers back", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, readBuffersBackAtOnce) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
+  ore_test::runOnBackends(ore_test::kGLBackends, readBuffersBackRecorded);
 }
 
 TEST_CASE("ore gl reads textures back", "[ore][gl]")

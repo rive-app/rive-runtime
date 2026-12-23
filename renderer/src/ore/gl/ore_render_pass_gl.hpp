@@ -101,10 +101,6 @@ private:
       unsigned int target,
       unsigned int texture);
 
-  // The first of a texture's paired samplers that compares, or that does not.
-  SamplerGL* pairedSampler(uint32_t group, uint32_t binding, bool comparison)
-      const;
-
   // Per draw, since any bound group can hold a view of the same texture.
   void applySampledLevels();
   struct SampledLevels
@@ -145,6 +141,7 @@ private:
   bool m_samplerBindingsDirty = false;
   bool m_sampledLevelsDirty = false;
   bool m_usedSamplers = false;
+  bool m_boundStorage = false;
   // Enabled attribute arrays, one bit per location.
   uint32_t m_enabledAttribs = 0;
   IndexFormat m_glIndexFormat = IndexFormat::uint16;

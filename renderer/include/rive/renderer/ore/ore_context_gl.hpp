@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+struct GLCapabilities;
+
 namespace rive::gpu
 {
 class TextureRenderTargetGL;
@@ -45,7 +47,9 @@ struct ParkedGLNames
 class ContextGL : public Context
 {
 public:
-  static std::unique_ptr<ContextGL> Make();
+  // Compute stays off without `capabilities`.
+  static std::unique_ptr<ContextGL> Make(
+      const GLCapabilities* capabilities = nullptr);
 
   ~ContextGL() override;
 
@@ -73,6 +77,9 @@ public:
   std::unique_ptr<RenderPass> beginRenderPass(
       const RenderPassDesc& desc,
       std::string* outError = nullptr) override;
+  std::unique_ptr<ComputePass> beginComputePass(
+      const ComputePassDesc& desc,
+      std::string* outError = nullptr) override;
 #ifdef RIVE_DESKTOP_GL
   bool copyTextureImpl(
       const TextureCopySide& source,
@@ -86,6 +93,13 @@ public:
       const TextureCopySize& size,
       Buffer* destination,
       const TextureBufferLayout& layout,
+      std::string* outError) override;
+  bool copyBufferImpl(
+      Buffer* source,
+      uint32_t sourceOffset,
+      Buffer* destination,
+      uint32_t destinationOffset,
+      uint32_t size,
       std::string* outError) override;
   bool readBufferImpl(
       Buffer* buffer,
@@ -140,12 +154,24 @@ public:
   ContextGL(const ContextGL&) = delete;
   ContextGL& operator=(const ContextGL&) = delete;
 
+protected:
+  rcp<ComputePipeline> makeComputePipelineImpl(
+      const ComputePipelineDesc& desc,
+      std::string* outError) override;
+
 private:
   friend class RenderPassGL;
+  friend class ComputePassGL;
+  friend class BufferGL;
   friend class BindGroupGL;
   friend class TextureGL;
 
   ContextGL() : Context(nullptr) {}
+
+  // No compute pass begins outside a frame.
+  bool m_glFrameOpen = false;
+  bool m_glComputeOpen = false;
+  bool glPassOpen() const { return m_scratchFBOLent || m_glComputeOpen; }
 
   rcp<TextureView> glWrapTarget(gpu::TextureRenderTargetGL* target);
 
@@ -210,6 +236,8 @@ private:
     rcp<BufferRead> read;
   };
   std::vector<GLWaitingRead> m_glWaitingReads;
+  // Queues `copy` to land in readback buffer `to` once the GPU is done.
+  void glArrive(BufferGL* to, GLArriving&& copy);
   // False while the GPU has yet to fill a pack buffer.
   bool glLand(BufferGL* buffer);
   void glSettleReads();

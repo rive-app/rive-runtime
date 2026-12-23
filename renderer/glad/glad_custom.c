@@ -39,6 +39,7 @@ PFNGLGETFRAMEBUFFERPIXELLOCALSTORAGEPARAMETERIVANGLEPROC glad_glGetFramebufferPi
 PFNGLPOLYGONMODEANGLEPROC glad_glPolygonModeANGLE = NULL;
 PFNGLPROVOKINGVERTEXANGLEPROC glad_glProvokingVertexANGLE = NULL;
 PFNGLCOPYIMAGESUBDATARIVEPROC glad_glCopyImageSubDataRIVE = NULL;
+PFNGLTEXTUREVIEWRIVEPROC glad_glTextureViewRIVE = NULL;
 PFNGLENABLEIRIVEPROC glad_glEnableiRIVE = NULL;
 PFNGLENABLEIRIVEPROC glad_glDisableiRIVE = NULL;
 PFNGLBLENDFUNCSEPARATEIRIVEPROC glad_glBlendFuncSeparateiRIVE = NULL;
@@ -52,6 +53,7 @@ int GLAD_GL_ANGLE_shader_pixel_local_storage_coherent = 0;
 int GLAD_GL_ANGLE_polygon_mode = 0;
 int GLAD_GL_ANGLE_provoking_vertex = 0;
 int GLAD_RIVE_copy_image = 0;
+int GLAD_RIVE_texture_view = 0;
 int GLAD_RIVE_draw_buffers_indexed = 0;
 static GLADapiproc load_suffixed(GLADloadfunc load, const char* name, const char* suffix) {
     if(suffix == NULL) return NULL;
@@ -115,6 +117,11 @@ int gladLoadCustomLoader(GLADloadfunc load) {
     {
         copyImage = "glCopyImageSubData";
     }
+    const char* textureView = NULL;
+    if (!GLAD_GL_version_es && GLAD_IS_GL_VERSION_AT_LEAST(4, 3))
+    {
+        textureView = "glTextureView";
+    }
     const char* indexedSuffix = NULL;
     if (GLAD_GL_version_es ? GLAD_IS_GL_VERSION_AT_LEAST(3, 2) : GLAD_IS_GL_VERSION_AT_LEAST(4, 0))
     {
@@ -142,6 +149,21 @@ int gladLoadCustomLoader(GLADloadfunc load) {
             else if (strcmp(ext, "GL_OES_copy_image") == 0)
             {
                 copyImage = "glCopyImageSubDataOES";
+            }
+        }
+        if (textureView == NULL)
+        {
+            if (strcmp(ext, "GL_ARB_texture_view") == 0)
+            {
+                textureView = "glTextureView";
+            }
+            else if (strcmp(ext, "GL_OES_texture_view") == 0)
+            {
+                textureView = "glTextureViewOES";
+            }
+            else if (strcmp(ext, "GL_EXT_texture_view") == 0)
+            {
+                textureView = "glTextureViewEXT";
             }
         }
         if (indexedSuffix == NULL)
@@ -178,6 +200,8 @@ int gladLoadCustomLoader(GLADloadfunc load) {
     load_Desktop_GL(load);
     glad_glCopyImageSubDataRIVE = copyImage != NULL ? (PFNGLCOPYIMAGESUBDATARIVEPROC)load(copyImage) : NULL;
     GLAD_RIVE_copy_image = glad_glCopyImageSubDataRIVE != NULL;
+    glad_glTextureViewRIVE = textureView != NULL ? (PFNGLTEXTUREVIEWRIVEPROC)load(textureView) : NULL;
+    GLAD_RIVE_texture_view = glad_glTextureViewRIVE != NULL;
     load_RIVE_draw_buffers_indexed(load, indexedSuffix);
     return ret;
 }

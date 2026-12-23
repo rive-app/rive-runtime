@@ -9,6 +9,7 @@
 #include "rive/renderer/ore/ore_script_guards.hpp"
 #include "ore_bind_group_gl.hpp"
 #include "ore_buffer_gl.hpp"
+#include "ore_compute_gl.hpp"
 #include "ore_pipeline_gl.hpp"
 #include "ore_render_pass_gl.hpp"
 #include "ore_sampler_gl.hpp"
@@ -20,8 +21,23 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <iterator>
 #include <string>
+#ifdef RIVE_ANDROID
+#include <EGL/egl.h>
+typedef void(GL_APIENTRY* PFNGLTEXTUREVIEWRIVEPROC)(
+    GLuint texture,
+    GLenum target,
+    GLuint origtexture,
+    GLenum internalformat,
+    GLuint minlevel,
+    GLuint numlevels,
+    GLuint minlayer,
+    GLuint numlayers);
+// GLES names it only through OES_texture_view or EXT_texture_view.
+static PFNGLTEXTUREVIEWRIVEPROC glTextureViewRIVE = nullptr;
+#endif
 #ifdef __EMSCRIPTEN__
 #include <emscripten/html5.h>
 #include <webgl/webgl2.h>
@@ -539,7 +555,76 @@ TextureGL* ContextGL::resolvedCopy(TextureGL* texture)
   return texture->m_resolved.get();
 }
 
-std::unique_ptr<ContextGL> ContextGL::Make()
+#ifndef RIVE_WEBGL
+static GLint glInteger(GLenum name)
+{
+  GLint value = 0;
+  glGetIntegerv(name, &value);
+  return value;
+}
+
+static uint32_t glIndexedInteger(GLenum name, GLuint index)
+{
+  GLint value = 0;
+  glGetIntegeri_v(name, index, &value);
+  return static_cast<uint32_t>(std::max(value, 0));
+}
+
+// Our compute GLSL is ES 3.10, which desktop GL compiles from 4.5.
+static void glEnableCompute(
+    Features& f,
+    const GLCapabilities& caps,
+    bool imageFormats,
+    bool textureViews)
+{
+  const bool es31 = caps.isGLES ? caps.isContextVersionAtLeast(3, 1)
+                                : caps.isContextVersionAtLeast(4, 5);
+  if (!es31 || !caps.ARB_compute_shader ||
+      !caps.ARB_shader_storage_buffer_object)
+    return;
+  // Both or neither, as on Vulkan: where they are on, every stage binds
+  // WebGPU's eight storage buffers.
+  const GLint stageBlocks = std::min(
+      {glInteger(GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS),
+       glInteger(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS),
+       glInteger(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS)});
+  if (stageBlocks < 8)
+    return;
+  f.computeShaders = true;
+  f.storageBuffers = true;
+  f.indirectDispatch = true;
+  // WebGPU stores to four textures in a fragment or compute stage, and GLSL
+  // ES names rg32f and rg32ui only with NV_image_formats. An image binds all
+  // layers from the first or one, so other layers of an array take a view.
+  f.storageTextures = imageFormats && textureViews &&
+                      std::min(
+                          glInteger(GL_MAX_FRAGMENT_IMAGE_UNIFORMS),
+                          glInteger(GL_MAX_COMPUTE_IMAGE_UNIFORMS)) >= 4;
+  // A vertex stage may read them too.
+  f.storageTextureRead = f.storageTextures &&
+                         glInteger(GL_MAX_VERTEX_IMAGE_UNIFORMS) >= 4;
+  f.maxComputeWorkgroupSizeX = glIndexedInteger(
+      GL_MAX_COMPUTE_WORK_GROUP_SIZE,
+      0);
+  f.maxComputeWorkgroupSizeY = glIndexedInteger(
+      GL_MAX_COMPUTE_WORK_GROUP_SIZE,
+      1);
+  f.maxComputeWorkgroupSizeZ = glIndexedInteger(
+      GL_MAX_COMPUTE_WORK_GROUP_SIZE,
+      2);
+  f.maxComputeInvocationsPerWorkgroup = glInteger(
+      GL_MAX_COMPUTE_WORK_GROUP_INVOCATIONS);
+  f.maxComputeWorkgroupStorageSize = glInteger(
+      GL_MAX_COMPUTE_SHARED_MEMORY_SIZE);
+  f.maxComputeWorkgroupsPerDimension = std::min(
+      {glIndexedInteger(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 0),
+       glIndexedInteger(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 1),
+       glIndexedInteger(GL_MAX_COMPUTE_WORK_GROUP_COUNT, 2)});
+  clampComputeLimits(f);
+}
+#endif
+
+std::unique_ptr<ContextGL> ContextGL::Make(const GLCapabilities* capabilities)
 {
   auto ctx = std::unique_ptr<ContextGL>(new ContextGL());
 
@@ -575,13 +660,10 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   const char* renderer = reinterpret_cast<const char*>(
       glGetString(GL_RENDERER));
   f.depthSlice = renderer == nullptr || strstr(renderer, "PowerVR") == nullptr;
-  // GL has no buffer to copy from, so only texels come back.
   f.bufferReadback = true;
   f.textureReadback = true;
   f.textureArrays = true;
   f.integerTextures = true;
-  f.computeShaders = false;
-  f.storageBuffers = false;
   // GL ES 3.0 binds no multisampled texture, so a shader reads its resolved
   // copy, where every sample is the same.
   f.multisampledTextureRead = false;
@@ -635,6 +717,8 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       static_cast<uint32_t>(uboOffsetAlignment));
 
   // Check extensions.
+  bool imageFormats = false;
+  [[maybe_unused]] const char* textureView = nullptr;
 #ifdef RIVE_DESKTOP_GL
   bool s3tc = false;
   // bc7. Core in desktop GL 4.2.
@@ -667,6 +751,12 @@ std::unique_ptr<ContextGL> ContextGL::Make()
       f.depthClipControl = true;
     else if (strcmp(ext, "GL_OES_texture_float_linear") == 0)
       f.float32Filterable = true;
+    else if (strcmp(ext, "GL_NV_image_formats") == 0)
+      imageFormats = true;
+    else if (strcmp(ext, "GL_OES_texture_view") == 0)
+      textureView = "glTextureViewOES";
+    else if (strcmp(ext, "GL_EXT_texture_view") == 0 && textureView == nullptr)
+      textureView = "glTextureViewEXT";
 #ifndef RIVE_WEBGL
     else if (strcmp(ext, "GL_EXT_disjoint_timer_query") == 0)
     {
@@ -690,6 +780,28 @@ std::unique_ptr<ContextGL> ContextGL::Make()
   // Core since desktop GL 3.3.
   if (!GLAD_GL_version_es && GLAD_IS_GL_VERSION_AT_LEAST(3, 3))
     ctx->m_glTimerQueries = true;
+#endif
+#if defined(RIVE_DESKTOP_GL)
+  const bool textureViews = GLAD_RIVE_texture_view;
+#elif defined(RIVE_ANDROID)
+  if (textureView != nullptr)
+    glTextureViewRIVE = reinterpret_cast<PFNGLTEXTUREVIEWRIVEPROC>(
+        eglGetProcAddress(textureView));
+  const bool textureViews = glTextureViewRIVE != nullptr;
+#else
+  const bool textureViews = false;
+#endif
+#ifndef RIVE_WEBGL
+  if (capabilities != nullptr)
+    glEnableCompute(
+        f,
+        *capabilities,
+        imageFormats || !capabilities->isGLES,
+        textureViews);
+#else
+  (void)capabilities;
+  (void)imageFormats;
+  (void)textureViews;
 #endif
 
   // drawBaseInstance stays false: the GL render pass does not yet wire
@@ -882,6 +994,7 @@ void ContextGL::flushGpuPassTimings() { glResolveProfileFrames(/*wait=*/true); }
 
 void ContextGL::beginFrame(const FrameDescriptor&)
 {
+  m_glFrameOpen = true;
   glSettleReads();
   dropUnheldNewTextures();
   glBeginProfileFrame();
@@ -933,8 +1046,10 @@ void ContextGL::endFrame()
   // scratch objects for the life of the context.
   assert(!m_scratchFBOLent);
   assert(!m_scratchVAOLent);
+  m_glFrameOpen = false;
   m_scratchFBOLent = false;
   m_scratchVAOLent = false;
+  m_glComputeOpen = false;
 
   // Restore saved state. Each `RenderPass::finish()` already restores
   // its own captured VAO in-place, so by the time we get here only the
@@ -981,10 +1096,11 @@ rcp<Buffer> ContextGL::makeBuffer(const BufferDesc& desc)
   if (refusesBuffer(desc))
     return nullptr;
   auto buffer = rcp<BufferGL>(new BufferGL(desc.size, desc.usage));
+  buffer->m_usages |= desc.extraUsage;
+  buffer->m_glOreContext = this;
   if (desc.usage == BufferUsage::readback)
   {
     buffer->m_glShadow.resize(desc.size);
-    buffer->m_glOreContext = this;
     return buffer;
   }
 
@@ -1001,10 +1117,15 @@ rcp<Buffer> ContextGL::makeBuffer(const BufferDesc& desc)
     case BufferUsage::uniform:
       buffer->m_glTarget = GL_UNIFORM_BUFFER;
       break;
-    case BufferUsage::upload:
+#ifndef RIVE_WEBGL
     case BufferUsage::storage:
+      buffer->m_glTarget = GL_SHADER_STORAGE_BUFFER;
+      break;
     case BufferUsage::indirect:
-    case BufferUsage::readback:
+      buffer->m_glTarget = GL_DRAW_INDIRECT_BUFFER;
+      break;
+#endif
+    default:
       RIVE_UNREACHABLE();
       break;
   }
@@ -1013,7 +1134,11 @@ rcp<Buffer> ContextGL::makeBuffer(const BufferDesc& desc)
   // bound to a different target, so index buffers must use their native
   // target. GL_ELEMENT_ARRAY_BUFFER is VAO state, so we save/restore the
   // current binding to avoid clobbering the host renderer's VAO.
-  GLenum glUsage = (desc.data != nullptr) ? GL_STATIC_DRAW : GL_DYNAMIC_DRAW;
+  // Shaders write a storage buffer, and scripts update one with data too.
+  GLenum glUsage = desc.data != nullptr &&
+                           !buffer->hasUsage(BufferUsage::storage)
+                       ? GL_STATIC_DRAW
+                       : GL_DYNAMIC_DRAW;
   if (desc.usage == BufferUsage::index)
   {
     GLint prevEBO;
@@ -1029,8 +1154,16 @@ rcp<Buffer> ContextGL::makeBuffer(const BufferDesc& desc)
     uint32_t size = desc.usage == BufferUsage::uniform
                         ? math::round_up_to_multiple_of<16>(desc.size)
                         : desc.size;
+    // A storage buffer nothing wrote reads zeros, which GL leaves undefined.
+    std::vector<uint8_t> zeros;
+    if (desc.data == nullptr && buffer->hasUsage(BufferUsage::storage))
+      zeros.resize(size);
     glBindBuffer(GL_COPY_WRITE_BUFFER, buffer->m_glBuffer);
-    glBufferData(GL_COPY_WRITE_BUFFER, size, nullptr, glUsage);
+    glBufferData(
+        GL_COPY_WRITE_BUFFER,
+        size,
+        zeros.empty() ? nullptr : zeros.data(),
+        glUsage);
     if (desc.data != nullptr)
     {
       glBufferSubData(GL_COPY_WRITE_BUFFER, 0, desc.size, desc.data);
@@ -1158,7 +1291,7 @@ rcp<Texture> ContextGL::makeTexture(const TextureDesc& desc)
   {
     texture->nothingFilled();
     // An open pass may read it at once.
-    if (m_scratchFBOLent)
+    if (glPassOpen())
       texture->zeroUnfilled();
     else
       m_newTextures.push_back(texture);
@@ -1267,7 +1400,16 @@ rcp<ShaderModule> ContextGL::makeShaderModule(const ShaderModuleDesc& desc)
   const char* source = static_cast<const char*>(desc.code);
 
   bool isVertex;
-  if (desc.stage != ShaderStage::autoDetect)
+  if (desc.stage == ShaderStage::compute)
+  {
+    if (!m_features.computeShaders)
+    {
+      setLastError("makeShaderModule: %s", kNoCompute);
+      return nullptr;
+    }
+    isVertex = false;
+  }
+  else if (desc.stage != ShaderStage::autoDetect)
   {
     isVertex = (desc.stage == ShaderStage::vertex);
   }
@@ -1291,10 +1433,18 @@ rcp<ShaderModule> ContextGL::makeShaderModule(const ShaderModuleDesc& desc)
       }
     }
   }
-  module->m_glShaderType = isVertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER;
+#ifndef RIVE_WEBGL
+  if (desc.stage == ShaderStage::compute)
+    module->m_glShaderType = GL_COMPUTE_SHADER;
+  else
+#endif
+    module->m_glShaderType = isVertex ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER;
 
   module->m_glShader = glCreateShader(module->m_glShaderType);
 
+  static const char kES310[] = "#version 310 es";
+  module->m_glES310 = desc.codeSize >= sizeof(kES310) - 1 &&
+                      memcmp(source, kES310, sizeof(kES310) - 1) == 0;
   GLint length = static_cast<GLint>(desc.codeSize);
   glShaderSource(module->m_glShader, 1, &source, &length);
   glCompileShader(module->m_glShader);
@@ -1340,50 +1490,64 @@ rcp<ShaderModule> ContextGL::makeShaderModule(const ShaderModuleDesc& desc)
 // `UsePlaceholderFragmentInVertexOnlyPipeline` toggle, enabled on GLES):
 // synthesize a no-op FS, attach + immediately glDeleteShader. The shader
 // stays alive via GL refcount until the program is destroyed.
-static void attachNoOpGLFragmentShader(GLuint program)
+static void attachNoOpGLFragmentShader(GLuint program, bool es310)
 {
-  static const char kSrc[] = "#version 300 es\nvoid main() {}\n";
+  const char* src = es310 ? "#version 310 es\nvoid main() {}\n"
+                          : "#version 300 es\nvoid main() {}\n";
   GLuint fs = glCreateShader(GL_FRAGMENT_SHADER);
-  const char* src = kSrc;
-  GLint len = static_cast<GLint>(sizeof(kSrc) - 1);
-  glShaderSource(fs, 1, &src, &len);
+  glShaderSource(fs, 1, &src, nullptr);
   glCompileShader(fs);
   glAttachShader(program, fs);
   glDeleteShader(fs);
 }
 
-// OVR_multiview2 has the vertex shader declare its views, though any pipeline
-// may draw in a multiview pass. Returns the compiler's error, empty when none.
-static std::string attachMultiviewGLVertexShader(
+// GLSL ES links only stages of one version, so upgrade compiles a 3.00 stage
+// again as 3.10. OVR_multiview2 has the vertex shader declare its views, though
+// any pipeline may draw in a multiview pass. Returns the compiler's error.
+static std::string attachGLShader(
     GLuint program,
-    GLuint vertexShader,
+    GLuint compiled,
+    GLenum type,
+    bool upgrade,
     uint32_t views)
 {
-  GLint length = 0;
-  glGetShaderiv(vertexShader, GL_SHADER_SOURCE_LENGTH, &length);
-  std::string source(static_cast<size_t>(std::max(length, 1)), '\0');
-  glGetShaderSource(vertexShader, length, nullptr, source.data());
-  source.resize(strlen(source.c_str()));
-  if (source.find("GL_OVR_multiview2") == std::string::npos)
+  if (!upgrade && views == 0)
   {
-    source.insert(
-        source.find('\n', source.find("#version")) + 1,
-        "#extension GL_OVR_multiview2 : require\n");
+    glAttachShader(program, compiled);
+    return {};
   }
-  // Directives come before anything else, so it goes after the last one.
-  source.insert(
-      source.find('\n', source.rfind("#extension ")) + 1,
-      "layout(num_views = " + std::to_string(views) + ") in;\n");
+  GLint length = 0;
+  glGetShaderiv(compiled, GL_SHADER_SOURCE_LENGTH, &length);
+  std::string source(static_cast<size_t>(std::max(length, 1)), '\0');
+  glGetShaderSource(compiled, length, nullptr, source.data());
+  source.resize(strlen(source.c_str()));
+  // Any other version is left for the link to refuse.
+  if (const size_t at = source.find("#version 300 es");
+      upgrade && at != std::string::npos)
+    source.replace(at, 15, "#version 310 es");
+  if (views != 0)
+  {
+    if (source.find("GL_OVR_multiview2") == std::string::npos)
+    {
+      source.insert(
+          source.find('\n', source.find("#version")) + 1,
+          "#extension GL_OVR_multiview2 : require\n");
+    }
+    // Directives come before anything else, so it goes after the last one.
+    source.insert(
+        source.find('\n', source.rfind("#extension ")) + 1,
+        "layout(num_views = " + std::to_string(views) + ") in;\n");
+  }
 
-  GLuint vs = glCreateShader(GL_VERTEX_SHADER);
+  GLuint shader = glCreateShader(type);
   const char* text = source.c_str();
-  glShaderSource(vs, 1, &text, nullptr);
-  glCompileShader(vs);
-  GLint compiled = 0;
-  glGetShaderiv(vs, GL_COMPILE_STATUS, &compiled);
-  std::string error = compiled ? std::string() : shaderCompileError(vs);
-  glAttachShader(program, vs);
-  glDeleteShader(vs);
+  glShaderSource(shader, 1, &text, nullptr);
+  glCompileShader(shader);
+  GLint status = 0;
+  glGetShaderiv(shader, GL_COMPILE_STATUS, &status);
+  std::string error = status ? std::string() : shaderCompileError(shader);
+  glAttachShader(program, shader);
+  glDeleteShader(shader);
   return error;
 }
 
@@ -1455,34 +1619,32 @@ rcp<Pipeline> ContextGL::makePipeline(
   pipeline->m_glProgram = glCreateProgram();
   auto* vertMod = lite_rtti_cast<ShaderModuleGL*>(desc.vertexModule);
   assert(vertMod);
-  if (desc.multiview != 0)
-  {
-    const std::string error = attachMultiviewGLVertexShader(
+  auto* fragMod = lite_rtti_cast<ShaderModuleGL*>(desc.fragmentModule);
+  assert(fragMod != nullptr || desc.fragmentModule == nullptr);
+  const bool es310 = vertMod->m_glES310 ||
+                     (fragMod != nullptr && fragMod->m_glES310);
+  std::string error = attachGLShader(
+      pipeline->m_glProgram,
+      vertMod->m_glShader,
+      GL_VERTEX_SHADER,
+      es310 && !vertMod->m_glES310,
+      desc.multiview);
+  if (fragMod != nullptr && error.empty())
+    error = attachGLShader(
         pipeline->m_glProgram,
-        vertMod->m_glShader,
-        desc.multiview);
-    if (!error.empty())
-    {
-      if (outError)
-        *outError = error;
-      else
-        setLastError("GPUPipeline.new: %s", error.c_str());
-      return nullptr;
-    }
-  }
-  else
+        fragMod->m_glShader,
+        GL_FRAGMENT_SHADER,
+        es310 && !fragMod->m_glES310,
+        0);
+  else if (fragMod == nullptr)
+    attachNoOpGLFragmentShader(pipeline->m_glProgram, es310);
+  if (!error.empty())
   {
-    glAttachShader(pipeline->m_glProgram, vertMod->m_glShader);
-  }
-  if (desc.fragmentModule != nullptr)
-  {
-    auto* fragMod = lite_rtti_cast<ShaderModuleGL*>(desc.fragmentModule);
-    assert(fragMod);
-    glAttachShader(pipeline->m_glProgram, fragMod->m_glShader);
-  }
-  else
-  {
-    attachNoOpGLFragmentShader(pipeline->m_glProgram);
+    if (outError)
+      *outError = error;
+    else
+      setLastError("GPUPipeline.new: %s", error.c_str());
+    return nullptr;
   }
 
   // Bind vertex attribute locations before linking (matches shaderSlot).
@@ -1530,33 +1692,19 @@ rcp<Pipeline> ContextGL::makePipeline(
   return pipeline;
 }
 
-BuildStatus ContextGL::finishLink(
-    PipelineGL* pipeline,
-    ShaderModule* vsModule,
-    ShaderModule* fsModule,
-    std::string* outError)
+// Why `program` did not link. A deferred compile failure reads as a link
+// failure, so a shader's compile log comes first.
+static std::string glLinkError(
+    GLuint program,
+    std::initializer_list<GLuint> shaders)
 {
-  const GLuint program = pipeline->m_glProgram;
-  GLint status = 0;
-  glGetProgramiv(program, GL_LINK_STATUS, &status);
-  if (status)
+  for (GLuint shader : shaders)
   {
-    oreGLFixupProgramBindings(program, vsModule, fsModule);
-    return pipeline->separateShadowUnits(outError) ? BuildStatus::ready
-                                                   : BuildStatus::failed;
-  }
-  // A deferred compile failure reads as a link failure; report its cause.
-  for (ShaderModule* module : {vsModule, fsModule})
-  {
-    auto* glModule = lite_rtti_cast<ShaderModuleGL*>(module);
     GLint compiled = 1;
-    if (glModule != nullptr)
-      glGetShaderiv(glModule->m_glShader, GL_COMPILE_STATUS, &compiled);
+    if (shader != 0)
+      glGetShaderiv(shader, GL_COMPILE_STATUS, &compiled);
     if (!compiled)
-    {
-      *outError = shaderCompileError(glModule->m_glShader);
-      return BuildStatus::failed;
-    }
+      return shaderCompileError(shader);
   }
   std::string linkLog = "GL program link failed";
   GLint logLen = 0;
@@ -1571,7 +1719,31 @@ BuildStatus ContextGL::finishLink(
         log);
     linkLog = log;
   }
-  *outError = std::move(linkLog);
+  return linkLog;
+}
+
+BuildStatus ContextGL::finishLink(
+    PipelineGL* pipeline,
+    ShaderModule* vsModule,
+    ShaderModule* fsModule,
+    std::string* outError)
+{
+  const GLuint program = pipeline->m_glProgram;
+  GLint status = 0;
+  glGetProgramiv(program, GL_LINK_STATUS, &status);
+  if (status)
+  {
+    oreGLFixupProgramBindings(program, vsModule, fsModule);
+    return pipeline->m_units.separate(program, pipeline->m_bindingMap, outError)
+               ? BuildStatus::ready
+               : BuildStatus::failed;
+  }
+  const auto* vs = lite_rtti_cast<ShaderModuleGL*>(vsModule);
+  const auto* fs = lite_rtti_cast<ShaderModuleGL*>(fsModule);
+  *outError = glLinkError(
+      program,
+      {vs != nullptr ? vs->m_glShader : 0u,
+       fs != nullptr ? fs->m_glShader : 0u});
   return BuildStatus::failed;
 }
 
@@ -1617,6 +1789,56 @@ BuildStatus ContextGL::pipelineStatus(
 // makeBindGroup
 // ============================================================================
 
+// GL binds an image a level at a time, all its layers or one.
+static BindGroupGL::GLImageBinding glImageBinding(
+    const TextureView& view,
+    uint32_t access,
+    uint32_t binding,
+    std::vector<unsigned int>& views)
+{
+  const auto* texture = static_cast<const TextureGL*>(view.texture());
+  BindGroupGL::GLImageBinding image;
+  image.texture = texture->glTexture();
+  image.binding = binding;
+  image.level = view.baseMipLevel();
+  image.layered = view.dimension() != TextureViewDimension::texture2D;
+  image.layer = image.layered ? 0 : view.baseLayer();
+#ifndef RIVE_WEBGL
+  // An image binds every layer from the first, so other layers, or a cube's
+  // as an array, are a view of their own. So is a level of several, which
+  // binds to nothing once the levels the texture samples leave it out.
+  const bool array = view.dimension() == TextureViewDimension::array2D;
+  if (texture->numMipmaps() > 1 ||
+      (array &&
+       (texture->type() != TextureType::array2D || view.baseLayer() != 0 ||
+        view.layerCount() != texture->arrayLayers())))
+  {
+    const bool volume = texture->type() == TextureType::texture3D;
+    glGenTextures(1, &image.texture);
+    glTextureViewRIVE(
+        image.texture,
+        volume  ? GL_TEXTURE_3D
+        : array ? GL_TEXTURE_2D_ARRAY
+                : GL_TEXTURE_2D,
+        texture->glTexture(),
+        oreFormatToGLInternal(texture->format()),
+        view.baseMipLevel(),
+        1,
+        volume ? 0 : view.baseLayer(),
+        array ? view.layerCount() : 1);
+    image.level = 0;
+    if (!volume)
+      image.layer = 0;
+    views.push_back(image.texture);
+  }
+  image.access = !storageTextureStores(access) ? GL_READ_ONLY
+                 : storageTextureLoads(access) ? GL_READ_WRITE
+                                               : GL_WRITE_ONLY;
+#endif
+  image.format = oreFormatToGLInternal(texture->format());
+  return image;
+}
+
 rcp<BindGroup> ContextGL::makeBindGroup(const BindGroupDesc& desc)
 {
   if (desc.layout == nullptr)
@@ -1627,8 +1849,10 @@ rcp<BindGroup> ContextGL::makeBindGroup(const BindGroupDesc& desc)
   if (std::string err; !validateBindGroupDesc(
           desc,
           &err,
-          StorageBinding::refused,
-          StorageBinding::refused,
+          m_features.storageBuffers ? StorageBinding::bound
+                                    : StorageBinding::refused,
+          m_features.storageTextures ? StorageBinding::bound
+                                     : StorageBinding::refused,
           m_features.float32Filterable,
           m_features.maxUniformBufferSize))
   {
@@ -1679,14 +1903,37 @@ rcp<BindGroup> ContextGL::makeBindGroup(const BindGroupDesc& desc)
       [](const BindGroupGL::GLUBOBinding& a,
          const BindGroupGL::GLUBOBinding& b) { return a.binding < b.binding; });
 
-  uint32_t nTexs = std::min(desc.textureCount, 8u);
-  bg->m_glTextures.reserve(nTexs);
-  for (uint32_t i = 0; i < nTexs; ++i)
+  for (uint32_t i = 0; i < desc.storageBufferCount; ++i)
+  {
+    const auto& entry = desc.storageBuffers[i];
+    BindGroupGL::GLStorageBinding binding;
+    binding.buffer = static_cast<BufferGL*>(entry.buffer)->m_glBuffer;
+    binding.offset = entry.offset;
+    binding.size = entry.size != 0 ? entry.size
+                                   : entry.buffer->size() - entry.offset;
+    binding.binding = entry.slot;
+    bg->m_glStorage.push_back(binding);
+    bg->m_retainedBuffers.push_back(ref_rcp(entry.buffer));
+  }
+
+  bg->m_glTextures.reserve(desc.textureCount);
+  for (uint32_t i = 0; i < desc.textureCount; ++i)
   {
     const auto& entry = desc.textures[i];
-    BindGroupGL::GLTexBinding binding{};
     auto* texGL = lite_rtti_cast<TextureGL*>(entry.view->texture());
     assert(texGL);
+    const BindGroupLayoutEntry* declared = layout->findEntry(entry.slot);
+    if (declared != nullptr && declared->kind == BindingKind::storageTexture)
+    {
+      bg->m_glImages.push_back(glImageBinding(
+          *entry.view,
+          declared->minBindingSize,
+          entry.slot,
+          bg->m_glImageViews));
+      bg->m_retainedViews.push_back(ref_rcp(entry.view));
+      continue;
+    }
+    BindGroupGL::GLTexBinding binding{};
     if (texGL->m_glRenderbuffer != 0)
     {
       texGL = resolvedCopy(texGL);
@@ -1704,9 +1951,8 @@ rcp<BindGroup> ContextGL::makeBindGroup(const BindGroupDesc& desc)
     bg->m_retainedViews.push_back(ref_rcp(entry.view));
   }
 
-  uint32_t nSamps = std::min(desc.samplerCount, 8u);
-  bg->m_glSamplers.reserve(nSamps);
-  for (uint32_t i = 0; i < nSamps; ++i)
+  bg->m_glSamplers.reserve(desc.samplerCount);
+  for (uint32_t i = 0; i < desc.samplerCount; ++i)
   {
     const auto& entry = desc.samplers[i];
     BindGroupGL::GLSamplerBinding binding{};
@@ -1766,7 +2012,7 @@ bool ContextGL::copyTextureImpl(
     *outError = "GPUTexture.copyTo: only a texture made here can be copied";
     return false;
   }
-  if (m_scratchFBOLent)
+  if (glPassOpen())
   {
     *outError = "GPUTexture.copyTo: a texture cannot be copied while a pass "
                 "is open";
@@ -1962,7 +2208,7 @@ bool ContextGL::copyTextureToBufferImpl(
                 "here can be copied";
     return false;
   }
-  if (m_scratchFBOLent)
+  if (glPassOpen())
   {
     *outError = "GPUTexture.copyToBuffer: a texture cannot be copied while a "
                 "pass is open";
@@ -2070,9 +2316,74 @@ bool ContextGL::copyTextureToBufferImpl(
   copy.images = size.depthOrArrayLayers;
   copy.stride = stride;
   copy.imageBytes = uint64_t(stride) * rows;
+  glArrive(to, std::move(copy));
+  return true;
+}
+
+void ContextGL::glArrive(BufferGL* to, GLArriving&& copy)
+{
   if (to->m_glArriving.empty())
     m_glLanding.push_back(ref_rcp<Buffer>(to));
   to->m_glArriving.push_back(std::move(copy));
+}
+
+bool ContextGL::copyBufferImpl(
+    Buffer* source,
+    uint32_t sourceOffset,
+    Buffer* destination,
+    uint32_t destinationOffset,
+    uint32_t size,
+    std::string* outError)
+{
+  auto* from = static_cast<BufferGL*>(source);
+  auto* to = static_cast<BufferGL*>(destination);
+  if (from->m_glOreContext != this || to->m_glOreContext != this)
+  {
+    *outError = "GPUBuffer.copyTo: only a buffer made here can be copied";
+    return false;
+  }
+  // A copy here would land inside the open pass, or ahead of one still
+  // recording.
+  if (glPassOpen() || hasOpenPasses())
+  {
+    *outError = "GPUBuffer.copyTo: a buffer cannot be copied while a pass is "
+                "open";
+    return false;
+  }
+  // A readback buffer is memory, which the bytes reach once the GPU has
+  // copied them out.
+  GLArriving copy;
+  if (to->m_glBuffer == 0)
+  {
+    glGenBuffers(1, &copy.pack);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, copy.pack);
+    glBufferData(GL_COPY_WRITE_BUFFER, size, nullptr, GL_STREAM_READ);
+  }
+  else
+  {
+    glBindBuffer(GL_COPY_WRITE_BUFFER, to->m_glBuffer);
+  }
+  glBindBuffer(GL_COPY_READ_BUFFER, from->m_glBuffer);
+  glCopyBufferSubData(
+      GL_COPY_READ_BUFFER,
+      GL_COPY_WRITE_BUFFER,
+      sourceOffset,
+      to->m_glBuffer == 0 ? 0 : destinationOffset,
+      size);
+  glBindBuffer(GL_COPY_READ_BUFFER, 0);
+  glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+  if (to->m_glBuffer != 0)
+    return true;
+  copy.fence.insert();
+  // Bytes as they are, one row of them.
+  copy.form = {0, 0, 1, 1, 1, 1};
+  copy.offset = destinationOffset;
+  copy.width = size;
+  copy.rows = 1;
+  copy.images = 1;
+  copy.stride = size;
+  copy.imageBytes = size;
+  glArrive(to, std::move(copy));
   return true;
 }
 
@@ -2183,6 +2494,11 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
 {
   if (refusesDepthSlice(desc, outError))
     return nullptr;
+  if (m_glComputeOpen)
+  {
+    refuse("beginRenderPass", "another pass is still open", outError);
+    return nullptr;
+  }
   auto pass = std::make_unique<RenderPassGL>(this);
   pass->populateAttachmentMetadata(desc);
 
@@ -2461,6 +2777,69 @@ std::unique_ptr<RenderPass> ContextGL::beginRenderPass(
   }
 
   return pass;
+}
+
+// ============================================================================
+// Compute
+// ============================================================================
+
+rcp<ComputePipeline> ContextGL::makeComputePipelineImpl(
+    const ComputePipelineDesc& desc,
+    std::string* outError)
+{
+#ifdef RIVE_WEBGL
+  return Context::makeComputePipelineImpl(desc, outError);
+#else
+  auto* module = lite_rtti_cast<ShaderModuleGL*>(desc.module);
+  if (module == nullptr || module->m_glShaderType != GL_COMPUTE_SHADER)
+  {
+    refuse(
+        "makeComputePipeline",
+        "the module is not a compute shader",
+        outError);
+    return nullptr;
+  }
+  auto pipeline = rcp<ComputePipelineGL>(new ComputePipelineGL(desc));
+  pipeline->m_glProgram = glCreateProgram();
+  glAttachShader(pipeline->m_glProgram, module->m_glShader);
+  glLinkProgram(pipeline->m_glProgram);
+  GLint linked = 0;
+  glGetProgramiv(pipeline->m_glProgram, GL_LINK_STATUS, &linked);
+  std::string error;
+  if (!linked)
+    error = glLinkError(pipeline->m_glProgram, {module->m_glShader});
+  else
+    pipeline->m_units.separate(
+        pipeline->m_glProgram,
+        pipeline->m_bindingMap,
+        &error);
+  if (!error.empty())
+  {
+    refuse("makeComputePipeline", error.c_str(), outError);
+    return nullptr;
+  }
+  pipeline->m_textureSamplerPairs = module->samplerPairs(desc.entryPoint);
+  return pipeline;
+#endif
+}
+
+std::unique_ptr<ComputePass> ContextGL::beginComputePass(
+    const ComputePassDesc& desc,
+    std::string* outError)
+{
+#ifdef RIVE_WEBGL
+  return Context::beginComputePass(desc, outError);
+#else
+  if (!m_features.computeShaders)
+    return Context::beginComputePass(desc, outError);
+  if (refusesPass("beginComputePass", m_glFrameOpen, glPassOpen(), outError))
+    return nullptr;
+  zeroNewTextures();
+  m_glComputeOpen = true;
+  auto pass = std::make_unique<ComputePassGL>(this);
+  pass->m_glProfileQuery = glBeginProfilePass(gpuPassLabel(desc));
+  return pass;
+#endif
 }
 
 // ============================================================================

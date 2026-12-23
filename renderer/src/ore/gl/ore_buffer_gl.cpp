@@ -3,6 +3,7 @@
  */
 
 #include "rive/renderer/gl/load_gles_extensions.hpp"
+#include "rive/renderer/ore/ore_context_gl.hpp"
 #include "ore_buffer_gl.hpp"
 #include "rive/rive_types.hpp"
 
@@ -15,6 +16,15 @@ void BufferGL::update(const void* data, uint32_t size, uint32_t offset)
 {
   assert(offset + size <= m_size);
   assert(m_glBuffer != 0);
+  // As every other backend, where a copy cannot sit beside an open pass.
+  if (gpuOwned() &&
+      (m_glOreContext->glPassOpen() || m_glOreContext->hasOpenPasses()))
+  {
+    m_glOreContext->setLastError(
+        "Buffer.update: a storage buffer cannot be updated while a pass is "
+        "open");
+    return;
+  }
 
   if (m_usage == BufferUsage::index)
   {
@@ -28,6 +38,25 @@ void BufferGL::update(const void* data, uint32_t size, uint32_t offset)
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_glBuffer);
     glBufferSubData(GL_ELEMENT_ARRAY_BUFFER, offset, size, data);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, prevEBO);
+  }
+  else if (gpuOwned())
+  {
+    // On Adreno, glBufferSubData drops what a dispatch wrote to the rest of
+    // the buffer.
+    GLuint staging = 0;
+    glGenBuffers(1, &staging);
+    glBindBuffer(GL_COPY_READ_BUFFER, staging);
+    glBufferData(GL_COPY_READ_BUFFER, size, data, GL_STREAM_DRAW);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, m_glBuffer);
+    glCopyBufferSubData(
+        GL_COPY_READ_BUFFER,
+        GL_COPY_WRITE_BUFFER,
+        0,
+        offset,
+        size);
+    glBindBuffer(GL_COPY_READ_BUFFER, 0);
+    glBindBuffer(GL_COPY_WRITE_BUFFER, 0);
+    glDeleteBuffers(1, &staging);
   }
   else
   {

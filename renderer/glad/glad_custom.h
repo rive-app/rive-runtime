@@ -78,6 +78,13 @@ typedef void (GLAD_API_PTR* PFNGLCOPYIMAGESUBDATARIVEPROC) (GLuint srcName, GLen
 GLAPI PFNGLCOPYIMAGESUBDATARIVEPROC glad_glCopyImageSubDataRIVE;
 #define glCopyImageSubDataRIVE glad_glCopyImageSubDataRIVE
 
+// glTextureView under whichever name the context has it: desktop GL 4.3 or
+// ARB_texture_view, OES_texture_view or EXT_texture_view.
+GLAPI int GLAD_RIVE_texture_view;
+typedef void (GLAD_API_PTR* PFNGLTEXTUREVIEWRIVEPROC) (GLuint texture, GLenum target, GLuint origtexture, GLenum internalformat, GLuint minlevel, GLuint numlevels, GLuint minlayer, GLuint numlayers);
+GLAPI PFNGLTEXTUREVIEWRIVEPROC glad_glTextureViewRIVE;
+#define glTextureViewRIVE glad_glTextureViewRIVE
+
 // Blend and color mask per draw buffer under whichever names the context has
 // them: desktop GL 4.0, GLES 3.2, OES_draw_buffers_indexed or
 // EXT_draw_buffers_indexed.

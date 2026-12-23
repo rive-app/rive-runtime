@@ -434,7 +434,8 @@ void RenderPassGL::setPipeline(Pipeline* pipeline)
   auto* previous = lite_rtti_cast<PipelineGL*>(m_currentPipeline.get());
   m_unappliedGroups |= movedGroups(previous, pipeline);
   // A twin unit takes its texture when the group applies.
-  if (previous != nullptr && previous->m_unitTwins != glPipeline->m_unitTwins)
+  if (previous != nullptr &&
+      previous->m_units.twins != glPipeline->m_units.twins)
     m_unappliedGroups |= movedGroups(nullptr, pipeline);
   m_currentPipeline = ref_rcp(pipeline);
   m_samplerBindingsDirty = true;
@@ -718,6 +719,39 @@ void RenderPassGL::applyBindGroup(uint32_t groupIndex)
     glBindBufferRange(GL_UNIFORM_BUFFER, unit, ubo.buffer, offset, ubo.size);
   }
 
+#ifndef RIVE_WEBGL
+  for (const auto& storage : glBg->m_glStorage)
+  {
+    const uint16_t unit = glUnit(
+        pipeline->slots(groupIndex, storage.binding, SlotSpace::buffer));
+    if (unit == BindingMap::kAbsent)
+      continue;
+    glBindBufferRange(
+        GL_SHADER_STORAGE_BUFFER,
+        unit,
+        storage.buffer,
+        storage.offset,
+        storage.size);
+    m_boundStorage = true;
+  }
+  for (const auto& image : glBg->m_glImages)
+  {
+    const uint16_t unit = glUnit(
+        pipeline->slots(groupIndex, image.binding, SlotSpace::texture));
+    if (unit == BindingMap::kAbsent)
+      continue;
+    glBindImageTexture(
+        unit,
+        image.texture,
+        image.level,
+        image.layered,
+        image.layer,
+        image.access,
+        image.format);
+    m_boundStorage = true;
+  }
+#endif
+
   for (const auto& tex : glBg->m_glTextures)
   {
     const uint16_t unit = glUnit(
@@ -741,31 +775,6 @@ void RenderPassGL::bindUnitTexture(
   if (!m_usedSamplers || unit > m_maxSamplerSlot)
     m_maxSamplerSlot = unit;
   m_usedSamplers = true;
-}
-
-SamplerGL* RenderPassGL::pairedSampler(
-    uint32_t group,
-    uint32_t binding,
-    bool comparison) const
-{
-  for (const auto& pair : m_currentPipeline->m_textureSamplerPairs)
-  {
-    if (pair.textureGroup != group || pair.textureBinding != binding ||
-        pair.samplerGroup >= kMaxBindGroups)
-      continue;
-    auto* glBg = lite_rtti_cast<BindGroupGL*>(
-        m_boundGroups[pair.samplerGroup].get());
-    if (glBg == nullptr)
-      continue;
-    for (const auto& samp : glBg->m_glSamplers)
-    {
-      if (samp.binding != pair.samplerBinding)
-        continue;
-      if (samp.sampler == nullptr || samp.sampler->comparison() == comparison)
-        return samp.sampler;
-    }
-  }
-  return nullptr;
 }
 
 void RenderPassGL::bindUnitSampler(uint16_t unit, SamplerGL* sampler)
@@ -802,12 +811,20 @@ void RenderPassGL::applySamplerBindings()
         continue;
       // A unit takes a sampler of the type its uniform has after link, or none,
       // since WebGL rejects a depth read through a sampler of the other type.
+      const auto& pairs = pipeline->m_textureSamplerPairs;
       bindUnitSampler(
           unit,
-          pairedSampler(group, tex.binding, pipeline->comparesAt(unit)));
+          glPairedSampler(
+              pairs,
+              m_boundGroups,
+              group,
+              tex.binding,
+              pipeline->comparesAt(unit)));
       const uint16_t twin = pipeline->twinOf(unit);
       if (twin != BindingMap::kAbsent)
-        bindUnitSampler(twin, pairedSampler(group, tex.binding, false));
+        bindUnitSampler(
+            twin,
+            glPairedSampler(pairs, m_boundGroups, group, tex.binding, false));
     }
   }
 }
@@ -977,6 +994,11 @@ void RenderPassGL::finish()
 
   m_currentPipeline = nullptr;
   releaseBoundResources();
+#ifndef RIVE_WEBGL
+  // As Vulkan's barrier after a pass that bound storage.
+  if (m_boundStorage)
+    glMemoryBarrier(GL_ALL_BARRIER_BITS);
+#endif
 
   glDisable(GL_SCISSOR_TEST);
   glDisable(GL_BLEND);

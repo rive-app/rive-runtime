@@ -908,7 +908,7 @@ void RenderContextGLImpl::ensureCanvasBacking(gpu::RenderCanvas* canvas)
 
 std::unique_ptr<rive::ore::Context> RenderContextGLImpl::makeOreContext()
 {
-  return rive::ore::ContextGL::Make();
+  return rive::ore::ContextGL::Make(&m_capabilities);
 }
 
 #endif

@@ -26,6 +26,9 @@ TestingWindow* TestingWindow::MakeEGL(
 // Include after Windows headers due to conflicts with #defines.
 #include "common/offscreen_render_target.hpp"
 #include "rive/renderer/gl/render_context_gl_impl.hpp"
+#ifdef RIVE_ORE
+#include "rive/renderer/ore/ore_context.hpp"
+#endif
 #include "rive/renderer/gl/render_target_gl.hpp"
 #include "rive/renderer.hpp"
 #include "rive/renderer/gl/render_target_gl.hpp"
@@ -614,6 +617,27 @@ public:
     }
     return nullptr;
   }
+
+#ifdef RIVE_ORE
+  void* getOreContext() const override
+  {
+    return renderContext()->getOreContext();
+  }
+
+  void beginOreFrame() override
+  {
+    renderContext()->getOreContext()->beginFrame({});
+  }
+
+  void endOreFrame() override
+  {
+    auto oreContext = renderContext()->getOreContext();
+    if (oreContext == nullptr)
+      return;
+    oreContext->finishOpenPassesFrom(0);
+    oreContext->endFrame();
+  }
+#endif
 
   rive::gpu::RenderTarget* renderTarget() const override
   {

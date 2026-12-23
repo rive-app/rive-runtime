@@ -15,6 +15,7 @@ public:
 private:
   friend class ContextGL;
   friend class RenderPassGL;
+  friend class ComputePassGL;
   unsigned int m_glSampler = 0; // GLuint
 };
 } // namespace rive::ore

@@ -11,14 +11,12 @@ class ContextGL;
 class RenderPassGL;
 struct ParkedGLNames;
 
-class PipelineGL : public LITE_RTTI_OVERRIDE(Pipeline, PipelineGL)
+// The units a linked program's shadow samplers read, and the twin unit each
+// moved the plain samplers of the same texture to, since GL fails a draw or
+// dispatch that reads a unit through two sampler types.
+struct GLShadowUnits
 {
-public:
-  PipelineGL(const PipelineDesc& desc) : lite_rtti_override(desc) {}
-  ~PipelineGL() override;
-
-  // A texture shadow samplers read at `unit` and plain samplers at `twin`,
-  // since GL samples a unit through one sampler type.
+  // A texture shadow samplers read at `unit` and plain samplers at `twin`.
   struct UnitTwin
   {
     uint16_t unit;
@@ -31,7 +29,7 @@ public:
 
   uint16_t twinOf(uint16_t unit) const
   {
-    for (const UnitTwin& t : m_unitTwins)
+    for (const UnitTwin& t : twins)
     {
       if (t.unit == unit)
         return t.twin;
@@ -41,21 +39,35 @@ public:
 
   bool comparesAt(uint16_t unit) const
   {
-    return std::find(m_shadowUnits.begin(), m_shadowUnits.end(), unit) !=
-           m_shadowUnits.end();
+    return std::find(shadows.begin(), shadows.end(), unit) != shadows.end();
   }
+
+  // Moves `program`'s plain samplers off its shadow samplers' units, to units
+  // past every texture `map` binds.
+  bool separate(
+      unsigned int program,
+      const BindingMap& map,
+      std::string* error);
+
+  std::vector<UnitTwin> twins;
+  std::vector<uint16_t> shadows;
+};
+
+class PipelineGL : public LITE_RTTI_OVERRIDE(Pipeline, PipelineGL)
+{
+public:
+  PipelineGL(const PipelineDesc& desc) : lite_rtti_override(desc) {}
+  ~PipelineGL() override;
+
+  uint16_t twinOf(uint16_t unit) const { return m_units.twinOf(unit); }
+  bool comparesAt(uint16_t unit) const { return m_units.comparesAt(unit); }
 
 private:
   friend class ContextGL;
   friend class RenderPassGL;
 
-  // Notes the units shadow samplers read and moves plain samplers off them to
-  // a twin, since GL fails a draw that reads a unit through two sampler types.
-  bool separateShadowUnits(std::string* error);
-
   unsigned int m_glProgram = 0; // GLuint; 0 = unlinked
-  std::vector<UnitTwin> m_unitTwins;
-  std::vector<uint16_t> m_shadowUnits;
+  GLShadowUnits m_units;
 
   // A deferred link holds its modules: settling reads their fixup tables.
   BuildStatus m_status = BuildStatus::ready;

@@ -555,7 +555,7 @@ static bool buildShaderEntries(
   // preview) and stale entry records would corrupt entry-point resolution.
   out->entries.clear();
 
-  // No shader, as GL has none for such a file.
+  // No shader, as the device cannot build such a file.
   if (oreCtx->featuresKnown() && declaresMissingStorageTexture(
                                      oreCtx->features(),
                                      currentShaderTarget(oreCtx),

@@ -51,7 +51,7 @@ public:
   std::vector<uint8_t> m_glShadow;
   std::vector<GLArriving> m_glArriving;
   bool m_glLost = false;
-  // The context that made a readback buffer. Weak.
-  const ContextGL* m_glOreContext = nullptr;
+  // The context that made this buffer. Weak.
+  ContextGL* m_glOreContext = nullptr;
 };
 } // namespace rive::ore

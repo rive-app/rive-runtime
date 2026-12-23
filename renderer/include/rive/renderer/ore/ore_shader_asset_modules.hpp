@@ -39,7 +39,7 @@ inline uint8_t bindingMapTargetFor(ShaderTarget target)
 
 // Whether the asset's variant for `target` declares a storage texture a
 // device with `features` lacks. Such a file loads only on a device that has
-// them: GL gets no variant of it, and a browser refuses the whole source.
+// them, as a browser refuses the whole source.
 inline bool declaresMissingStorageTexture(
     const Features& features,
     ShaderTarget target,
@@ -182,9 +182,9 @@ bool visitShaderAssetModules(
     for (uint32_t i = 0; i < entries.size(); i++)
     {
       const auto& entry = entries[i];
-      // Only HLSL has compute entries, and a context that cannot run them
-      // passes `compute` false, as it could not build their modules either.
-      if (entry.stage > (target == ShaderTarget::hlsl && compute ? 2 : 1))
+      // A context that cannot run compute entries passes `compute` false, as
+      // it could not build their modules either.
+      if (entry.stage > (compute ? 2 : 1))
       {
         continue;
       }
@@ -204,7 +204,10 @@ bool visitShaderAssetModules(
       {
         entryDesc.code = entry.source;
         entryDesc.codeSize = entry.sourceSize;
-        auto fixup = asset.findShader(entry.stage == 0 ? 14 : 15);
+        // GLSL ES 3.10 compute binds by layout and has no fixup table.
+        auto fixup = entry.stage < 2
+                         ? asset.findShader(entry.stage == 0 ? 14 : 15)
+                         : Span<const uint8_t>{};
         entryDesc.glFixupBytes = fixup.empty() ? nullptr : fixup.data();
         entryDesc.glFixupSize = static_cast<uint32_t>(fixup.size());
       }

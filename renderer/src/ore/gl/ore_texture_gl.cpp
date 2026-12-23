@@ -419,8 +419,7 @@ void TextureGL::uploadImpl(const TextureDataDesc& data)
       m_format != TextureFormat::bgra8unorm &&
       "GLES3 cannot upload BGRA pixels — "
       "pre-swizzle to rgba8unorm or use a different format");
-  // The scratch framebuffer is lent for as long as a pass is open.
-  if (m_glOreContext != nullptr && m_glOreContext->m_scratchFBOLent)
+  if (m_glOreContext != nullptr && m_glOreContext->glPassOpen())
   {
     failUpload(kUploadInsidePass);
     return;
