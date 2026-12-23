@@ -88,8 +88,10 @@ TEST_CASE("getColorLayers returns layers for a color glyph", "[color_glyph]")
 
   std::vector<Font::ColorGlyphLayer> layers;
   size_t count = font->getColorLayers(colorGlyphId, layers, 0xFF000000);
-  CHECK(count > 0);
+  REQUIRE(layers.size() == 2);
   CHECK(count == layers.size());
+  CHECK(layers[0].color == 0xffdd2e44);
+  CHECK(layers[1].color == 0xffffffff);
 
   // Each layer should have a non-empty path.
   for (const auto& layer : layers)
