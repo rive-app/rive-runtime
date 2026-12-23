@@ -93,7 +93,7 @@ inline uint64_t readU64LE(const uint8_t* p)
   return v;
 }
 
-#ifdef WITH_RIVE_TOOLS
+#if defined(WITH_RIVE_TOOLS) || defined(RIVE_ORE_BINDING_MAP_TOOLS)
 inline void writeU16LE(uint8_t* p, uint16_t v)
 {
   p[0] = static_cast<uint8_t>(v & 0xFF);
@@ -126,7 +126,7 @@ bool BindingMap::fromBlob(const uint8_t* data, size_t size, BindingMap* out)
   out->m_entries.clear();
   out->m_groupLayouts.clear();
   out->m_sizedBindings.clear();
-#ifdef WITH_RIVE_TOOLS
+#if defined(WITH_RIVE_TOOLS) || defined(RIVE_ORE_BINDING_MAP_TOOLS)
   out->m_finalized = false;
 #endif
 
@@ -200,7 +200,7 @@ bool BindingMap::fromBlob(const uint8_t* data, size_t size, BindingMap* out)
     const uint8_t* sized = p + 1 + i * kSizedWireSize;
     out->m_sizedBindings.push_back({sized[0], sized[1]});
   }
-#ifdef WITH_RIVE_TOOLS
+#if defined(WITH_RIVE_TOOLS) || defined(RIVE_ORE_BINDING_MAP_TOOLS)
   // Flip the finalized flag so tooling-build lookups satisfy their assert.
   // The blob is already sorted by construction; no std::sort call.
   out->m_finalized = true;
@@ -312,7 +312,7 @@ void BindingMap::replaceStage(
   }
 
   m_groupLayouts.clear();
-#ifdef WITH_RIVE_TOOLS
+#if defined(WITH_RIVE_TOOLS) || defined(RIVE_ORE_BINDING_MAP_TOOLS)
   // Insertion held the sort, so lookups stay legal without a finalize.
   m_finalized = true;
 #endif
@@ -435,7 +435,7 @@ void BindingMap::foldSharedBindings()
   m_entries = std::move(folded);
 }
 
-#ifdef WITH_RIVE_TOOLS
+#if defined(WITH_RIVE_TOOLS) || defined(RIVE_ORE_BINDING_MAP_TOOLS)
 
 std::vector<uint8_t> BindingMap::toBlob() const
 {
