@@ -25,6 +25,12 @@ public:
 
     uint32_t minimumSupportedAPIVersion = VK_API_VERSION_1_1;
 
+    // System-wide scheduling priority for the graphics queue, through
+    // VK_KHR_global_priority (or its EXT predecessor); skipped when the
+    // driver has neither. LOW keeps this device's work from delaying
+    // another renderer's, e.g. the app's when drawing into its textures.
+    std::optional<VkQueueGlobalPriorityKHR> queueGlobalPriority;
+
     // If this is set to a valid surface (and not a headless device), device
     // discovery will test for present compatibility to this surface
     VkSurfaceKHR presentationSurfaceForDeviceSelection = VK_NULL_HANDLE;

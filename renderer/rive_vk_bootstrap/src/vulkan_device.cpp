@@ -342,6 +342,23 @@ VulkanDevice::VulkanDevice(
       .pQueuePriorities = &queuePriority,
   };
 
+  VkDeviceQueueGlobalPriorityCreateInfoKHR globalPriorityInfo = {
+      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR,
+  };
+  if (opts.queueGlobalPriority.has_value() &&
+      (addExtensionIfSupported(
+           VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME,
+           supportedExtensions,
+           addedExtensions) ||
+       addExtensionIfSupported(
+           VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME,
+           supportedExtensions,
+           addedExtensions)))
+  {
+    globalPriorityInfo.globalPriority = opts.queueGlobalPriority.value();
+    queueCreateInfo.pNext = &globalPriorityInfo;
+  }
+
   // Finally create the actual device.
   VkDeviceCreateInfo deviceCreateInfo = {
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
@@ -388,9 +405,25 @@ VulkanDevice::VulkanDevice(
   }
 
   DEFINE_AND_LOAD_INSTANCE_FUNC_OR_RETURN(vkCreateDevice, instance);
-  VK_CONFIRM_OR_RETURN_MSG(
-      vkCreateDevice(m_physicalDevice, &deviceCreateInfo, nullptr, &m_device),
-      "Failed to create Vulkan device.");
+  VkResult createResult = vkCreateDevice(
+      m_physicalDevice,
+      &deviceCreateInfo,
+      nullptr,
+      &m_device);
+  if ((createResult == VK_ERROR_NOT_PERMITTED_KHR ||
+       createResult == VK_ERROR_INITIALIZATION_FAILED) &&
+      queueCreateInfo.pNext != nullptr)
+  {
+    // The extension does not promise every priority for every queue
+    // family. A refused priority is not worth losing the device over.
+    queueCreateInfo.pNext = nullptr;
+    createResult = vkCreateDevice(
+        m_physicalDevice,
+        &deviceCreateInfo,
+        nullptr,
+        &m_device);
+  }
+  VK_CONFIRM_OR_RETURN_MSG(createResult, "Failed to create Vulkan device.");
 
   LOAD_MEMBER_INSTANCE_FUNC_OR_RETURN(this, vkGetDeviceProcAddr, instance);
   LOAD_MEMBER_INSTANCE_FUNC_OR_RETURN(this, vkDeviceWaitIdle, instance);
