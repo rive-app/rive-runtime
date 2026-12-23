@@ -38,6 +38,8 @@ public:
     // Extensions a host needs besides ours, such as the ones an OpenXR
     // runtime asks for. The device is not made without them.
     rive::Span<const char*> extraExtensions;
+    // False keeps Rive out of atomic mode, for a driver that faults in it.
+    bool atomics = true;
     // Enables multiview where the device has it, for a host with a headset.
     bool multiview = false;
     // Enables fragment density maps where the device takes them on ordinary

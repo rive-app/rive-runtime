@@ -8,8 +8,15 @@
 
 #include <stdio.h>
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(RIVE_VK_STATIC_LOADER)
 #include <dlfcn.h>
+#endif
+
+#ifdef RIVE_VK_STATIC_LOADER
+// The platform links its Vulkan driver into the process, and
+// VK_NO_PROTOTYPES hides the declaration.
+extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL
+vkGetInstanceProcAddr(VkInstance instance, const char* name);
 #endif
 
 namespace rive_vkb
@@ -57,6 +64,10 @@ VulkanLibrary::VulkanLibrary(bool* successOut)
 
 bool VulkanLibrary::openSystemLibrary()
 {
+#ifdef RIVE_VK_STATIC_LOADER
+  m_vkGetInstanceProcAddr = &::vkGetInstanceProcAddr;
+  return true;
+#else
 #if !defined(_WIN32) && !defined(__APPLE__) && !defined(__linux__)
   static_assert(false, "Unsupported platform");
 #endif
@@ -109,6 +120,7 @@ bool VulkanLibrary::openSystemLibrary()
       "Failed to load Vulkan function 'vkGetInstanceProcAddr'");
 
   return true;
+#endif
 }
 
 VulkanLibrary::~VulkanLibrary()
@@ -118,7 +130,7 @@ VulkanLibrary::~VulkanLibrary()
   {
     FreeLibrary(m_library);
   }
-#else
+#elif !defined(RIVE_VK_STATIC_LOADER)
   if (m_library != nullptr)
   {
     dlclose(m_library);

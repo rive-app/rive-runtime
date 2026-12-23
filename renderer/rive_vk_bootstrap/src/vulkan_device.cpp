@@ -160,8 +160,9 @@ VulkanDevice::VulkanDevice(
           findResult->deviceAPIVersion),
       .independentBlend = bool(requestedFeatures.independentBlend),
       .fillModeNonSolid = bool(requestedFeatures.fillModeNonSolid),
-      .fragmentStoresAndAtomics = bool(
-          requestedFeatures.fragmentStoresAndAtomics),
+      .fragmentStoresAndAtomics = opts.atomics &&
+                                  bool(requestedFeatures
+                                           .fragmentStoresAndAtomics),
       .shaderStorageImageExtendedFormats = bool(
           requestedFeatures.shaderStorageImageExtendedFormats),
       .shaderClipDistance = bool(requestedFeatures.shaderClipDistance),
