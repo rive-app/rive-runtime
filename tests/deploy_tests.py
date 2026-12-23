@@ -69,6 +69,8 @@ def metal_validation_env():
     env = dict(METAL_VALIDATION_ENV)
     if args.target == "host":
         env.update(METAL_SHADER_VALIDATION_ENV)
+        if args.no_metal_texture_validation:
+            env["MTL_SHADER_VALIDATION_TEXTURE_USAGE"] = "0"
     return env
 
 parser = argparse.ArgumentParser(description="Run native gms & goldens, and dump their .pngs")
@@ -149,6 +151,10 @@ parser.add_argument("-d", "--headless",
 parser.add_argument("-S", "--server_only",
                     action='store_true',
                     help="Start servers but don't launch gms or goldens tools")
+parser.add_argument("--no-metal-texture-validation",
+                    action='store_true',
+                    help="turn off the texture checks in Metal shader validation "
+                         "(the rest of shader validation stays on)")
 parser.add_argument("--remote",
                     action='store_true',
                     help="target is remote; serve from host IP instead of localhost")

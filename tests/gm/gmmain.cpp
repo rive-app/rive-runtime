@@ -403,19 +403,23 @@ void GMRunner::runParityGM(
     }
     bool match = variant.size() == immediate.size();
     int worst = 0;
-    if (match && m_parityMaxChannelDiff > 0)
+    size_t differingPixels = 0;
+    if (match)
     {
-      for (size_t b = 0; b < variant.size(); ++b)
+      // Both images are RGBA8.
+      for (size_t p = 0; p < variant.size(); p += 4)
       {
-        int diff = std::abs(
-            static_cast<int>(variant[b]) - static_cast<int>(immediate[b]));
-        worst = std::max(worst, diff);
+        int pixelWorst = 0;
+        for (size_t b = p; b < p + 4; ++b)
+        {
+          int diff = std::abs(
+              static_cast<int>(variant[b]) - static_cast<int>(immediate[b]));
+          pixelWorst = std::max(pixelWorst, diff);
+        }
+        worst = std::max(worst, pixelWorst);
+        differingPixels += pixelWorst != 0;
       }
       match = worst <= m_parityMaxChannelDiff;
-    }
-    else if (match)
-    {
-      match = variant == immediate;
     }
     if (!match)
     {
@@ -423,11 +427,16 @@ void GMRunner::runParityGM(
       fprintf(
           stderr,
           "[gms] PARITY FAILED: %s variant %zu does not match the "
-          "immediate frame (worst channel diff %d, allowed %d)\n",
+          "immediate frame (worst channel diff %d, allowed %d, %zu of %zu "
+          "pixels differ, %zu vs %zu bytes)\n",
           name.c_str(),
           i,
           worst,
-          m_parityMaxChannelDiff);
+          m_parityMaxChannelDiff,
+          differingPixels,
+          immediate.size() / 4,
+          variant.size(),
+          immediate.size());
     }
     if (!match && TestHarness::Instance().initialized())
     {

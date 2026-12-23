@@ -448,7 +448,9 @@ static_assert(sizeof(TessSpokeSpan) == sizeof(float) * 16);
 // tessellation buffer.
 constexpr static uint32_t TessSpokeSizeInBytes = sizeof(uint32_t) * 4;
 // The tessellation span buffer's alignment requirement is due to:
-// - Metal, which requires vertex buffers to be 256-byte aligned.
+// - Metal, where the shader reads the spans through a "constant" pointer, and
+//   macOS requires the offset passed to setBuffer:offset: for those to be a
+//   multiple of 256 bytes.
 // - Compute on Vulkan, where some devices require storage buffer offsets to be
 //   256-byte aligned.
 // - TODO(ben) Add notes for other backends as they're implemented

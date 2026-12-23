@@ -22,7 +22,7 @@
 #include <sstream>
 
 #include "generated/shaders/color_ramp.glsl.exports.h"
-#include "generated/shaders/tessellate.glsl.exports.h"
+#include "generated/shaders/tessellate.comp.exports.h"
 
 #if defined(RIVE_IOS_SIMULATOR)
 #import <mach-o/arch.h>
@@ -46,7 +46,7 @@ namespace rive::gpu
 #include "generated/shaders/rive_pls_macosx.metallib.c"
 #endif
 
-static id<MTLRenderPipelineState> make_pipeline_state(
+static id<MTLRenderPipelineState> makePipelineState(
     id<MTLDevice> gpu, MTLRenderPipelineDescriptor* desc)
 {
   NSError* err = nil;
@@ -56,7 +56,23 @@ static id<MTLRenderPipelineState> make_pipeline_state(
   if (err != nil || state == nil)
   {
     NSLog(
-        @"RIVE: make_pipeline_state error %@",
+        @"RIVE: makePipelineState error %@",
+        err != nil ? err.localizedDescription : @"<nil>");
+  }
+  return state;
+}
+
+static id<MTLComputePipelineState> makeComputePipelineState(
+    id<MTLDevice> gpu, id<MTLFunction> computeMain)
+{
+  NSError* err = nil;
+  id<MTLComputePipelineState> state = [gpu
+      newComputePipelineStateWithFunction:computeMain
+                                    error:&err];
+  if (err != nil || state == nil)
+  {
+    NSLog(
+        @"RIVE: makeComputePipelineState error %@",
         err != nil ? err.localizedDescription : @"<nil>");
   }
   return state;
@@ -190,7 +206,7 @@ public:
     desc.fragmentFunction = [plsLibrary
         newFunctionWithName:@GLSL_colorRampFragmentMain];
     desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA8Unorm;
-    m_pipelineState = make_pipeline_state(gpu, desc);
+    m_pipelineState = makePipelineState(gpu, desc);
   }
 
   id<MTLRenderPipelineState> pipelineState() const { return m_pipelineState; }
@@ -199,26 +215,23 @@ private:
   id<MTLRenderPipelineState> m_pipelineState;
 };
 
-// Renders tessellated spokes to the tessellation texture.
-class RenderContextMetalImpl::TessellatePipeline
+// Writes tessellated spokes to the tessellation buffer from a compute shader.
+class RenderContextMetalImpl::TessellateComputePipeline
 {
 public:
-  TessellatePipeline(id<MTLDevice> gpu, id<MTLLibrary> plsLibrary)
+  TessellateComputePipeline(id<MTLDevice> gpu, id<MTLLibrary> plsLibrary)
   {
-    MTLRenderPipelineDescriptor* desc = [[MTLRenderPipelineDescriptor alloc]
-        init];
-    desc.vertexFunction = [plsLibrary
-        newFunctionWithName:@GLSL_tessellateVertexMain];
-    desc.fragmentFunction = [plsLibrary
-        newFunctionWithName:@GLSL_tessellateFragmentMain];
-    desc.colorAttachments[0].pixelFormat = MTLPixelFormatRGBA32Uint;
-    m_pipelineState = make_pipeline_state(gpu, desc);
+    m_pipelineState = makeComputePipelineState(
+        gpu, [plsLibrary newFunctionWithName:@GLSL_tessellateComputeMain]);
+    assert(
+        m_pipelineState == nil ||
+        m_pipelineState.maxTotalThreadsPerThreadgroup >= TESS_WORKGROUP_SIZE);
   }
 
-  id<MTLRenderPipelineState> pipelineState() const { return m_pipelineState; }
+  id<MTLComputePipelineState> pipelineState() const { return m_pipelineState; }
 
 private:
-  id<MTLRenderPipelineState> m_pipelineState;
+  id<MTLComputePipelineState> m_pipelineState;
 };
 
 // Renders feathered fills and strokes to the feather atlas.
@@ -245,7 +258,7 @@ public:
     desc.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOne;
     desc.colorAttachments[0].alphaBlendOperation = blendOperation;
     desc.colorAttachments[0].writeMask = MTLColorWriteMaskAll;
-    m_pipelineState = make_pipeline_state(gpu, desc);
+    m_pipelineState = makePipelineState(gpu, desc);
   }
 
   id<MTLRenderPipelineState> pipelineState() const { return m_pipelineState; }
@@ -515,7 +528,7 @@ public:
       case gpu::InterlockMode::clockwise:
         RIVE_UNREACHABLE();
     }
-    m_pipelineState = make_pipeline_state(gpu, desc);
+    m_pipelineState = makePipelineState(gpu, desc);
   }
 
   bool valid() const { return m_pipelineState != nil; }
@@ -640,6 +653,7 @@ RenderContextMetalImpl::RenderContextMetalImpl(
   m_platformFeatures.supportsPipelineDynamicState = true;
 
   m_platformFeatures.supportsCompute = true;
+  m_platformFeatures.tessellationTarget = gpu::TessellationTarget::buffer;
 
   // Apple family GPUs don't support 24-bit depth, so Metal always uses fp32.
   static_assert(DepthStencilPixelFormat == MTLPixelFormatDepth32Float_Stencil8);
@@ -785,12 +799,8 @@ RenderContextMetalImpl::RenderContextMetalImpl(
         bytesPerRow:sizeof(gpu::g_gaussianIntegralTableF16)
       bytesPerImage:sizeof(gpu::g_gaussianIntegralTableF16)];
 
-  m_tessPipeline = std::make_unique<TessellatePipeline>(
+  m_tessellateComputePipeline = std::make_unique<TessellateComputePipeline>(
       m_gpu, m_plsPrecompiledLibrary);
-  m_tessSpanIndexBuffer = [m_gpu
-      newBufferWithBytes:gpu::kTessSpanIndices
-                  length:sizeof(gpu::kTessSpanIndices)
-                 options:MTLResourceStorageModeShared];
 
   // The precompiled static library has a fully-featured shader for each
   // drawType in "rasterOrdering" mode. We load these at initialization and
@@ -1237,8 +1247,9 @@ std::unique_ptr<BufferRing> RenderContextMetalImpl::makeVertexBufferRing(
 std::unique_ptr<BufferRing> RenderContextMetalImpl::makeTessSpanBufferRing(
     size_t capacityInBytes)
 {
-  // The raster tessellation pipeline reads spans as vertex attributes.
-  return makeVertexBufferRing(capacityInBytes);
+  // The compute tessellation pipeline reads spans from a storage buffer.
+  return makeStorageBufferRing(
+      capacityInBytes, gpu::StorageBufferStructure::uint32x4);
 }
 
 void RenderContextMetalImpl::resizeGradientTexture(
@@ -1262,23 +1273,17 @@ void RenderContextMetalImpl::resizeGradientTexture(
 
 void RenderContextMetalImpl::resizeTessellationStorage(uint32_t spokeCount)
 {
-  assert(spokeCount % kTessTextureWidth == 0);
-  uint32_t width = kTessTextureWidth;
-  uint32_t height = spokeCount / kTessTextureWidth;
-  if (width == 0 || height == 0)
+  if (spokeCount == 0)
   {
-    m_tessSpokeTexture = nil;
+    m_tessSpokeBuffer = nil;
     return;
   }
-  MTLTextureDescriptor* desc = [[MTLTextureDescriptor alloc] init];
-  desc.pixelFormat = MTLPixelFormatRGBA32Uint;
-  desc.width = width;
-  desc.height = height;
-  desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-  desc.textureType = MTLTextureType2D;
-  desc.mipmapLevelCount = 1;
-  desc.storageMode = MTLStorageModePrivate;
-  m_tessSpokeTexture = [m_gpu newTextureWithDescriptor:desc];
+  // Only the GPU ever touches this buffer. The tessellation compute shader
+  // writes it and the draws read it.
+  m_tessSpokeBuffer = [m_gpu
+      newBufferWithLength:static_cast<NSUInteger>(spokeCount) *
+                          gpu::TessSpokeSizeInBytes
+                  options:MTLResourceStorageModePrivate];
 }
 
 void RenderContextMetalImpl::resizeFeatherAtlasTexture(
@@ -1627,7 +1632,9 @@ id<MTLRenderCommandEncoder> RenderContextMetalImpl::makeRenderPassForDraws(
   [encoder setFragmentBuffer:mtl_buffer(flushUniformBufferRing())
                       offset:flushDesc.flushUniformDataOffsetInBytes
                      atIndex:METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX)];
-  [encoder setVertexTexture:m_tessSpokeTexture atIndex:TESS_SPOKE_TEXTURE_IDX];
+  [encoder setVertexBuffer:m_tessSpokeBuffer
+                    offset:0
+                   atIndex:METAL_BUFFER_IDX(TESS_SPOKE_BUFFER_IDX)];
   [encoder setVertexTexture:m_gaussianIntegralTexture
                     atIndex:GAUSSIAN_INTEGRAL_TEXTURE_IDX];
   [encoder setFragmentTexture:m_gradientTexture atIndex:GRAD_TEXTURE_IDX];
@@ -1907,63 +1914,53 @@ void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
     [gradEncoder endEncoding];
   }
 
-  // Tessellate all curves into spokes in the tessellation texture.
+  // Tessellate all curves into spokes in the tessellation buffer.
   if (desc.tessSpokeSpanCount > 0)
   {
     // We failed to load the precompiled library and therefore do not have
     // the abililty to draw anything.
-    if (!m_tessPipeline)
+    if (!m_tessellateComputePipeline)
     {
       return;
     }
     // We are removing the abort in the case this doesn't build. So give up
     // drawing if we still don't have a pipeline here.
-    auto pipelineState = m_tessPipeline->pipelineState();
+    auto pipelineState = m_tessellateComputePipeline->pipelineState();
     if (!pipelineState)
     {
       return;
     }
 
-    MTLRenderPassDescriptor*
-        tessPass = [MTLRenderPassDescriptor renderPassDescriptor];
-    tessPass.renderTargetWidth = kTessTextureWidth;
-    tessPass.renderTargetHeight = desc.tessDataHeight;
-    tessPass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-    tessPass.colorAttachments[0].storeAction = MTLStoreActionStore;
-    tessPass.colorAttachments[0].texture = m_tessSpokeTexture;
-
-    id<MTLRenderCommandEncoder> tessEncoder = [commandBuffer
-        renderCommandEncoderWithDescriptor:tessPass];
-    [tessEncoder setViewport:make_viewport(
-                                 0, 0, kTessTextureWidth, desc.tessDataHeight)];
-    [tessEncoder setRenderPipelineState:pipelineState];
-    [tessEncoder setVertexTexture:m_gaussianIntegralTexture
-                          atIndex:GAUSSIAN_INTEGRAL_TEXTURE_IDX];
-    [tessEncoder setVertexBuffer:mtl_buffer(flushUniformBufferRing())
-                          offset:desc.flushUniformDataOffsetInBytes
-                         atIndex:METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX)];
-    [tessEncoder setFragmentBuffer:mtl_buffer(flushUniformBufferRing())
-                            offset:desc.flushUniformDataOffsetInBytes
-                           atIndex:METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX)];
-    [tessEncoder
-        setVertexBuffer:mtl_buffer(tessSpanBufferRing())
-                 offset:desc.firstTessSpokeSpan * sizeof(gpu::TessSpokeSpan)
-                atIndex:0];
+    id<MTLComputeCommandEncoder>
+        tessEncoder = [commandBuffer computeCommandEncoder];
+    [tessEncoder setComputePipelineState:pipelineState];
+    [tessEncoder setTexture:m_gaussianIntegralTexture
+                    atIndex:GAUSSIAN_INTEGRAL_TEXTURE_IDX];
+    [tessEncoder setBuffer:mtl_buffer(flushUniformBufferRing())
+                    offset:desc.flushUniformDataOffsetInBytes
+                   atIndex:METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX)];
+    [tessEncoder setBuffer:mtl_buffer(tessSpanBufferRing())
+                    offset:desc.firstTessSpokeSpan * sizeof(gpu::TessSpokeSpan)
+                   atIndex:METAL_BUFFER_IDX(TESS_SPAN_BUFFER_IDX)];
     assert(desc.pathCount > 0);
-    [tessEncoder setVertexBuffer:mtl_buffer(pathBufferRing())
-                          offset:desc.firstPath * sizeof(gpu::PathData)
-                         atIndex:METAL_BUFFER_IDX(PATH_BUFFER_IDX)];
+    [tessEncoder setBuffer:mtl_buffer(pathBufferRing())
+                    offset:desc.firstPath * sizeof(gpu::PathData)
+                   atIndex:METAL_BUFFER_IDX(PATH_BUFFER_IDX)];
     assert(desc.contourCount > 0);
-    [tessEncoder setVertexBuffer:mtl_buffer(contourBufferRing())
-                          offset:desc.firstContour * sizeof(gpu::ContourData)
-                         atIndex:METAL_BUFFER_IDX(CONTOUR_BUFFER_IDX)];
-    [tessEncoder setCullMode:MTLCullModeBack];
-    [tessEncoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
-                            indexCount:std::size(gpu::kTessSpanIndices)
-                             indexType:MTLIndexTypeUInt16
-                           indexBuffer:m_tessSpanIndexBuffer
-                     indexBufferOffset:0
-                         instanceCount:desc.tessSpokeSpanCount];
+    [tessEncoder setBuffer:mtl_buffer(contourBufferRing())
+                    offset:desc.firstContour * sizeof(gpu::ContourData)
+                   atIndex:METAL_BUFFER_IDX(CONTOUR_BUFFER_IDX)];
+    [tessEncoder setBuffer:m_tessSpokeBuffer
+                    offset:0
+                   atIndex:METAL_BUFFER_IDX(TESS_SPOKE_OUTPUT_BUFFER_IDX)];
+
+    auto [tessWorkgroupGridX, tessWorkgroupGridY] = gpu::
+        tessComputeWorkgroupGrid(desc.tessSpokeSpanCount);
+    [tessEncoder
+         dispatchThreadgroups:MTLSizeMake(
+                                  tessWorkgroupGridX, tessWorkgroupGridY, 1)
+        threadsPerThreadgroup:MTLSizeMake(TESS_WORKGROUP_SIZE, 1, 1)];
+    // Metal's automatic hazard tracking makes the draws wait for these writes.
     [tessEncoder endEncoding];
   }
 
@@ -2014,8 +2011,9 @@ void RenderContextMetalImpl::flush(const FlushDescriptor& desc)
     [atlasEncoder setFragmentBuffer:mtl_buffer(flushUniformBufferRing())
                              offset:desc.flushUniformDataOffsetInBytes
                             atIndex:METAL_BUFFER_IDX(FLUSH_UNIFORM_BUFFER_IDX)];
-    [atlasEncoder setVertexTexture:m_tessSpokeTexture
-                           atIndex:TESS_SPOKE_TEXTURE_IDX];
+    [atlasEncoder setVertexBuffer:m_tessSpokeBuffer
+                           offset:0
+                          atIndex:METAL_BUFFER_IDX(TESS_SPOKE_BUFFER_IDX)];
     [atlasEncoder setVertexTexture:m_gaussianIntegralTexture
                            atIndex:GAUSSIAN_INTEGRAL_TEXTURE_IDX];
     [atlasEncoder setFragmentTexture:m_gradientTexture

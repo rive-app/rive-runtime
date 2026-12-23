@@ -341,11 +341,10 @@ private:
   // Gaussian integral table for feathering.
   id<MTLTexture> m_gaussianIntegralTexture = nullptr;
 
-  // Renders tessellated spokes to the tessellation texture.
-  class TessellatePipeline;
-  std::unique_ptr<TessellatePipeline> m_tessPipeline;
-  id<MTLBuffer> m_tessSpanIndexBuffer = nullptr;
-  id<MTLTexture> m_tessSpokeTexture = nullptr;
+  // Writes tessellated spokes to m_tessSpokeBuffer from a compute shader.
+  class TessellateComputePipeline;
+  std::unique_ptr<TessellateComputePipeline> m_tessellateComputePipeline;
+  id<MTLBuffer> m_tessSpokeBuffer = nullptr;
 
   // Atlas rendering.
   class FeatherAtlasPipeline;
