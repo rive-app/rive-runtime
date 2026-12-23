@@ -6,6 +6,7 @@
 
 #include "rive/renderer/ore/cmd/ore_command_buffer.hpp"
 #include "rive/renderer/ore/cmd/ore_commands.hpp"
+#include "rive/renderer/ore/ore_context.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -270,12 +271,14 @@ struct OreCapture
   // Live resources the GPU wrote, so their contents are not in here.
   std::vector<ResourceHandle> gpuWritten;
   std::vector<HostSurface> hostSurfaces;
+  // Its shaders are this kind's, so only such a device replays it.
+  ShaderTarget shaderTarget = ShaderTarget::wgsl;
   // The host's own notes about the frame, opaque here.
   std::vector<uint8_t> hostInfo;
 };
 
 constexpr uint8_t kCaptureMagic[8] = {'R', 'I', 'V', 'E', 'G', 'P', 'U', 'C'};
-constexpr uint32_t kCaptureVersion = 2;
+constexpr uint32_t kCaptureVersion = 3;
 
 struct CaptureHeader
 {
@@ -288,8 +291,10 @@ struct CaptureHeader
   uint64_t gpuWrittenCount;
   uint64_t hostSurfaceCount;
   uint64_t hostInfoSize;
+  uint32_t shaderTarget;
+  uint32_t pad;
 };
-static_assert(sizeof(CaptureHeader) == 64, "file header must be padding-free");
+static_assert(sizeof(CaptureHeader) == 72, "file header must be padding-free");
 
 inline void serializeCapture(
     const OreCapture& capture,
@@ -305,6 +310,7 @@ inline void serializeCapture(
   header.gpuWrittenCount = capture.gpuWritten.size();
   header.hostSurfaceCount = capture.hostSurfaces.size();
   header.hostInfoSize = capture.hostInfo.size();
+  header.shaderTarget = static_cast<uint32_t>(capture.shaderTarget);
   auto append = [&out](const void* data, size_t size) {
     const uint8_t* bytes = static_cast<const uint8_t*>(data);
     out.insert(out.end(), bytes, bytes + size);
@@ -324,12 +330,12 @@ inline void serializeCapture(
 // Null on success, else why the bytes are not a capture this build reads.
 inline const char* parseCapture(Span<const uint8_t> bytes, OreCapture& out)
 {
-  CaptureHeader header;
-  if (bytes.size() < sizeof(header))
+  CaptureHeader header{};
+  // Every version opens with its magic, version and hash, whatever follows.
+  if (bytes.size() >= offsetof(CaptureHeader, frameBegin))
   {
-    return "not a GPU capture";
+    memcpy(&header, bytes.data(), std::min(bytes.size(), sizeof(header)));
   }
-  memcpy(&header, bytes.data(), sizeof(header));
   if (memcmp(header.magic, kCaptureMagic, sizeof(kCaptureMagic)) != 0)
   {
     return "not a GPU capture";
@@ -337,6 +343,10 @@ inline const char* parseCapture(Span<const uint8_t> bytes, OreCapture& out)
   if (header.version != kCaptureVersion || header.wireHash != oreWireHash())
   {
     return "written by a different version of rive";
+  }
+  if (bytes.size() < sizeof(header))
+  {
+    return "truncated";
   }
   // Each size is checked against what is left, so their sum cannot wrap.
   uint64_t left = bytes.size() - sizeof(header);
@@ -363,6 +373,7 @@ inline const char* parseCapture(Span<const uint8_t> bytes, OreCapture& out)
     return "truncated";
   }
   out.frameBegin = header.frameBegin;
+  out.shaderTarget = static_cast<ShaderTarget>(header.shaderTarget);
   out.commands.assign(commands, commands + header.commandsSize);
   out.blobs.assign(blobs, blobs + header.blobsSize);
   auto entries = [](auto& to, const uint8_t* from, uint64_t count) {
@@ -961,7 +972,8 @@ public:
   void onFrame(
       Span<const uint8_t> commands,
       Span<const uint8_t> blobs,
-      const HostSize& sizeOf = nullptr)
+      const HostSize& sizeOf = nullptr,
+      ShaderTarget shaderTarget = ShaderTarget::wgsl)
   {
     Done done;
     {
@@ -971,6 +983,7 @@ public:
     if (done)
     {
       OreCapture capture = m_tracker.capture(commands, blobs);
+      capture.shaderTarget = shaderTarget;
       if (sizeOf)
       {
         noteHostSurfaces(capture, sizeOf);

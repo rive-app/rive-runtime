@@ -186,34 +186,6 @@ static const char* lua_totextureformatstring(TextureFormat fmt)
   }
 }
 
-// Float color render-target capability a format needs, or none if it is not a
-// float format. 16-bit floats need colorBufferHalfFloat; 32-bit and packed
-// floats need the full colorBufferFloat.
-enum class FloatColorClass
-{
-  none,
-  half,
-  full,
-};
-
-static FloatColorClass floatColorClass(TextureFormat fmt)
-{
-  switch (fmt)
-  {
-    case TextureFormat::rgba16float:
-    case TextureFormat::rg16float:
-    case TextureFormat::r16float:
-      return FloatColorClass::half;
-    case TextureFormat::rgba32float:
-    case TextureFormat::rg32float:
-    case TextureFormat::r32float:
-    case TextureFormat::r11g11b10float:
-      return FloatColorClass::full;
-    default:
-      return FloatColorClass::none;
-  }
-}
-
 static TextureType lua_totexturetype(lua_State* L, const char* s)
 {
   if (strcmp(s, "2d") == 0)
@@ -936,15 +908,6 @@ template <typename Guard> static void lua_checkguard(lua_State* L, Guard guard)
   }
 }
 
-// Validate a user-supplied sampleCount against the device's actual limit.
-// Errors with a clear message rather than letting Metal/Vulkan assert-fail.
-static void lua_checksamplecount(lua_State* L, uint32_t sampleCount)
-{
-  lua_checkguard(L, [&](std::string* err) {
-    return ore::validateSampleCount(getOreContext(L), sampleCount, err);
-  });
-}
-
 static int gputexture_construct(lua_State* L)
 {
   if (getOreContext(L) == nullptr)
@@ -968,15 +931,6 @@ static int gputexture_construct(lua_State* L)
   const char* fmt = lua_getoptionalstringfield(L, descIdx, "format");
   if (fmt)
     desc.format = lua_totextureformat(L, fmt);
-  lua_checkguard(L, [&](std::string* err) {
-    // The render target check below is this binding's own.
-    return ore::validateTextureFormat(
-        getOreContext(L),
-        desc.format,
-        false,
-        1,
-        err);
-  });
 
   const char* typ = lua_getoptionalstringfield(L, descIdx, "type");
   if (typ)
@@ -989,42 +943,14 @@ static int gputexture_construct(lua_State* L)
       false);
   desc.sampleCount = static_cast<uint32_t>(
       lua_getoptionalnumberfield(L, descIdx, "sampleCount", 1));
-  lua_checksamplecount(L, desc.sampleCount);
   desc.numMipmaps = static_cast<uint32_t>(
       lua_getoptionalnumberfield(L, descIdx, "mipmaps", 1));
   desc.depthOrArrayLayers = static_cast<uint32_t>(
       lua_getoptionalnumberfield(L, descIdx, "layers", 1));
-  lua_checkguard(L, [&](std::string* err) {
-    return ore::validateTextureDesc(desc, err);
-  });
-
   auto* ctx = getOreContext(L);
   lua_checkguard(L, [&](std::string* err) {
-    return ore::validateTextureSize(ctx, desc, err);
+    return ore::validateScriptTexture(ctx, desc, err);
   });
-  // Gate float render targets: without the matching capability they make an
-  // incomplete FBO that renders black. Sampled-only float textures are fine.
-  // 16-bit floats need half-float, 32-bit and packed need full float.
-  if (desc.renderTarget && features_are_known(ctx))
-  {
-    FloatColorClass fc = floatColorClass(desc.format);
-    const Features& feat = ctx->features();
-    bool ok = fc == FloatColorClass::none ||
-              (fc == FloatColorClass::half && feat.colorBufferHalfFloat) ||
-              (fc == FloatColorClass::full && feat.colorBufferFloat);
-    if (!ok)
-    {
-      const char* cap = fc == FloatColorClass::half ? "colorBufferHalfFloat"
-                                                    : "colorBufferFloat";
-      luaL_error(
-          L,
-          "GPUTexture.new: float format %s as a renderTarget "
-          "requires the %s feature, which the active backend does "
-          "not support",
-          lua_totextureformatstring(desc.format),
-          cap);
-    }
-  }
   ctx->clearLastError();
   auto texture = ctx->makeTexture(desc);
   if (!texture)
@@ -2060,6 +1986,8 @@ static int gpupipeline_construct(lua_State* L)
   // layout data into it. Pipeline shallow-copies PipelineDesc, so the
   // vertex buffer layout pointers must outlive the Pipeline.
   auto* scripted = lua_newrive<ScriptedGPUPipeline>(L);
+  // An error raised below still frees them.
+  scripted->autoBindGroupLayouts = std::move(autoLayouts);
 
   // Deep-copy layouts and attributes into a single byte buffer:
   //   [ VertexBufferLayout[vbCount] ][ VertexAttribute[totalAttrs] ]
@@ -2086,7 +2014,7 @@ static int gpupipeline_construct(lua_State* L)
   desc.vertexBuffers = ownedLayouts;
   desc.vertexBufferCount = vbCount;
   lua_checkguard(L, [&](std::string* err) {
-    return ore::validateVertexLayout(getOreContext(L), desc, err);
+    return ore::validateScriptPipeline(getOreContext(L), desc, err);
   });
 
   std::string pipelineError;
@@ -2101,7 +2029,6 @@ static int gpupipeline_construct(lua_State* L)
 
   scripted->pipeline = std::move(pipeline);
   scripted->sampleCount = pipelineSampleCount;
-  scripted->autoBindGroupLayouts = std::move(autoLayouts);
   return 1;
 }
 

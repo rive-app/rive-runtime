@@ -696,7 +696,8 @@ private:
             width = canvas->width();
             height = canvas->height();
             return true;
-          });
+          },
+          builds != nullptr ? builds->shaderTarget() : oreCaps.shaderTarget);
     }
 #endif
     if (pendingBuilds != nullptr)

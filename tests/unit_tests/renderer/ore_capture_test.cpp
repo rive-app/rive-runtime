@@ -554,6 +554,7 @@ TEST_CASE("an ore capture survives its file form", "[ore][cmd]")
   OreCapture written = capture(tracker, frame);
   written.hostInfo = {'{', '}'};
   written.hostSurfaces = {{7, 0, 640, 360}, {2, 1, 32, 16}};
+  written.shaderTarget = ShaderTarget::spirv;
 
   std::vector<uint8_t> file;
   serializeCapture(written, file);
@@ -571,6 +572,7 @@ TEST_CASE("an ore capture survives its file form", "[ore][cmd]")
   CHECK(read.hostSurfaces[1].width == 32);
   CHECK(read.hostSurfaces[1].height == 16);
   CHECK(read.hostInfo == written.hostInfo);
+  CHECK(read.shaderTarget == ShaderTarget::spirv);
 
   // Short of any section, and from a build with another wire layout.
   for (size_t size : {size_t(0), sizeof(CaptureHeader) - 1, file.size() - 1})
@@ -579,6 +581,14 @@ TEST_CASE("an ore capture survives its file form", "[ore][cmd]")
         parseCapture(Span<const uint8_t>(file.data(), size), read) != nullptr);
   }
   file[offsetof(CaptureHeader, wireHash)] ^= 1;
+  CHECK(
+      std::string(
+          parseCapture(Span<const uint8_t>(file.data(), file.size()), read)) ==
+      "written by a different version of rive");
+  // As is an older version's file, whose header was shorter than this one.
+  file[offsetof(CaptureHeader, wireHash)] ^= 1;
+  file[offsetof(CaptureHeader, version)] = 2;
+  file.resize(sizeof(CaptureHeader) - 8);
   CHECK(
       std::string(
           parseCapture(Span<const uint8_t>(file.data(), file.size()), read)) ==

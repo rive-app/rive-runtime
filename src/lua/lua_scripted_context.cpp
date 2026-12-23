@@ -57,7 +57,7 @@ int lua_push_gpu_features(lua_State* L)
   if (oreCtx != nullptr)
   {
     const auto& f = oreCtx->features();
-    lua_createtable(L, 0, 22);
+    lua_createtable(L, 0, 23);
     lua_pushboolean(L, f.bc);
     lua_setfield(L, -2, "bc");
     lua_pushboolean(L, f.etc2);
@@ -82,6 +82,8 @@ int lua_push_gpu_features(lua_State* L)
     lua_setfield(L, -2, "colorBufferFloat");
     lua_pushboolean(L, f.colorBufferHalfFloat);
     lua_setfield(L, -2, "colorBufferHalfFloat");
+    lua_pushboolean(L, f.colorBufferPackedFloat);
+    lua_setfield(L, -2, "colorBufferPackedFloat");
     lua_pushboolean(L, f.perTargetBlend);
     lua_setfield(L, -2, "perTargetBlend");
     lua_pushboolean(L, f.perTargetWriteMask);
@@ -107,7 +109,7 @@ int lua_push_gpu_features(lua_State* L)
   }
 #endif
   // Fallback when no ore context is available
-  lua_createtable(L, 0, 22);
+  lua_createtable(L, 0, 23);
   lua_pushboolean(L, false);
   lua_setfield(L, -2, "bc");
   lua_pushboolean(L, false);
@@ -132,6 +134,8 @@ int lua_push_gpu_features(lua_State* L)
   lua_setfield(L, -2, "colorBufferFloat");
   lua_pushboolean(L, false);
   lua_setfield(L, -2, "colorBufferHalfFloat");
+  lua_pushboolean(L, false);
+  lua_setfield(L, -2, "colorBufferPackedFloat");
   lua_pushboolean(L, false);
   lua_setfield(L, -2, "perTargetBlend");
   lua_pushboolean(L, false);

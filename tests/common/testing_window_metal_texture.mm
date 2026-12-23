@@ -36,6 +36,14 @@ public:
         NSStringFromClass([m_gpu class]).UTF8String);
   }
 
+  ~TestingWindowMetalTexture() override
+  {
+    // A flush still in flight unlocks its buffers in the render context.
+    id<MTLCommandBuffer> last = [m_queue commandBuffer];
+    [last commit];
+    [last waitUntilCompleted];
+  }
+
   rive::Factory* factory() override { return m_renderContext.get(); }
 
   rive::gpu::RenderContext* renderContext() const override
