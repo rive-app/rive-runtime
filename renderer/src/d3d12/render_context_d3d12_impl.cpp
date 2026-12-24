@@ -1651,6 +1651,9 @@ void RenderContextD3D12Impl::flush(const FlushDescriptor& desc)
     }
     else // !desc.fixedFunctionColorOutput
     {
+      // A target left bound on this list would clip these draws to its size.
+      cmdList->OMSetRenderTargets(0, nullptr, FALSE, nullptr);
+
       if (renderTarget->targetTextureSupportsUAV())
       {
         m_resourceManager->transition(
