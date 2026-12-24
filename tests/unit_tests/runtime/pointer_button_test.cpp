@@ -129,11 +129,11 @@ struct DownScene
     advance();
   }
 
-  void lockPointer(bool hostCanLock = true)
+  void lockPointer(bool hostCanLock = true, uint8_t also = 0)
   {
     auto listener = file->artboard()->stateMachine(0)->listener(0);
     const_cast<StateMachineListener*>(listener)->listenerFlags(
-        (uint8_t)ListenerFlags::lockPointer);
+        (uint8_t)ListenerFlags::lockPointer | also);
     stateMachine->canLockPointer(hostCanLock);
   }
 
@@ -355,8 +355,19 @@ TEST_CASE("a drag listener locks the pointer for its drag", "[pointer_lock]")
     scene.move(dragged);
     CHECK(scene.lockWanted());
     CHECK(scene.stateMachine->pointerLockState().pointerId == 0);
+    // A drag follows the pointer the user knows.
+    CHECK_FALSE(scene.stateMachine->pointerLockState().unadjusted);
     scene.up(PointerButton::primary, dragged);
     CHECK_FALSE(scene.lockWanted());
+  }
+
+  SECTION("a drag that says so asks for the mouse's own movement")
+  {
+    DownScene scene({{ListenerType::drag, PointerButton::primary}});
+    scene.lockPointer(true, (uint8_t)ListenerFlags::unadjustedMovement);
+    scene.down(PointerButton::primary, start);
+    scene.move(dragged);
+    CHECK(scene.stateMachine->pointerLockState().unadjusted);
   }
 
   SECTION("a drag without the flag wants no lock and ignores relative moves")

@@ -52,6 +52,10 @@ public:
     return !isCapture() &&
            (listenerFlags() & (uint8_t)ListenerFlags::lockPointer) != 0;
   }
+  bool locksUnadjusted() const
+  {
+    return (listenerFlags() & (uint8_t)ListenerFlags::unadjustedMovement) != 0;
+  }
   // True if a press of button starts a gesture this listener follows: a
   // down, up, click or any drag type. A capture listener with one claims the
   // gesture from normal handling inside its target when it stops

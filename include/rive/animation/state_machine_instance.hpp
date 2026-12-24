@@ -347,6 +347,9 @@ public:
   {
     bool wanted = false;
     int pointerId = 0;
+    /// Whether the lock is better given the device's own movement, without
+    /// the system's acceleration. A host that can't locks all the same.
+    bool unadjusted = false;
   };
   PointerLockState pointerLockState() const;
   /// The host's answer to a wanted lock: it holds the pointer, or it can't,
@@ -375,10 +378,10 @@ public:
   static rcp<PointerLock> rootPointerLock();
   /// Asks for the lock for a drag with `button`, from inside a pointer event.
   /// The first to ask keeps it, a drag until its press ends.
-  static void requestPointerLock(PointerButton button);
+  static void requestPointerLock(PointerButton button, bool unadjusted = false);
   /// Asks for the lock for a script, which keeps it until it lets go. False
   /// when refused outright.
-  static bool requestPointerLock(ScriptedObject* owner);
+  static bool requestPointerLock(ScriptedObject* owner, bool unadjusted = true);
   HitResult pointerScroll(
       Vec2D position,
       const ScrollEvent& event,

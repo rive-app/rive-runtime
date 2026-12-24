@@ -8228,10 +8228,15 @@ void rtMarkNeedsUpdateImpl(WasmScriptingVM* vm, uint32_t objectHandle)
   }
 }
 
-uint32_t rtRequestPointerLockImpl(WasmScriptingVM* vm, uint32_t objectHandle)
+uint32_t rtRequestPointerLockImpl(
+    WasmScriptingVM* vm,
+    uint32_t objectHandle,
+    uint32_t unadjusted)
 {
   auto object = scriptedObjectAt(vm, objectHandle);
-  return object != nullptr && StateMachineInstance::requestPointerLock(object)
+  return object != nullptr && StateMachineInstance::requestPointerLock(
+                                  object,
+                                  unadjusted != 0)
              ? 1
              : 0;
 }
@@ -10142,6 +10147,9 @@ uint32_t artboardPointerEventImpl(
       }
       else
       {
+        // The script asks for the lane, whose own lock may be a drag's.
+        apart->lock->unadjusted = lane.answers(apart->instance)
+                                      .pointerLockUnadjusted;
         vm->lockedArtboard(apart.get());
         apart->lockPointer = pointerId;
         apart->lockMoved = apart->lockDevice = apart->lockScale = Vec2D();

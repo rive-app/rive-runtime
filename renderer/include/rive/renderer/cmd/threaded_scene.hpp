@@ -47,6 +47,7 @@ struct SceneFrame
     uint8_t bounded;
     uint8_t expectsKeyboard;
     uint8_t pointerLockWanted;
+    uint8_t pointerLockUnadjusted;
   };
   struct Change
   {

@@ -26,10 +26,10 @@ void rive_web_rt_mark_needs_update(uint32_t vmHandle, uint32_t object)
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
     rtMarkNeedsUpdateImpl(vm, object);
 }
-uint32_t rive_web_rt_request_pointer_lock(uint32_t vmHandle, uint32_t object)
+uint32_t rive_web_rt_request_pointer_lock(uint32_t vmHandle, uint32_t object, uint32_t unadjusted)
 {
     WasmScriptingVM* vm = vmFromHandle(vmHandle);
-    return rtRequestPointerLockImpl(vm, object);
+    return rtRequestPointerLockImpl(vm, object, unadjusted);
 }
 void rive_web_rt_exit_pointer_lock(uint32_t vmHandle, uint32_t object)
 {

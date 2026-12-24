@@ -18,6 +18,9 @@ enum class ListenerFlags : uint8_t
   // A drag this listener follows asks the host to lock the pointer until
   // the drag ends. A host that can't leaves it an ordinary drag.
   lockPointer = 1 << 1,
+  // That lock asks for the mouse's own movement, without the system's
+  // acceleration. Without it the drag follows the pointer the user knows.
+  unadjustedMovement = 1 << 2,
 };
 } // namespace rive
 #endif

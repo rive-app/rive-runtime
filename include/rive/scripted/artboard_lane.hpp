@@ -267,6 +267,8 @@ public:
     bool expectsKeyboard = false;
     /// Whether it wants the pointer locked, for pointerLockChanged to answer.
     bool pointerLockWanted = false;
+    /// As StateMachineInstance::PointerLockState::unadjusted.
+    bool pointerLockUnadjusted = false;
   };
   using Instance = uint32_t;
   using Options = ArtboardLaneOptions;

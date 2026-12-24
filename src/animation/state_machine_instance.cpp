@@ -5138,7 +5138,10 @@ StateMachineInstance::PointerLockState StateMachineInstance::pointerLockState()
   {
     return {};
   }
-  return {true, extras->pointerLock->pointerId};
+  return {
+      true,
+      extras->pointerLock->pointerId,
+      extras->pointerLock->unadjusted};
 }
 void StateMachineInstance::canLockPointer(bool value)
 {
@@ -5249,14 +5252,19 @@ rcp<PointerLock> StateMachineInstance::beginPointerLock()
   extras->pointerLock->pointerId = s_inputRoot.pointerId;
   return extras->pointerLock;
 }
-void StateMachineInstance::requestPointerLock(PointerButton button)
+void StateMachineInstance::requestPointerLock(
+    PointerButton button,
+    bool unadjusted)
 {
   if (auto lock = beginPointerLock())
   {
     lock->button = button;
+    lock->unadjusted = unadjusted;
   }
 }
-bool StateMachineInstance::requestPointerLock(ScriptedObject* owner)
+bool StateMachineInstance::requestPointerLock(
+    ScriptedObject* owner,
+    bool unadjusted)
 {
   auto lock = beginPointerLock();
   if (lock == nullptr)
@@ -5269,6 +5277,7 @@ bool StateMachineInstance::requestPointerLock(ScriptedObject* owner)
     return false;
   }
   lock->owner = owner;
+  lock->unadjusted = unadjusted;
   return true;
 }
 HitResult StateMachineInstance::pointerExit(Vec2D position, int id)

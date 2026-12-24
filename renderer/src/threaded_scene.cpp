@@ -473,7 +473,9 @@ SceneFrame SceneBody::answer()
          static_cast<uint8_t>(
              machine != nullptr && machine->focusState().expectsKeyboardInput),
          static_cast<uint8_t>(
-             machine != nullptr && machine->pointerLockState().wanted)});
+             machine != nullptr && machine->pointerLockState().wanted),
+         static_cast<uint8_t>(
+             machine != nullptr && machine->pointerLockState().unadjusted)});
     if (root->data != nullptr)
     {
       for (LaneData::Change& change : root->data->take(root->unsent))
@@ -1257,7 +1259,8 @@ void SplicedScene::take(
           open.text != 0,
           open.bounded != 0,
           open.expectsKeyboard != 0,
-          open.pointerLockWanted != 0 && answer.turn >= found->lockLost};
+          open.pointerLockWanted != 0 && answer.turn >= found->lockLost,
+          open.pointerLockUnadjusted != 0};
     }
   }
 }

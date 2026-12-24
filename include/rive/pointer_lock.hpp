@@ -24,6 +24,9 @@ struct PointerLock : public RefCnt<PointerLock>
   /// The script that asked and hears the locked pointer, null for a drag's.
   ScriptedObject* owner = nullptr;
   bool wanted = true;
+  /// It wants the device's own movement, without the system's acceleration.
+  /// A script's does and a drag's does not, unless they say otherwise.
+  bool unadjusted = false;
   /// The host locked: the pointer's events land at position, not under the
   /// cursor it froze.
   bool engaged = false;

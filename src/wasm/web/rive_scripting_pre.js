@@ -2725,11 +2725,11 @@ function bindRiveHostCalls(hostCall, ctx, only = null, tools = null) {
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
         })(hostCall(1)),
-        rive_rt_request_pointer_lock: want('rive_rt_v1') && ((fn) => (a0) => {
+        rive_rt_request_pointer_lock: want('rive_rt_v1') && ((fn) => (a0, a1) => {
             if (ctx.vm === 0) released();
             if (counters.on) counters.hostCalls++;
             let ret;
-            try { ret = fn(ctx.vm, a0); } catch (error) { fault(error); }
+            try { ret = fn(ctx.vm, a0, a1); } catch (error) { fault(error); }
             if (ctx.hostFault) nestedFault();
             if (ctx.raised !== null) raise();
             return ret;

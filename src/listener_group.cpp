@@ -352,7 +352,9 @@ ProcessEventResult ListenerGroup::processEvent(
       pointer->hasDragged = true;
       if (_listener->locksPointer())
       {
-        StateMachineInstance::requestPointerLock(pointer->button);
+        StateMachineInstance::requestPointerLock(
+            pointer->button,
+            _listener->locksUnadjusted());
       }
     }
   }
