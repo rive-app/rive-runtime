@@ -240,7 +240,12 @@ public:
   // Returns true when the StateMachineInstance has more data to process.
   bool needsAdvance() const;
 
-  void resetState();
+  // Starts over from each layer's entry state, as a list does reusing this
+  // instance for another item. With enterEntry false, the layers are left in
+  // no state until enterEntryStates(), so that entry's actions, which
+  // entering runs, can wait for the new item.
+  void resetState(bool enterEntry = true);
+  void enterEntryStates();
 
   // Returns a pointer to the instance's stateMachine
   const StateMachine* stateMachine() const { return m_machine; }
@@ -271,6 +276,10 @@ public:
   void bindDataContext(rcp<DataContext> dataContext);
   void inheritDataContext(rcp<DataContext> dataContext);
   void dataContext(rcp<DataContext> dataContext);
+  /// Starts its scripts over (scripted listener actions and conditions):
+  /// each gets a new instance, whose init runs against the data context and
+  /// input values it has now. See Artboard::restartScripts.
+  void restartScripts();
   rcp<DataContext> dataContext() const { return dataBindContext(); }
   void rebind() override;
 

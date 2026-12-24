@@ -1185,6 +1185,11 @@ public:
   /// its animations' keyframes included. Each instance keeps its scripts'
   /// state. Walks the artboard on every call.
   bool usesScripts() const;
+  /// Starts this instance's scripts over, its scripted interpolators' too:
+  /// each gets a new instance, whose init runs against the data context and
+  /// input values the artboard has now, and updates again. A list row handed
+  /// to another item calls it once bound to that item.
+  void restartScripts();
   const std::vector<ArtboardHost*>& artboardHosts() const
   {
     RIVE_ASSERT_ARTBOARD_BODY();

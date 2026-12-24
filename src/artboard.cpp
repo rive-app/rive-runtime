@@ -1779,6 +1779,34 @@ ScriptedInterpolator* Artboard::statefulInterpolator(
   return clone;
 }
 
+void Artboard::restartScripts()
+{
+  for (auto* scriptedObject : m_ScriptedObjects)
+  {
+    scriptedObject->restartScript();
+  }
+  initScriptedObjects();
+  // A new instance hasn't built what update() builds, a drawable's content
+  // or a path effect's geometry, and hydrating it asks only for a paint.
+  for (auto* scriptedObject : m_ScriptedObjects)
+  {
+    scriptedObject->markNeedsUpdate();
+  }
+  if (m_scriptedInterpolators != nullptr)
+  {
+    auto context = dataContext();
+    for (auto& pair : m_scriptedInterpolators->bySource)
+    {
+      if (auto* clone = pair.second->get())
+      {
+        clone->restartScript();
+      }
+      // Runs init on the new instance.
+      pair.second->dataContext(context);
+    }
+  }
+}
+
 void Artboard::initScriptedObjects()
 {
   if (isInstance())

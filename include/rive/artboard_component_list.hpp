@@ -201,13 +201,15 @@ public:
   void setVirtualizablePosition(int index, Vec2D position) override;
   void setVirtualizableCell(int index, int column, int row) override;
   void createArtboardAt(int index, bool forceLayoutSync = true);
-  // Hosts artboard as the row of the item at index. A pooled row comes with
-  // the state machine it ran, which is reset rather than made again.
+  // Hosts artboard as the row of the item at index. A pooled row (reused)
+  // comes with the state machine it ran, which is reset rather than made
+  // again, and starts its scripts over once bound to the item.
   void addArtboardAt(
       std::unique_ptr<ArtboardInstance> artboard,
       int index,
       bool forceLayoutSync = true,
-      std::unique_ptr<StateMachineInstance> stateMachine = nullptr);
+      std::unique_ptr<StateMachineInstance> stateMachine = nullptr,
+      bool reused = false);
   void removeArtboardAt(int index);
   void removeArtboard(rcp<ViewModelInstanceListItem> item);
   bool virtualizationEnabled() override;

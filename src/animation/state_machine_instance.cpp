@@ -197,7 +197,7 @@ public:
     changeState(smi, m_layer->entryState());
   }
 
-  void resetState(StateMachineInstance* smi)
+  void resetState(StateMachineInstance* smi, bool enterEntry)
   {
     // The current state goes away below even when changeState then finds
     // nothing to change to (no entry state).
@@ -225,6 +225,15 @@ public:
       delete m_currentState;
     }
     m_currentState = nullptr;
+    if (enterEntry)
+    {
+      changeState(smi, m_layer->entryState());
+    }
+  }
+
+  // After resetState(smi, false).
+  void enterEntryState(StateMachineInstance* smi)
+  {
     changeState(smi, m_layer->entryState());
   }
 
@@ -7273,7 +7282,7 @@ void StateMachineInstance::markNeedsAdvance()
 }
 bool StateMachineInstance::needsAdvance() const { return m_needsAdvance; }
 
-void StateMachineInstance::resetState()
+void StateMachineInstance::resetState(bool enterEntry)
 {
   wakeRow();
   // Starting over, e.g. as a list reuses this instance for another item:
@@ -7296,7 +7305,15 @@ void StateMachineInstance::resetState()
   }
   for (size_t i = 0; i < m_layerCount; i++)
   {
-    m_layers[i].resetState(this);
+    m_layers[i].resetState(this, enterEntry);
+  }
+}
+
+void StateMachineInstance::enterEntryStates()
+{
+  for (size_t i = 0; i < m_layerCount; i++)
+  {
+    m_layers[i].enterEntryState(this);
   }
 }
 
@@ -7517,6 +7534,24 @@ void StateMachineInstance::dataContext(rcp<DataContext> dataContext)
 {
   clearDataContext();
   internalDataContext(dataContext);
+}
+
+void StateMachineInstance::restartScripts()
+{
+  auto* scripting = m_scripting.get();
+  if (scripting == nullptr)
+  {
+    return;
+  }
+  for (auto& obj : scripting->objects)
+  {
+    obj.second->restartScript();
+  }
+  initScriptedObjects();
+  for (auto& obj : scripting->objects)
+  {
+    obj.second->markNeedsUpdate();
+  }
 }
 
 void StateMachineInstance::initScriptedObjects()

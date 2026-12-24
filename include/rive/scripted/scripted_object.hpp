@@ -166,9 +166,14 @@ public:
     m_userLuaInitDone = false;
     m_inputsHydrated = false;
   }
+  /// Lets go of the script's instance, keeping its inputs: the next init
+  /// makes a new one, as it would for a new object. A list row handed to
+  /// another item starts its scripts over this way.
+  void restartScript();
 #else
   bool userLuaInitDone() { return true; }
   void resetLuaInit() {}
+  void restartScript() {}
 #endif
   virtual void markNeedsUpdate();
   virtual rcp<DataContext> dataContext() { return m_dataContext; }

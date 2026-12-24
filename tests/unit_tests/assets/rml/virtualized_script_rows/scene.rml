@@ -1,0 +1,397 @@
+<Rive version="1" kind="fragment">
+    <!--
+      Source markup for assets/virtualized_script_rows.riv. README.md, next to
+      this file, says how to rebuild it.
+
+      What it is for: a virtualized list hands a row that scrolls out to an
+      item scrolling in, and the row's script has to start over for it (see
+      virtualized_script_rows_test.cpp). Main shows 30 items in 60 tall rows
+      in a 300 tall viewport whose scroll virtualizes. Each Row runs Probe,
+      whose init writes into its item: the item's id into seen, the value
+      its label input (bound to the id) holds into cached, and how many
+      inits its instance has run into inits. Painter, which has no inputs,
+      keeps the id at init and writes it into painted from its update. The
+      Row Machine's Entry state runs Entry, which writes the id its init kept
+      into entered, and its label input (bound to the id) into enteredLabel.
+    -->
+    <Artboard defaultStateMachineId="0:7" viewModelId="0:40" width="300" height="300" styleId="0:5" name="Main" id="0:2">
+        <LayoutComponentStyle name="Artboard Style" id="0:5"/>
+        <LayoutComponent clip="true" width="300" height="300" styleId="0:11" name="Viewport" id="0:10">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" flexDirectionValue="column" name="Viewport Style" id="0:11"/>
+            <LayoutComponent clip="false" width="300" height="100" styleId="0:13" name="Content" id="0:12">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="hug" flexDirectionValue="column" name="Content Style" id="0:13"/>
+                <ArtboardComponentList name="Rows" id="0:14">
+                    <DataBindContext sourcePathIds="0:40-0:42" propertyKey="800"/>
+                </ArtboardComponentList>
+                <ScrollConstraint directionValue="vertical" virtualize="true" name="Scroll" id="0:15"/>
+            </LayoutComponent>
+        </LayoutComponent>
+        <StateMachine name="Main Machine" id="0:7">
+            <StateMachineLayer name="Layer" id="0:8">
+                <AnyState x="0" y="-100"/>
+                <ExitState x="200" y="-100"/>
+                <EntryState>
+                    <StateTransition stateToId="0:20"/>
+                </EntryState>
+                <AnimationState x="100" animationId="0:16" id="0:20"/>
+            </StateMachineLayer>
+        </StateMachine>
+        <LinearAnimation duration="1" name="idle" id="0:16"/>
+    </Artboard>
+
+    <!-- A row: a box, Probe and Painter. -->
+    <Artboard isComponent="true" defaultStateMachineId="0:60" viewModelId="0:50" x="400" width="300" height="60" styleId="0:35" name="Row" id="0:30">
+        <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Row Style" id="0:35"/>
+        <Shape x="10" y="10" name="Box" id="0:31">
+            <Rectangle width="20" height="20" name="Rect" id="0:32"/>
+            <Fill>
+                <SolidColor colorValue="FF888888"/>
+            </Fill>
+        </Shape>
+        <ScriptedDrawable scriptAssetId="0:80" name="Probe" id="0:33">
+            <ScriptInputNumber name="label" id="0:34">
+                <DataBindContext sourcePathIds="0:50-0:51" propertyKey="243"/>
+            </ScriptInputNumber>
+        </ScriptedDrawable>
+        <ScriptedDrawable scriptAssetId="0:81" name="Painter" id="0:36"/>
+        <StateMachine name="Row Machine" id="0:60">
+            <StateMachineLayer name="Layer" id="0:61">
+                <AnyState x="0" y="-100"/>
+                <ExitState x="200" y="-100"/>
+                <EntryState>
+                    <StateTransition stateToId="0:62"/>
+                    <ScriptedListenerAction scriptAssetId="0:82" id="0:66">
+                        <ScriptInputNumber name="label" id="0:67">
+                            <DataBindContext sourcePathIds="0:50-0:51" propertyKey="243"/>
+                        </ScriptInputNumber>
+                    </ScriptedListenerAction>
+                </EntryState>
+                <AnimationState x="100" animationId="0:65" id="0:62"/>
+            </StateMachineLayer>
+        </StateMachine>
+        <LinearAnimation duration="1" name="idle" id="0:65"/>
+    </Artboard>
+    <ComponentAsset artboardId="0:30" name="Row"/>
+
+    <ScriptAsset file="probe.luau" name="probe" id="0:80"/>
+    <ScriptAsset file="painter.luau" name="painter" id="0:81"/>
+    <ScriptAsset file="entry.luau" name="entry" id="0:82"/>
+
+    <ViewModel defaultInstanceId="0:101" name="Item" id="0:50">
+        <ViewModelPropertyNumber name="id" id="0:51"/>
+        <ViewModelPropertyNumber name="seen" id="0:52"/>
+        <ViewModelPropertyNumber name="inits" id="0:53"/>
+        <ViewModelPropertyNumber name="cached" id="0:54"/>
+        <ViewModelPropertyNumber name="painted" id="0:55"/>
+        <ViewModelPropertyNumber name="entered" id="0:56"/>
+        <ViewModelPropertyNumber name="enteredLabel" id="0:57"/>
+        <ViewModelInstance exports="true" name="Item 1" id="0:101">
+            <ViewModelInstanceNumber propertyValue="1" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 2" id="0:102">
+            <ViewModelInstanceNumber propertyValue="2" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 3" id="0:103">
+            <ViewModelInstanceNumber propertyValue="3" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 4" id="0:104">
+            <ViewModelInstanceNumber propertyValue="4" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 5" id="0:105">
+            <ViewModelInstanceNumber propertyValue="5" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 6" id="0:106">
+            <ViewModelInstanceNumber propertyValue="6" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 7" id="0:107">
+            <ViewModelInstanceNumber propertyValue="7" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 8" id="0:108">
+            <ViewModelInstanceNumber propertyValue="8" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 9" id="0:109">
+            <ViewModelInstanceNumber propertyValue="9" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 10" id="0:110">
+            <ViewModelInstanceNumber propertyValue="10" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 11" id="0:111">
+            <ViewModelInstanceNumber propertyValue="11" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 12" id="0:112">
+            <ViewModelInstanceNumber propertyValue="12" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 13" id="0:113">
+            <ViewModelInstanceNumber propertyValue="13" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 14" id="0:114">
+            <ViewModelInstanceNumber propertyValue="14" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 15" id="0:115">
+            <ViewModelInstanceNumber propertyValue="15" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 16" id="0:116">
+            <ViewModelInstanceNumber propertyValue="16" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 17" id="0:117">
+            <ViewModelInstanceNumber propertyValue="17" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 18" id="0:118">
+            <ViewModelInstanceNumber propertyValue="18" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 19" id="0:119">
+            <ViewModelInstanceNumber propertyValue="19" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 20" id="0:120">
+            <ViewModelInstanceNumber propertyValue="20" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 21" id="0:121">
+            <ViewModelInstanceNumber propertyValue="21" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 22" id="0:122">
+            <ViewModelInstanceNumber propertyValue="22" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 23" id="0:123">
+            <ViewModelInstanceNumber propertyValue="23" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 24" id="0:124">
+            <ViewModelInstanceNumber propertyValue="24" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 25" id="0:125">
+            <ViewModelInstanceNumber propertyValue="25" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 26" id="0:126">
+            <ViewModelInstanceNumber propertyValue="26" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 27" id="0:127">
+            <ViewModelInstanceNumber propertyValue="27" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 28" id="0:128">
+            <ViewModelInstanceNumber propertyValue="28" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 29" id="0:129">
+            <ViewModelInstanceNumber propertyValue="29" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+        <ViewModelInstance exports="true" name="Item 30" id="0:130">
+            <ViewModelInstanceNumber propertyValue="30" viewModelPropertyId="0:51"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:52"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:53"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:54"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:55"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:56"/>
+            <ViewModelInstanceNumber viewModelPropertyId="0:57"/>
+        </ViewModelInstance>
+    </ViewModel>
+
+    <ViewModel defaultInstanceId="0:43" name="Root" id="0:40">
+        <ViewModelPropertyList name="items" id="0:42"/>
+        <ViewModelInstance exports="true" name="Default" id="0:43">
+            <ViewModelInstanceList viewModelPropertyId="0:42">
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:101"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:102"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:103"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:104"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:105"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:106"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:107"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:108"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:109"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:110"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:111"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:112"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:113"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:114"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:115"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:116"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:117"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:118"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:119"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:120"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:121"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:122"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:123"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:124"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:125"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:126"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:127"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:128"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:129"/>
+                <ViewModelInstanceListItem viewModelId="0:50" viewModelInstanceId="0:130"/>
+            </ViewModelInstanceList>
+        </ViewModelInstance>
+    </ViewModel>
+</Rive>

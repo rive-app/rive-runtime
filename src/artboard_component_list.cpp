@@ -601,7 +601,8 @@ void ArtboardComponentList::createOrReuseArtboardAt(int index)
       std::move(pooled.artboard),
       index,
       false,
-      std::move(pooled.stateMachine));
+      std::move(pooled.stateMachine),
+      true);
   for (auto* list : row->artboardComponentLists())
   {
     list->releasePools();
@@ -2849,7 +2850,8 @@ void ArtboardComponentList::addArtboardAt(
     std::unique_ptr<ArtboardInstance> artboard,
     int index,
     bool forceLayoutSync,
-    std::unique_ptr<StateMachineInstance> pooledStateMachine)
+    std::unique_ptr<StateMachineInstance> pooledStateMachine,
+    bool reused)
 {
   auto item = listItem(index);
   if (item != nullptr)
@@ -2898,10 +2900,14 @@ void ArtboardComponentList::addArtboardAt(
     }
 
     StateMachineInstance* stateMachineInstance = nullptr;
+    auto* pooledMachine = pooledStateMachine.get();
     if (pooledStateMachine != nullptr)
     {
       auto sm = pooledStateMachine.get();
-      sm->resetState();
+      // It enters its entry states below, once linked and its scripts have
+      // started over: entering runs entry's actions, which would otherwise
+      // act for the new item through the last one's bindings and scripts.
+      sm->resetState(false);
       applyRecorders(sm, findArtboard(item));
       m_stateMachinesMap[item] = std::move(pooledStateMachine);
       if (virtualized)
@@ -2928,6 +2934,27 @@ void ArtboardComponentList::addArtboardAt(
       {
         setRowsForItem(index, item, artboardInstance, stateMachineInstance);
       }
+    }
+    if (reused)
+    {
+      // Its scripts start over for the new item, as a new row's would.
+      // Kept, they would hold what their init took from the item the row
+      // last showed. Now that it is bound and linked, with its binds
+      // applied, so init sees the new item's input values: until then the
+      // row's inputs hold the last item's, and the old instances, whose init
+      // already ran, only take them in.
+      if (artboardInstance != nullptr)
+      {
+        artboardInstance->restartScripts();
+      }
+      if (pooledMachine != nullptr)
+      {
+        pooledMachine->restartScripts();
+      }
+    }
+    if (pooledMachine != nullptr)
+    {
+      pooledMachine->enterEntryStates();
     }
 
     if (!virtualized)
@@ -3099,7 +3126,8 @@ void ArtboardComponentList::addVirtualizable(int index)
             std::move(pooled.artboard),
             index,
             true,
-            std::move(pooled.stateMachine));
+            std::move(pooled.stateMachine),
+            true);
       }
       // Add components dirt so we process layout updates in the same
       // frame that a mounted artboard is added

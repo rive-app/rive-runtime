@@ -525,10 +525,15 @@ void ScriptedObject::xrSessionChanged()
 void ScriptedObject::scriptDispose()
 {
   disposeScriptInputs();
+  restartScript();
+}
+
+void ScriptedObject::restartScript()
+{
   disposeTrackedProperties();
   m_trackedScriptedProperties.clear();
-  // Through the artboard it kept, not component(): this also runs from the
-  // destructor, where that is no longer callable.
+  // Through the artboard it kept, not component(): scriptDispose also runs
+  // from the destructor, where that is no longer callable.
   untrackReads();
 
   if (m_vm != nullptr && m_vm->valid())
