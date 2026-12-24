@@ -6,14 +6,23 @@
 #include "rive/layout_component.hpp"
 #include "rive/transform_component.hpp"
 #include "rive/math/mat2d.hpp"
+#include <cmath>
 
 using namespace rive;
+
+float ScrollBarConstraint::minAutoThumbSize(float trackSize)
+{
+  return autoSize() ? math::clamp(minThumbSize(), 0.0f, trackSize) : 0.0f;
+}
 
 float ScrollBarConstraint::computedThumbWidth()
 {
   if (autoSize() && m_scrollConstraint != nullptr)
   {
-    return track()->innerWidth() * m_scrollConstraint->visibleWidthRatio();
+    auto innerWidth = track()->innerWidth();
+    return std::fmax(
+        innerWidth * m_scrollConstraint->visibleWidthRatio(),
+        minAutoThumbSize(innerWidth));
   }
   return thumb()->layoutWidth();
 }
@@ -22,7 +31,10 @@ float ScrollBarConstraint::computedThumbHeight()
 {
   if (autoSize() && m_scrollConstraint != nullptr)
   {
-    return track()->innerHeight() * m_scrollConstraint->visibleHeightRatio();
+    auto innerHeight = track()->innerHeight();
+    return std::fmax(
+        innerHeight * m_scrollConstraint->visibleHeightRatio(),
+        minAutoThumbSize(innerHeight));
   }
   return thumb()->layoutHeight();
 }
@@ -30,20 +42,41 @@ float ScrollBarConstraint::computedThumbHeight()
 std::vector<DraggableProxy*> ScrollBarConstraint::draggables()
 {
   std::vector<DraggableProxy*> items;
+  ThumbDraggableProxy* thumbProxy = nullptr;
   if (parent()->is<LayoutComponent>())
   {
-    items.push_back(new ThumbDraggableProxy(
+    thumbProxy = new ThumbDraggableProxy(
         this,
-        parent()->as<LayoutComponent>()->proxy()));
+        parent()->as<LayoutComponent>()->proxy());
+    items.push_back(thumbProxy);
   }
   if (parent()->parent() != nullptr &&
       parent()->parent()->is<LayoutComponent>())
   {
-    items.push_back(new TrackDraggableProxy(
+    auto trackProxy = new TrackDraggableProxy(
         this,
-        parent()->parent()->as<LayoutComponent>()->proxy()));
+        parent()->parent()->as<LayoutComponent>()->proxy());
+    if (thumbProxy != nullptr)
+    {
+      ThumbDraggableProxy::pair(thumbProxy, trackProxy);
+    }
+    items.push_back(trackProxy);
   }
   return items;
+}
+
+std::vector<ListenerGroupWithTargets*> ScrollBarConstraint::listenerGroups()
+{
+  auto groups = DraggableConstraint::listenerGroups();
+  // Each proxy asks its group which pointers are down on it, so the thumb
+  // and track can tell whether the other is held.
+  for (auto groupWithTargets : groups)
+  {
+    auto group = static_cast<DraggableConstraintListenerGroup*>(
+        groupWithTargets->group());
+    static_cast<ThumbDraggableProxy*>(group->draggable())->listenerGroup(group);
+  }
+  return groups;
 }
 
 void ScrollBarConstraint::constrain(TransformComponent* component)
@@ -63,15 +96,28 @@ void ScrollBarConstraint::constrain(TransformComponent* component)
                        ? 0
                        : m_scrollConstraint->clampedOffsetX() /
                              m_scrollConstraint->maxOffsetX() * maxThumbOffset;
+    // Past either end, an auto-sized thumb squishes against it, down to its
+    // minimum size, staying inside the track.
     if (thumbOffsetX < 0)
     {
-      thumbWidth += thumbOffsetX;
+      thumbWidth = std::fmax(
+          thumbWidth + thumbOffsetX,
+          minAutoThumbSize(innerWidth));
       thumbOffsetX = 0;
     }
     else if (thumbOffsetX > maxThumbOffset)
     {
-      thumbWidth -= thumbOffsetX - maxThumbOffset;
-      thumbOffsetX = autoSize() ? thumbOffsetX : maxThumbOffset;
+      if (autoSize())
+      {
+        thumbWidth = std::fmax(
+            thumbWidth - (thumbOffsetX - maxThumbOffset),
+            minAutoThumbSize(innerWidth));
+        thumbOffsetX = innerWidth - thumbWidth;
+      }
+      else
+      {
+        thumbOffsetX = maxThumbOffset;
+      }
     }
     if (autoSize())
     {
@@ -89,13 +135,24 @@ void ScrollBarConstraint::constrain(TransformComponent* component)
                              m_scrollConstraint->maxOffsetY() * maxThumbOffset;
     if (thumbOffsetY < 0)
     {
-      thumbHeight += thumbOffsetY;
+      thumbHeight = std::fmax(
+          thumbHeight + thumbOffsetY,
+          minAutoThumbSize(innerHeight));
       thumbOffsetY = 0;
     }
     else if (thumbOffsetY > maxThumbOffset)
     {
-      thumbHeight -= thumbOffsetY - maxThumbOffset;
-      thumbOffsetY = autoSize() ? thumbOffsetY : maxThumbOffset;
+      if (autoSize())
+      {
+        thumbHeight = std::fmax(
+            thumbHeight - (thumbOffsetY - maxThumbOffset),
+            minAutoThumbSize(innerHeight));
+        thumbOffsetY = innerHeight - thumbHeight;
+      }
+      else
+      {
+        thumbOffsetY = maxThumbOffset;
+      }
     }
     if (autoSize())
     {
@@ -152,6 +209,16 @@ StatusCode ScrollBarConstraint::onAddedDirty(CoreContext* context)
 
 void ScrollBarConstraint::hitTrack(Vec2D worldPosition)
 {
+  placeThumb(worldPosition, 0.0f);
+}
+
+void ScrollBarConstraint::centerThumbAt(Vec2D worldPosition)
+{
+  placeThumb(worldPosition, 0.5f);
+}
+
+void ScrollBarConstraint::placeThumb(Vec2D worldPosition, float anchor)
+{
   if (m_scrollConstraint == nullptr || track() == nullptr)
   {
     return;
@@ -168,9 +235,14 @@ void ScrollBarConstraint::hitTrack(Vec2D worldPosition)
     auto innerWidth = track()->innerWidth();
     auto thumbWidth = computedThumbWidth();
     auto trackRange = innerWidth - thumbWidth;
-    auto maxOffsetX = m_scrollConstraint->maxOffsetX();
-    m_scrollConstraint->scrollOffsetX(
-        math::clamp(localPosition.x / trackRange * maxOffsetX, maxOffsetX, 0));
+    if (trackRange > 0)
+    {
+      auto maxOffsetX = m_scrollConstraint->maxOffsetX();
+      m_scrollConstraint->scrollOffsetX(math::clamp(
+          (localPosition.x - thumbWidth * anchor) / trackRange * maxOffsetX,
+          maxOffsetX,
+          0));
+    }
   }
   if (constrainsVertical())
   {
@@ -178,10 +250,25 @@ void ScrollBarConstraint::hitTrack(Vec2D worldPosition)
     auto innerHeight = track()->innerHeight();
     auto thumbHeight = computedThumbHeight();
     auto trackRange = innerHeight - thumbHeight;
-    auto maxOffsetY = m_scrollConstraint->maxOffsetY();
-    m_scrollConstraint->scrollOffsetY(
-        math::clamp(localPosition.y / trackRange * maxOffsetY, maxOffsetY, 0));
+    if (trackRange > 0)
+    {
+      auto maxOffsetY = m_scrollConstraint->maxOffsetY();
+      m_scrollConstraint->scrollOffsetY(math::clamp(
+          (localPosition.y - thumbHeight * anchor) / trackRange * maxOffsetY,
+          maxOffsetY,
+          0));
+    }
   }
+}
+
+Vec2D ScrollBarConstraint::trackDelta(Vec2D from, Vec2D to)
+{
+  Mat2D inverseWorld;
+  if (track() == nullptr || !track()->worldTransform().invert(&inverseWorld))
+  {
+    return Vec2D();
+  }
+  return inverseWorld * to - inverseWorld * from;
 }
 
 void ScrollBarConstraint::dragThumb(Vec2D delta, float timeStamp)
@@ -203,11 +290,14 @@ void ScrollBarConstraint::dragThumb(Vec2D delta, float timeStamp)
 
     auto trackRange = innerWidth - thumbWidth;
     auto maxOffsetX = m_scrollConstraint->maxOffsetX();
-    auto thumbOffset = (m_scrollConstraint->offsetX() / maxOffsetX *
-                        trackRange) +
-                       delta.x;
-    m_scrollConstraint->scrollOffsetX(
-        math::clamp((thumbOffset / trackRange * maxOffsetX), maxOffsetX, 0));
+    if (trackRange > 0 && maxOffsetX != 0)
+    {
+      auto thumbOffset = (m_scrollConstraint->offsetX() / maxOffsetX *
+                          trackRange) +
+                         delta.x;
+      m_scrollConstraint->scrollOffsetX(
+          math::clamp((thumbOffset / trackRange * maxOffsetX), maxOffsetX, 0));
+    }
   }
   if (constrainsVertical())
   {
@@ -220,11 +310,14 @@ void ScrollBarConstraint::dragThumb(Vec2D delta, float timeStamp)
 
     auto trackRange = innerHeight - thumbHeight;
     auto maxOffsetY = m_scrollConstraint->maxOffsetY();
-    auto thumbOffset = (m_scrollConstraint->offsetY() / maxOffsetY *
-                        trackRange) +
-                       delta.y;
-    m_scrollConstraint->scrollOffsetY(
-        math::clamp((thumbOffset / trackRange * maxOffsetY), maxOffsetY, 0));
+    if (trackRange > 0 && maxOffsetY != 0)
+    {
+      auto thumbOffset = (m_scrollConstraint->offsetY() / maxOffsetY *
+                          trackRange) +
+                         delta.y;
+      m_scrollConstraint->scrollOffsetY(
+          math::clamp((thumbOffset / trackRange * maxOffsetY), maxOffsetY, 0));
+    }
   }
   if (m_scrollConstraint->physics() != nullptr)
   {

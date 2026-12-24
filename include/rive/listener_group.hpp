@@ -108,6 +108,8 @@ public:
       float timeStamp,
       StateMachineInstance* stateMachineInstance);
   const StateMachineListener* listener() const { return m_listener; };
+  /// Whether any pointer is pressed on this group.
+  bool hasPressedPointer();
 
 protected:
   /// The data for an already-tracked pointer, or nullptr. Unlike

@@ -2171,6 +2171,9 @@ public:
       case ElasticScrollPhysicsBase::elasticFactorPropertyKey:
         object->as<ElasticScrollPhysicsBase>()->elasticFactor(value);
         break;
+      case ScrollBarConstraintBase::minThumbSizePropertyKey:
+        object->as<ScrollBarConstraintBase>()->minThumbSize(value);
+        break;
       case ScrollConstraintBase::scrollOffsetXPropertyKey:
         object->as<ScrollConstraintBase>()->scrollOffsetX(value);
         break;
@@ -4203,6 +4206,8 @@ public:
         return object->as<ElasticScrollPhysicsBase>()->speedMultiplier();
       case ElasticScrollPhysicsBase::elasticFactorPropertyKey:
         return object->as<ElasticScrollPhysicsBase>()->elasticFactor();
+      case ScrollBarConstraintBase::minThumbSizePropertyKey:
+        return object->as<ScrollBarConstraintBase>()->minThumbSize();
       case ScrollConstraintBase::scrollOffsetXPropertyKey:
         return object->as<ScrollConstraintBase>()->scrollOffsetX();
       case ScrollConstraintBase::scrollOffsetYPropertyKey:
@@ -5325,6 +5330,7 @@ public:
       case ElasticScrollPhysicsBase::frictionPropertyKey:
       case ElasticScrollPhysicsBase::speedMultiplierPropertyKey:
       case ElasticScrollPhysicsBase::elasticFactorPropertyKey:
+      case ScrollBarConstraintBase::minThumbSizePropertyKey:
       case ScrollConstraintBase::scrollOffsetXPropertyKey:
       case ScrollConstraintBase::scrollOffsetYPropertyKey:
       case ScrollConstraintBase::scrollPercentXPropertyKey:
@@ -6361,6 +6367,8 @@ public:
         return ElasticScrollPhysicsBase::typeKey;
       case ElasticScrollPhysicsBase::elasticFactorPropertyKey:
         return ElasticScrollPhysicsBase::typeKey;
+      case ScrollBarConstraintBase::minThumbSizePropertyKey:
+        return ScrollBarConstraintBase::typeKey;
       case ScrollConstraintBase::scrollOffsetXPropertyKey:
         return ScrollConstraintBase::typeKey;
       case ScrollConstraintBase::scrollOffsetYPropertyKey:

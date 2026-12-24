@@ -35,6 +35,12 @@ public:
   {
     startDrag(position, timeStamp);
   }
+  /// Called after restartDrag when that came from another pointer pressing
+  /// this proxy while it was already dragged, rather than from a move.
+  virtual void pressedAgain(float timeStamp) {}
+  /// Called once the last pointer pressed on this proxy has lifted or been
+  /// cancelled, after any endDrag, whether or not it was the drag's pointer.
+  virtual void lastPointerReleased(Vec2D position, float timeStamp) {}
   /// Nested drag arbitration (see DraggableConstraintListenerGroup). Only a
   /// proxy that arbitrates takes part; the rest drag as they always have.
   virtual bool arbitratesDrag() { return false; }

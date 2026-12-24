@@ -20,6 +20,7 @@ private:
 public:
   void constrain(TransformComponent* component) override;
   std::vector<DraggableProxy*> draggables() override;
+  std::vector<ListenerGroupWithTargets*> listenerGroups() override;
   ScrollConstraint* scrollConstraint() { return m_scrollConstraint; }
   void scrollConstraint(ScrollConstraint* constraint)
   {
@@ -27,13 +28,29 @@ public:
   }
   void buildDependencies() override;
   StatusCode onAddedDirty(CoreContext* context) override;
+  /// Moves the thumb by delta, in the track's space.
   void dragThumb(Vec2D delta, float timeStamp);
+  /// The move from one world position to another, in the track's space.
+  Vec2D trackDelta(Vec2D from, Vec2D to);
+  /// Moves the thumb so its leading edge is at worldPosition.
   void hitTrack(Vec2D worldPosition);
+  /// Moves the thumb so its middle is at worldPosition, as a press on the
+  /// track does.
+  void centerThumbAt(Vec2D worldPosition);
   LayoutComponent* thumb() { return parent()->as<LayoutComponent>(); }
   LayoutComponent* track() { return parent()->parent()->as<LayoutComponent>(); }
   float computedThumbWidth();
   float computedThumbHeight();
+  /// The smallest an auto-sized thumb gets in a track of trackSize: its
+  /// minThumbSize, never more than the track. Zero without Auto Size.
+  float minAutoThumbSize(float trackSize);
+  void minThumbSizeChanged() override { markConstraintDirty(); }
   bool validate(CoreContext* context) override;
+
+private:
+  /// Moves the thumb so the point at anchor along its length (0 its leading
+  /// edge, 1 its trailing edge) is at worldPosition, within the track.
+  void placeThumb(Vec2D worldPosition, float anchor);
 };
 } // namespace rive
 

@@ -60,6 +60,7 @@ bool DraggableConstraintListenerGroup::cancelPointer(
     if (!hasPressedPointerOtherThan(pointerId))
     {
       endDragPointer();
+      m_draggable->lastPointerReleased(position, timeStamp);
     }
     else if (dragPointer)
     {
@@ -243,6 +244,7 @@ ProcessEventResult DraggableConstraintListenerGroup::processEvent(
     if (!othersDown)
     {
       endDragPointer();
+      m_draggable->lastPointerReleased(position, timeStamp);
     }
     else if (isDragPointer(pointerId))
     {
@@ -267,6 +269,7 @@ ProcessEventResult DraggableConstraintListenerGroup::processEvent(
     {
       int from = m_dragPointerId;
       anchorDrag(position, timeStamp);
+      m_draggable->pressedAgain(timeStamp);
       m_dragCarried = m_dragCarried || m_dragRole != DragRole::undecided;
       if (m_draggable->arbitratesDrag())
       {

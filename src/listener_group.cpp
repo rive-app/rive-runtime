@@ -74,6 +74,18 @@ _PointerData* ListenerGroup::findPointerData(int id)
   return itr == m_pointers.end() ? nullptr : itr->second;
 }
 
+bool ListenerGroup::hasPressedPointer()
+{
+  for (auto& entry : m_pointers)
+  {
+    if (entry.second->phase == GestureClickPhase::down)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool ListenerGroup::hasPressedPointerOtherThan(int pointerId)
 {
   for (auto& entry : m_pointers)

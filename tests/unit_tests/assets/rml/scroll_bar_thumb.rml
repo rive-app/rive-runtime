@@ -1,0 +1,152 @@
+<Rive version="1" kind="fragment">
+    <!--
+      Source markup for assets/scroll_bar_thumb.riv. Not an editor export:
+      rebuild the .riv from this file with the CLI, from a directory holding
+      this as scene.rml and a rive.yaml naming it, then copy
+      build/scroll_bar_thumb.riv into assets/.
+
+          rive . --unsigned-riv
+
+      Both artboards scroll a list in a 300 tall view, with a scroll bar whose
+      track spans x 180..200 and y 0..300.
+
+      Long scrolls 30000 of content, so its auto-sized thumb would be 3 tall:
+      minThumbSize keeps it 40. Its physics are elastic, so the list can be
+      pulled past either end.
+
+      Fixed scrolls 1000 with Auto Size off: the thumb keeps its own 60 and the
+      minThumbSize of 200 is ignored.
+
+      Overlay draws the track over the right edge of a 200 wide view that
+      scrolls 1000, the way overlay scroll bars sit: it comes first, so it is
+      drawn on top, and a press on it also lands on the view under it. The
+      thumb is 90 tall, travelling 210.
+
+      Scaled has a 600 tall view scrolling 1200, and a 20 by 300 track at
+      scaleY 2, so it covers the view's height. In the track's own space the
+      thumb is 150 tall, travelling 150.
+    -->
+    <Artboard defaultStateMachineId="1:7" width="200" height="300" styleId="1:5" name="Long" id="1:2">
+        <LayoutComponentStyle flexDirectionValue="row" name="Artboard Style" id="1:5"/>
+        <ElasticScrollPhysics name="Physics" id="1:90"/>
+        <LayoutComponent width="180" height="300" clip="true" styleId="1:11" name="Viewport" id="1:10">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Viewport Style" id="1:11"/>
+            <Fill name="Fill"><SolidColor colorValue="FF20242B" name="C"/></Fill>
+            <LayoutComponent width="180" styleId="1:13" name="Content" id="1:12">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="hug" name="Content Style" id="1:13"/>
+                <ScrollConstraint directionValue="vertical" physicsId="1:90" name="Scroll" id="1:14"/>
+                <LayoutComponent width="180" height="30000" styleId="1:21" name="Row" id="1:20">
+                    <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Row Style" id="1:21"/>
+                    <Fill name="Fill"><SolidColor colorValue="FF2E6FA8" name="C"/></Fill>
+                </LayoutComponent>
+            </LayoutComponent>
+        </LayoutComponent>
+        <LayoutComponent width="20" height="300" styleId="1:31" name="Track" id="1:30">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Track Style" id="1:31"/>
+            <Fill name="Fill"><SolidColor colorValue="FF2A2F3A" name="C"/></Fill>
+            <LayoutComponent width="20" height="60" styleId="1:33" name="Thumb" id="1:32">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Thumb Style" id="1:33"/>
+                <Fill name="Fill"><SolidColor colorValue="FF57A5E0" name="C"/></Fill>
+                <ScrollBarConstraint scrollConstraintId="1:14" directionValue="vertical" minThumbSize="40" name="Bar" id="1:34"/>
+            </LayoutComponent>
+        </LayoutComponent>
+        <StateMachine name="SM" id="1:7">
+            <StateMachineLayer name="L" id="1:8">
+                <AnyState x="200"/><ExitState x="400"/><EntryState/>
+            </StateMachineLayer>
+        </StateMachine>
+    </Artboard>
+
+    <Artboard defaultStateMachineId="2:7" x="300" width="200" height="300" styleId="2:5" name="Fixed" id="2:2">
+        <LayoutComponentStyle flexDirectionValue="row" name="Artboard Style" id="2:5"/>
+        <ClampedScrollPhysics name="Physics" id="2:90"/>
+        <LayoutComponent width="180" height="300" clip="true" styleId="2:11" name="Viewport" id="2:10">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Viewport Style" id="2:11"/>
+            <Fill name="Fill"><SolidColor colorValue="FF20242B" name="C"/></Fill>
+            <LayoutComponent width="180" styleId="2:13" name="Content" id="2:12">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="hug" name="Content Style" id="2:13"/>
+                <ScrollConstraint directionValue="vertical" physicsId="2:90" name="Scroll" id="2:14"/>
+                <LayoutComponent width="180" height="1000" styleId="2:21" name="Row" id="2:20">
+                    <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Row Style" id="2:21"/>
+                    <Fill name="Fill"><SolidColor colorValue="FF2E6FA8" name="C"/></Fill>
+                </LayoutComponent>
+            </LayoutComponent>
+        </LayoutComponent>
+        <LayoutComponent width="20" height="300" styleId="2:31" name="Track" id="2:30">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Track Style" id="2:31"/>
+            <Fill name="Fill"><SolidColor colorValue="FF2A2F3A" name="C"/></Fill>
+            <LayoutComponent width="20" height="60" styleId="2:33" name="Thumb" id="2:32">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Thumb Style" id="2:33"/>
+                <Fill name="Fill"><SolidColor colorValue="FF57A5E0" name="C"/></Fill>
+                <ScrollBarConstraint scrollConstraintId="2:14" directionValue="vertical" autoSize="false" minThumbSize="200" name="Bar" id="2:34"/>
+            </LayoutComponent>
+        </LayoutComponent>
+        <StateMachine name="SM" id="2:7">
+            <StateMachineLayer name="L" id="2:8">
+                <AnyState x="200"/><ExitState x="400"/><EntryState/>
+            </StateMachineLayer>
+        </StateMachine>
+    </Artboard>
+
+    <Artboard defaultStateMachineId="3:7" x="600" width="200" height="300" styleId="3:5" name="Overlay" id="3:2">
+        <LayoutComponentStyle flexDirectionValue="row" name="Artboard Style" id="3:5"/>
+        <ClampedScrollPhysics name="Physics" id="3:90"/>
+        <LayoutComponent width="20" height="300" styleId="3:31" name="Track" id="3:30">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" positionTypeValue="absolute" positionLeft="180" positionTop="0" positionLeftUnitsValue="points" positionTopUnitsValue="points" name="Track Style" id="3:31"/>
+            <Fill name="Fill"><SolidColor colorValue="802A2F3A" name="C"/></Fill>
+            <LayoutComponent width="20" height="60" styleId="3:33" name="Thumb" id="3:32">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Thumb Style" id="3:33"/>
+                <Fill name="Fill"><SolidColor colorValue="FF57A5E0" name="C"/></Fill>
+                <ScrollBarConstraint scrollConstraintId="3:14" directionValue="vertical" name="Bar" id="3:34"/>
+            </LayoutComponent>
+        </LayoutComponent>
+        <LayoutComponent width="200" height="300" clip="true" styleId="3:11" name="Viewport" id="3:10">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Viewport Style" id="3:11"/>
+            <Fill name="Fill"><SolidColor colorValue="FF20242B" name="C"/></Fill>
+            <LayoutComponent width="200" styleId="3:13" name="Content" id="3:12">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="hug" name="Content Style" id="3:13"/>
+                <ScrollConstraint directionValue="vertical" physicsId="3:90" name="Scroll" id="3:14"/>
+                <LayoutComponent width="200" height="1000" styleId="3:21" name="Row" id="3:20">
+                    <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Row Style" id="3:21"/>
+                    <Fill name="Fill"><SolidColor colorValue="FF2E6FA8" name="C"/></Fill>
+                </LayoutComponent>
+            </LayoutComponent>
+        </LayoutComponent>
+        <StateMachine name="SM" id="3:7">
+            <StateMachineLayer name="L" id="3:8">
+                <AnyState x="200"/><ExitState x="400"/><EntryState/>
+            </StateMachineLayer>
+        </StateMachine>
+    </Artboard>
+
+    <Artboard defaultStateMachineId="4:7" x="900" width="200" height="600" styleId="4:5" name="Scaled" id="4:2">
+        <LayoutComponentStyle flexDirectionValue="row" name="Artboard Style" id="4:5"/>
+        <ClampedScrollPhysics name="Physics" id="4:90"/>
+        <LayoutComponent width="180" height="600" clip="true" styleId="4:11" name="Viewport" id="4:10">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Viewport Style" id="4:11"/>
+            <Fill name="Fill"><SolidColor colorValue="FF20242B" name="C"/></Fill>
+            <LayoutComponent width="180" styleId="4:13" name="Content" id="4:12">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="hug" name="Content Style" id="4:13"/>
+                <ScrollConstraint directionValue="vertical" physicsId="4:90" name="Scroll" id="4:14"/>
+                <LayoutComponent width="180" height="1200" styleId="4:21" name="Row" id="4:20">
+                    <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Row Style" id="4:21"/>
+                    <Fill name="Fill"><SolidColor colorValue="FF2E6FA8" name="C"/></Fill>
+                </LayoutComponent>
+            </LayoutComponent>
+        </LayoutComponent>
+        <LayoutComponent width="20" height="300" styleId="4:31" scaleY="2" name="Track" id="4:30">
+            <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Track Style" id="4:31"/>
+            <Fill name="Fill"><SolidColor colorValue="FF2A2F3A" name="C"/></Fill>
+            <LayoutComponent width="20" height="60" styleId="4:33" name="Thumb" id="4:32">
+                <LayoutComponentStyle layoutWidthScaleType="fixed" layoutHeightScaleType="fixed" name="Thumb Style" id="4:33"/>
+                <Fill name="Fill"><SolidColor colorValue="FF57A5E0" name="C"/></Fill>
+                <ScrollBarConstraint scrollConstraintId="4:14" directionValue="vertical" name="Bar" id="4:34"/>
+            </LayoutComponent>
+        </LayoutComponent>
+        <StateMachine name="SM" id="4:7">
+            <StateMachineLayer name="L" id="4:8">
+                <AnyState x="200"/><ExitState x="400"/><EntryState/>
+            </StateMachineLayer>
+        </StateMachine>
+    </Artboard>
+</Rive>
