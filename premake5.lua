@@ -164,8 +164,9 @@ else
     libhydrogen = ''
 end
 
-project('rive')
-do
+-- Keep the host and engine archives on the same compiler settings.
+local function runtimeArchive(name, sources)
+    project(name)
     kind('StaticLib')
     includedirs({
         'include',
@@ -202,7 +203,7 @@ do
 
     defines({ 'YOGA_EXPORT=', '_RIVE_INTERNAL_' })
 
-    files({ 'src/**.cpp', 'include/**.h', 'include/**.hpp' })
+    files(sources)
 
     filter({'toolset:msc' })
     do
@@ -273,7 +274,7 @@ do
 
 
     filter('system:macosx or system:ios')
-    do
+    if name == 'rive' then
         files({
             'src/text/font_hb_apple.mm',
             -- Gated inside on WITH_RIVE_SCRIPTNET.
@@ -303,9 +304,9 @@ do
         includedirs({
             libhydrogen,
         })
-        files({
-            libhydrogen .. '/libhydrogen.c',
-        })
+        if name == 'rive' then
+            files({ libhydrogen .. '/libhydrogen.c' })
+        end
     end
     if _OPTIONS['scripting_vm'] ~= 'wasm' then
         filter({ 'options:with_rive_scripting' })
@@ -358,7 +359,7 @@ do
     -- Also undefine the GL globals that bleed in from pls_renderer.lua —
     -- the runtime rive project only uses Metal on macOS/iOS.
     filter({ 'system:macosx or system:ios', 'options:with_rive_canvas' })
-    do
+    if name ~= 'rive_animascript' then
         -- Swap .cpp for .mm wrappers: ore_context.hpp imports <Metal/Metal.h>
         -- (via ORE_BACKEND_METAL) which is only valid in ObjC++ files.
         removefiles({ 'src/lua/lua_scripted_context.cpp' })
@@ -401,7 +402,28 @@ do
         -- ARMv7 librive-android.so does not include unsupported ELF TLS relocations.
         buildoptions({'-fno-lto', '-femulated-tls'})
     end
+    filter({})
 end
+
+local splitEngines = _OPTIONS['external_script_providers']
+if splitEngines and _OPTIONS['with_rive_scripting'] then
+    if _OPTIONS['scripting_vm'] ~= 'wasm' then
+        runtimeArchive('rive_luau', { 'src/lua/**.cpp' })
+    end
+    if _OPTIONS['scripting_vm'] == 'both' or _OPTIONS['scripting_vm'] == 'wasm' then
+        runtimeArchive('rive_animascript', { 'src/wasm/**.cpp' })
+    end
+end
+runtimeArchive('rive', { 'src/**.cpp', 'include/**.h', 'include/**.hpp' })
+if splitEngines then
+    defines({ 'RIVE_EXTERNAL_SCRIPT_PROVIDERS' })
+    removefiles({ 'src/scripted/linked_engines.cpp', 'src/lua/**', 'src/wasm/**' })
+end
+
+newoption({
+    trigger = 'external_script_providers',
+    description = 'The host supplies a provider for each enabled scripting engine.',
+})
 
 newoption({
     trigger = 'with_rive_tools',

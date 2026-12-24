@@ -131,6 +131,12 @@ do
         '../../../texture_compressor/src/write_ktx2.cpp',
     })
 
+    if _OPTIONS['external_script_providers'] then
+        assert(_OPTIONS['scripting_vm'] == 'both', 'Use --scripting_vm=both')
+        files({ 'optional_engines.cpp' })
+        links({ 'rive_luau', 'rive_animascript' })
+    end
+
     -- The entry split is plain C++; test it where the renderer leaves it out.
     if not (_OPTIONS['with_vulkan'] and _OPTIONS['with_rive_canvas']) then
         files({ '../../renderer/src/ore/vulkan/ore_spirv_entry_split.cpp' })

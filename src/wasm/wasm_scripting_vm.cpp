@@ -1,6 +1,7 @@
 #ifdef WITH_RIVE_SCRIPTING_WASM
 
 #include "rive/wasm/wasm_scripting_vm.hpp"
+#include "rive/wasm/wasm_runtime.hpp"
 #include "rive/xr/xr_host.hpp"
 #include "rive/async/compare_exchange.hpp"
 #include "rive/async/timeouts.hpp"
@@ -237,7 +238,6 @@ thread_local WasmScriptingVM* s_booting = nullptr;
 std::atomic<bool> s_requireBounds{false}, s_requireAot{false},
     s_requireProcess{false}, s_bootQuickTier{false};
 thread_local WasmScriptingVM::BootHook s_bootHook;
-thread_local bool s_startModules = true;
 
 } // namespace
 
@@ -16253,6 +16253,14 @@ std::unique_ptr<WasmScriptingVM> WasmScriptingVM::make(
     std::function<void(const char*, size_t)> print,
     uint32_t ffiGrants)
 {
+  // Direct callers can bypass File import and run jobs before adoption.
+  // Publish the engine before module startup so polling stays load-free.
+  auto& provider = wasmProvider();
+  if (!provider.active() && !provider.resolve())
+  {
+    outError = "AnimaScript engine unavailable";
+    return nullptr;
+  }
   std::unique_ptr<WasmScriptingVM> vm(new WasmScriptingVM());
   vm->m_factory = factory;
   vm->m_print = std::move(print);
@@ -18367,7 +18375,7 @@ bool WasmScriptingVM::hasPendingAsyncWorkOnThread()
     VMPollList::Lock lock(*list);
     for (WasmScriptingVM* vm : list->vms)
     {
-      if (vm->hasPendingAsyncWork())
+      if (vm->WasmScriptingVM::hasPendingAsyncWork())
       {
         return true;
       }
@@ -18381,8 +18389,6 @@ void WasmScriptingVM::setBootHook(BootHook hook)
   s_bootHook = std::move(hook);
 }
 
-void WasmScriptingVM::startModules(bool on) { s_startModules = on; }
-bool WasmScriptingVM::startsModules() { return s_startModules; }
 void WasmScriptingVM::requireBounds(bool on) { s_requireBounds.store(on); }
 void WasmScriptingVM::requireAot(bool on) { s_requireAot.store(on); }
 void WasmScriptingVM::requireProcess(bool on) { s_requireProcess.store(on); }
@@ -19226,7 +19232,7 @@ const char* WasmScriptingVM::frameBoundary()
 
 const char* WasmScriptingVM::frameBoundaryWarnings()
 {
-  const char* report = frameBoundary();
+  const char* report = WasmScriptingVM::frameBoundary();
   std::string warnings;
   for (std::string_view rest = report != nullptr ? report : ""; !rest.empty();)
   {
@@ -19239,17 +19245,6 @@ const char* WasmScriptingVM::frameBoundaryWarnings()
   }
   m_frameReport = std::move(warnings);
   return m_frameReport.empty() ? nullptr : m_frameReport.c_str();
-}
-
-void WasmScriptingVM::joinFrameReport(
-    std::string& joined,
-    std::string_view report)
-{
-  if (!joined.empty())
-  {
-    joined += '\n';
-  }
-  joined += report;
 }
 
 // Boundaries between trims, and how long a free chunk sits idle before one

@@ -1,4 +1,5 @@
 #include "rive/file.hpp"
+#include "scripted/engine_dispatch.hpp"
 #include <utility>
 #ifdef WITH_RIVE_SCRIPTNET
 #include "rive/scriptnet/net.hpp"
@@ -42,6 +43,7 @@
 #ifdef WITH_RIVE_SCRIPTING_LUAU
 #include "rive/lua/rive_lua_libs.hpp"
 #include "rive/lua/lua_state.hpp"
+#include "rive/lua/luau_runtime.hpp"
 #endif
 #endif
 #include "rive/importers/keyed_object_importer.hpp"
@@ -94,8 +96,8 @@
 #include "rive/assets/script_asset.hpp"
 #include "rive/assets/script_module_asset.hpp"
 #ifdef WITH_RIVE_SCRIPTING_WASM
-#include "rive/wasm/ffi_abi.h"
 #include "rive/wasm/wasm_scripting_vm.hpp"
+#include "rive/wasm/wasm_runtime.hpp"
 #ifdef __EMSCRIPTEN__
 #include "rive/wasm/browser_scripting_vm.hpp"
 #endif
@@ -219,12 +221,19 @@ static std::unique_ptr<WasmScriptingVM> startModule(
     return nullptr;
   }
   std::string error;
-  auto vm = WasmScriptingVM::make(
-      module->module(),
-      factory,
-      error,
-      {},
-      ffiGrants);
+  auto* engine = wasmProvider().resolve();
+  if (!engine)
+  {
+    static std::once_flag warned;
+    std::call_once(warned, [] {
+      fprintf(
+          stderr,
+          "%sAnimaScript engine unavailable\n",
+          WasmScriptingVM::kModuleStartFailed);
+    });
+    return nullptr;
+  }
+  auto vm = engine->create(module->module(), factory, error, ffiGrants);
   if (vm == nullptr && !error.empty())
   {
     fprintf(
@@ -392,8 +401,12 @@ File::~File()
 #endif
   m_wasmVMs.clear();
   // Each VM snapshotted its grants at start, so none still reads the set.
-  rive_ffi_release_grant_set(m_ffiGrants);
-  m_ffiGrants = 0;
+  if (m_ffiGrants != 0)
+  {
+    // Only a successful retain sets m_ffiGrants. Providers stay loaded.
+    wasmProvider().active()->releaseGrantSet(m_ffiGrants);
+    m_ffiGrants = 0;
+  }
 #endif
   // Shared text style instances reference the artboards and view models
   // below (and are gone with their last user, before this).
@@ -502,8 +515,14 @@ rcp<File> File::import(
 #ifdef WITH_RIVE_SCRIPTING_WASM
   // The file holds its own reference for its life (released in ~File), so
   // the host may release its own right after import.
-  file->m_ffiGrants = options.ffiGrants;
-  rive_ffi_retain_grant_set(file->m_ffiGrants);
+  if (options.ffiGrants != 0)
+  {
+    if (auto* engine = wasmProvider().resolve())
+    {
+      engine->retainGrantSet(options.ffiGrants);
+      file->m_ffiGrants = options.ffiGrants;
+    }
+  }
 #endif
 #ifdef WITH_RIVE_SCRIPTNET
   file->m_cloudEndpoint = std::exchange(endpointGuard.id, 0);
@@ -1825,7 +1844,7 @@ const char* File::frameBoundary()
   m_frameBoundaryReport.clear();
   for (auto& vm : m_wasmVMs)
   {
-    if (const char* notice = vm->frameBoundary())
+    if (const char* notice = engine_dispatch::frameBoundary(*vm))
     {
       WasmScriptingVM::joinFrameReport(m_frameBoundaryReport, notice);
     }
@@ -2054,28 +2073,7 @@ void File::registerScripts()
         // Files its scripts decode run scripts as this file does.
         vm->context()->requiresSignedScripts(m_requireSignedScripts);
       }
-      // Set up the Data global (view model constructors) on the active
-      // VM, whether it was created here or supplied externally (e.g. by
-      // the CommandServer). Skip it when the VM's owner builds Data
-      // itself, as the editor does in Dart.
-      if (!vm->context()->initializesDataGlobalExternally())
-      {
-        initializeLuaData(vm->state(), m_ViewModels);
-      }
-      for (auto scriptAsset : scripts)
-      {
-        // At runtime, if the script is verified, add it to be
-        // registered with the VM. At edit time, the script will
-        // have already been registered, so this won't run.
-        // WITH_RIVE_TOOLS allows unverified scripts for testing.
-        if (acceptsScript(scriptAsset->verified()))
-        {
-          vm->addModule(scriptAsset);
-        }
-      }
-      // Perform registration - ScriptingContext will handle dependencies
-      // and retries
-      vm->performRegistration();
+      vm->registerScripts(*this, m_ViewModels, scripts);
     }
 
     // By index: initializing one can decode a deferred artboard, which
@@ -2129,9 +2127,17 @@ void File::routeScriptingToImportFactory(ScriptingContext* context)
 void File::makeScriptingVM()
 {
   cleanupScriptingVM();
-  auto context = std::make_unique<CPPRuntimeScriptingContext>(m_factory);
-  context->cloudEndpoint(m_cloudEndpoint);
-  m_scriptingVM = make_rcp<ScriptingVM>(std::move(context));
+  if (auto* runtime = luauProvider().resolve())
+  {
+    m_scriptingVM = runtime->create(m_factory, nullptr, m_cloudEndpoint);
+  }
+  else
+  {
+    static std::once_flag warned;
+    std::call_once(warned, [] {
+      fprintf(stderr, "Luau engine unavailable, skipping Luau scripts\n");
+    });
+  }
 }
 
 lua_State* File::scriptingState()

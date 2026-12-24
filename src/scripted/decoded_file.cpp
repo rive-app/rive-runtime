@@ -1,4 +1,5 @@
 #include "rive/scripted/decoded_file.hpp"
+#include "engine_dispatch.hpp"
 #include "rive/bindable_artboard.hpp"
 #include "rive/data_bind/data_context.hpp"
 #include "rive/viewmodel/viewmodel.hpp"
@@ -233,7 +234,7 @@ void rive::scriptsFrameBoundary(File& file)
 #ifdef WITH_RIVE_SCRIPTING_WASM
   for (const auto& vm : file.wasmVMs())
   {
-    if (const char* warning = vm->frameBoundaryWarnings())
+    if (const char* warning = engine_dispatch::frameBoundaryWarnings(*vm))
     {
       fprintf(stderr, "%s\n", warning);
     }

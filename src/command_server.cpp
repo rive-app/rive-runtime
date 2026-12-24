@@ -19,6 +19,7 @@
 #include "rive/viewmodel/runtime/viewmodel_runtime.hpp"
 #ifdef WITH_RIVE_SCRIPTING_LUAU
 #include "rive/lua/rive_lua_libs.hpp"
+#include "rive/lua/luau_runtime.hpp"
 #endif
 
 #include <algorithm>
@@ -1111,19 +1112,20 @@ bool CommandServer::processCommands()
 
 #if defined(WITH_RIVE_SCRIPTING) && defined(WITH_RIVE_SCRIPTING_LUAU)
         std::cout << "Rive: Command Server Scripting Enabled.\n";
-        // Use the host-provided scripting context when supplied (e.g.
-        // Unreal routes console/error output to UE_LOG); otherwise fall
-        // back to the default CPP runtime context.
-        std::unique_ptr<ScriptingContext>
-            scriptingContext = scriptingContextFactory
-                                   ? scriptingContextFactory(m_factory)
-                                   : nullptr;
-        if (scriptingContext == nullptr)
+        // A custom context requests Luau explicitly. Otherwise a lazy host
+        // waits for File to encounter Luau bytecode before creating a VM.
+        rcp<ScriptingVM> vm;
+        auto& provider = luauProvider();
+        if (scriptingContextFactory || !provider.lazy())
         {
-          scriptingContext = std::make_unique<CPPRuntimeScriptingContext>(
-              m_factory);
+          if (auto* runtime = provider.resolve())
+          {
+            auto context = scriptingContextFactory
+                               ? scriptingContextFactory(m_factory)
+                               : nullptr;
+            vm = runtime->create(m_factory, std::move(context), 0);
+          }
         }
-        auto vm = make_rcp<ScriptingVM>(std::move(scriptingContext));
         rcp<rive::File> file = rive::File::import(
             rivBytes,
             m_factory,

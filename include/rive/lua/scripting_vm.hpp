@@ -7,11 +7,15 @@
 #include "rive/span.hpp"
 #include <memory>
 #include <unordered_set>
+#include <vector>
 
 struct lua_State;
 
 namespace rive
 {
+class File;
+class ScriptAsset;
+class ViewModel;
 class ModuleDetails;
 class ScriptingContext;
 class ScriptedObject;
@@ -23,6 +27,14 @@ public:
   explicit ScriptingVM(std::unique_ptr<ScriptingContext> context);
 
   ~ScriptingVM();
+
+  /// A host can supply a VM directly, bypassing engine discovery.
+  virtual bool hasPendingAsyncWork();
+  /// Registers accepted scripts using this VM's context and Data global.
+  virtual void registerScripts(
+      const File&,
+      std::vector<ViewModel*>&,
+      const std::vector<ScriptAsset*>&);
 
   // Closes the lua_State synchronously and runs all userdata finalizers.
   // Idempotent. Called from ~ScriptingVM but exposed so call sites that

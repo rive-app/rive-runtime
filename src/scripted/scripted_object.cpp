@@ -211,6 +211,14 @@ void ScriptedObject::trigger(std::string name)
 
 thread_local ScriptedObject* ScriptedObject::s_reader = nullptr;
 
+void ScriptedObject::trackRead(Component* component, ComponentDirt dirt)
+{
+  if (s_reader != nullptr)
+  {
+    s_reader->m_reads.push_back({component, dirt});
+  }
+}
+
 bool ScriptedObject::scriptAdvance(float elapsedSeconds)
 {
   if (m_vm == nullptr || !m_vm->valid() ||

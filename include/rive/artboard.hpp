@@ -496,7 +496,8 @@ private:
   void update(ComponentDirt value) override;
 
 public:
-  static uint64_t frameId() { return sm_frameId; }
+  /// Returns the current thread's draw frame from the host runtime.
+  static uint64_t frameId();
 #ifdef TESTING
   // Layout passes (calculateLayout calls) across every artboard, so a test
   // can tell a settled artboard from one that re-solves every frame.

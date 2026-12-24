@@ -2396,7 +2396,9 @@ public:
   /// claimed the property and disposes it on its own lifecycle, so a File
   /// dropping its VM must not take it out from under a running script.
   /// `allTags` is for real teardown, where nothing survives.
-  void disposeOrphanScriptedProperties(bool allTags = false);
+  /// File calls through the existing context so a tools host can link
+  /// without Luau, even when it supports VMs supplied by the editor.
+  virtual void disposeOrphanScriptedProperties(bool allTags = false);
   // Hosts tag properties created while invoking script callbacks (a
   // FileFormat view), then dispose that owner's orphans deterministically
   // when the owner goes away instead of waiting on GC or a VM swap.
@@ -2930,7 +2932,9 @@ class ScriptedContext
 public:
   ScriptedContext(ScriptedObject*);
   ScriptedObject* scriptedObject() { return m_scriptedObject; }
-  void clearScriptedObject();
+  virtual ~ScriptedContext() = default;
+  /// Release wrappers in the engine that created this context.
+  virtual void clearScriptedObject();
   /// Made on first use; ended when the object goes away.
   rcp<ScriptedObjectLease> lease();
   int pushViewModel(lua_State*);

@@ -150,13 +150,7 @@ public:
   /// object's node it read through, as a script can keep a node another
   /// one handed it. Reads in draw are not tracked: it runs every frame the
   /// artboard draws, after the update pass, so it reads current values.
-  static void trackRead(Component* component, ComponentDirt dirt)
-  {
-    if (s_reader != nullptr)
-    {
-      s_reader->m_reads.push_back({component, dirt});
-    }
-  }
+  static void trackRead(Component* component, ComponentDirt dirt);
   /// Notes that a script wrote `component` in a way that raises no dirt,
   /// as a world transform write does. Returns whether the update or advance
   /// running had already read it, going stale with `dirt`: the write left

@@ -1,4 +1,5 @@
 #include "rive/artboard.hpp"
+#include "scripted/engine_dispatch.hpp"
 #include "rive/math/bitwise.hpp"
 #include "rive/artboard_clusters.hpp"
 #include "rive/deferred_artboard_body.hpp"
@@ -121,6 +122,8 @@ struct ArtboardScriptedInterpolators
 } // namespace rive
 
 thread_local uint64_t Artboard::sm_frameId = 0;
+
+uint64_t Artboard::frameId() { return sm_frameId; }
 #ifdef TESTING
 thread_local uint64_t Artboard::sm_layoutPassCount = 0;
 std::atomic<uint64_t> Artboard::sm_dirtNotifications{0};
@@ -1878,8 +1881,7 @@ static bool fileHasPendingAsyncWork(const File* file)
 #ifdef WITH_RIVE_SCRIPTING_LUAU
   if (auto vm = file->scriptingVM())
   {
-    auto* context = vm->context();
-    if (context != nullptr && context->hasPendingAsyncWork(vm->state()))
+    if (engine_dispatch::hasPendingAsyncWork(*vm))
     {
       return true;
     }
@@ -1888,7 +1890,7 @@ static bool fileHasPendingAsyncWork(const File* file)
 #ifdef WITH_RIVE_SCRIPTING_WASM
   for (auto& vm : file->wasmVMs())
   {
-    if (vm->hasPendingAsyncWork())
+    if (engine_dispatch::hasPendingAsyncWork(*vm))
     {
       return true;
     }

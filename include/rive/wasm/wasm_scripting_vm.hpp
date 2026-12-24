@@ -542,7 +542,9 @@ public:
   /// Loads and runs a module registered in the embedded registry; returns
   /// false with the error in lastError(). outResultRef, when set, receives
   /// a ref to the module's result (the generator for protocol scripts).
-  bool requireModule(const std::string& name, int* outResultRef = nullptr);
+  virtual bool requireModule(
+      const std::string& name,
+      int* outResultRef = nullptr);
 
   /// The scripted object whose hook is running, null outside one and in a
   /// value listener. A sound the script starts belongs to its artboard.
@@ -648,7 +650,7 @@ public:
   /// a decode or fetch out, held outcomes, a main lane wait, an unfinished
   /// job, a worker due a step, a processor starting, an audio stream to
   /// top up, or a socket.
-  bool hasPendingAsyncWork() const;
+  virtual bool hasPendingAsyncWork() const;
   /// hasPendingAsyncWork() for the VMs this thread's polls reach: those
   /// holding outcomes, and those whose lanes, main waits, streams or sockets
   /// started here. For a host that polls the thread as a whole, like the
@@ -1057,14 +1059,14 @@ public:
   ///
   /// Call once per host frame with no wasm frames live; returns null when
   /// there is nothing to report.
-  const char* frameBoundary();
+  virtual const char* frameBoundary();
   /// What frameBoundary returns once a frame collector first collects, a
   /// notice rather than a warning.
   static constexpr char
       kFrameGcNotice[] = "script frame gc: scavenging per frame";
   /// frameBoundary without its notices, for hosts that print it as
   /// warnings.
-  const char* frameBoundaryWarnings();
+  virtual const char* frameBoundaryWarnings();
   /// Adds a boundary report to joined, a line each.
   static void joinFrameReport(std::string& joined, std::string_view report);
   const char* handleLeakWarning();

@@ -1,5 +1,6 @@
 #include <catch.hpp>
 #include "scripting_test_utilities.hpp"
+#include "rive_file_reader.hpp"
 #include <algorithm>
 #include <chrono>
 #include <vector>
@@ -109,6 +110,39 @@ TEST_CASE(
     CHECK(property->disposed());
   }
   lua_pop(L, 1);
+}
+
+TEST_CASE(
+    "releasing a supplied VM sweeps only unclaimed properties",
+    "[scripting_property_tracking]")
+{
+  ScriptingTest test("return 0");
+  ScriptingTest replacement("return 0");
+  auto file = ReadRiveFile("assets/ball_test.riv");
+  REQUIRE(file);
+  // The editor keeps its VM alive independently of the file.
+  file->setScriptingVM(ref_rcp(test.vm()));
+  auto* L = test.state();
+  auto* context = contextOf(L);
+  auto* unclaimed = makeProperties(L, 1).front();
+  context->orphanOwnerTag(7);
+  auto* claimed = makeProperties(L, 1).front();
+  context->orphanOwnerTag(0);
+  REQUIRE_FALSE(unclaimed->disposed());
+  REQUIRE_FALSE(claimed->disposed());
+
+  SECTION("clearing the VM") { file->clearScriptingVM(); }
+  SECTION("replacing the VM")
+  {
+    file->setScriptingVM(ref_rcp(replacement.vm()));
+    CHECK(file->scriptingVM() == replacement.vm());
+  }
+
+  CHECK(unclaimed->disposed());
+  CHECK_FALSE(claimed->disposed());
+  context->disposeOrphanScriptedProperties(uint32_t{7});
+  CHECK(claimed->disposed());
+  lua_pop(L, 2);
 }
 
 TEST_CASE("disposing many orphans is linear", "[scripting_property_tracking]")

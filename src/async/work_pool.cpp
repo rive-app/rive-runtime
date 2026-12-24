@@ -7,8 +7,7 @@
 #include "rive/scriptnet/net.hpp"
 #endif
 #ifdef WITH_RIVE_SCRIPTING_WASM
-#include "rive/wasm/wasm_jobs.hpp"
-#include "rive/wasm/wasm_scripting_vm.hpp"
+#include "rive/wasm/wasm_runtime.hpp"
 #endif
 #include <algorithm>
 #include <mutex>
@@ -415,14 +414,14 @@ uint32_t rive_pollAsyncWork(uint32_t maxCallbacks)
     processed += pool->pollCompletedWork(maxCallbacks - processed);
   }
 #ifdef WITH_RIVE_SCRIPTING_WASM
-  // A script advancing an artboard is mid call, so lanes wait for the frame.
-  if (!WasmScriptingVM::inModuleCallOnThread())
+#ifdef RIVE_EXTERNAL_SCRIPT_PROVIDERS
+  if (auto* engine = wasmProvider().active())
   {
-    WasmJobs::runQueuedInline();
-    WasmScriptingVM::deliverAllLaneOutput();
-    WasmScriptingVM::wakeSocketHolders();
+    engine->poll();
   }
-  WasmScriptingVM::deliverAllHeldOutcomes();
+#else
+  pollLinkedWasmRuntime();
+#endif
 #endif
   return processed;
 }
