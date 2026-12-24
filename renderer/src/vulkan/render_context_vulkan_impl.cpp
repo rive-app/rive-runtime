@@ -3386,7 +3386,8 @@ void RenderContextVulkanImpl::flush(const FlushDescriptor& desc)
         commandBuffer,
         {
             .pipelineStages = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            .accessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
+            .accessMask = VK_ACCESS_SHADER_READ_BIT |
+                          VK_ACCESS_SHADER_WRITE_BIT,
             .layout = VK_IMAGE_LAYOUT_GENERAL,
         },
         vkutil::ImageAccessAction::invalidateContents);
