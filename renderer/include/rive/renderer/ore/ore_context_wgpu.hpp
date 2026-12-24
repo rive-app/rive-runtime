@@ -137,6 +137,7 @@ private:
   wgpu::Device m_wgpuDevice;
   wgpu::Queue m_wgpuQueue;
   wgpu::CommandEncoder m_wgpuCommandEncoder;
+  bool m_ownsCommandEncoder = false;
   uint64_t m_frameSerial = 0;
   // A buffer in a frame's commands cannot be mapped before the host submits
   // them, so a read asked inside a frame waits here until it has.
