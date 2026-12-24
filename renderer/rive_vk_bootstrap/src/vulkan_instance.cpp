@@ -274,6 +274,13 @@ VulkanInstance::VulkanInstance(const Options& opts, bool* successOut)
           .valueCount = 1,
           .pValues = &vkTrueBool,
       },
+      {
+          .pLayerName = "VK_LAYER_KHRONOS_validation",
+          .pSettingName = "syncval_shader_accesses_heuristic",
+          .type = VK_LAYER_SETTING_TYPE_BOOL32_EXT,
+          .valueCount = 1,
+          .pValues = &vkTrueBool,
+      },
   };
 
   VkLayerSettingsCreateInfoEXT validationLayerSettingsForSyncValidation = {

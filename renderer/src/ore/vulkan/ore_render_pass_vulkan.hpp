@@ -68,6 +68,11 @@ private:
   friend class ContextVulkan;
 
   void resolveAfterPass(uint32_t colorIndex);
+  void leaveColorTarget(
+      VkImage image,
+      const VkImageSubresourceRange& range,
+      Texture* texture,
+      gpu::RenderTargetVulkan* renderTarget);
   bool applyBindGroup(uint32_t groupIndex);
   bool applyBindGroups();
   // Groups bound since the last draw that ran.

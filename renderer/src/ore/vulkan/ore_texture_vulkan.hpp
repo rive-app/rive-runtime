@@ -56,6 +56,8 @@ private:
   // Rive keeps drawing into a wrapped texture, so its layout lives in
   // Rive's tracker and is re-synced every frame.
   rcp<rive::gpu::vkutil::Texture2D> m_vkRiveTexture;
+  // The same for a wrapped target, once a bind group samples it.
+  rcp<rive::gpu::RenderTargetVulkan> m_vkRiveTarget;
 };
 
 class TextureViewVulkan

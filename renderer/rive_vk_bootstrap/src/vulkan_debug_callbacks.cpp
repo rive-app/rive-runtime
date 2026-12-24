@@ -13,10 +13,58 @@
 namespace rive_vkb
 {
 
+template <size_t N>
+static bool contains_any(const char* message, const char* const (&parts)[N])
+{
+  for (const char* part : parts)
+  {
+    if (strstr(message, part) != nullptr)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+// The 2D renderer reads and writes these images of its own from the draws of
+// one pass, which the layer's shader access tracking reports as a race.
+static bool is_renderer_feedback_hazard(const char* message)
+{
+  static constexpr const char* s_images[] = {
+      "[atomic coverage backing]",
+      "[plsTransientCoverageView]",
+      "[plsTransientClipView]",
+      "[plsTransientScratchColorTexture]",
+      "[plsBlendStorageTexture_RGB10_A2]",
+      "[PLSOffscreenColorTexture]",
+      "[offscreen color texture]",
+      "[MSAA Color Texture]",
+      "[OffscreenRenderTargetVulkan::TextureTarget]",
+  };
+  // Only draw against draw, so a barrier a draw races past is still reported.
+  static constexpr const char* s_reportingDraws[] = {
+      "vkCmdDraw(): ",
+      "vkCmdDrawIndexed(): ",
+  };
+  static constexpr const char* s_earlierDraws[] = {
+      " by vkCmdDraw",
+      " by another vkCmdDraw",
+      // How older layers name the earlier command.
+      "command: vkCmdDraw",
+  };
+  return contains_any(message, s_reportingDraws) &&
+         contains_any(message, s_earlierDraws) &&
+         contains_any(message, s_images);
+}
+
 // Some messages should be fully ignored (because they are erroneous and would
 // otherwise fill the logs)
 static bool should_error_message_be_fully_ignored(const char* message)
 {
+  if (is_renderer_feedback_hazard(message))
+  {
+    return true;
+  }
 #ifdef RIVE_ANDROID
   // Some Mali drivers (specifically the Mali-G71) will report spurious
   // resource limit errors/warnings where it incorrectly thinks the maximum

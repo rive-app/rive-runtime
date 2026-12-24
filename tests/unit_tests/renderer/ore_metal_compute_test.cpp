@@ -2680,9 +2680,121 @@ void drawFromNineTextures(TestingWindow* window)
   expectCenterPixel(window, canvas.get(), kGreen);
 }
 
-// Both shaders of a pass read a canvas an earlier pass of the frame drew,
-// through a view wrapped before that pass, as a script's kept Image:view is.
+// Both shaders of a pass read a canvas an earlier pass of the frame drew. One
+// canvas through a view wrapped before that pass, as a script's kept
+// Image:view is, and another through the view the earlier pass drew into.
 void sampleACanvasAPassDrew(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  constexpr uint32_t kCanvases = 2;
+  rcp<RenderCanvas> drawn[kCanvases];
+  rcp<RenderCanvas> shown[kCanvases];
+  rcp<TextureView> drawnTargets[kCanvases];
+  rcp<TextureView> shownTargets[kCanvases];
+  for (uint32_t i = 0; i < kCanvases; ++i)
+  {
+    drawn[i] = renderContext->makeRenderCanvas(kSize, kSize);
+    shown[i] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(drawn[i] != nullptr);
+    REQUIRE(shown[i] != nullptr);
+    drawnTargets[i] = ctx.wrapCanvasTexture(drawn[i].get());
+    shownTargets[i] = ctx.wrapCanvasTexture(shown[i].get());
+    REQUIRE(drawnTargets[i] != nullptr);
+    REQUIRE(shownTargets[i] != nullptr);
+  }
+
+  const Shader shader = bakedShaderAt(ctx, 29);
+  rcp<BindGroupLayout> layout;
+  rcp<Pipeline> draw = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_seen"),
+      shader.physical("vs_seen"),
+      shader.moduleFor("fs_seen"),
+      shader.physical("fs_seen"),
+      layout);
+
+  beginOreFrame(window, oreGM, renderContext);
+  rcp<TextureView> sampled = ctx.wrapCanvasSampleView(drawn[0].get());
+  INFO("wrapCanvasSampleView: " << ctx.lastError());
+  REQUIRE(sampled != nullptr);
+  TextureView* const views[kCanvases] = {sampled.get(), drawnTargets[1].get()};
+  rcp<BindGroup> groups[kCanvases];
+  for (uint32_t i = 0; i < kCanvases; ++i)
+  {
+    const BindGroupDesc::TexEntry entry = {0, views[i]};
+    BindGroupDesc groupDesc;
+    groupDesc.layout = layout.get();
+    groupDesc.textures = &entry;
+    groupDesc.textureCount = 1;
+    ctx.clearLastError();
+    groups[i] = ctx.makeBindGroup(groupDesc);
+    INFO("makeBindGroup " << i << ": " << ctx.lastError());
+    REQUIRE(groups[i] != nullptr);
+  }
+
+  for (uint32_t i = 0; i < kCanvases; ++i)
+  {
+    RenderPassDesc green = clearInto(drawnTargets[i].get());
+    green.colorAttachments[0].clearColor = {0.f, 1.f, 0.f, 1.f};
+    auto pass = ctx.beginRenderPass(green);
+    REQUIRE(pass != nullptr);
+    pass->finish();
+    pass = ctx.beginRenderPass(clearInto(shownTargets[i].get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(draw.get());
+    pass->setBindGroup(0, groups[i].get());
+    pass->draw(3);
+    pass->finish();
+  }
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  for (uint32_t i = 0; i < kCanvases; ++i)
+  {
+    INFO("canvas " << i);
+    expectCenterPixel(window, shown[i].get(), kGreen);
+  }
+}
+
+// Begins the window's frame with each canvas cleared green in it by the 2D
+// renderer.
+void beginFrameOverGreenCanvases(
+    TestingWindow* window,
+    RenderContext* renderContext,
+    const rcp<RenderCanvas>* canvases,
+    uint32_t count)
+{
+  window->beginFrame({
+      .name = "ore_metal_compute",
+      .clearColor = 0xff000000,
+      .doClear = true,
+  });
+  const auto windowFrame = renderContext->frameDescriptor();
+  window->flushPLSContext();
+  for (uint32_t i = 0; i < count; ++i)
+  {
+    auto canvasFrame = windowFrame;
+    canvasFrame.renderTargetWidth = canvases[i]->width();
+    canvasFrame.renderTargetHeight = canvases[i]->height();
+    canvasFrame.clearColor = 0xff00ff00;
+    renderContext->beginFrame(std::move(canvasFrame));
+    window->flushPLSContext(canvases[i]->renderTarget());
+  }
+  auto resumedFrame = windowFrame;
+  resumedFrame.loadAction = gpu::LoadAction::preserveRenderTarget;
+  renderContext->beginFrame(std::move(resumedFrame));
+}
+
+// A pass samples, through the view a pass would draw into, a canvas the 2D
+// renderer drew.
+void sampleACanvasTheRendererDrew(TestingWindow* window)
 {
   window->resize(kSize, kSize);
   RenderContext* renderContext = window->renderContext();
@@ -2708,11 +2820,9 @@ void sampleACanvasAPassDrew(TestingWindow* window)
       shader.physical("fs_seen"),
       layout);
 
-  beginOreFrame(window, oreGM, renderContext);
-  rcp<TextureView> sampled = ctx.wrapCanvasSampleView(drawn.get());
-  INFO("wrapCanvasSampleView: " << ctx.lastError());
-  REQUIRE(sampled != nullptr);
-  const BindGroupDesc::TexEntry entry = {0, sampled.get()};
+  beginFrameOverGreenCanvases(window, renderContext, &drawn, 1);
+  oreGM.beginFrame(renderContext);
+  const BindGroupDesc::TexEntry entry = {0, drawnTarget.get()};
   BindGroupDesc groupDesc;
   groupDesc.layout = layout.get();
   groupDesc.textures = &entry;
@@ -2721,17 +2831,102 @@ void sampleACanvasAPassDrew(TestingWindow* window)
   rcp<BindGroup> group = ctx.makeBindGroup(groupDesc);
   INFO("makeBindGroup: " << ctx.lastError());
   REQUIRE(group != nullptr);
-
-  RenderPassDesc green = clearInto(drawnTarget.get());
-  green.colorAttachments[0].clearColor = {0.f, 1.f, 0.f, 1.f};
-  auto pass = ctx.beginRenderPass(green);
-  REQUIRE(pass != nullptr);
-  pass->finish();
-  pass = ctx.beginRenderPass(clearInto(shownTarget.get()));
+  auto pass = ctx.beginRenderPass(clearInto(shownTarget.get()));
   REQUIRE(pass != nullptr);
   pass->setViewport(0, 0, kSize, kSize);
   pass->setPipeline(draw.get());
   pass->setBindGroup(0, group.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  expectCenterPixel(window, shown.get(), kGreen);
+  expectCenterPixel(window, drawn.get(), kGreen);
+}
+
+// A compute pass begins no render pass, so it orders its own read of a canvas
+// the 2D renderer drew.
+void computeFromCanvasesTheRendererDrew(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (lacksCompute(ctx))
+    return;
+  constexpr uint32_t kCanvases = 2;
+  rcp<RenderCanvas> drawn[kCanvases];
+  for (rcp<RenderCanvas>& canvas : drawn)
+  {
+    canvas = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvas != nullptr);
+  }
+  rcp<RenderCanvas> shown = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(shown != nullptr);
+  rcp<TextureView> shownTarget = ctx.wrapCanvasTexture(shown.get());
+  REQUIRE(shownTarget != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 34);
+  rcp<BindGroupLayout> readLayout, showLayout;
+  rcp<ComputePipeline> read = computePipelineFor(
+      ctx,
+      shader.moduleFor("cs_sampled"),
+      shader.physical("cs_sampled"),
+      readLayout);
+  rcp<Pipeline> show = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_shown"),
+      shader.physical("fs_shown"),
+      showLayout);
+  const float kUnread[8] = {};
+  rcp<Buffer> texels = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      kUnread,
+      sizeof(kUnread));
+  const BindGroupDesc::StorageEntry shownTexels = {3, texels.get(), 0, 0};
+  rcp<BindGroup> showGroup = storageGroup(ctx, showLayout, &shownTexels, 1);
+
+  beginFrameOverGreenCanvases(window, renderContext, drawn, kCanvases);
+  oreGM.beginFrame(renderContext);
+  // One through a view kept for sampling and one through its color view.
+  const rcp<TextureView> views[kCanvases] = {
+      ctx.wrapCanvasSampleView(drawn[0].get()),
+      ctx.wrapCanvasTexture(drawn[1].get())};
+  REQUIRE(views[0] != nullptr);
+  REQUIRE(views[1] != nullptr);
+  const BindGroupDesc::TexEntry textures[] = {
+      {0, views[0].get()},
+      {1, views[1].get()}};
+  const BindGroupDesc::StorageEntry written = {2, texels.get(), 0, 0};
+  BindGroupDesc readDesc;
+  readDesc.layout = readLayout.get();
+  readDesc.textures = textures;
+  readDesc.textureCount = kCanvases;
+  readDesc.storageBuffers = &written;
+  readDesc.storageBufferCount = 1;
+  ctx.clearLastError();
+  auto computePass = ctx.beginComputePass({});
+  REQUIRE(computePass != nullptr);
+  // Made inside the pass, as WebGPU allows.
+  rcp<BindGroup> readGroup = ctx.makeBindGroup(readDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(readGroup != nullptr);
+  computePass->setPipeline(read.get());
+  computePass->setBindGroup(0, readGroup.get());
+  computePass->dispatchWorkgroups(1);
+  computePass->finish();
+  auto pass = ctx.beginRenderPass(clearInto(shownTarget.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(show.get());
+  pass->setBindGroup(0, showGroup.get());
   pass->draw(3);
   pass->finish();
   INFO("frame: " << ctx.lastError());
@@ -8081,6 +8276,18 @@ TEST_CASE("ore metal samples a canvas an earlier pass drew", "[ore]")
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal samples a canvas the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, sampleACanvasTheRendererDrew) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
+TEST_CASE("ore metal computes from canvases the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, computeFromCanvasesTheRendererDrew) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE(
     "ore metal draws from a ninth uniform buffer and a ninth sampler",
     "[ore]")
@@ -8392,6 +8599,18 @@ TEST_CASE("ore vulkan draws from nine textures of one bind group", "[ore]")
 TEST_CASE("ore vulkan samples a canvas an earlier pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, sampleACanvasAPassDrew) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan samples a canvas the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, sampleACanvasTheRendererDrew) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan computes from canvases the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, computeFromCanvasesTheRendererDrew) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -8712,6 +8931,18 @@ TEST_CASE("ore d3d11 samples a canvas an earlier pass drew", "[ore]")
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 samples a canvas the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, sampleACanvasTheRendererDrew) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d11 computes from canvases the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, computeFromCanvasesTheRendererDrew) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE(
     "ore d3d11 draws from a ninth uniform buffer and a ninth sampler",
     "[ore]")
@@ -9025,6 +9256,18 @@ TEST_CASE("ore d3d12 samples a canvas an earlier pass drew", "[ore]")
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 samples a canvas the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, sampleACanvasTheRendererDrew) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE("ore d3d12 computes from canvases the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, computeFromCanvasesTheRendererDrew) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
 TEST_CASE(
     "ore d3d12 draws from a ninth uniform buffer and a ninth sampler",
     "[ore]")
@@ -9335,6 +9578,18 @@ TEST_CASE("ore wgpu draws from nine textures of one bind group", "[ore]")
 TEST_CASE("ore wgpu samples a canvas an earlier pass drew", "[ore]")
 {
   if (ore_test::runOnBackends(kWGPU, sampleACanvasAPassDrew) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu samples a canvas the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, sampleACanvasTheRendererDrew) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu computes from canvases the renderer drew", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, computeFromCanvasesTheRendererDrew) == 0)
     WARN("WebGPU is not available; skipping");
 }
 

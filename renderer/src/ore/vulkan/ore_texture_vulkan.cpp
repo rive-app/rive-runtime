@@ -158,7 +158,8 @@ void TextureVulkan::uploadImpl(const TextureDataDesc& data)
 
 TextureVulkan::~TextureVulkan()
 {
-  if (m_vkRiveTexture != nullptr && m_vkOreContext != nullptr)
+  if ((m_vkRiveTexture != nullptr || m_vkRiveTarget != nullptr) &&
+      m_vkOreContext != nullptr)
   {
     auto& wrapped = m_vkOreContext->m_vkRiveWrapped;
     wrapped.erase(

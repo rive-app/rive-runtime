@@ -77,11 +77,12 @@ bool ComputePassVulkan::bindGroups()
   return true;
 }
 
-// A texture made or uploaded to since the pass began is still to land.
+// A texture made, uploaded to or bound since the pass began is still to land.
 bool ComputePassVulkan::prepareDispatch()
 {
   m_vkContext->vkFlushPendingTextureUploads();
   m_vkContext->vkFlushPendingInitialTransitions();
+  m_vkContext->vkSyncRiveTextures();
   return bindGroups();
 }
 

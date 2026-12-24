@@ -1622,23 +1622,38 @@ uint32_t ContextVulkan::vkBeginProfilePass(std::string label)
   return query;
 }
 
-// A compute pass orders its own reads when it begins.
+constexpr VkPipelineStageFlags
+    kVkOreReadStages = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
+                       VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
 static void prepareForOreRead(
     gpu::vkutil::Texture2D* texture,
     VkCommandBuffer commandBuffer)
 {
-  texture->prepareForShaderRead(
-      commandBuffer,
-      VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+  texture->prepareForShaderRead(commandBuffer, kVkOreReadStages);
 }
 
 // Rive's own barrier helper no-ops once its tracker already says shader read.
 void ContextVulkan::vkSyncRiveTextures()
 {
+  constexpr gpu::vkutil::ImageAccess kRead = {
+      kVkOreReadStages,
+      VK_ACCESS_SHADER_READ_BIT,
+      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+  };
   for (TextureVulkan* tex : m_vkRiveWrapped)
   {
-    prepareForOreRead(tex->m_vkRiveTexture.get(), m_vkCommandBuffer);
+    if (tex->m_vkRiveTexture != nullptr)
+    {
+      prepareForOreRead(tex->m_vkRiveTexture.get(), m_vkCommandBuffer);
+      continue;
+    }
+    if (tex->m_vkRiveTarget->targetLastAccess() != kRead)
+    {
+      tex->m_vkRiveTarget->accessTargetImage(m_vkCommandBuffer, kRead);
+    }
+    tex->m_vkLayout = kRead.layout;
   }
 }
 
@@ -2587,23 +2602,38 @@ rcp<BindGroup> ContextVulkan::makeBindGroup(const BindGroupDesc& desc)
             &dstBinding))
       continue;
 
-    // Queue the move from any layout to where the texture rests; flushed
-    // before the next draw. Mirrors Dawn's PrepareResourcesForSyncScope.
     Texture* baseTex = tex.view->texture();
-    const VkImageLayout rest = static_cast<TextureVulkan*>(baseTex)->vkRest();
-    VkImageAspectFlags aspect = isDepthStencilFormatLocal(baseTex->format())
-                                    ? (VK_IMAGE_ASPECT_DEPTH_BIT |
-                                       (hasStencilLocal(baseTex->format())
-                                            ? VK_IMAGE_ASPECT_STENCIL_BIT
-                                            : 0))
-                                    : VK_IMAGE_ASPECT_COLOR_BIT;
-    vkQueueTransitionToLayout(
-        baseTex,
-        {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS},
-        rest);
-
+    auto* vkTex = static_cast<TextureVulkan*>(baseTex);
+    const VkImageLayout rest = vkTex->vkRest();
     auto view = lite_rtti_cast<TextureViewVulkan*>(tex.view);
     assert(view != nullptr);
+    // Rive's tracker, not Ore's, knows the layout of a wrapped target, so it
+    // is synced with the wrapped textures from here on.
+    if (view->m_vkRenderTarget != nullptr && vkTex->m_vkSampleable)
+    {
+      if (vkTex->m_vkRiveTarget == nullptr)
+      {
+        vkTex->m_vkRiveTarget = ref_rcp(view->m_vkRenderTarget);
+        vkTex->m_vkOreContext = this;
+        m_vkRiveWrapped.push_back(vkTex);
+      }
+    }
+    else
+    {
+      // Queue the move from any layout to where the texture rests; flushed
+      // before the next draw. Mirrors Dawn's PrepareResourcesForSyncScope.
+      VkImageAspectFlags aspect = isDepthStencilFormatLocal(baseTex->format())
+                                      ? (VK_IMAGE_ASPECT_DEPTH_BIT |
+                                         (hasStencilLocal(baseTex->format())
+                                              ? VK_IMAGE_ASPECT_STENCIL_BIT
+                                              : 0))
+                                      : VK_IMAGE_ASPECT_COLOR_BIT;
+      vkQueueTransitionToLayout(
+          baseTex,
+          {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS},
+          rest);
+    }
+
     BindGroupVulkan::ImageWrite w;
     w.dstBinding = dstBinding;
     w.type = stored ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
