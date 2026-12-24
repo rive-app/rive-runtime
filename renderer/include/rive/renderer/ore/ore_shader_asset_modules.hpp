@@ -137,6 +137,7 @@ inline bool registersMatchEntries(
                // A map that does not parse would leave its stage unbound.
                BindingMap map;
                return a.stage == b.stage && a.logical == b.logical &&
+                      a.physical == b.physical &&
                       BindingMap::fromBlob(a.source, a.sourceSize, &map);
              });
 }
@@ -156,15 +157,19 @@ bool visitShaderAssetModules(
 {
   auto blob = asset.findShader(static_cast<uint8_t>(target));
   std::vector<RstbEntryView> entryRegisters;
+  Span<const uint8_t> registers;
   bool ownRegisters = false;
-  if (target == ShaderTarget::hlsl)
+  if (target == ShaderTarget::hlsl || target == ShaderTarget::msl)
   {
-    auto perEntry = asset.findShader(kHlslEntriesTarget);
+    const bool hlsl = target == ShaderTarget::hlsl;
+    auto perEntry = asset.findShader(
+        hlsl ? kHlslEntriesTarget : kMslEntriesTarget);
     if (!perEntry.empty())
     {
       blob = perEntry;
       ownRegisters = true;
-      auto registers = asset.findShader(kHlslEntryRegistersTarget);
+      registers = asset.findShader(
+          hlsl ? kHlslEntryRegistersTarget : kMslEntrySlotsTarget);
       if (!parsePerEntryContainer(
               registers.data(),
               static_cast<uint32_t>(registers.size()),
@@ -291,9 +296,15 @@ bool visitShaderAssetModules(
           blobSize,
           entries,
           &source,
-          &sourceSize))
+          &sourceSize) ||
+      (ownRegisters && !registersMatchEntries(entryRegisters, entries)))
   {
     return false;
+  }
+  if (ownRegisters)
+  {
+    desc.entrySlotBytes = registers.data();
+    desc.entrySlotSize = static_cast<uint32_t>(registers.size());
   }
   if (observed)
   {

@@ -81,7 +81,10 @@ protected:
     applyEntryRegisters(
         m_bindingMap,
         desc.vertexModule,
+        desc.vertexEntryPoint,
         desc.fragmentModule,
+        desc.fragmentEntryPoint,
+        nullptr,
         nullptr);
     m_entryUseKnown = entryUseKnown(
         desc.vertexModule,

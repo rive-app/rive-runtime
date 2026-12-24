@@ -47,7 +47,14 @@ protected:
       , m_entryPoint(desc.entryPoint)
       , m_workgroup(*desc.module->workgroup(desc.entryPoint))
   {
-    applyEntryRegisters(m_bindingMap, nullptr, nullptr, desc.module);
+    applyEntryRegisters(
+        m_bindingMap,
+        nullptr,
+        nullptr,
+        nullptr,
+        nullptr,
+        desc.module,
+        desc.entryPoint);
     const uint32_t count = std::min(
         desc.bindGroupLayoutCount,
         static_cast<uint32_t>(kMaxBindGroups));

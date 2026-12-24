@@ -264,28 +264,34 @@ BindingMap bindingMapForEntries(
 void applyEntryRegisters(
     BindingMap& map,
     const ShaderModule* vertex,
+    const char* vertexEntry,
     const ShaderModule* fragment,
-    const ShaderModule* compute)
+    const char* fragmentEntry,
+    const ShaderModule* compute,
+    const char* computeEntry)
 {
   const ShaderModule* const modules[] = {vertex, fragment, compute};
-  const bool perEntry = std::any_of(
-      std::begin(modules),
-      std::end(modules),
-      [](const ShaderModule* module) {
-        return module != nullptr && module->m_entryRegisters;
-      });
+  const char* const entries[] = {vertexEntry, fragmentEntry, computeEntry};
+  const BindingMap* registers[std::size(modules)];
+  bool perEntry = false;
+  for (size_t stage = 0; stage < std::size(modules); ++stage)
+  {
+    registers[stage] = modules[stage] != nullptr
+                           ? modules[stage]->entryRegisters(entries[stage])
+                           : nullptr;
+    perEntry = perEntry || registers[stage] != nullptr;
+  }
   if (!perEntry)
     return;
   const BindingMap none;
   for (size_t stage = 0; stage < std::size(modules); ++stage)
   {
-    const ShaderModule* module = modules[stage];
     // An older bake's stage stays at its file's numbers. A stage the pipeline
     // does not run reads nothing, where the file's map still numbers it.
-    if (module != nullptr && !module->m_entryRegisters)
+    if (modules[stage] != nullptr && registers[stage] == nullptr)
       continue;
     map.replaceStage(
-        module != nullptr ? *module->m_entryRegisters : none,
+        registers[stage] != nullptr ? *registers[stage] : none,
         static_cast<BindingMap::Stage>(stage),
         BindingMap::StageRows::perResource);
   }
@@ -842,6 +848,17 @@ bool validateLayoutsAgainstBindingMap(
         return fail(
             bindingTag(group, binding) + ": texture view dimension mismatch");
       }
+      if (shaderEntry.textureViewDim != TextureViewDim::Undefined &&
+          layoutEntry->textureMultisampled != shaderEntry.textureMultisampled)
+      {
+        return fail(
+            bindingTag(group, binding) +
+            (shaderEntry.textureMultisampled
+                 ? ": shader declares a multisampled texture but layout "
+                   "declares a single sampled one"
+                 : ": layout declares a multisampled texture but shader "
+                   "declares a single sampled one"));
+      }
     }
   }
   return true;
@@ -1188,6 +1205,12 @@ bool validateStagesAgree(
           vs.textureSampleType != fs.textureSampleType)
       {
         return fail(fs, "texture sample type");
+      }
+      if (vs.textureViewDim != TextureViewDim::Undefined &&
+          fs.textureViewDim != TextureViewDim::Undefined &&
+          vs.textureMultisampled != fs.textureMultisampled)
+      {
+        return fail(fs, "texture sample count");
       }
       if (vs.minBindingSize != 0 && fs.minBindingSize != 0 &&
           vs.minBindingSize != fs.minBindingSize)

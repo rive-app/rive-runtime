@@ -691,6 +691,11 @@ struct ShaderModuleDesc
   const uint8_t* hlslRegisterBytes = nullptr;
   uint32_t hlslRegisterSize = 0;
 
+  // Metal only: each entry's own slots, as a per entry container of binding
+  // map blobs. Absent where the entries read at the file's.
+  const uint8_t* entrySlotBytes = nullptr;
+  uint32_t entrySlotSize = 0;
+
   // Required binding-map sidecar bytes from the RSTB (target IDs 10-13,
   // 16, one per source backend). `makeShaderModule` parses them via
   // `ore::BindingMap::fromBlob` into `ShaderModule::m_bindingMap`. The

@@ -130,7 +130,7 @@ bool shaderUsed(const ShaderAsset* shader)
   if (!exposed)
   {
     CHECK(shader->textureSamplerPairs().empty());
-    for (uint8_t target = 0; target <= 19; target++)
+    for (uint8_t target = 0; target <= 21; target++)
     {
       CHECK(shader->findShader(target).empty());
     }

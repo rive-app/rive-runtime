@@ -235,7 +235,8 @@ static bool oneLayoutEntryTakesBoth(
   if (a.kind == ResourceKind::StorageTexture &&
       a.minBindingSize != b.minBindingSize)
     return false;
-  if (a.textureViewDim != b.textureViewDim &&
+  if ((a.textureViewDim != b.textureViewDim ||
+       a.textureMultisampled != b.textureMultisampled) &&
       a.textureViewDim != TextureViewDim::Undefined &&
       b.textureViewDim != TextureViewDim::Undefined)
     return false;

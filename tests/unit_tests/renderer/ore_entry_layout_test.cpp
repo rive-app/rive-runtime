@@ -11,6 +11,7 @@
 #include "ore_compute_shaders.rstb.hpp"
 #include <algorithm>
 #include <catch.hpp>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -1429,6 +1430,7 @@ struct BakedModule : ShaderModule
 };
 
 constexpr size_t kThirteenth = 28;
+constexpr size_t kSeventeenth = 35;
 
 std::vector<uint8_t> bakedFixture(size_t index)
 {
@@ -1498,6 +1500,73 @@ ShaderModule* named(const std::vector<BakedEntry>& modules, const char* entry)
   return nullptr;
 }
 
+// The MSL module of `rstb` and what its entries were written as, by their
+// WGSL names. No module when the asset has no MSL a runtime can read.
+struct BakedMsl
+{
+  rcp<ShaderModule> module;
+  std::map<std::string, std::string> written;
+};
+
+BakedMsl mslModule(const std::vector<uint8_t>& rstb)
+{
+  ShaderAsset asset;
+  REQUIRE(decodeBareRstb(asset, rstb.data(), (uint32_t)rstb.size()));
+  BakedMsl baked;
+  visitShaderAssetModules(
+      ShaderTarget::msl,
+      asset,
+      [&](const ShaderModuleDesc& desc,
+          uint32_t,
+          uint32_t,
+          const std::vector<RstbEntryView>& entries) {
+        baked.module = rcp<ShaderModule>(new BakedModule(desc));
+        for (const RstbEntryView& entry : entries)
+          baked.written[entry.logical] = entry.physical;
+        return true;
+      });
+  return baked;
+}
+
+// Where the first binding map of `rstb`'s `target` variant starts.
+size_t firstMapOf(const std::vector<uint8_t>& rstb, uint8_t target)
+{
+  ShaderAsset asset;
+  REQUIRE(decodeBareRstb(asset, rstb.data(), (uint32_t)rstb.size()));
+  const auto registers = asset.findShader(target);
+  REQUIRE(!registers.empty());
+  const auto at = std::search(
+      rstb.begin(),
+      rstb.end(),
+      registers.data(),
+      registers.data() + registers.size());
+  REQUIRE(at != rstb.end());
+  std::vector<RstbEntryView> maps;
+  REQUIRE(parsePerEntryContainer(&*at, (uint32_t)registers.size(), maps));
+  REQUIRE(!maps.empty());
+  REQUIRE(maps[0].sourceSize > 0);
+  REQUIRE(!maps[0].physical.empty());
+  return maps[0].source - rstb.data();
+}
+
+// A map's first byte is its blob version.
+std::vector<uint8_t> withUnreadableMap(
+    std::vector<uint8_t> rstb,
+    uint8_t target)
+{
+  rstb[firstMapOf(rstb, target)] ^= 0xff;
+  return rstb;
+}
+
+// The entry's written name ends where its map's four byte size starts.
+std::vector<uint8_t> withAnotherWrittenName(
+    std::vector<uint8_t> rstb,
+    uint8_t target)
+{
+  rstb[firstMapOf(rstb, target) - 5] ^= 0x01;
+  return rstb;
+}
+
 struct HandModule : ShaderModule
 {};
 
@@ -1538,7 +1607,7 @@ void checkRowsKept(
     const ShaderModule* compute)
 {
   BindingMap map = file;
-  applyEntryRegisters(map, vertex, fragment, compute);
+  applyEntryRegisters(map, vertex, "main", fragment, "main", compute, "main");
   REQUIRE(map.size() == file.size());
   for (size_t i = 0; i < map.size(); ++i)
     CHECK(sameLayoutRow(map.at(i), file.at(i)));
@@ -1567,7 +1636,7 @@ TEST_CASE(
   CHECK(!validateRegisterLimits(file, hlslRegisterLimit, "Direct3D", &error));
 
   BindingMap map = file;
-  applyEntryRegisters(map, vertex, fragment, nullptr);
+  applyEntryRegisters(map, vertex, "main", fragment, "main", nullptr, nullptr);
   CHECK(map.size() == 2);
   CHECK(map.lookup(0, 0, kUniform, Stage::FS) == 0);
   CHECK(map.lookup(1, 11, kUniform, Stage::FS) == 1);
@@ -1633,7 +1702,7 @@ TEST_CASE(
       fragment,
       "main");
   BindingMap map = file;
-  applyEntryRegisters(map, vertex, fragment, nullptr);
+  applyEntryRegisters(map, vertex, "main", fragment, "main", nullptr, nullptr);
   CHECK(map.toBlob() == file.toBlob());
 }
 
@@ -1641,26 +1710,82 @@ TEST_CASE(
     "an asset whose entry registers do not parse has no hlsl to bind",
     "[ore][entry_layout]")
 {
-  std::vector<uint8_t> baked = bakedFixture(kThirteenth);
-  ShaderAsset asset;
-  REQUIRE(decodeBareRstb(asset, baked.data(), (uint32_t)baked.size()));
-  const auto registers = asset.findShader(kHlslEntryRegistersTarget);
-  REQUIRE(!registers.empty());
-  const auto at = std::search(
-      baked.begin(),
-      baked.end(),
-      registers.data(),
-      registers.data() + registers.size());
-  REQUIRE(at != baked.end());
-  std::vector<RstbEntryView> maps;
-  REQUIRE(parsePerEntryContainer(&*at, (uint32_t)registers.size(), maps));
-  REQUIRE(!maps.empty());
-  REQUIRE(maps[0].sourceSize > 0);
+  const std::vector<uint8_t> baked = bakedFixture(kThirteenth);
   REQUIRE(!hlslModules(baked).empty());
+  CHECK(
+      hlslModules(withUnreadableMap(baked, kHlslEntryRegistersTarget)).empty());
+  CHECK(hlslModules(withAnotherWrittenName(baked, kHlslEntryRegistersTarget))
+            .empty());
+}
 
-  // A map's first byte is its blob version.
-  baked[maps[0].source - baked.data()] ^= 0xff;
-  CHECK(hlslModules(baked).empty());
+// The file's count puts its seventeenth sampler past Metal's table.
+TEST_CASE(
+    "a pipeline reads each stage at its entry's metal slots",
+    "[ore][entry_layout]")
+{
+  const BakedMsl baked = mslModule(bakedFixture(kSeventeenth));
+  REQUIRE(baked.module != nullptr);
+  const ShaderModule* module = baked.module.get();
+  const char* vertex = baked.written.at("vs_cover").c_str();
+  using Stage = BindingMap::Stage;
+  const ResourceKind kSampler = ResourceKind::Sampler;
+
+  const char* last = baked.written.at("fs_seventeenth").c_str();
+  const BindingMap file = bindingMapForEntries(module, vertex, module, last);
+  CHECK(file.lookup(2, 0, kSampler, Stage::FS) == 16);
+  BindingMap map = file;
+  applyEntryRegisters(map, module, vertex, module, last, nullptr, nullptr);
+  CHECK(map.size() == file.size());
+  CHECK(map.lookup(0, 0, kSampler, Stage::FS) == 0);
+  CHECK(map.lookup(1, 0, kSampler, Stage::FS) == 1);
+  CHECK(map.lookup(2, 0, kSampler, Stage::FS) == 2);
+  for (Stage unread : {Stage::VS, Stage::CS})
+    CHECK(map.lookup(2, 0, kSampler, unread) == BindingMap::kAbsent);
+
+  const char* sixteen = baked.written.at("fs_sixteen").c_str();
+  map = bindingMapForEntries(module, vertex, module, sixteen);
+  applyEntryRegisters(map, module, vertex, module, sixteen, nullptr, nullptr);
+  CHECK(map.lookup(1, 7, kSampler, Stage::FS) == 15);
+}
+
+TEST_CASE(
+    "an asset within metal's tables reads at its file's slots",
+    "[ore][entry_layout]")
+{
+  const BakedMsl baked = mslModule(bakedFixture(kThirteenth));
+  REQUIRE(baked.module != nullptr);
+  const ShaderModule* module = baked.module.get();
+  CHECK(module->m_entrySlots.empty());
+  const char* vertex = baked.written.at("vs_cover").c_str();
+  const char* fragment = baked.written.at("fs_thirteenth").c_str();
+  const BindingMap file = bindingMapForEntries(
+      module,
+      vertex,
+      module,
+      fragment);
+  BindingMap map = file;
+  applyEntryRegisters(map, module, vertex, module, fragment, nullptr, nullptr);
+  CHECK(map.toBlob() == file.toBlob());
+}
+
+TEST_CASE(
+    "an asset whose entry slots are missing or do not parse has no msl to "
+    "bind",
+    "[ore][entry_layout]")
+{
+  const std::vector<uint8_t> baked = bakedFixture(kSeventeenth);
+  REQUIRE(mslModule(baked).module != nullptr);
+  const uint8_t kUnread = 200;
+  CHECK(
+      mslModule(retargeted(baked, kMslEntrySlotsTarget, kUnread)).module ==
+      nullptr);
+  CHECK(
+      mslModule(withUnreadableMap(baked, kMslEntrySlotsTarget)).module ==
+      nullptr);
+  // The pipeline finds an entry's slots by the name its MSL was written with.
+  CHECK(
+      mslModule(withAnotherWrittenName(baked, kMslEntrySlotsTarget)).module ==
+      nullptr);
 }
 
 // Two variables on one binding, each stage reading its own, stay two rows of
@@ -1681,7 +1806,14 @@ TEST_CASE(
   map.push(slotted(row(0, 0, ResourceKind::Sampler), 0));
   map.push(slotted(row(0, 0, ResourceKind::ComparisonSampler), 1));
   map.finalize();
-  applyEntryRegisters(map, &vertex, &fragment, nullptr);
+  applyEntryRegisters(
+      map,
+      &vertex,
+      "main",
+      &fragment,
+      "main",
+      nullptr,
+      nullptr);
   REQUIRE(map.size() == 1);
   CHECK(
       map.at(0).stageMask ==
@@ -1754,7 +1886,7 @@ TEST_CASE(
         sized(ResourceKind::StorageBufferRO, 32)},
        false},
       {{flat, texture(TextureViewDim::D2, TextureSampleType::Depth)}, false},
-      {{flat, multisampled}, false},
+      {{flat, multisampled}, true},
       {{row(0, 0, ResourceKind::Sampler),
         row(0, 0, ResourceKind::ComparisonSampler)},
        false},
@@ -1783,7 +1915,14 @@ TEST_CASE(
       fragment.m_entryRegisters = registersOf(slotted(read[1], 0));
 
       BindingMap map = file;
-      applyEntryRegisters(map, &vertex, &fragment, nullptr);
+      applyEntryRegisters(
+          map,
+          &vertex,
+          "main",
+          &fragment,
+          "main",
+          nullptr,
+          nullptr);
       REQUIRE(map.size() == (pair.apart ? 2 : 1));
       uint8_t stages = 0;
       for (size_t i = 0; i < map.size(); ++i)

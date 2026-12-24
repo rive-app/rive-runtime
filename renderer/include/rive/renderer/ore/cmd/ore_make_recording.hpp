@@ -119,6 +119,10 @@ inline void recordMakeShaderModule(
       desc.hlslRegisterBytes,
       desc.hlslRegisterSize,
       !desc.hlslRegisterBytes);
+  pod.entrySlotBytes = cb.appendBlobRef(
+      desc.entrySlotBytes,
+      desc.entrySlotSize,
+      !desc.entrySlotBytes);
   pod.shaderAssetId = desc.shaderAssetId;
   cb.append(CommandType::makeShaderModule, MakeResourcePOD{id, generation});
   cb.appendPayload(pod);

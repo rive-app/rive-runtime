@@ -120,6 +120,29 @@ public:
     return m_entryRegisters ? *m_entryRegisters : m_bindingMap;
   }
 
+  // The slots each entry of an MSL module reads its bindings from, by the
+  // entry's physical name, where its bake numbered them per entry.
+  struct EntrySlots
+  {
+    std::string entry;
+    BindingMap slots;
+  };
+  std::vector<EntrySlots> m_entrySlots;
+
+  // Where `entry` reads its bindings in a bake numbered per entry, null
+  // where it reads at m_bindingMap's.
+  const BindingMap* entryRegisters(const char* entry) const
+  {
+    if (m_entryRegisters)
+      return &*m_entryRegisters;
+    for (const EntrySlots& e : m_entrySlots)
+    {
+      if (entry != nullptr && e.entry == entry)
+        return &e.slots;
+    }
+    return nullptr;
+  }
+
 #ifdef TRACK_RIVE_SHADER_ID
   uint32_t m_shaderAssetId = 0;
   uint32_t shaderAssetId() const { return m_shaderAssetId; }
@@ -147,6 +170,20 @@ public:
           desc.hlslRegisterSize,
           &m_entryRegisters.emplace());
       assert(parsed && "entry register sidecar failed to parse");
+      (void)parsed;
+    }
+    std::vector<RstbEntryView> slots;
+    parsePerEntryContainer(desc.entrySlotBytes, desc.entrySlotSize, slots);
+    m_entrySlots.clear();
+    for (const RstbEntryView& entry : slots)
+    {
+      EntrySlots& added = m_entrySlots.emplace_back();
+      added.entry = entry.physical;
+      const bool parsed = BindingMap::fromBlob(
+          entry.source,
+          entry.sourceSize,
+          &added.slots);
+      assert(parsed && "entry slot sidecar failed to parse");
       (void)parsed;
     }
     applyGLFixupFromDesc(desc);

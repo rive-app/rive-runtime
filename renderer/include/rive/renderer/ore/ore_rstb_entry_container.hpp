@@ -14,7 +14,8 @@
 //              sanitizes MSL keywords), "main" for GLSL, the SPIRV-Cross
 //              cleansed name for HLSL.
 //
-// Two shapes. Whole-module targets (WGSL=0, MSL=2, SPIR-V=5) share one source:
+// Two shapes. Whole-module targets (WGSL=0, MSL=2 and 20, SPIR-V=5) share one
+// source:
 //   u8 count, count*{u8 stage, str logical, str physical}, u32 srcLen, src
 // Per-entry targets (GLSL=1, HLSL=3 and 18) carry a source per entry:
 //   u8 count, count*{u8 stage, str logical, str physical, u32 srcLen, src}
@@ -34,6 +35,12 @@ namespace ore
 // bakes.
 constexpr uint8_t kHlslEntriesTarget = 18;
 constexpr uint8_t kHlslEntryRegistersTarget = 19;
+
+// MSL whose entries each count their slots alone, and those slots as a binding
+// map blob per entry: what a file past Metal's tables bakes in place of
+// target 2, which numbers over the file.
+constexpr uint8_t kMslEntriesTarget = 20;
+constexpr uint8_t kMslEntrySlotsTarget = 21;
 
 // ---------------------------------------------------------------------------
 // Encode (producer)

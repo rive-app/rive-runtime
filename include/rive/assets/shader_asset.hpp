@@ -29,6 +29,7 @@ namespace rive
 ///   10..13, 16 = binding-map sidecars (per source target)
 ///   14, 15 = GL program-link fixup tables (VS, FS)
 ///   18, 19 = HLSL SM5 numbered per entry point, and each entry's registers
+///   20, 21 = MSL numbered per entry point, and each entry's slots
 class ShaderAsset : public ShaderAssetBase
 {
 public:

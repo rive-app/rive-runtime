@@ -3162,6 +3162,218 @@ void drawFromThirteenthUniform(TestingWindow* window)
     expectCenterPixel(window, canvases[d].get(), kGreen);
 }
 
+// A file may hold more samplers than Metal's table, each entry counting its
+// own. Numbered per file the seventeenth has no slot there.
+void drawFromSeventeenthSampler(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  // The first sixteen, then the first, the ninth and the seventeenth.
+  constexpr uint32_t kDraws = 2;
+  constexpr uint32_t kGroups = 3;
+  constexpr uint32_t kCount = 17;
+  constexpr uint32_t kPerGroup = 8;
+  const char* const kFragments[kDraws] = {"fs_sixteen", "fs_seventeenth"};
+  const uint32_t kReadOfGroup[kDraws] = {kPerGroup, 1};
+
+  rcp<Sampler> samplers[kCount];
+  BindGroupDesc::SampEntry sampled[kCount];
+  for (uint32_t i = 0; i < kCount; ++i)
+  {
+    SamplerDesc samplerDesc{};
+    // The last sampler each entry reads.
+    samplerDesc.wrapU = i >= kCount - 2 ? WrapMode::repeat
+                                        : WrapMode::clampToEdge;
+    samplers[i] = ctx.makeSampler(samplerDesc);
+    REQUIRE(samplers[i] != nullptr);
+    sampled[i] = {i % kPerGroup, samplers[i].get()};
+  }
+  TextureDesc textureDesc{};
+  textureDesc.width = 2;
+  textureDesc.height = 1;
+  textureDesc.format = TextureFormat::rgba8unorm;
+  rcp<ore::Texture> texture = ctx.makeTexture(textureDesc);
+  REQUIRE(texture != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = texture.get();
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  const BindGroupDesc::TexEntry tint = {1, view.get()};
+
+  const Shader shader = bakedShaderAt(ctx, 35);
+  rcp<RenderCanvas> canvases[kDraws];
+  rcp<TextureView> targets[kDraws];
+  rcp<BindGroupLayout> layouts[kDraws][kGroups];
+  rcp<Pipeline> pipelines[kDraws];
+  rcp<BindGroup> groups[kDraws][kGroups];
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    canvases[d] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvases[d] != nullptr);
+    targets[d] = ctx.wrapCanvasTexture(canvases[d].get());
+    REQUIRE(targets[d] != nullptr);
+    pipelines[d] = drawPipelineFor(
+        ctx,
+        shader.moduleFor("vs_cover"),
+        shader.physical("vs_cover"),
+        shader.moduleFor(kFragments[d]),
+        shader.physical(kFragments[d]),
+        layouts[d],
+        kGroups);
+    BindGroupDesc descs[kGroups];
+    for (uint32_t g = 0; g < 2; ++g)
+    {
+      descs[g].samplers = &sampled[g * kPerGroup];
+      descs[g].samplerCount = kReadOfGroup[d];
+    }
+    descs[2].textures = &tint;
+    descs[2].textureCount = 1;
+    if (d == 1)
+    {
+      descs[2].samplers = &sampled[kCount - 1];
+      descs[2].samplerCount = 1;
+    }
+    for (uint32_t g = 0; g < kGroups; ++g)
+    {
+      descs[g].layout = layouts[d][g].get();
+      ctx.clearLastError();
+      groups[d][g] = ctx.makeBindGroup(descs[g]);
+      INFO("makeBindGroup " << d << ", " << g << ": " << ctx.lastError());
+      REQUIRE(groups[d][g] != nullptr);
+    }
+  }
+
+  beginOreFrame(window, oreGM, renderContext);
+  // Green then red, so only a sampler that repeats reads green past the edge.
+  const uint8_t texels[8] = {0, 255, 0, 255, 255, 0, 0, 255};
+  TextureDataDesc data{};
+  data.data = texels;
+  data.width = 2;
+  data.height = 1;
+  data.bytesPerRow = sizeof(texels);
+  data.rowsPerImage = 1;
+  texture->upload(data);
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    auto pass = ctx.beginRenderPass(clearInto(targets[d].get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(pipelines[d].get());
+    for (uint32_t g = 0; g < kGroups; ++g)
+      pass->setBindGroup(g, groups[d][g].get());
+    pass->draw(3);
+    pass->finish();
+  }
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  for (uint32_t d = 0; d < kDraws; ++d)
+    expectCenterPixel(window, canvases[d].get(), kGreen);
+}
+
+// A file may hold more buffers than Metal leaves an entry point, each entry
+// counting its own. Numbered per file the thirty first is on the slot of our
+// sizes buffer.
+void drawFromThirtyFirstBuffer(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (lacksCompute(ctx))
+    return;
+  // Three uniforms of each group, then one of each and the thirty first.
+  constexpr uint32_t kDraws = 2;
+  constexpr uint32_t kGroups = 4;
+  constexpr uint32_t kPerGroup = 8;
+  const char* const kFragments[kDraws] = {"fs_twelve", "fs_thirty_first"};
+  const uint32_t kReadOfGroup[kDraws] = {3, 1};
+
+  rcp<Buffer> values[kGroups * kPerGroup];
+  BindGroupDesc::UBOEntry uniforms[kGroups * kPerGroup];
+  for (uint32_t i = 0; i < kGroups * kPerGroup; ++i)
+  {
+    const float value[4] = {static_cast<float>(i + 1), 0, 0, 0};
+    values[i] = makeBuffer(ctx, BufferUsage::uniform, value, sizeof(value));
+    uniforms[i] = {i % kPerGroup, values[i].get(), 0, 0};
+  }
+  const uint32_t words[3] = {5, 6, 7};
+  rcp<Buffer> tail = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      words,
+      sizeof(words));
+  const BindGroupDesc::StorageEntry stored = {kPerGroup - 1, tail.get(), 0, 0};
+
+  const Shader shader = bakedShaderAt(ctx, 36);
+  rcp<RenderCanvas> canvases[kDraws];
+  rcp<TextureView> targets[kDraws];
+  rcp<BindGroupLayout> layouts[kDraws][kGroups];
+  rcp<Pipeline> pipelines[kDraws];
+  rcp<BindGroup> groups[kDraws][kGroups];
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    canvases[d] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvases[d] != nullptr);
+    targets[d] = ctx.wrapCanvasTexture(canvases[d].get());
+    REQUIRE(targets[d] != nullptr);
+    pipelines[d] = drawPipelineFor(
+        ctx,
+        shader.moduleFor("vs_cover"),
+        shader.physical("vs_cover"),
+        shader.moduleFor(kFragments[d]),
+        shader.physical(kFragments[d]),
+        layouts[d],
+        kGroups);
+    BindGroupDesc descs[kGroups];
+    for (uint32_t g = 0; g < kGroups; ++g)
+    {
+      descs[g].ubos = &uniforms[g * kPerGroup];
+      descs[g].uboCount = kReadOfGroup[d];
+    }
+    if (d == 1)
+    {
+      descs[kGroups - 1].uboCount = 0;
+      descs[kGroups - 1].storageBuffers = &stored;
+      descs[kGroups - 1].storageBufferCount = 1;
+    }
+    for (uint32_t g = 0; g < kGroups; ++g)
+    {
+      descs[g].layout = layouts[d][g].get();
+      ctx.clearLastError();
+      groups[d][g] = ctx.makeBindGroup(descs[g]);
+      INFO("makeBindGroup " << d << ", " << g << ": " << ctx.lastError());
+      REQUIRE(groups[d][g] != nullptr);
+    }
+  }
+
+  beginOreFrame(window, oreGM, renderContext);
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    auto pass = ctx.beginRenderPass(clearInto(targets[d].get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(pipelines[d].get());
+    for (uint32_t g = 0; g < kGroups; ++g)
+      pass->setBindGroup(g, groups[d][g].get());
+    pass->draw(3);
+    pass->finish();
+  }
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  for (uint32_t d = 0; d < kDraws; ++d)
+    expectCenterPixel(window, canvases[d].get(), kGreen);
+}
+
 // A vertex and a fragment file may number the uniform they share differently.
 void drawFromFilesNumberedApart(TestingWindow* window)
 {
@@ -8305,6 +8517,22 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "ore metal draws from the seventeenth sampler of a shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, drawFromSeventeenthSampler) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore metal draws from the thirty first buffer of a shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, drawFromThirtyFirstBuffer) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
+TEST_CASE(
     "ore metal draws from files that number a shared uniform differently",
     "[ore]")
 {
@@ -8627,6 +8855,22 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, drawFromThirteenthUniform) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore vulkan draws from the seventeenth sampler of a shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, drawFromSeventeenthSampler) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore vulkan draws from the thirty first buffer of a shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, drawFromThirtyFirstBuffer) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -8960,6 +9204,22 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "ore d3d11 draws from the seventeenth sampler of a shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, drawFromSeventeenthSampler) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore d3d11 draws from the thirty first buffer of a shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, drawFromThirtyFirstBuffer) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
+TEST_CASE(
     "ore d3d11 draws from files that number a shared uniform differently",
     "[ore]")
 {
@@ -9281,6 +9541,22 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, drawFromThirteenthUniform) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore d3d12 draws from the seventeenth sampler of a shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, drawFromSeventeenthSampler) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
+TEST_CASE(
+    "ore d3d12 draws from the thirty first buffer of a shader file",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, drawFromThirtyFirstBuffer) == 0)
     WARN("Direct3D 12 is not available headless; skipping");
 }
 

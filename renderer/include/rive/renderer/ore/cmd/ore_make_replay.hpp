@@ -642,6 +642,9 @@ inline bool replayOreLifecycle(
           bytesOf(pod.hlslRegisterBytes));
       d.hlslRegisterSize = static_cast<uint32_t>(
           blob(pod.hlslRegisterBytes).size());
+      d.entrySlotBytes = static_cast<const uint8_t*>(
+          bytesOf(pod.entrySlotBytes));
+      d.entrySlotSize = static_cast<uint32_t>(blob(pod.entrySlotBytes).size());
       d.shaderAssetId = pod.shaderAssetId;
       d.deferBuildCheck = true;
       // The note carries full compiler output; deferred recording

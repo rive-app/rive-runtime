@@ -604,6 +604,38 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "validateStagesAgree rejects a texture one file declares multisampled",
+    "[ore_binding_map]")
+{
+  auto build = [](bool multisampled, uint8_t stage) {
+    BindingMap m;
+    BindingMap::Entry e = makeEntry(
+        0,
+        0,
+        ResourceKind::SampledTexture,
+        0,
+        0,
+        BindingMap::kAbsent,
+        stage);
+    e.textureViewDim = TextureViewDim::D2;
+    e.textureMultisampled = multisampled;
+    m.push(e);
+    m.finalize();
+    return m;
+  };
+  std::string err;
+  CHECK(validateStagesAgree(
+      build(true, BindingMap::kStageVertex),
+      build(true, BindingMap::kStageFragment),
+      &err));
+  CHECK_FALSE(validateStagesAgree(
+      build(false, BindingMap::kStageVertex),
+      build(true, BindingMap::kStageFragment),
+      &err));
+  CHECK(err.find("texture sample count") != std::string::npos);
+}
+
+TEST_CASE(
     "validateStagesAgree rejects differing uniform block sizes",
     "[ore_binding_map]")
 {

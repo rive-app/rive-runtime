@@ -100,8 +100,11 @@ BindingMap bindingMapForEntries(
 void applyEntryRegisters(
     BindingMap& map,
     const ShaderModule* vertex,
+    const char* vertexEntry,
     const ShaderModule* fragment,
-    const ShaderModule* compute);
+    const char* fragmentEntry,
+    const ShaderModule* compute,
+    const char* computeEntry);
 
 // The pairs a pipeline's entry points sample, unioned since each GLSL entry
 // point knows only its own.
