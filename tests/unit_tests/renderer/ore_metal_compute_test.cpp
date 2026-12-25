@@ -871,6 +871,10 @@ struct ReadbackFrames
 #ifdef __EMSCRIPTEN__
       // A browser settles a read from its event loop.
       emscripten_sleep(1);
+#else
+      // Empty frames can outrun a GPU that other work keeps busy.
+      if (frame >= 60)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
 #endif
     }
     REQUIRE(read.state() == BufferRead::State::done);
