@@ -1149,4 +1149,102 @@ TEST_CASE(
   CHECK(error.find("Direct3D 12") != std::string::npos);
 }
 
+TEST_CASE(
+    "a binding past a GL context's binding points is refused",
+    "[ore_binding_map]")
+{
+  // A count per kind, so a kind held to another's fails.
+  GLBindingPoints points;
+  points.uniformBuffers = 36;
+  points.storageBuffers = 4;
+  points.textureUnits = 48;
+  points.imageUnits = 8;
+  const uint8_t kDraw = BindingMap::kStageVertex | BindingMap::kStageFragment;
+
+  std::string error;
+  BindingMap fits;
+  fits.push(makeEntry(0, 0, ResourceKind::UniformBuffer, 35, 35));
+  fits.push(makeEntry(0, 1, ResourceKind::StorageBufferRW, 3, 3));
+  fits.push(makeEntry(0, 2, ResourceKind::SampledTexture, 47, 47));
+  fits.push(makeEntry(0, 3, ResourceKind::StorageTexture, 7, 7));
+  // A sampler binds on its texture's unit.
+  fits.push(makeEntry(0, 4, ResourceKind::Sampler, 99, 99));
+  fits.push(makeEntry(0, 6, ResourceKind::ComparisonSampler, 99, 99));
+  // A draw binds nothing at a compute slot.
+  fits.push(makeEntry(
+      0,
+      5,
+      ResourceKind::StorageBufferRO,
+      BindingMap::kAbsent,
+      BindingMap::kAbsent,
+      4,
+      BindingMap::kStageCompute));
+  fits.finalize();
+  CHECK(validateGLBindingPoints(fits, points, kDraw, &error));
+  CHECK(error.empty());
+  CHECK(!validateGLBindingPoints(
+      fits,
+      points,
+      BindingMap::kStageCompute,
+      &error));
+  CHECK(
+      error.find("@group(0) @binding(5) is on slot 4, past the 4 storage "
+                 "buffer binding points") != std::string::npos);
+
+  struct Past
+  {
+    ResourceKind kind;
+    uint16_t slot;
+    const char* message;
+  };
+  const Past kPast[] = {
+      {ResourceKind::UniformBuffer,
+       36,
+       "is on slot 36, past the 36 uniform buffer binding points"},
+      {ResourceKind::StorageBufferRO,
+       4,
+       "is on slot 4, past the 4 storage buffer binding points"},
+      {ResourceKind::StorageBufferRW,
+       4,
+       "is on slot 4, past the 4 storage buffer binding points"},
+      {ResourceKind::SampledTexture,
+       48,
+       "is on slot 48, past the 48 texture units"},
+      {ResourceKind::StorageTexture, 8, "is on slot 8, past the 8 image units"},
+  };
+  for (const Past& past : kPast)
+  {
+    // One stage of the draw is enough.
+    for (bool vertex : {true, false})
+    {
+      BindingMap map;
+      map.push(makeEntry(
+          1,
+          3,
+          past.kind,
+          vertex ? past.slot : BindingMap::kAbsent,
+          vertex ? BindingMap::kAbsent : past.slot,
+          BindingMap::kAbsent,
+          vertex ? BindingMap::kStageVertex : BindingMap::kStageFragment));
+      map.finalize();
+      error.clear();
+      CHECK(!validateGLBindingPoints(map, points, kDraw, &error));
+      INFO(error);
+      CHECK(
+          error.find(std::string("@group(1) @binding(3) ") + past.message) !=
+          std::string::npos);
+    }
+  }
+
+  // A context without compute refuses storage resources, so none binds.
+  GLBindingPoints noStorage = points;
+  noStorage.storageBuffers = 0;
+  noStorage.imageUnits = 0;
+  BindingMap storage;
+  storage.push(makeEntry(0, 0, ResourceKind::StorageBufferRO, 0, 0));
+  storage.push(makeEntry(0, 1, ResourceKind::StorageTexture, 0, 0));
+  storage.finalize();
+  CHECK(validateGLBindingPoints(storage, noStorage, kDraw, &error));
+}
+
 } // namespace rive::ore

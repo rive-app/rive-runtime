@@ -573,6 +573,7 @@ static uint32_t glIndexedInteger(GLenum name, GLuint index)
 // Our compute GLSL is ES 3.10, which desktop GL compiles from 4.5.
 static void glEnableCompute(
     Features& f,
+    GLBindingPoints& points,
     const GLCapabilities& caps,
     bool imageFormats,
     bool textureViews)
@@ -590,6 +591,8 @@ static void glEnableCompute(
        glInteger(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS)});
   if (stageBlocks < 8)
     return;
+  points.storageBuffers = glInteger(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS);
+  points.imageUnits = glInteger(GL_MAX_IMAGE_UNITS);
   f.computeShaders = true;
   f.storageBuffers = true;
   f.indirectDispatch = true;
@@ -674,7 +677,7 @@ std::unique_ptr<ContextGL> ContextGL::Make(const GLCapabilities* capabilities)
   // Query limits.
   GLint maxTexSize = 0, maxCubeSize = 0, max3DSize = 0, maxUBOSize = 0;
   GLint maxDrawBuffers = 0, maxVertexAttribs = 0, maxTexUnits = 0;
-  GLint maxSamples = 0, uboOffsetAlignment = 0;
+  GLint maxSamples = 0, uboOffsetAlignment = 0, uniformBufferBindings = 0;
   glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
   glGetIntegerv(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &maxCubeSize);
   glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE, &max3DSize);
@@ -684,6 +687,7 @@ std::unique_ptr<ContextGL> ContextGL::Make(const GLCapabilities* capabilities)
   glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &maxTexUnits);
   glGetIntegerv(GL_MAX_SAMPLES, &maxSamples);
   glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &uboOffsetAlignment);
+  glGetIntegerv(GL_MAX_UNIFORM_BUFFER_BINDINGS, &uniformBufferBindings);
 
   f.maxTextureSize2D = maxTexSize;
   f.maxTextureSizeCube = maxCubeSize;
@@ -694,6 +698,8 @@ std::unique_ptr<ContextGL> ContextGL::Make(const GLCapabilities* capabilities)
       kMaxColorAttachments);
   f.maxVertexAttributes = maxVertexAttribs;
   f.maxSamplers = maxTexUnits;
+  ctx->m_bindingPoints.textureUnits = maxTexUnits;
+  ctx->m_bindingPoints.uniformBuffers = uniformBufferBindings;
   // One of the counts every backend reports, the only ones a script may ask.
   f.maxSamples = maxSamples >= 8   ? 8
                  : maxSamples >= 4 ? 4
@@ -795,6 +801,7 @@ std::unique_ptr<ContextGL> ContextGL::Make(const GLCapabilities* capabilities)
   if (capabilities != nullptr)
     glEnableCompute(
         f,
+        ctx->m_bindingPoints,
         *capabilities,
         imageFormats || !capabilities->isGLES,
         textureViews);
@@ -1606,6 +1613,13 @@ rcp<Pipeline> ContextGL::makePipeline(
             NativeSlotScope::perKind,
             LayoutSlots::ignored,
             &err) ||
+        // A bake that does not say what its entries bind maps its whole file.
+        (pipeline->m_entryUseKnown &&
+         !validateGLBindingPoints(
+             pipeline->m_bindingMap,
+             m_bindingPoints,
+             BindingMap::kStageVertex | BindingMap::kStageFragment,
+             &err)) ||
         !validateUnclippedDepth(this, desc, &err))
     {
       if (outError)
@@ -2800,12 +2814,22 @@ rcp<ComputePipeline> ContextGL::makeComputePipelineImpl(
     return nullptr;
   }
   auto pipeline = rcp<ComputePipelineGL>(new ComputePipelineGL(desc));
+  std::string error;
+  if (module->entryBindings(desc.entryPoint) != nullptr &&
+      !validateGLBindingPoints(
+          pipeline->m_bindingMap,
+          m_bindingPoints,
+          BindingMap::kStageCompute,
+          &error))
+  {
+    refuse("makeComputePipeline", error.c_str(), outError);
+    return nullptr;
+  }
   pipeline->m_glProgram = glCreateProgram();
   glAttachShader(pipeline->m_glProgram, module->m_glShader);
   glLinkProgram(pipeline->m_glProgram);
   GLint linked = 0;
   glGetProgramiv(pipeline->m_glProgram, GL_LINK_STATUS, &linked);
-  std::string error;
   if (!linked)
     error = glLinkError(pipeline->m_glProgram, {module->m_glShader});
   else

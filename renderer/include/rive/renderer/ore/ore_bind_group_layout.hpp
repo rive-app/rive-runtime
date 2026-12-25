@@ -211,6 +211,23 @@ bool validateRegisterLimits(
     const char* backend,
     std::string* outError);
 
+// How many binding points a GL context has for each kind our GLSL numbers.
+struct GLBindingPoints
+{
+  uint32_t uniformBuffers = 0;
+  uint32_t storageBuffers = 0;
+  uint32_t textureUnits = 0;
+  uint32_t imageUnits = 0;
+};
+
+// GL ignores a bind past its points, which leaves the shader reading what sits
+// on point 0. Only the stages of `stageMask` are held to it.
+bool validateGLBindingPoints(
+    const BindingMap& map,
+    const GLBindingPoints& points,
+    uint8_t stageMask,
+    std::string* outError);
+
 // A layout reflected from another shader may number its slots differently
 // from the pipeline's, which a backend binding layout slots cannot survive.
 bool validateLayoutSlots(

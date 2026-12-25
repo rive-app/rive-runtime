@@ -182,6 +182,8 @@ private:
       ShaderModule* fsModule,
       std::string* outError);
 
+  GLBindingPoints m_bindingPoints;
+
   // KHR_parallel_shader_compile: builds run off-thread and can be polled.
   bool m_parallelShaderCompile = false;
   bool m_neverWaitsOnBuilds = false;

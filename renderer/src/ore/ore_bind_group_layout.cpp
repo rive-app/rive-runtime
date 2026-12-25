@@ -995,6 +995,62 @@ bool validateRegisterLimits(
   return true;
 }
 
+bool validateGLBindingPoints(
+    const BindingMap& map,
+    const GLBindingPoints& points,
+    uint8_t stageMask,
+    std::string* outError)
+{
+  for (size_t i = 0; i < map.size(); ++i)
+  {
+    const BindingMap::Entry& entry = map.at(i);
+    uint32_t limit = 0;
+    const char* what = nullptr;
+    switch (entry.kind)
+    {
+      case ResourceKind::UniformBuffer:
+        limit = points.uniformBuffers;
+        what = "uniform buffer binding points";
+        break;
+      case ResourceKind::StorageBufferRO:
+      case ResourceKind::StorageBufferRW:
+        limit = points.storageBuffers;
+        what = "storage buffer binding points";
+        break;
+      case ResourceKind::SampledTexture:
+        limit = points.textureUnits;
+        what = "texture units";
+        break;
+      case ResourceKind::StorageTexture:
+        limit = points.imageUnits;
+        what = "image units";
+        break;
+      // A sampler binds on its texture's unit.
+      case ResourceKind::Sampler:
+      case ResourceKind::ComparisonSampler:
+        continue;
+    }
+    // A context without storage refuses the resource, so nothing binds.
+    if (limit == 0)
+      continue;
+    for (size_t stage = 0; stage < std::size(entry.backendSlot); ++stage)
+    {
+      const uint16_t slot = entry.backendSlot[stage];
+      if ((stageMask & (1u << stage)) == 0 || slot == BindingMap::kAbsent ||
+          slot < limit)
+        continue;
+      if (outError != nullptr)
+      {
+        *outError = bindingTag(entry.group, entry.binding) + " is on slot " +
+                    std::to_string(slot) + ", past the " +
+                    std::to_string(limit) + " " + what + " this GL context has";
+      }
+      return false;
+    }
+  }
+  return true;
+}
+
 SlotSpace slotSpace(BindingKind kind)
 {
   switch (kind)
