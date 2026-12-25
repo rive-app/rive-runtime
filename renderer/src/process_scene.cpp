@@ -6,7 +6,7 @@
 
 #ifdef RIVE_PROCESS_SCENE
 #if defined(__ANDROID__) && defined(WITH_RIVE_SCRIPTING_WASM)
-#include "rive/wasm/wasm_scripting_vm.hpp"
+#include "rive/wasm/wasm_runtime.hpp"
 #endif
 #ifdef WITH_RIVE_SCRIPTNET
 #include "rive/async/work_pool.hpp"
@@ -1189,10 +1189,13 @@ void SceneChildRun::load()
       [[maybe_unused]] bool hardwareBounds = reader.pod<uint8_t>() != 0;
       [[maybe_unused]] Span<const uint8_t> artifact = reader.bytes();
 #ifdef WITH_RIVE_SCRIPTING_WASM
-      WasmScriptingVM::provideAotArtifact(
-          moduleKey,
-          hardwareBounds,
-          std::vector<uint8_t>(artifact.begin(), artifact.end()));
+      if (auto* engine = wasmProvider().resolve())
+      {
+        engine->provideAotArtifact(
+            moduleKey,
+            hardwareBounds,
+            std::vector<uint8_t>(artifact.begin(), artifact.end()));
+      }
 #endif
     }
 #endif

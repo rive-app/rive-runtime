@@ -5,6 +5,7 @@
 #include "rive/wasm/wasm_scripting_vm.hpp"
 
 #include <type_traits>
+#include <utility>
 
 using namespace rive;
 
@@ -21,6 +22,19 @@ public:
       uint32_t ffiGrants) override
   {
     return WasmScriptingVM::make(module, factory, error, {}, ffiGrants);
+  }
+#endif
+
+#ifdef __ANDROID__
+  void provideAotArtifact(
+      uint64_t moduleKey,
+      bool hardwareBounds,
+      std::vector<uint8_t> artifact) override
+  {
+    WasmScriptingVM::provideAotArtifact(
+        moduleKey,
+        hardwareBounds,
+        std::move(artifact));
   }
 #endif
 

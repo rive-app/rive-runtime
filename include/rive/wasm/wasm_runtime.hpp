@@ -4,6 +4,7 @@
 #include "rive/span.hpp"
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace rive
 {
@@ -26,6 +27,14 @@ public:
       Factory* factory,
       std::string& error,
       uint32_t ffiGrants) = 0;
+#endif
+
+#ifdef __ANDROID__
+  /// Supplies compiled code to a process that can read none itself.
+  virtual void provideAotArtifact(
+      uint64_t moduleKey,
+      bool hardwareBounds,
+      std::vector<uint8_t> artifact) = 0;
 #endif
 
   /// Delivers work for all VMs on this thread, respecting nested calls.
