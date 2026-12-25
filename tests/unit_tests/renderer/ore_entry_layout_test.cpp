@@ -66,10 +66,12 @@ struct Shader : ShaderModule
 {
   Shader(
       bool withUse = true,
-      TextureSampleType sampled = TextureSampleType::Float)
+      TextureSampleType sampled = TextureSampleType::Float,
+      bool multisampled = false)
   {
     BindingMap::Entry texture = row(0, 1, ResourceKind::SampledTexture);
     texture.textureSampleType = sampled;
+    texture.textureMultisampled = multisampled;
     m_bindingMap.push(row(0, 0, ResourceKind::UniformBuffer));
     m_bindingMap.push(texture);
     m_bindingMap.finalize();
@@ -724,13 +726,15 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "a layout declares an integer texture only where the shader does",
+    "a layout declares an integer or a multisampled texture only where the "
+    "shader does",
     "[ore][entry_layout]")
 {
   Shader floats;
   Shader depths(true, TextureSampleType::Depth);
   Shader integers(true, TextureSampleType::Uint);
   Shader signedIntegers(true, TextureSampleType::Sint);
+  Shader multisampled(true, TextureSampleType::Float, true);
   DeferredOreContext ctx(nullptr);
   auto layoutOf = [&](Shader& shader) {
     return makeBindGroupLayoutFromBindingMap(
@@ -775,6 +779,15 @@ TEST_CASE(
       refusal(integers, layoutOf(signedIntegers)) ==
       "@group(0) @binding(1): layout declares a sint texture but shader "
       "declares a uint one");
+  CHECK(refusal(multisampled, layoutOf(multisampled)).empty());
+  CHECK(
+      refusal(floats, layoutOf(multisampled)) ==
+      "@group(0) @binding(1): layout declares a multisampled texture but "
+      "shader declares a single sampled one");
+  CHECK(
+      refusal(multisampled, layoutOf(floats)) ==
+      "@group(0) @binding(1): shader declares a multisampled texture but "
+      "layout declares a single sampled one");
   // A depth texture read as floats is defined on a device, and scripts in
   // the field share such layouts.
   CHECK(refusal(floats, layoutOf(depths)).empty());

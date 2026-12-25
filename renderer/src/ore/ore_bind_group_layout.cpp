@@ -668,8 +668,31 @@ static bool integerSampleTypesAgree(
   return false;
 }
 
-// What a layout says of an integer or a storage texture is what the shader
-// says of it.
+// No view is both, so one of the two would read what the other bound.
+static bool sampleCountsAgree(
+    const BindingMap::Entry& shaderEntry,
+    const BindGroupLayoutEntry& layoutEntry,
+    std::string* outError)
+{
+  if ((layoutEntry.kind != BindingKind::sampledTexture &&
+       layoutEntry.kind != BindingKind::storageTexture) ||
+      shaderEntry.textureViewDim == TextureViewDim::Undefined ||
+      layoutEntry.textureMultisampled == shaderEntry.textureMultisampled)
+    return true;
+  if (outError != nullptr)
+  {
+    *outError = bindingTag(shaderEntry.group, shaderEntry.binding) +
+                (shaderEntry.textureMultisampled
+                     ? ": shader declares a multisampled texture but layout "
+                       "declares a single sampled one"
+                     : ": layout declares a multisampled texture but shader "
+                       "declares a single sampled one");
+  }
+  return false;
+}
+
+// What a layout says of an integer, a multisampled or a storage texture is
+// what the shader says of it.
 static bool texturesAgree(
     const BindingMap::Entry& shaderEntry,
     const BindGroupLayoutEntry& layoutEntry,
@@ -682,7 +705,7 @@ static bool texturesAgree(
   if (layoutStores == shaderStores &&
       (!layoutStores ||
        layoutEntry.minBindingSize == shaderEntry.minBindingSize))
-    return true;
+    return sampleCountsAgree(shaderEntry, layoutEntry, outError);
   if (outError != nullptr)
   {
     const std::string tag = bindingTag(shaderEntry.group, shaderEntry.binding);
@@ -847,17 +870,6 @@ bool validateLayoutsAgainstBindingMap(
       {
         return fail(
             bindingTag(group, binding) + ": texture view dimension mismatch");
-      }
-      if (shaderEntry.textureViewDim != TextureViewDim::Undefined &&
-          layoutEntry->textureMultisampled != shaderEntry.textureMultisampled)
-      {
-        return fail(
-            bindingTag(group, binding) +
-            (shaderEntry.textureMultisampled
-                 ? ": shader declares a multisampled texture but layout "
-                   "declares a single sampled one"
-                 : ": layout declares a multisampled texture but shader "
-                   "declares a single sampled one"));
       }
     }
   }
