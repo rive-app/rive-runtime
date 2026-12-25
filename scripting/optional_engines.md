@@ -87,7 +87,7 @@ An ordinary file and subsequent polls leave both engines unloaded. Importing an 
 
 This distinction matters for `File::registerScripts()`. A host can explicitly call `startModules(false)` to suppress both engines on its thread. The Android prototype forwarded the corresponding query to the optional AnimaScript library and returned false when it was absent. That would now skip Luau registration too. The proposed implementation keeps the flag in the shared runtime, where reading it cannot trigger a load.
 
-A nonzero `FileImportOptions::ffiGrants` explicitly requests AnimaScript because the VM owns the grant registry. The file retains the grant set through the provider and releases it after VM destruction. The default zero ID never triggers discovery.
+A nonzero `FileImportOptions::ffiGrants` explicitly requests AnimaScript because the VM owns the grant registry. The file retains the grant set through the provider and releases it after VM destruction. The default zero ID never triggers discovery. A split host registers extensions and creates grant sets on the engine that `wasmProvider().resolve()` returns, before the first VM starts.
 
 With external providers, polling uses `active()` and skips an engine until the loader publishes it. Direct native calls to `WasmScriptingVM::make()` resolve the provider before module startup because a VM can queue work even before `File::adoptWasmScriptingVM()`. If discovery fails, creation returns null with an error. A custom Luau context factory explicitly requests Luau. With lazy providers and no custom context, the command server defers VM creation until import finds Luau bytecode. Static hosts retain eager creation.
 
@@ -118,6 +118,7 @@ RIVE_OUT=out/engine_link RIVE_PREMAKE_ARGS="--with_rive_text --with_rive_layout"
   --external_script_providers -- no_engines luau_only animascript_only both_engines
 for target in no_engines luau_only animascript_only both_engines; do
   out/engine_link/"$target" || exit 1
+  out/engine_link/"$target" grants || exit 1
 done
 ```
 

@@ -40,6 +40,17 @@ public:
 
   void poll() override { pollLinkedWasmRuntime(); }
 
+  ffi::RegisterResult registerExtension(
+      const ffi::Extension& extension) override
+  {
+    return ffi::registerExtension(extension);
+  }
+
+  ffi::GrantSetId createGrantSet(Span<const ffi::Grant> grants) override
+  {
+    return ffi::createGrantSet(grants);
+  }
+
   void retainGrantSet(uint32_t id) override { rive_ffi_retain_grant_set(id); }
   void releaseGrantSet(uint32_t id) override { rive_ffi_release_grant_set(id); }
 };

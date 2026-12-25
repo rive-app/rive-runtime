@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <fstream>
 #include <iterator>
+#include <string>
 #include <vector>
 
 using namespace rive;
@@ -140,9 +141,48 @@ static bool play(
   return true;
 }
 
-/// Repeated imports must reuse both successful and unsuccessful lookups.
-int main()
+/// A host reaches the FFI registry without naming an engine symbol.
+static bool grantExtension()
 {
+  auto* engine = wasmProvider().resolve();
+  if (!engine)
+  {
+    ffi::RegisterResult missing{RIVE_FFI_ERR_UNAVAILABLE};
+    fprintf(stderr, "%s\n", missing.message());
+#ifdef TEST_LINK_ANIMASCRIPT
+    return false;
+#else
+    return true;
+#endif
+  }
+  static rive_ffi_extension_state state;
+  static ffi::Extension extension{};
+  extension.structSize = sizeof(extension);
+  extension.abiVersion = RIVE_FFI_ABI_VERSION;
+  extension.name = "test.link";
+  extension.state = &state;
+  auto registered = engine->registerExtension(extension);
+  auto repeated = engine->registerExtension(extension);
+  if (!registered || state.extId == 0 ||
+      repeated.status != RIVE_FFI_ERR_ALREADY_REGISTERED)
+  {
+    fprintf(stderr, "registerExtension: %s\n", registered.message());
+    return false;
+  }
+  const ffi::Grant grant{"test.link", "config"};
+  auto grants = engine->createGrantSet(Span<const ffi::Grant>(&grant, 1));
+  engine->releaseGrantSet(grants);
+  return grants != 0 && engine->createGrantSet({}) == 0;
+}
+
+/// Repeated imports must reuse both successful and unsuccessful lookups.
+int main(int argc, const char* argv[])
+{
+  // Its own process, as resolving the engine here would hide a lazy load.
+  if (argc > 1 && std::string(argv[1]) == "grants")
+  {
+    return grantExtension() ? 0 : 1;
+  }
   NoOpFactory factory;
   auto queue = make_rcp<CommandQueue>();
   CommandServer server(queue, &factory);

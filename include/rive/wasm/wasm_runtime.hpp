@@ -2,6 +2,7 @@
 
 #include "rive/scripted/engine_provider.hpp"
 #include "rive/span.hpp"
+#include "rive/wasm/ffi.hpp"
 #include <memory>
 #include <string>
 #include <vector>
@@ -39,6 +40,13 @@ public:
 
   /// Delivers work for all VMs on this thread, respecting nested calls.
   virtual void poll() = 0;
+
+  /// Must run before the first script VM starts.
+  virtual ffi::RegisterResult registerExtension(
+      const ffi::Extension& extension) = 0;
+
+  /// The caller holds one reference. Returns 0 when nothing is granted.
+  virtual ffi::GrantSetId createGrantSet(Span<const ffi::Grant> grants) = 0;
 
   /// Keeps the host's nonzero FFI grant set alive across deferred imports.
   virtual void retainGrantSet(uint32_t id) = 0;

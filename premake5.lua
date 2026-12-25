@@ -412,12 +412,15 @@ if splitEngines and _OPTIONS['with_rive_scripting'] then
     end
     if _OPTIONS['scripting_vm'] == 'both' or _OPTIONS['scripting_vm'] == 'wasm' then
         runtimeArchive('rive_animascript', { 'src/wasm/**.cpp' })
+        removefiles({ 'src/wasm/wasm_ffi_common.cpp' })
     end
 end
 runtimeArchive('rive', { 'src/**.cpp', 'include/**.h', 'include/**.hpp' })
 if splitEngines then
     defines({ 'RIVE_EXTERNAL_SCRIPT_PROVIDERS' })
     removefiles({ 'src/scripted/linked_engines.cpp', 'src/lua/**', 'src/wasm/**' })
+    -- Hosts explain a failed registration without an engine.
+    files({ 'src/wasm/wasm_ffi_common.cpp' })
 end
 
 newoption({
