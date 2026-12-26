@@ -125,8 +125,8 @@ TEST_CASE("the baked hlsl of a vertex entry is one the rewrite reads", "[ore]")
           return true;
         BindingMap map;
         REQUIRE(BindingMap::fromBlob(
-            desc.hlslRegisterBytes,
-            desc.hlslRegisterSize,
+            desc.bindingMapBytes,
+            desc.bindingMapSize,
             &map));
         std::string hlsl(desc.hlslSource, desc.hlslSourceSize);
         REQUIRE(addHlslDrawBase(hlsl, map));

@@ -31,8 +31,8 @@ namespace ore
 {
 
 // HLSL whose entries each count their registers alone, and those registers as
-// a binding map blob per entry. Target 3 numbers over the file, for older
-// bakes.
+// a binding map blob per entry: what a file past Direct3D's registers bakes in
+// place of target 3, which numbers over the file.
 constexpr uint8_t kHlslEntriesTarget = 18;
 constexpr uint8_t kHlslEntryRegistersTarget = 19;
 
