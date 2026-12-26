@@ -140,22 +140,15 @@ public:
   // (Metal: 31, D3D11: 128, GL: ~64).
   static constexpr uint16_t kAbsent = UINT16_MAX;
 
-  // RSTB blob version byte. Bumped when the on-disk schema changes in a
-  // way that renders old blobs unreadable. A mismatch on load is a loud
-  // error, never a silent misbind.
-  //
-  // v3 added the group layout-id table. v2 is rejected, since every
-  // producer is in-tree and re-bakes.
+  // Published files hold this version, so never bump it. A new schema takes
+  // an RSTB target id of its own, which older runtimes skip.
   static constexpr uint8_t kBlobVersion = 3;
 
-  // Allocator version currently supported. Pipelines load with this
-  // value; any blob stamped with a different version fails `fromBlob`
-  // with a clear error.
+  // Never bumped either, as above.
   //
   // WebGPU-aligned global-counter-per-kind allocation. v2 made SPIR-V
   // numbering identity — a binding keeps its `@binding` — so two files
-  // compiled apart agree on a binding they share. Blobs baked at v1 are
-  // rejected rather than mixed with v2 ones.
+  // compiled apart agree on a binding they share.
   static constexpr uint8_t kAllocatorVersion = 2;
 
   // One row of the binding map. Layout matches the on-disk RSTB row
@@ -203,12 +196,13 @@ public:
 
   // Parse a blob produced by `toBlob` (or by the RSTB-emit path in
   // scripting_workspace). Returns a populated `BindingMap` + `true` on
-  // success; empty map + `false` on any size/version mismatch. The
+  // success; empty map + `false` on any size/version mismatch, unless a map
+  // of another version lists no entries, which binds nothing. The
   // caller is expected to surface a clear error on failure — never
   // fall back to a different layout silently.
   //
   // First two bytes of the blob are `kBlobVersion` and
-  // `kAllocatorVersion`; mismatch either and parse fails loudly.
+  // `kAllocatorVersion`.
   // Serialization (`toBlob`) lives in the tooling-gated portion of the API.
   static bool fromBlob(const uint8_t* data, size_t size, BindingMap* out);
 

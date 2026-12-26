@@ -361,6 +361,22 @@ TEST_CASE("BindingMap rejects bad blob version", "[ore_binding_map]")
       BindingMap::fromBlob(badAllocVer.data(), badAllocVer.size(), &out));
 }
 
+// Production signed files at blob version 2 and allocator version 1 until
+// August 2026.
+TEST_CASE(
+    "BindingMap of an older version loads only empty",
+    "[ore_binding_map]")
+{
+  std::vector<uint8_t> blob = {2, 1, 14, 0, 0, 0, 0, 0};
+  BindingMap out;
+  CHECK(BindingMap::fromBlob(blob.data(), blob.size(), &out));
+  CHECK(out.size() == 0);
+
+  blob[4] = 1;
+  blob.resize(8 + 14);
+  CHECK_FALSE(BindingMap::fromBlob(blob.data(), blob.size(), &out));
+}
+
 TEST_CASE("BindingMap rejects truncated blob", "[ore_binding_map]")
 {
   BindingMap source;

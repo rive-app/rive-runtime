@@ -62,11 +62,12 @@ namespace
 // Backward compat: a blob baked before minBindingSize (entry_size = 14)
 // still parses, with no minimum on its UBOs.
 // No reserved-for-future slots inside the known prefix, since entry_size
-// already gives us self-describing append-only growth. Any mismatch that
-// matters semantically (blob_version or allocator_version) is a loud
-// error.
+// already gives us self-describing append-only growth. Another
+// blob_version or allocator_version is refused unless the map lists no entries.
 
 constexpr size_t kBlobHeaderSize = 12;
+// Up to entry_count, which every version has.
+constexpr size_t kFirstHeaderSize = 8;
 constexpr uint16_t kEntryWireSize = 18;
 // Oldest entry layout the reader still accepts.
 constexpr uint16_t kLegacyEntryWireSize = 14;
@@ -130,14 +131,16 @@ bool BindingMap::fromBlob(const uint8_t* data, size_t size, BindingMap* out)
   out->m_finalized = false;
 #endif
 
+  // Files published before these versions still draw where they bind nothing.
+  if (size >= kFirstHeaderSize &&
+      (data[0] != kBlobVersion || data[1] != kAllocatorVersion))
+  {
+#ifdef WITH_RIVE_TOOLS
+    out->m_finalized = true;
+#endif
+    return readU32LE(&data[4]) == 0;
+  }
   if (size < kBlobHeaderSize)
-    return false;
-
-  const uint8_t blobVer = data[0];
-  const uint8_t allocVer = data[1];
-  if (blobVer != kBlobVersion)
-    return false; // Never silent-fallback on a malformed blob.
-  if (allocVer != kAllocatorVersion)
     return false;
 
   const uint16_t entrySize = readU16LE(&data[2]);

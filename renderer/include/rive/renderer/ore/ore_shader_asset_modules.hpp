@@ -145,8 +145,9 @@ inline bool registersMatchEntries(
 // Calls visit(desc, first, count, entries) once per module the asset's variant
 // for target builds: one per entry on per entry targets (GLSL, HLSL), else
 // one shared by entries [first, first + count). visit returns false to stop.
-// False when the variant is missing or malformed. Ore passes `observed` false
-// for its own shaders, which a creation observer would take for a script's.
+// False when the variant is missing or malformed, or its map does not parse.
+// Ore passes `observed` false for its own shaders, which a creation observer
+// would take for a script's.
 template <typename Visit>
 bool visitShaderAssetModules(
     ShaderTarget target,
@@ -187,6 +188,13 @@ bool visitShaderAssetModules(
   auto bindingMap = bindingMapTarget == 255
                         ? Span<const uint8_t>{}
                         : asset.findShader(bindingMapTarget);
+  // A module whose map does not parse would bind nothing.
+  if (BindingMap map;
+      !bindingMap.empty() &&
+      !BindingMap::fromBlob(bindingMap.data(), bindingMap.size(), &map))
+  {
+    return false;
+  }
   std::vector<uint8_t> pairBytes = textureSamplerPairBytes(asset);
   std::vector<RstbEntryBindings> assetEntries;
   auto entryBindings = asset.entryBindings();

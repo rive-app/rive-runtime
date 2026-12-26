@@ -9,6 +9,7 @@
 #include "rive/renderer/ore/ore_rstb_entry_bindings.hpp"
 #include "rive/renderer/ore/ore_shader_asset_modules.hpp"
 #include "ore_compute_shaders.rstb.hpp"
+#include "rive_file_reader.hpp"
 #include <algorithm>
 #include <catch.hpp>
 #include <map>
@@ -1541,25 +1542,61 @@ BakedMsl mslModule(const std::vector<uint8_t>& rstb)
   return baked;
 }
 
-// Where the first binding map of `rstb`'s `target` variant starts.
-size_t firstMapOf(const std::vector<uint8_t>& rstb, uint8_t target)
+constexpr ShaderTarget kEveryTarget[] = {
+    ShaderTarget::wgsl,
+    ShaderTarget::glsl,
+    ShaderTarget::msl,
+    ShaderTarget::hlsl,
+    ShaderTarget::spirv};
+
+bool loads(const std::vector<uint8_t>& rstb, ShaderTarget target)
 {
   ShaderAsset asset;
   REQUIRE(decodeBareRstb(asset, rstb.data(), (uint32_t)rstb.size()));
-  const auto registers = asset.findShader(target);
-  REQUIRE(!registers.empty());
-  const auto at = std::search(
-      rstb.begin(),
-      rstb.end(),
-      registers.data(),
-      registers.data() + registers.size());
-  REQUIRE(at != rstb.end());
+  size_t modules = 0;
+  return visitShaderAssetModules(
+             target,
+             asset,
+             [&](const ShaderModuleDesc&,
+                 uint32_t,
+                 uint32_t,
+                 const std::vector<RstbEntryView>&) {
+               ++modules;
+               return true;
+             }) &&
+         modules > 0;
+}
+
+// Where `rstb`'s `target` variant starts.
+size_t variantOf(const std::vector<uint8_t>& rstb, uint8_t target)
+{
+  ShaderAsset asset;
+  REQUIRE(decodeBareRstb(asset, rstb.data(), (uint32_t)rstb.size()));
+  const auto variant = asset.findShader(target);
+  REQUIRE(!variant.empty());
+  return variant.data() - asset.rstb().data();
+}
+
+// Where the first of the binding maps in `rstb`'s `target` variant that lists
+// a binding starts.
+size_t firstMapOf(const std::vector<uint8_t>& rstb, uint8_t target)
+{
+  const size_t at = variantOf(rstb, target);
   std::vector<RstbEntryView> maps;
-  REQUIRE(parsePerEntryContainer(&*at, (uint32_t)registers.size(), maps));
-  REQUIRE(!maps.empty());
-  REQUIRE(maps[0].sourceSize > 0);
-  REQUIRE(!maps[0].physical.empty());
-  return maps[0].source - rstb.data();
+  REQUIRE(parsePerEntryContainer(
+      rstb.data() + at,
+      static_cast<uint32_t>(rstb.size() - at),
+      maps));
+  for (const RstbEntryView& entry : maps)
+  {
+    BindingMap map;
+    REQUIRE(BindingMap::fromBlob(entry.source, entry.sourceSize, &map));
+    REQUIRE(!entry.physical.empty());
+    if (map.size() != 0)
+      return entry.source - rstb.data();
+  }
+  FAIL("no entry binds anything");
+  return 0;
 }
 
 // A map's first byte is its blob version.
@@ -1729,6 +1766,47 @@ TEST_CASE(
       hlslModules(withUnreadableMap(baked, kHlslEntryRegistersTarget)).empty());
   CHECK(hlslModules(withAnotherWrittenName(baked, kHlslEntryRegistersTarget))
             .empty());
+}
+
+TEST_CASE("an asset whose binding map does not parse is refused", "[ore]")
+{
+  for (ShaderTarget target : kEveryTarget)
+  {
+    INFO("target " << static_cast<int>(target));
+    std::vector<uint8_t> rstb = bakedFixture(0);
+    CHECK(loads(rstb, target));
+    // A map's first two bytes are its blob and allocator versions.
+    const size_t map = variantOf(rstb, bindingMapTargetFor(target));
+    for (size_t version : {map, map + 1})
+    {
+      rstb[version]++;
+      CHECK(!loads(rstb, target));
+      rstb[version]--;
+    }
+  }
+}
+
+// Signed in production, so a failure here is a published file that no longer
+// loads.
+TEST_CASE("a published file's shaders load for every backend", "[ore]")
+{
+  const std::vector<uint8_t> file = ReadFile("assets/luau_shader_signed.riv");
+  const std::vector<uint8_t> baked = bakedFixture(0);
+  const auto magic = baked.begin();
+  size_t shaders = 0;
+  for (auto at = file.begin();
+       (at = std::search(at, file.end(), magic, magic + 4)) != file.end();
+       ++at)
+  {
+    ++shaders;
+    const std::vector<uint8_t> rstb(at, file.end());
+    for (ShaderTarget target : kEveryTarget)
+    {
+      INFO("target " << static_cast<int>(target));
+      CHECK(loads(rstb, target));
+    }
+  }
+  CHECK(shaders == 2);
 }
 
 // The file's count puts its seventeenth sampler past Metal's table.
