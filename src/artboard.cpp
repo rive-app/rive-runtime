@@ -2587,6 +2587,20 @@ void Artboard::clearStateMachines()
     state->stateMachines.clear();
   }
 }
+
+void Artboard::removeAnimationOrMachineForEditor(const Core* object)
+{
+  if (ArtboardSourceState* state = m_sourceState.get())
+  {
+    auto drop = [object](auto& entries) {
+      entries.erase(
+          std::remove(entries.begin(), entries.end(), object),
+          entries.end());
+    };
+    drop(state->animations);
+    drop(state->stateMachines);
+  }
+}
 #endif
 
 bool Artboard::hasKeyFrameSourceBinds() const
@@ -6529,6 +6543,16 @@ void Artboard::editorPrepareForDestruction()
   unbind();
   clearEditorDataBinds();
   m_ArtboardHosts.clear();
+  const std::vector<ScriptedObject*> scripted(
+      m_ScriptedObjects.begin(),
+      m_ScriptedObjects.end());
+  for (auto* object : scripted)
+  {
+    if (Component* component = object->component())
+    {
+      component->setArtboardForEditor(nullptr);
+    }
+  }
   m_ScriptedObjects.clear();
   m_NestedArtboards.clear();
   m_ComponentLists.clear();

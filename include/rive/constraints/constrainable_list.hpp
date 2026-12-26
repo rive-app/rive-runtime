@@ -15,6 +15,9 @@ protected:
 public:
   static ConstrainableList* from(Component* component);
   void addListConstraint(ListConstraint* constraint);
+#ifdef WITH_RIVE_EDITOR
+  void clearListConstraintsForEditor() { m_listConstraints.clear(); }
+#endif
   virtual const Mat2D& listTransform() = 0;
   virtual void listItemTransforms(std::vector<Mat2D*>& transforms) = 0;
 };

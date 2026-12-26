@@ -53,6 +53,9 @@ public:
 #endif
 
   void addModifierRange(TextModifierRange* range);
+#ifdef WITH_RIVE_EDITOR
+  void removeModifierRangeForEditor(TextModifierRange* range);
+#endif
   void addModifier(TextModifier* modifier);
   void rangeChanged();
   void rangeTypeChanged();
@@ -117,7 +120,7 @@ public:
   bool coverageDirty() const { return hasDirt(ComponentDirt::TextCoverage); }
   void onTextWorldTransformDirty();
 
-#ifdef TESTING
+#if defined(TESTING) || defined(WITH_RIVE_EDITOR)
   const std::vector<TextModifierRange*>& ranges() const { return m_ranges; }
   const std::vector<TextModifier*>& modifiers() const { return m_modifiers; }
   const std::vector<float>& coverageValues() const { return m_coverage; }

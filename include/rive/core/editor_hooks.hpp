@@ -24,6 +24,11 @@
   {                                                                            \
     call;                                                                      \
   }                                                                            \
+  else                                                                         \
+  {                                                                            \
+    missedChange(                                                              \
+        [](rive::Core* core) { static_cast<decltype(this)>(core)->call; });    \
+  }                                                                            \
   (void)0
 
 #define RIVE_EDITOR_COPY(object) copyEditorProperties(object)

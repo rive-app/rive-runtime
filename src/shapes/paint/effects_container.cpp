@@ -1,4 +1,5 @@
 #include "rive/shapes/paint/effects_container.hpp"
+#include "rive/core/list_part.hpp"
 #include "rive/shapes/paint/stroke_effect.hpp"
 #include "rive/shapes/paint/shape_paint.hpp"
 #include "rive/shapes/paint/fill.hpp"
@@ -9,7 +10,7 @@ using namespace rive;
 
 void EffectsContainer::addStrokeEffect(StrokeEffect* effect)
 {
-  m_effects.push_back(effect);
+  listPart(m_effects, effect);
 }
 
 EffectsContainer* EffectsContainer::from(Component* component)

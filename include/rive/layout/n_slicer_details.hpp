@@ -32,6 +32,9 @@ public:
   }
 
   void addAxisX(Axis* axis);
+#ifdef WITH_RIVE_EDITOR
+  void removeAxisForEditor(Axis* axis);
+#endif
   void addAxisY(Axis* axis);
   void addTileMode(int patchIndex, NSlicerTileModeType style);
   virtual void axisChanged() = 0; // only axis gets animated at runtime

@@ -305,27 +305,10 @@ AABB TextInput::localBounds() const
 #endif
 }
 
-StatusCode TextInput::onAddedClean(CoreContext* context)
+void TextInput::findStyleAndScroll()
 {
-  Super::onAddedClean(context);
-
   m_textStyle = children<TextStyle>().first();
-
-#ifdef WITH_RIVE_TEXT
-  if (m_textStyle != nullptr && m_textStyle->font() != nullptr)
-  {
-    m_rawTextInput.font(m_textStyle->font());
-    m_rawTextInput.fontSize(m_textStyle->fontSize());
-  }
-  m_rawTextInput.obscured(obscured());
-  m_rawTextInput.maxCharacters(maxCharacters());
-  m_rawTextInput.maxLines(maxLines());
-  m_rawTextInput.language(TextLanguages::intern(language()));
-  syncDisplayedTextFromSource(false);
-  m_fallbackFontsGeneration = Font::fallbackFontsGeneration();
-#endif
-  m_languageGeneration = TextLanguages::generation();
-
+  m_scrollConstraint = nullptr;
   if (parent() != nullptr)
   {
     auto parentParent = parent()->parent();
@@ -342,6 +325,43 @@ StatusCode TextInput::onAddedClean(CoreContext* context)
       }
     }
   }
+}
+
+#ifdef WITH_RIVE_EDITOR
+void TextInput::clearStyleAndScrollForEditor()
+{
+  m_textStyle = nullptr;
+  m_scrollConstraint = nullptr;
+}
+
+void TextInput::buildDependencies()
+{
+  Super::buildDependencies();
+  findStyleAndScroll();
+}
+#endif
+
+StatusCode TextInput::onAddedClean(CoreContext* context)
+{
+  Super::onAddedClean(context);
+
+  findStyleAndScroll();
+
+#ifdef WITH_RIVE_TEXT
+  if (m_textStyle != nullptr && m_textStyle->font() != nullptr)
+  {
+    m_rawTextInput.font(m_textStyle->font());
+    m_rawTextInput.fontSize(m_textStyle->fontSize());
+  }
+  m_rawTextInput.obscured(obscured());
+  m_rawTextInput.maxCharacters(maxCharacters());
+  m_rawTextInput.maxLines(maxLines());
+  m_rawTextInput.language(TextLanguages::intern(language()));
+  syncDisplayedTextFromSource(false);
+  m_fallbackFontsGeneration = Font::fallbackFontsGeneration();
+#endif
+  m_languageGeneration = TextLanguages::generation();
+
   updateMultiline();
   updateAlignment();
   return m_textStyle == nullptr ? StatusCode::MissingObject : StatusCode::Ok;

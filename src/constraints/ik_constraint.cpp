@@ -20,19 +20,44 @@ void IKConstraint::buildDependencies()
   }
 }
 
+#ifdef WITH_RIVE_EDITOR
+void IKConstraint::rebuildChainForEditor()
+{
+  if (parent() != nullptr && parent()->is<Bone>())
+  {
+    buildChain();
+  }
+}
+
+void IKConstraint::clearChainForEditor()
+{
+  if (!m_FkChain.empty())
+  {
+    m_clearedChain = std::move(m_FkChain);
+    m_FkChain.clear();
+  }
+}
+#endif
+
 StatusCode IKConstraint::onAddedClean(CoreContext* context)
 {
   if (!parent()->is<Bone>())
   {
     return StatusCode::InvalidObject;
   }
+  buildChain();
+  return Super::onAddedClean(context);
+}
 
+void IKConstraint::buildChain()
+{
   auto boneCount = parentBoneCount();
   auto bone = parent()->as<Bone>();
   std::vector<Bone*> bones;
   bones.push_back(bone);
   // Get the reverse FK chain of bones (from tip up).
-  while (bone->parent()->is<Bone>() && boneCount > 0)
+  while (bone->parent() != nullptr && bone->parent()->is<Bone>() &&
+         boneCount > 0)
   {
     boneCount--;
     bone = bone->parent()->as<Bone>();
@@ -49,6 +74,17 @@ StatusCode IKConstraint::onAddedClean(CoreContext* context)
     link.index = idx++;
     link.bone = *boneItr;
     link.angle = 0.0f;
+#ifdef WITH_RIVE_EDITOR
+    for (const BoneChainLink& cleared : m_clearedChain)
+    {
+      if (cleared.bone == link.bone)
+      {
+        const int index = link.index;
+        link = cleared;
+        link.index = index;
+      }
+    }
+#endif
   }
 
   // Make sure all of the first level children of each bone (other than the
@@ -70,7 +106,6 @@ StatusCode IKConstraint::onAddedClean(CoreContext* context)
       tip->addDependent(child->as<TransformComponent>());
     }
   }
-  return Super::onAddedClean(context);
 }
 
 void IKConstraint::markConstraintDirty()

@@ -282,8 +282,13 @@ public:
   void draw(Renderer* renderer) override;
   Core* hitTest(HitInfo*, const Mat2D&) override;
   void addRun(TextValueRun* run);
+#ifdef WITH_RIVE_EDITOR
+  void removeRunForEditor(TextValueRun* run);
+#endif
   void addModifierGroup(TextModifierGroup* group);
 #ifdef WITH_RIVE_EDITOR
+  /// A style this draws with came or is about to go.
+  void stylesChangedForEditor();
   void addModifierGroupForEditor(TextModifierGroup* group);
   void removeModifierGroupForEditor(TextModifierGroup* group);
   /// Re-order `m_allRuns` (and `m_runs`) by the caller-supplied

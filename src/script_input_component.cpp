@@ -41,6 +41,12 @@ StatusCode ScriptInputComponent::onAddedDirty(CoreContext* context)
   {
     return code;
   }
+  linkTarget(context);
+  return StatusCode::Ok;
+}
+
+void ScriptInputComponent::linkTarget(CoreContext* context)
+{
   // Resolved per instance, like TargetedConstraint's target. Anything that
   // is not a component, or nothing at all, leaves the input empty rather
   // than failing the artboard.
@@ -49,7 +55,6 @@ StatusCode ScriptInputComponent::onAddedDirty(CoreContext* context)
                      coreObject != static_cast<Core*>(artboard())
                  ? coreObject->as<Component>()
                  : nullptr;
-  return StatusCode::Ok;
 }
 
 StatusCode ScriptInputComponent::onAddedClean(CoreContext* context)

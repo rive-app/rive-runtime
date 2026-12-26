@@ -8,6 +8,10 @@ class TextStyleFeature : public TextStyleFeatureBase
 {
 public:
   StatusCode onAddedDirty(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
 };
 } // namespace rive
 

@@ -2155,7 +2155,11 @@ void LayoutComponent::markLayoutNodeDirty(bool shouldForceUpdateLayoutBounds)
         shouldForceUpdateLayoutBounds);
   }
   m_layoutData->node.markDirtyAndPropagate();
-  artboard()->markLayoutDirty(this);
+  // A closing file detaches one part after another.
+  if (artboard() != nullptr)
+  {
+    artboard()->markLayoutDirty(this);
+  }
 }
 
 void LayoutComponent::markLayoutStyleDirty()

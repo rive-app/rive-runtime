@@ -13,6 +13,10 @@ public:
   float normalizedLength(float length, bool wraps) const;
 
   StatusCode onAddedClean(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
 
   void lengthChanged() override;
   void lengthIsPercentageChanged() override;

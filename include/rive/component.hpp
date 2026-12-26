@@ -45,8 +45,18 @@ private:
   // and don't need handle protection.
   CoreHandle m_ParentHandle;
 
+  bool m_detached = false;
+  bool m_catchingUp = false;
+  LazyVector<void (*)(Core*)> m_missedChanges;
+
 public:
 #ifdef WITH_RIVE_EDITOR
+  /// Most change callbacks use the parent or the artboard.
+  bool hasValidated() const { return Core::hasValidated() && !m_detached; }
+  void missedChange(void (*change)(Core*));
+  /// Makes the callbacks skipped while it was detached.
+  void catchUpForEditor();
+  bool catchingUp() const { return m_catchingUp; }
   void editorPrepareForDestruction() override;
   void editorDetachFromGraph() override;
 #endif
@@ -177,6 +187,10 @@ public:
   void addCollapsable(DataBind* collapsable);
   void clearCollapsables() { m_collapsables.clear(); }
 #ifdef WITH_RIVE_EDITOR
+  void removeCollapsableForEditor(DataBind* bind)
+  {
+    m_collapsables.eraseAll(bind);
+  }
   /// Editor-only: scrub `component` from this Component's
   /// dependents list. Used by `editorOrphanCore` BEFORE freeing
   /// the dying Component's arena slot — without this, every

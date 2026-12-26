@@ -1,4 +1,5 @@
 #include "rive/animation/nested_bool.hpp"
+#include "rive/core/list_part.hpp"
 #include "rive/animation/nested_input.hpp"
 #include "rive/animation/nested_number.hpp"
 #include "rive/animation/nested_state_machine.hpp"
@@ -265,7 +266,7 @@ NestedInput* NestedStateMachine::input(std::string name)
 
 void NestedStateMachine::addNestedInput(NestedInput* input)
 {
-  m_nestedInputs.push_back(input);
+  listPart(m_nestedInputs, input);
 }
 
 void NestedStateMachine::bindViewModelInstance(

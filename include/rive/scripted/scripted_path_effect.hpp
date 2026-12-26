@@ -29,6 +29,10 @@ public:
 #endif
   void addProperty(CustomProperty* prop) override;
   StatusCode onAddedClean(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
   StatusCode onAddedDirty(CoreContext* context) override;
   uint32_t assetId() override { return scriptAssetId(); }
   bool advanceComponent(

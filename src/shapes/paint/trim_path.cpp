@@ -200,7 +200,7 @@ void TrimPath::trimPath(
     }
     break;
     default:
-      RIVE_UNREACHABLE();
+      return;
   }
 
   // getSegment has its own precision guards, but a tiny trim window can

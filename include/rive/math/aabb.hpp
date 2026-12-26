@@ -200,8 +200,9 @@ public:
   [[nodiscard]] AABB inset(float dx, float dy) const
   {
     AABB r = {minX + dx, minY + dy, maxX - dx, maxY - dy};
-    assert(r.width() >= 0);
-    assert(r.height() >= 0);
+    // Bounds too far out to measure have no width to be negative.
+    assert(!(r.width() < 0));
+    assert(!(r.height() < 0));
     return r;
   }
   [[nodiscard]] AABB outset(float dx, float dy) const

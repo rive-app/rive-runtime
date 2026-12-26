@@ -171,6 +171,12 @@ void ContourMeasure::Segment::extract(
   }
 }
 
+// Points far enough apart measure as infinite.
+static float ratioWithin(float from, float to, float distance)
+{
+  return std::isfinite(to) ? (distance - from) / (to - from) : 0.0f;
+}
+
 ContourMeasure::PosTan ContourMeasure::getPosTan(float distance) const
 {
   // specal-case end of the contour
@@ -179,7 +185,8 @@ ContourMeasure::PosTan ContourMeasure::getPosTan(float distance) const
     distance = m_length;
   }
 
-  if (distance < 0)
+  // Also when it is not a number, as 0% of an infinite length is.
+  if (!(distance >= 0))
   {
     distance = 0;
   }
@@ -194,7 +201,7 @@ ContourMeasure::PosTan ContourMeasure::getPosTan(float distance) const
   assert(distance <= currD);
   assert(distance >= prevD);
 
-  const float relD = (distance - prevD) / (currD - prevD);
+  const float relD = ratioWithin(prevD, currD, distance);
   assert(relD >= 0 && relD <= 1);
 
   if (seg.m_type == SegmentType::kLine)
@@ -266,7 +273,7 @@ static float compute_t(
   }
 
   assert(prevDist <= seg.m_distance);
-  const auto ratio = (distance - prevDist) / (seg.m_distance - prevDist);
+  const auto ratio = ratioWithin(prevDist, seg.m_distance, distance);
   float t = lerp(prevT, seg.getT(), ratio);
   t = math::clamp(t, prevT, seg.getT());
   assert(prevT <= t && t <= seg.getT());

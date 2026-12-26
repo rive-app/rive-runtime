@@ -71,6 +71,9 @@ public:
   bool hitTestBounded(Vec2D position) const;
 
   void addNestedInput(NestedInput* input);
+#ifdef WITH_RIVE_EDITOR
+  void removeNestedInputForEditor(NestedInput* input);
+#endif
   size_t inputCount() { return m_nestedInputs.size(); }
   NestedInput* input(size_t index);
   NestedInput* input(std::string name);

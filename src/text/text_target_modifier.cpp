@@ -16,7 +16,11 @@ StatusCode TextTargetModifier::onAddedDirty(CoreContext* context)
 
   auto coreObject = context->resolve(targetId());
 #ifdef WITH_RIVE_EDITOR
-  setTargetForEditor(static_cast<TransformComponent*>(coreObject));
+  // The runtime has validated its type.
+  setTargetForEditor(
+      coreObject != nullptr && coreObject->is<TransformComponent>()
+          ? coreObject->as<TransformComponent>()
+          : nullptr);
 #else
   m_Target = static_cast<TransformComponent*>(coreObject);
 #endif

@@ -27,6 +27,14 @@ public:
 #ifdef WITH_RIVE_LAYOUT
   StatusCode onAddedDirty(CoreContext* context) override;
   KeyFrameInterpolator* interpolator();
+#ifdef WITH_RIVE_EDITOR
+  void setInterpolatorForEditor(KeyFrameInterpolator* to)
+  {
+    m_interpolator = to;
+    if (editorIsResolved())
+      markLayoutStyleDirty();
+  }
+#endif
   LayoutStyleInterpolation interpolation();
   LayoutAnimationStyle animationStyle();
   YGDisplay display() override;

@@ -235,6 +235,9 @@ void LayerMask::markRasterDirty()
 
 void LayerMask::buildDependencies()
 {
+#ifdef WITH_RIVE_EDITOR
+  rebuildRegistrationsForEditor(nullptr, nullptr, parent());
+#endif
 #ifdef RIVE_CANVAS
   // A self-referential mask never rasterizes, so it never needs invalidating.
   if (m_isSelfReferential)

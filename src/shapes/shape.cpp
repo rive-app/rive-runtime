@@ -36,6 +36,24 @@ void Shape::addPath(Path* path)
   invalidateIntrinsicBounds();
 }
 
+void Shape::removePath(Path* path)
+{
+  m_Paths.erase(
+      std::remove(m_Paths.begin(), m_Paths.end(), path),
+      m_Paths.end());
+  invalidateIntrinsicBounds();
+}
+
+#ifdef WITH_RIVE_EDITOR
+void Shape::releasePathsForEditor()
+{
+  while (!m_Paths.empty())
+  {
+    m_Paths.back()->leaveShapeForEditor();
+  }
+}
+#endif
+
 void Shape::addFlags(PathFlags flags) { m_pathFlags |= flags; }
 bool Shape::isFlagged(PathFlags flags) const
 {
@@ -396,8 +414,12 @@ StatusCode Shape::onAddedClean(CoreContext* context)
   {
     return code;
   }
+  linkDeformer();
+  return StatusCode::Ok;
+}
 
-  // Find the deformer, if any.
+void Shape::linkDeformer()
+{
   m_deformer = nullptr;
   for (auto currentParent = parent(); currentParent != nullptr;
        currentParent = currentParent->parent())
@@ -406,11 +428,9 @@ StatusCode Shape::onAddedClean(CoreContext* context)
     if (deformer)
     {
       m_deformer = deformer;
-      return StatusCode::Ok;
+      return;
     }
   }
-
-  return StatusCode::Ok;
 }
 
 bool Shape::isEmpty()

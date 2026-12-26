@@ -392,6 +392,14 @@ void LayoutComponentStyle::displayChanged()
 
 void LayoutComponentStyle::positionTypeValueChanged()
 {
+#ifdef WITH_RIVE_EDITOR
+  // It sets the position, which may have been changed since.
+  if (catchingUp())
+  {
+    markLayoutNodeDirty();
+    return;
+  }
+#endif
   if (parent()->is<LayoutComponent>())
   {
     parent()->as<LayoutComponent>()->positionTypeChanged();

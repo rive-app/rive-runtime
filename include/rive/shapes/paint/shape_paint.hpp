@@ -114,6 +114,11 @@ public:
   void feather(Feather* feather);
   Feather* feather() const;
 #ifdef WITH_RIVE_EDITOR
+  /// Join the container once a mutator is in place.
+  void joinContainerForEditor();
+  /// Let go of `expected`, and leave the container, which draws only paints
+  /// that have a mutator.
+  void clearMutatorIfForEditor(ShapePaintMutator* expected);
   /// Set the feather pointer in editor mode (idempotent).
   void setFeatherForEditor(Feather* f) { m_feather = f; }
   /// Clear m_feather only if it currently points at `expected`.

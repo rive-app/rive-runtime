@@ -20,6 +20,11 @@ public:
     return result;
   }
 
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
+
   virtual void applyValue() {}
   /// Back to how a fresh clone of [source] starts, with nothing held for a
   /// machine its host hasn't made (NestedArtboard::remount on a deferred

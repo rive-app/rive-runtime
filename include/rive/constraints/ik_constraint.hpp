@@ -30,6 +30,12 @@ private:
     void recordSolve();
   };
   std::vector<BoneChainLink> m_FkChain;
+#ifdef WITH_RIVE_EDITOR
+  // What the last solve left on each bone, for the chain being rebuilt. Its
+  // bones may be gone.
+  std::vector<BoneChainLink> m_clearedChain;
+#endif
+  void buildChain();
   void solve1(BoneChainLink* fk1, const Vec2D& worldTargetTranslation);
   void solve2(
       BoneChainLink* fk1,
@@ -43,6 +49,10 @@ public:
   void constrain(TransformComponent* component) override;
   void buildDependencies() override;
   void invertDirectionChanged() override;
+#ifdef WITH_RIVE_EDITOR
+  void clearChainForEditor();
+  void rebuildChainForEditor();
+#endif
 };
 } // namespace rive
 

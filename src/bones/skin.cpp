@@ -1,4 +1,5 @@
 #include "rive/bones/skin.hpp"
+#include "rive/core/list_part.hpp"
 #include "rive/bones/bone.hpp"
 #include "rive/bones/skinnable.hpp"
 #include "rive/bones/tendon.hpp"
@@ -182,7 +183,7 @@ void Skin::deform(Span<Vertex*> vertices)
 }
 void Skin::addTendon(Tendon* tendon)
 {
-  m_Tendons.push_back(tendon);
+  listPart(m_Tendons, tendon);
 #ifdef WITH_RIVE_EDITOR
   bindingChangedForEditor();
 #endif

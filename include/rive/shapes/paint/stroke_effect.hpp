@@ -13,6 +13,7 @@ class RawPath;
 class ShapePaint;
 class ShapePaintPath;
 class EffectsContainer;
+class TargetEffect;
 
 // A EffectPath is a reference that any StrokeEffect holds to identify each
 // ShapePaint that is being affected by it.
@@ -56,11 +57,16 @@ public:
   virtual EffectsContainer* parentPaint() = 0;
   virtual void addPathProvider(PathProvider* component)
   {
-    m_effectPaths[component] = createEffectPath();
+    auto& effectPath = m_effectPaths[component];
+    delete effectPath;
+    effectPath = createEffectPath();
   }
 
   virtual ShapePaintPath* effectPath(PathProvider* pathProvider);
   virtual void invalidateEffectFromLocal();
+#ifdef WITH_RIVE_EDITOR
+  virtual TargetEffect* asTargetEffectForEditor() { return nullptr; }
+#endif
 
 protected:
   virtual EffectPath* createEffectPath() { return new EffectPath(); }

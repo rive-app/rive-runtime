@@ -57,9 +57,13 @@ public:
   bool collapse(bool value) override;
   bool canDeferPathUpdate();
   void addPath(Path* path);
+  void removePath(Path* path);
   void addToRenderPath(RenderPath* commandPath, const Mat2D& transform);
   void addToRawPath(RawPath& rawPath, const Mat2D* transform);
   std::vector<Path*>& paths() { return m_Paths; }
+#ifdef WITH_RIVE_EDITOR
+  void releasePathsForEditor();
+#endif
 
   bool wantDifferencePath() const { return m_WantDifferencePath; }
 
@@ -72,6 +76,7 @@ public:
   PathComposer* pathComposer() { return &m_PathComposer; }
 
   RenderPathDeformer* deformer() const { return m_deformer; }
+  void linkDeformer();
 
   void pathChanged();
   void addFlags(PathFlags flags);

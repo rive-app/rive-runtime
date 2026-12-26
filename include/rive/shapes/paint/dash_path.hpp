@@ -54,6 +54,10 @@ class DashPath : public DashPathBase, public PathDasher, public StrokeEffect
 {
 public:
   StatusCode onAddedClean(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
   void offsetChanged() override;
   void offsetIsPercentageChanged() override;
   void updateEffect(
@@ -72,6 +76,8 @@ public:
   // `Path::sortVerticesForEditor` fix for the same arrival-
   // order bug class.
   void sortDashesForEditor();
+  void addDashForEditor(Dash* dash);
+  void removeDashForEditor(Dash* dash);
 #endif
 
 private:

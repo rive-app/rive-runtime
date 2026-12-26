@@ -28,6 +28,13 @@ StatusCode TargetedConstraint::onAddedDirty(CoreContext* context)
     return code;
   }
   auto coreObject = context->resolve(targetId());
+#ifdef WITH_RIVE_EDITOR
+  // The runtime has validated its type.
+  if (coreObject != nullptr && !coreObject->is<TransformComponent>())
+  {
+    coreObject = nullptr;
+  }
+#endif
   if (requiresTarget() && coreObject == nullptr)
   {
     return StatusCode::MissingObject;

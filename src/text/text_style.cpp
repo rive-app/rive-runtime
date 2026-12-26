@@ -1,4 +1,5 @@
 #include "rive/text/text_style.hpp"
+#include "rive/core/list_part.hpp"
 #include "rive/text/text_style_axis.hpp"
 #include "rive/text/text_style_feature.hpp"
 #include "rive/text/text_variation_helper.hpp"
@@ -23,7 +24,7 @@ void TextStyle::addVariation(TextStyleAxis* axis)
 
 void TextStyle::addFeature(TextStyleFeature* feature)
 {
-  m_styleFeatures.push_back(feature);
+  listPart(m_styleFeatures, feature);
 }
 
 void TextStyle::onDirty(ComponentDirt dirt)
@@ -56,16 +57,19 @@ void TextStyle::onDirty(ComponentDirt dirt)
   }
 }
 
+void TextStyle::linkText() { m_text = TextInterface::from(parent()); }
+
 StatusCode TextStyle::onAddedClean(CoreContext* context)
 {
   // We know this is good because we validated it during validate().
-  m_text = TextInterface::from(parent());
+  linkText();
 
   auto code = Super::onAddedClean(context);
   if (code != StatusCode::Ok)
   {
     return code;
   }
+#ifndef WITH_RIVE_EDITOR // font() keeps up with axes added later.
   // This ensures context propagates to variation helper too.
   if (!m_variations.empty() || !m_styleFeatures.empty())
   {
@@ -82,6 +86,7 @@ StatusCode TextStyle::onAddedClean(CoreContext* context)
       return code;
     }
   }
+#endif
   return StatusCode::Ok;
 }
 

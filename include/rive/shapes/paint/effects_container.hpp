@@ -17,6 +17,16 @@ class EffectsContainer
 public:
   static EffectsContainer* from(Component* component);
   virtual void addStrokeEffect(StrokeEffect* effect);
+#ifdef WITH_RIVE_EDITOR
+  static void moveEffectForEditor(
+      StrokeEffect* effect,
+      Component* from,
+      Component* to);
+  const std::vector<StrokeEffect*>& effectsForEditor() const
+  {
+    return m_effects;
+  }
+#endif
   virtual void invalidateEffects(StrokeEffect* invalidatingEffect);
   virtual void invalidateEffects();
   ShapePaintPath* lastEffectPath(PathProvider*);

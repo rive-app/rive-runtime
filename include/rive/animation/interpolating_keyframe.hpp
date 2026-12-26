@@ -10,6 +10,12 @@ class InterpolatingKeyFrame : public InterpolatingKeyFrameBase
 {
 public:
   inline KeyFrameInterpolator* interpolator() const { return m_interpolator; }
+#ifdef WITH_RIVE_EDITOR
+  void setInterpolatorForEditor(KeyFrameInterpolator* to)
+  {
+    m_interpolator = to;
+  }
+#endif
 
   /// Returns the interpolator that should run for this keyframe given the
   /// LAI context. For ScriptedInterpolators this resolves to the per-(LAI,

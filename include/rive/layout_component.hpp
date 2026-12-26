@@ -379,6 +379,9 @@ public:
   }
 
   LayoutComponentStyle* style() { return m_style; }
+#ifdef WITH_RIVE_EDITOR
+  void linkStyleForEditor(LayoutComponentStyle* style);
+#endif
   void style(LayoutComponentStyle* style)
   {
     m_style = style;
@@ -691,6 +694,9 @@ public:
 
 #ifdef WITH_RIVE_LAYOUT
   void addLayoutStyleApplier(LayoutStyleApplier* applier) override;
+#ifdef WITH_RIVE_EDITOR
+  void removeLayoutStyleApplierForEditor(LayoutStyleApplier* applier) override;
+#endif
 #endif
   void markLayoutNodeDirty(bool shouldForceUpdateLayoutBounds = false) override;
   void markLayoutStyleDirty();

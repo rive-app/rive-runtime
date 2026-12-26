@@ -21,6 +21,10 @@ class TargetEffect : public TargetEffectBase, public StrokeEffect
 {
 public:
   StatusCode onAddedClean(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
 
   void updateEffect(
       PathProvider* pathProvider,
@@ -37,12 +41,21 @@ protected:
   // Body in editor_native/native/src/editor/shapes/paint/
   // target_effect_editor.cpp.
   GroupEffect* groupEffect() const;
+  GroupEffect* namedGroupForEditor() const;
+  bool isAppliedByForEditor(GroupEffect* group, std::vector<GroupEffect*>& seen)
+      const;
+
+public:
   void setGroupEffectForEditor(GroupEffect* g);
+  TargetEffect* asTargetEffectForEditor() override { return this; }
+
+protected:
 #else
   inline GroupEffect* groupEffect() const { return m_groupEffect; }
 #endif
 
 private:
+  void joinGroup(GroupEffect* group);
   GroupEffect* m_groupEffect = nullptr;
 #ifdef WITH_RIVE_EDITOR
   // Slice 6 Phase E dual-storage. See targeted_constraint.hpp.

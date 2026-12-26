@@ -23,16 +23,19 @@ StatusCode TargetEffect::onAddedClean(CoreContext* context)
   setGroupEffectForEditor(groupTarget->as<GroupEffect>());
 #else
   m_groupEffect = groupTarget->as<GroupEffect>();
+  joinGroup(m_groupEffect);
 #endif
-  auto* g = groupEffect();
-  g->addTargetEffect(this);
+  return StatusCode::Ok;
+}
+
+void TargetEffect::joinGroup(GroupEffect* group)
+{
+  group->addTargetEffect(this);
   for (auto& effectPath : m_effectPaths)
   {
     auto targetEffectPath = static_cast<TargetEffectPath*>(effectPath.second);
-    g->addPathProvider(targetEffectPath->pathProviderProxy());
+    group->addPathProvider(targetEffectPath->pathProviderProxy());
   }
-
-  return StatusCode::Ok;
 }
 
 void TargetEffect::updateEffect(

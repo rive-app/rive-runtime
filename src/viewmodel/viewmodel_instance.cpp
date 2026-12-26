@@ -242,7 +242,7 @@ bool ViewModelInstance::replaceViewModelByName(
     const std::string& name,
     rcp<ViewModelInstance> value)
 {
-  if (value == nullptr)
+  if (value == nullptr || viewModel() == nullptr)
   {
     return false;
   }

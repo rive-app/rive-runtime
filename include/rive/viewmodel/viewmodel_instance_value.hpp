@@ -53,6 +53,8 @@ private:
 
 public:
 #ifdef WITH_RIVE_EDITOR
+  // A value never has an artboard.
+  using Core::hasValidated;
   void editorRelease() override { unref(); }
   void editorPrepareForDestruction() override;
 #endif

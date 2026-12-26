@@ -22,11 +22,22 @@ void GroupEffect::updateEffect(
 
 void GroupEffect::invalidateEffects(StrokeEffect* invalidatingEffect)
 {
+#ifdef WITH_RIVE_EDITOR
+  // An edit can make a group apply itself before it is refused.
+  if (m_invalidatingForEditor)
+  {
+    return;
+  }
+  m_invalidatingForEditor = true;
+#endif
   for (auto& targetEffect : m_targetEffects)
   {
     targetEffect->invalidateEffectFromLocal();
   }
   EffectsContainer::invalidateEffects(invalidatingEffect);
+#ifdef WITH_RIVE_EDITOR
+  m_invalidatingForEditor = false;
+#endif
 }
 
 void GroupEffect::invalidateEffects() { invalidateEffects(nullptr); }

@@ -85,19 +85,30 @@ StatusCode Path::onAddedClean(CoreContext* context)
     return code;
   }
 
-  // Find the shape.
-  for (auto currentParent = parent(); currentParent != nullptr;
-       currentParent = currentParent->parent())
-  {
-    if (currentParent->is<Shape>())
-    {
-      m_Shape = currentParent->as<Shape>();
-      m_Shape->addPath(this);
-      return StatusCode::Ok;
-    }
-  }
+  joinShape(parent());
+  return m_Shape != nullptr ? StatusCode::Ok : StatusCode::MissingObject;
+}
 
-  return StatusCode::MissingObject;
+void Path::joinShape(ContainerComponent* above)
+{
+  while (above != nullptr && !above->is<Shape>())
+  {
+    above = above->parent();
+  }
+  Shape* shape = above != nullptr ? above->as<Shape>() : nullptr;
+  if (shape == m_Shape)
+  {
+    return;
+  }
+  if (m_Shape != nullptr)
+  {
+    m_Shape->removePath(this);
+  }
+  m_Shape = shape;
+  if (m_Shape != nullptr)
+  {
+    m_Shape->addPath(this);
+  }
 }
 
 void Path::buildDependencies() { Super::buildDependencies(); }

@@ -149,17 +149,13 @@ AABB Mat2D::mapBoundingBox(const Vec2D pts[], size_t n) const
   float4 bbox = simd::join(
       simd::min(mins.xy, mins.zw),
       simd::max(maxes.xy, maxes.zw));
+  bbox += simd::load2f(&m_buffer[4]).xyxy;
   // Use logic that takes the "nonfinite" branch when bbox has NaN values.
   // Use "b - a >= 0" instead of "a >= b" because it fails when b == a == inf.
   if (!simd::all(bbox.zw - bbox.xy >= 0))
   {
     // The given points were NaN or empty, or infinite.
     bbox = float4(0);
-  }
-  else
-  {
-    float4 trans = simd::load2f(&m_buffer[4]).xyxy;
-    bbox += trans;
   }
 
   auto aabb = math::bit_cast<AABB>(bbox);

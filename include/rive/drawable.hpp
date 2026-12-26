@@ -215,6 +215,7 @@ public:
   // sortDrawOrder or a colour edit will dereference.
   void removeLayerMaskForEditor(LayerMask* mask);
   void removeSourceOfLayerMaskForEditor(LayerMask* mask);
+  void clearClipsAndMasksForEditor();
 #endif
 
   virtual bool isHidden() const

@@ -28,6 +28,8 @@ protected:
   // Body in `editor_native/native/src/editor/text/
   // text_target_modifier_editor.cpp`.
   TransformComponent* target() const;
+
+public:
   void setTargetForEditor(TransformComponent* t);
 #else
   inline TransformComponent* target() const { return m_Target; }

@@ -151,6 +151,9 @@ public:
   void runPhysics();
   void constrainChild(LayoutNodeProvider* child) override;
   void addLayoutChild(LayoutNodeProvider* child) override;
+#ifdef WITH_RIVE_EDITOR
+  void clearLayoutChildrenForEditor() { m_layoutChildren.clear(); }
+#endif
   Constraint* constraint() override { return this; }
   void constrainVirtualized(bool force = false);
   // Null unless virtualizing. Rebuilt by constrainVirtualized, which every
@@ -192,7 +195,10 @@ public:
   LayoutComponent* content() { return parent()->as<LayoutComponent>(); }
   LayoutComponent* viewport()
   {
-    return parent()->parent()->as<LayoutComponent>();
+    auto* outer = parent()->parent();
+    return outer != nullptr && outer->is<LayoutComponent>()
+               ? outer->as<LayoutComponent>()
+               : nullptr;
   }
   float contentWidth();
   float contentHeight();

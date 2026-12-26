@@ -23,6 +23,10 @@ public:
   bool validate(CoreContext* context) override;
   StatusCode onAddedClean(CoreContext* context) override;
   StatusCode onAddedDirty(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
   bool deserialize(uint16_t propertyKey, BinaryReader& reader) override;
   // A file carries languageId in place of language, resolved into it while
   // decoding (see deserialize), so there is no index to keep.

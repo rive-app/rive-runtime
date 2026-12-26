@@ -1,4 +1,5 @@
 #include "rive/text/text.hpp"
+#include "rive/core/list_part.hpp"
 #include "rive/text/text_modifier_group.hpp"
 #include "rive/text/text_follow_path_modifier.hpp"
 #include "rive/text/text_shape_modifier.hpp"
@@ -47,7 +48,7 @@ StatusCode TextModifierGroup::onAddedDirty(CoreContext* context)
 
 void TextModifierGroup::addModifierRange(TextModifierRange* range)
 {
-  m_ranges.push_back(range);
+  listPart(m_ranges, range);
 }
 
 void TextModifierGroup::addModifier(TextModifier* modifier)

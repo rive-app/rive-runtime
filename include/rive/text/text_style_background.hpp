@@ -15,6 +15,10 @@ class TextStyleBackground : public TextStyleBackgroundBase,
 {
 public:
   StatusCode onAddedDirty(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
   void buildDependencies() override;
 
   void resetPath();

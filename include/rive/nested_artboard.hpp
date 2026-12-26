@@ -235,6 +235,10 @@ public:
   /// The artboard this one nests, decoded if the import deferred its body
   /// (Artboard::decoded; it may not have been instanced yet).
   Artboard* sourceArtboard();
+#ifdef WITH_RIVE_EDITOR
+  /// Shows nothing, for a source that went or that shows this in turn.
+  void clearSourceForEditor() { m_referencedArtboard = nullptr; }
+#endif
 
   // Pushes the optional ComponentOrigin child's origin (if any) onto the
   // mounted artboard instance. No-op when there is no override child, so

@@ -29,7 +29,11 @@ protected:
   // targeted_constraint_editor.cpp` — needs full TransformComponent
   // for the `as<>` upcast.
   TransformComponent* target() const;
+
+public:
   void setTargetForEditor(TransformComponent* t);
+
+protected:
 #else
   inline TransformComponent* target() const { return m_Target; }
 #endif

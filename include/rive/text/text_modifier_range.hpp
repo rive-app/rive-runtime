@@ -109,6 +109,10 @@ class TextModifierRange : public TextModifierRangeBase
 public:
   bool validate(CoreContext* context) override;
   StatusCode onAddedDirty(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
 
   void clearRangeMap();
   void computeRange(
@@ -122,6 +126,16 @@ public:
   TextRangeType type() const { return (TextRangeType)typeValue(); }
   TextRangeMode mode() const { return (TextRangeMode)modeValue(); }
   void addChild(Component* component) override;
+#ifdef WITH_RIVE_EDITOR
+  void clearInterpolatorIfForEditor(CubicInterpolatorComponent* expected)
+  {
+    if (m_interpolator == expected)
+    {
+      m_interpolator = nullptr;
+    }
+  }
+  void setRunForEditor(TextValueRun* run) { m_run = run; }
+#endif
   bool needsShape() const;
 
 #ifdef TESTING

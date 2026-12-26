@@ -27,6 +27,9 @@ private:
 
 protected:
   void addTendon(Tendon* tendon);
+#ifdef WITH_RIVE_EDITOR
+  void removeTendonForEditor(Tendon* tendon);
+#endif
 
 public:
   StatusCode onAddedDirty(CoreContext* context) override;
@@ -65,7 +68,7 @@ public:
   // collapses.
   static int orientation(float xx, float xy, float yx, float yy);
 
-#ifdef TESTING
+#if defined(TESTING) || defined(WITH_RIVE_EDITOR)
   std::vector<Tendon*>& tendons() { return m_Tendons; }
 #endif
 };

@@ -1,4 +1,5 @@
 #include "rive/text/text.hpp"
+#include "rive/core/list_part.hpp"
 #include "rive/layout/layout_participant.hpp"
 #include "rive/importers/import_stack.hpp"
 using namespace rive;
@@ -1745,8 +1746,8 @@ void Text::drawColorGlyph(
 
 void Text::addRun(TextValueRun* run)
 {
-  m_runs.push_back(run);
-  m_allRuns.push_back(run);
+  listPart(m_runs, run);
+  listPart(m_allRuns, run);
 }
 
 #ifdef WITH_RIVE_EDITOR

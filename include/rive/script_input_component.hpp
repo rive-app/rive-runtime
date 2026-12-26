@@ -22,6 +22,7 @@ public:
   /// The component componentId resolved to, null when it named nothing or
   /// the input is no artboard child.
   Component* target() const { return m_target; }
+  void linkTarget(CoreContext* context);
   /// The NodeRef id the script gets: the target's index plus one, 0 for
   /// none.
   uint32_t nodeRefId() const

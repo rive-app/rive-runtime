@@ -227,7 +227,7 @@ std::vector<float> SliceMesh::uvStops(AxisType forAxis)
                                            : host->meshHostHeight();
   float imageScale = std::abs(
       forAxis == AxisType::X ? host->meshHostScaleX() : host->meshHostScaleY());
-  if (imageSize == 0 || imageScale == 0)
+  if (!(imageSize > 0) || !(imageScale > 0))
   {
     return {};
   }
@@ -250,7 +250,7 @@ std::vector<float> SliceMesh::vertexStops(
   // everything in image space.
   float imageScale = std::abs(
       forAxis == AxisType::X ? host->meshHostScaleX() : host->meshHostScaleY());
-  if (imageSize == 0 || imageScale == 0)
+  if (!(imageSize > 0) || !(imageScale > 0))
   {
     return {};
   }

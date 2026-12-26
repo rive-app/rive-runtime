@@ -39,6 +39,18 @@ public:
 
   void addDependents(Artboard* artboard);
 
+#ifdef WITH_RIVE_EDITOR
+  void relinkForEditor(
+      TransformComponent* handleSource,
+      LinearAnimation* x,
+      LinearAnimation* y)
+  {
+    m_handleSource = handleSource;
+    m_xAnimation = x;
+    m_yAnimation = y;
+  }
+#endif
+
   Vec2D measureLayout(
       float width,
       LayoutMeasureMode widthMode,

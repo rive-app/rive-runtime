@@ -43,6 +43,8 @@ protected:
   bool m_deferredPathDirt = false;
   bool m_shapeNotified = false;
   void shapePathChanged();
+  // Moves the path to the shape at or over [above], if any.
+  void joinShape(ContainerComponent* above);
   PathFlags m_pathFlags = PathFlags::none;
   RawPath m_rawPath;
   // Bumped whenever m_rawPath is rebuilt, so a consumer can tell "this is the
@@ -113,6 +115,12 @@ public:
 #endif
 
 #ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override
+  {
+    joinShape(to);
+  }
+  void leaveShapeForEditor() { joinShape(nullptr); }
   /// Editor-only: sort `m_Vertices` by sibling FractionalIndex
   /// (`Component::childOrder().compareTo(...)`). The runtime `.riv` import
   /// path adds vertices in file declaration order — which the

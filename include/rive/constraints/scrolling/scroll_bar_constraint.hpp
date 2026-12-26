@@ -37,8 +37,14 @@ public:
   /// Moves the thumb so its middle is at worldPosition, as a press on the
   /// track does.
   void centerThumbAt(Vec2D worldPosition);
-  LayoutComponent* thumb() { return parent()->as<LayoutComponent>(); }
-  LayoutComponent* track() { return parent()->parent()->as<LayoutComponent>(); }
+  LayoutComponent* thumb() { return layoutOf(parent()); }
+  LayoutComponent* track() { return layoutOf(parent()->parent()); }
+#ifdef WITH_RIVE_EDITOR
+  void setScrollConstraintForEditor(ScrollConstraint* constraint)
+  {
+    m_scrollConstraint = constraint;
+  }
+#endif
   float computedThumbWidth();
   float computedThumbHeight();
   /// The smallest an auto-sized thumb gets in a track of trackSize: its
@@ -48,6 +54,12 @@ public:
   bool validate(CoreContext* context) override;
 
 private:
+  static LayoutComponent* layoutOf(ContainerComponent* component)
+  {
+    return component != nullptr && component->is<LayoutComponent>()
+               ? component->as<LayoutComponent>()
+               : nullptr;
+  }
   /// Moves the thumb so the point at anchor along its length (0 its leading
   /// edge, 1 its trailing edge) is at worldPosition, within the track.
   void placeThumb(Vec2D worldPosition, float anchor);

@@ -154,6 +154,7 @@ void ClippingShape::buildDependencies()
   // entries on every Component, so re-adding the pathComposer edges
   // below is safe and required even when m_Shapes contents didn't
   // change.
+  addToDrawablesForEditor(parent());
   m_Shapes.clear();
   if (auto* src = source())
   {

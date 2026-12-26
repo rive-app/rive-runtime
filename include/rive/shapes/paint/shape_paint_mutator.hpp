@@ -7,6 +7,7 @@
 namespace rive
 {
 class Component;
+class ContainerComponent;
 class RenderPaint;
 
 class ShapePaintMutator
@@ -41,6 +42,14 @@ public:
   bool isVisible() const;
 
   virtual void applyTo(RenderPaint* renderPaint, float opacityModifier) = 0;
+
+#ifdef WITH_RIVE_EDITOR
+protected:
+  void movePaintForEditor(
+      Component* component,
+      ContainerComponent* from,
+      ContainerComponent* to);
+#endif
 
 protected:
   Flags m_flags;

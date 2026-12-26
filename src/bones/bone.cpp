@@ -1,11 +1,12 @@
 #include "rive/bones/bone.hpp"
+#include "rive/core/list_part.hpp"
 #include "rive/core_context.hpp"
 #include "rive/math/vec2d.hpp"
 #include <algorithm>
 
 using namespace rive;
 
-void Bone::addChildBone(Bone* bone) { m_ChildBones.push_back(bone); }
+void Bone::addChildBone(Bone* bone) { listPart(m_ChildBones, bone); }
 
 bool Bone::validate(CoreContext* context)
 {

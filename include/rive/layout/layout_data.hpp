@@ -65,6 +65,23 @@ public:
     m_size++;
   }
 
+#ifdef WITH_RIVE_EDITOR
+  void remove(LayoutStyleApplier* applier)
+  {
+    std::vector<LayoutStyleApplier*> kept(begin(), end());
+    kept.erase(std::remove(kept.begin(), kept.end(), applier), kept.end());
+    if (spilled())
+    {
+      delete m_spill;
+    }
+    m_size = 0;
+    for (LayoutStyleApplier* one : kept)
+    {
+      pushUnique(one);
+    }
+  }
+#endif
+
 private:
   static constexpr uint32_t kInline = 3;
   bool spilled() const { return m_size > kInline; }
@@ -97,6 +114,9 @@ public:
     count--;
 #endif
     clearChildren();
+#ifdef WITH_RIVE_EDITOR
+    leaveTree();
+#endif
   }
   void clearChildren()
   {
@@ -119,6 +139,24 @@ public:
 #endif
 
   YGNode node;
+
+#ifdef WITH_RIVE_EDITOR
+  // The editor deletes one layout out of a tree that goes on.
+  void leaveTree()
+  {
+    if (YGNode* owner = node.getOwner())
+    {
+      owner->removeChild(&node);
+    }
+    for (YGNode* child : node.getChildren())
+    {
+      if (child->getOwner() == &node)
+      {
+        child->setOwner(nullptr);
+      }
+    }
+  }
+#endif
 
   /// Lays out in fractional pixels. Every node shares Yoga's default config,
   /// and files load on any thread, so it is set once.

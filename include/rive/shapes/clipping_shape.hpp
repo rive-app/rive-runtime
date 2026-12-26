@@ -106,6 +106,7 @@ public:
   // clipping_shape_editor.cpp.
   Node* source() const;
   void setSourceForEditor(Node* n);
+  void addToDrawablesForEditor(ContainerComponent* to);
 #else
   inline Node* source() const { return m_Source; }
 #endif

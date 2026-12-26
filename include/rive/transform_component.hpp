@@ -37,6 +37,7 @@ public:
     return m_Constraints.view();
   }
   StatusCode onAddedClean(CoreContext* context) override;
+  void linkParentTransform();
   void buildDependencies() override;
   void update(ComponentDirt value) override;
   virtual void updateTransform();

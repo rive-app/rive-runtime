@@ -17,6 +17,10 @@ private:
 public:
   bool validate(CoreContext* context) override;
   StatusCode onAddedClean(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
   float x() const override;
   float y() const override;
 
@@ -25,6 +29,9 @@ public:
   void addChildBone(Bone* bone);
   Vec2D tipWorldTranslation() const;
   void addPeerConstraint(Constraint* peer);
+#ifdef WITH_RIVE_EDITOR
+  void clearPeerConstraintsForEditor() { m_PeerConstraints.clear(); }
+#endif
   const std::vector<Constraint*>& peerConstraints() const
   {
     return m_PeerConstraints;

@@ -37,6 +37,10 @@ class TrimPath : public TrimPathBase, public StrokeEffect
 {
 public:
   StatusCode onAddedClean(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
 
   void updateEffect(
       PathProvider* pathProvider,

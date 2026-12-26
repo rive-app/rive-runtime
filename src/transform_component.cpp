@@ -9,11 +9,16 @@ using namespace rive;
 
 StatusCode TransformComponent::onAddedClean(CoreContext* context)
 {
+  linkParentTransform();
+  return StatusCode::Ok;
+}
+
+void TransformComponent::linkParentTransform()
+{
   m_ParentTransformComponent = parent() != nullptr &&
                                        parent()->is<WorldTransformComponent>()
                                    ? parent()->as<WorldTransformComponent>()
                                    : nullptr;
-  return StatusCode::Ok;
 }
 
 bool TransformComponent::collapse(bool value)

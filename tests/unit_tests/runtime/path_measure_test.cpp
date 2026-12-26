@@ -1,6 +1,7 @@
 #include "rive/math/path_measure.hpp"
 #include "rive/math/raw_path.hpp"
 #include <catch.hpp>
+#include <cmath>
 
 TEST_CASE("a distance past the end lands on the end", "[path_measure]")
 {
@@ -27,4 +28,18 @@ TEST_CASE("an empty path measure positions at the origin", "[path_measure]")
   CHECK(result.pos.y == 0.0f);
   CHECK(result.tan.x == 0.0f);
   CHECK(result.tan.y == 0.0f);
+}
+
+TEST_CASE("a distance that is not a number lands on the path", "[path_measure]")
+{
+  rive::RawPath path;
+  path.move({-3e38f, 0.0f});
+  path.line({3e38f, 0.0f});
+  path.move({5.0f, 0.0f});
+  path.line({6.0f, 0.0f});
+  rive::PathMeasure measure(&path);
+
+  CHECK_FALSE(std::isnan(measure.atPercentage(0.0f).pos.x));
+  CHECK_FALSE(std::isnan(measure.atPercentage(0.5f).pos.x));
+  CHECK_FALSE(std::isnan(measure.atDistance(NAN).pos.x));
 }

@@ -245,8 +245,9 @@ private:
   // m_SourceDrawables. Shared by the two hooks above, because reparenting and
   // retargeting both invalidate exactly this set.
   void rebuildRegistrationsForEditor(
-      ContainerComponent* maskedRoot,
-      Node* oldSource);
+      ContainerComponent* oldMasked,
+      Node* oldSource,
+      ContainerComponent* masked);
 
 public:
 #endif

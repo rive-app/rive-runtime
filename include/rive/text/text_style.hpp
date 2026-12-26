@@ -45,12 +45,20 @@ public:
 
   Core* clone() const override;
   void addVariation(TextStyleAxis* axis);
+  void linkText();
 #ifdef WITH_RIVE_EDITOR
   /// Idempotent — TextStyleAxis::editorParentChanged calls this.
   void addVariationForEditor(TextStyleAxis* axis);
   void removeVariationForEditor(TextStyleAxis* axis);
 #endif
   void addFeature(TextStyleFeature* feature);
+#ifdef WITH_RIVE_EDITOR
+  void removeFeatureForEditor(TextStyleFeature* feature);
+  const std::vector<TextStyleFeature*>& featuresForEditor() const
+  {
+    return m_styleFeatures;
+  }
+#endif
   void updateVariableFont() const;
   StatusCode onAddedClean(CoreContext* context) override;
   void onDirty(ComponentDirt dirt) override;

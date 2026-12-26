@@ -34,6 +34,10 @@ public:
   void markPaintDirty() override;
   void markShapeDirty() override;
   StatusCode onAddedClean(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void buildDependencies() override;
+  void clearStyleAndScrollForEditor();
+#endif
   bool deserialize(uint16_t propertyKey, BinaryReader& reader) override;
   // A file carries languageId in place of language, resolved into it while
   // decoding (see deserialize), so there is no index to keep.
@@ -159,6 +163,7 @@ private:
   /// Whether the focus being granted came from Tab or directional traversal.
   bool focusedByTraversal();
 
+  void findStyleAndScroll();
   void updateMultiline(bool syncDisplayedText = false);
   static std::string strippedLineBreaks(const std::string& text);
   std::string displayedText() const;

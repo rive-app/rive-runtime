@@ -48,6 +48,13 @@ public:
   static LayoutNodeProvider* from(Component* component);
   virtual TransformComponent* transformComponent() = 0;
   void addLayoutConstraint(LayoutConstraint* constraint);
+#ifdef WITH_RIVE_EDITOR
+  void clearLayoutConstraintsForEditor()
+  {
+    delete m_layoutConstraints;
+    m_layoutConstraints = nullptr;
+  }
+#endif
   virtual AABB layoutBounds() = 0;
   virtual AABB layoutBoundsForNode(int index) { return layoutBounds(); }
   virtual bool syncStyleChanges() { return false; };
@@ -61,6 +68,9 @@ public:
   /// to publish its LayoutData. Runtime objects are never removed, so there
   /// is no unregister — the editor handles that in Dart.
   virtual void addLayoutStyleApplier(LayoutStyleApplier* applier) {}
+#ifdef WITH_RIVE_EDITOR
+  virtual void removeLayoutStyleApplierForEditor(LayoutStyleApplier* applier) {}
+#endif
 #endif
   virtual size_t numLayoutNodes() = 0;
 #ifdef WITH_RIVE_LAYOUT

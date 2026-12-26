@@ -79,12 +79,20 @@ float ScrollConstraint::contentHeight()
 
 float ScrollConstraint::viewportWidth()
 {
+  if (viewport() == nullptr)
+  {
+    return 0;
+  }
   return direction() == DraggableConstraintDirection::vertical
              ? viewport()->layoutWidth()
              : std::max(0.0f, viewport()->layoutWidth() - content()->layoutX());
 }
 float ScrollConstraint::viewportHeight()
 {
+  if (viewport() == nullptr)
+  {
+    return 0;
+  }
   return direction() == DraggableConstraintDirection::horizontal
              ? viewport()->layoutHeight()
              : std::max(
@@ -129,6 +137,10 @@ float ScrollConstraint::maxOffsetX()
   {
     return -std::numeric_limits<float>::infinity();
   }
+  if (viewport() == nullptr)
+  {
+    return 0;
+  }
   return std::min(
       0.0f,
       viewportWidth() - contentWidth() - viewport()->paddingRight());
@@ -138,6 +150,10 @@ float ScrollConstraint::maxOffsetY()
   if (loopsY())
   {
     return -std::numeric_limits<float>::infinity();
+  }
+  if (viewport() == nullptr)
+  {
+    return 0;
   }
   return std::min(
       0.0f,
@@ -193,7 +209,10 @@ void ScrollConstraint::offsetX(float value)
     return;
   }
   m_offsetX = value;
-  content()->markWorldTransformDirty();
+  if (hasLayoutParent())
+  {
+    content()->markWorldTransformDirty();
+  }
 }
 void ScrollConstraint::offsetY(float value)
 {
@@ -202,7 +221,10 @@ void ScrollConstraint::offsetY(float value)
     return;
   }
   m_offsetY = value;
-  content()->markWorldTransformDirty();
+  if (hasLayoutParent())
+  {
+    content()->markWorldTransformDirty();
+  }
 }
 
 bool ScrollConstraint::mainAxisIsColumn()
@@ -372,7 +394,7 @@ void ScrollConstraint::constrainVirtualized(bool force)
                            ? -(isColumn ? clampedOffsetX() : clampedOffsetY())
                            : 0.0f;
     // A grid windows the columns the viewport shows, in content space.
-    bool columns = virtualizesGridColumns();
+    bool columns = virtualizesGridColumns() && viewport() != nullptr;
     m_virtualizer->constrain(
         this,
         children,
@@ -492,7 +514,7 @@ bool ScrollConstraint::refreshVirtualLayout()
     // Lines run along the flow axis, inside the content's padding. Hugging
     // content breaks them at the space its parent offers instead (its own
     // size only reflects the realized lines), less its margins.
-    hugs = layout->hugsLines();
+    hugs = layout->hugsLines() && viewport() != nullptr;
     auto bounds = hugs ? viewport() : layout;
     flowStart = isHorizontal ? layout->paddingTop() : layout->paddingLeft();
     flowExtent = innerSize(bounds, isHorizontal);
@@ -960,7 +982,10 @@ bool ScrollConstraint::advanceComponent(
 std::vector<DraggableProxy*> ScrollConstraint::draggables()
 {
   std::vector<DraggableProxy*> items;
-  items.push_back(new ViewportDraggableProxy(this, viewport()->proxy()));
+  if (viewport() != nullptr)
+  {
+    items.push_back(new ViewportDraggableProxy(this, viewport()->proxy()));
+  }
   return items;
 }
 
@@ -970,8 +995,7 @@ void ScrollConstraint::buildDependencies()
   // draggables() hands the viewport's proxy out as the drag hit target, so it
   // must be injected into the draw order even if the viewport never paints or
   // clips. Stamp it here, before the artboard's one-time proxy injection.
-  if (parent() != nullptr && parent()->parent() != nullptr &&
-      parent()->parent()->is<LayoutComponent>())
+  if (viewport() != nullptr)
   {
     viewport()->markInteractionTarget();
   }

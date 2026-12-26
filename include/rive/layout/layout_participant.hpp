@@ -54,6 +54,11 @@ public:
   void updateLayoutBounds(bool animate = true) override;
 #ifdef WITH_RIVE_LAYOUT
   void addLayoutStyleApplier(LayoutStyleApplier* applier) override;
+#ifdef WITH_RIVE_EDITOR
+  void removeLayoutStyleApplierForEditor(LayoutStyleApplier* applier) override;
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
   void applyBaseStyle(YGStyle& style, const LayoutSyncContext& context)
       override;
 #endif

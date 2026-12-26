@@ -13,6 +13,14 @@ class GroupEffect : public GroupEffectBase,
                     public StrokeEffect
 {
 public:
+#ifdef WITH_RIVE_EDITOR
+  using EffectsContainer::effects;
+  void removeTargetEffectForEditor(TargetEffect* effect);
+  const std::vector<TargetEffect*>& targetEffectsForEditor() const
+  {
+    return m_targetEffects;
+  }
+#endif
   void addTargetEffect(TargetEffect* effect);
   void invalidateEffects(StrokeEffect* effect) override;
   void invalidateEffects() override;
@@ -28,6 +36,9 @@ public:
 
 private:
   std::vector<TargetEffect*> m_targetEffects;
+#ifdef WITH_RIVE_EDITOR
+  bool m_invalidatingForEditor = false;
+#endif
 };
 } // namespace rive
 

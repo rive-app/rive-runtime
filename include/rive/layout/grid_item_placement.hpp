@@ -25,6 +25,10 @@ public:
   static GridItemPlacement* from(const ContainerComponent* owner);
 
   StatusCode onAddedClean(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
   void update(ComponentDirt value) override {}
   void buildDependencies() override;
 

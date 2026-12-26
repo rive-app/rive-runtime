@@ -60,6 +60,8 @@ public:
     m_decorations.pushUnique(value);
   }
 #ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
   /// TextStyleDecoration::editorParentChanged calls this when a decoration
   /// leaves this style, or is deleted.
   void removeDecorationForEditor(TextStyleDecoration* value);

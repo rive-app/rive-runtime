@@ -32,6 +32,10 @@ public:
   const Mat2D& inverseBind() const { return m_InverseBind; }
   StatusCode onAddedDirty(CoreContext* context) override;
   StatusCode onAddedClean(CoreContext* context) override;
+#ifdef WITH_RIVE_EDITOR
+  void editorParentChanged(ContainerComponent* from, ContainerComponent* to)
+      override;
+#endif
 
 #ifdef WITH_RIVE_EDITOR
   // Re-try bone resolution. `onAddedDirty` resolves `boneId → m_Bone`

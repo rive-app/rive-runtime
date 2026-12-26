@@ -822,6 +822,10 @@ public:
   // Rebuild alongside drawables so additions/removals and clones stay current.
   void clearLayerMasksForEditor() { m_layerMasks.clear(); }
   void addLayerMaskForEditor(LayerMask* mask) { m_layerMasks.push_back(mask); }
+  void unlistLayerMaskForEditor(LayerMask* mask)
+  {
+    m_layerMasks.eraseAll(mask);
+  }
   // Editor-only: clear/rebuild the animation + state-machine lists.
   // Runtime `.riv` loads populate these via `ArtboardImporter::
   // addAnimation` / `addStateMachine` during import; coop-hydrated
@@ -843,6 +847,7 @@ public:
   {
     addStateMachine(object);
   }
+  void removeAnimationOrMachineForEditor(const Core* object);
   // Public editor-only surface for the DAG topological sort.
   // `sortDependencies` is private in the runtime `.riv` load path
   // (driven by `initialize()`); editor_native's `finalizeBatch` needs
@@ -1003,6 +1008,12 @@ public:
   uint8_t drawOrderChangeCounter() { return m_drawOrderChangeCounter; }
   Drawable* firstDrawable() { return m_FirstDrawable; };
   void addScriptedObject(ScriptedObject* object);
+#ifdef WITH_RIVE_EDITOR
+  void removeScriptedObjectForEditor(ScriptedObject* object)
+  {
+    m_ScriptedObjects.eraseAll(object);
+  }
+#endif
 
   /// For a head mounted host. xrDraw has every script that draws the host's
   /// views draw them, once per frame the host shows, whether or not this

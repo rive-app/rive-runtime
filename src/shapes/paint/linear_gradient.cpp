@@ -27,6 +27,7 @@ StatusCode LinearGradient::onAddedDirty(CoreContext* context)
 
 void LinearGradient::buildDependencies()
 {
+  m_shapePaintContainer = nullptr;
   auto p = parent();
   if (p != nullptr && p->parent() != nullptr)
   {
@@ -35,7 +36,6 @@ void LinearGradient::buildDependencies()
     // We need to find the container that owns our world space transform.
     // This is the first node up the chain (or none, meaning we are in world
     // space).
-    m_shapePaintContainer = nullptr;
     for (ContainerComponent* container = grandParent; container != nullptr;
          container = container->parent())
     {
@@ -59,6 +59,7 @@ void LinearGradient::buildDependencies()
 
 void LinearGradient::updateDeformer()
 {
+  m_deformer = nullptr;
   if (!m_shapePaintContainer)
   {
     return;

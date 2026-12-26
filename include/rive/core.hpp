@@ -379,6 +379,7 @@ public:
   /// call unconditionally in the non-`WITH_RIVE_EDITOR` branch.
   bool hasValidated() const { return m_hasValidated; }
   void markValidated() { m_hasValidated = true; }
+  void missedChange(void (*)(Core*)) {}
 
 private:
   bool m_hasValidated = false;

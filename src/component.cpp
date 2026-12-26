@@ -1,6 +1,8 @@
 #include "rive/component.hpp"
 #ifdef WITH_RIVE_EDITOR
 #include "rive/scripted/scripted_object.hpp"
+#include "rive/shapes/path_composer.hpp"
+#include "rive/shapes/shape.hpp"
 #include "rive/focus_data.hpp"
 #include "rive/artboard_component_list.hpp"
 #include "rive/nested_artboard.hpp"
@@ -10,9 +12,11 @@
 #include "rive/core_context.hpp"
 #include "rive/importers/artboard_importer.hpp"
 #include "rive/importers/import_stack.hpp"
+#include "rive/layer_mask.hpp"
 #include "rive/layout_component.hpp"
 #include "rive/data_bind/data_bind.hpp"
 #include <algorithm>
+#include <utility>
 
 using namespace rive;
 
@@ -68,10 +72,15 @@ StatusCode Component::onAddedDirty(CoreContext* context)
     // `validate()` cull (rive_core/lib/component.dart:409 +
     // rive_file.dart:750-764): orphan Cores are simply not
     // wired into the live graph.
+    m_detached = true;
     return StatusCode::MissingObject;
   }
   auto* parentContainer = resolved->as<ContainerComponent>();
   setParentForEditor(parentContainer);
+  // Two clients can move parts into each other. This follows at half the
+  // speed, so a loop catches up with it.
+  Core* behind = resolved;
+  bool step = false;
   for (Core* curr = resolved; curr != nullptr;)
   {
     if (curr->is<Artboard>())
@@ -84,6 +93,15 @@ StatusCode Component::onAddedDirty(CoreContext* context)
       break;
     }
     curr = context->resolve(curr->as<Component>()->parentId());
+    if (step)
+    {
+      behind = context->resolve(behind->as<Component>()->parentId());
+    }
+    step = !step;
+    if (curr == behind)
+    {
+      break;
+    }
   }
   if (m_Artboard == nullptr)
   {
@@ -98,6 +116,7 @@ StatusCode Component::onAddedDirty(CoreContext* context)
     // a re-validation pass (Slice 6 follow-up) can re-run
     // the typed setup.
     setParentForEditor(nullptr);
+    m_detached = true;
     return StatusCode::MissingObject;
   }
   parentContainer->addChild(this);
@@ -205,6 +224,28 @@ void Component::clearDirtForEditor()
   }
 }
 
+void Component::missedChange(void (*change)(Core*))
+{
+  if (Core::hasValidated())
+  {
+    m_missedChanges.pushUnique(change);
+  }
+}
+
+void Component::catchUpForEditor()
+{
+  if (m_detached || m_missedChanges.empty())
+  {
+    return;
+  }
+  m_catchingUp = true;
+  for (auto* change : std::exchange(m_missedChanges, {}))
+  {
+    change(this);
+  }
+  m_catchingUp = false;
+}
+
 void Component::setArtboardForEditor(Artboard* ab)
 {
   // A layout says in its flags that it's listed as dirty, and so does an
@@ -218,6 +259,10 @@ void Component::setArtboardForEditor(Artboard* ab)
     if (is<LayoutComponent>() && as<LayoutComponent>()->dirtyLayoutListed())
     {
       m_Artboard->cleanLayout(as<LayoutComponent>());
+    }
+    if (is<LayerMask>())
+    {
+      m_Artboard->unlistLayerMaskForEditor(as<LayerMask>());
     }
     ArtboardHost* host = nullptr;
     if (is<NestedArtboard>())
@@ -240,7 +285,27 @@ void Component::setArtboardForEditor(Artboard* ab)
       });
     }
   }
+  if (m_Artboard != ab)
+  {
+    // The old artboard lets go of its scripts if it goes first.
+    if (auto* scripted = ScriptedObject::from(this))
+    {
+      if (m_Artboard != nullptr)
+      {
+        m_Artboard->removeScriptedObjectForEditor(scripted);
+      }
+      if (ab != nullptr)
+      {
+        ab->addScriptedObject(scripted);
+      }
+    }
+  }
   m_Artboard = ab;
+  m_detached = ab == nullptr;
+  if (is<Shape>())
+  {
+    as<Shape>()->pathComposer()->setArtboardForEditor(ab);
+  }
 }
 #endif
 
