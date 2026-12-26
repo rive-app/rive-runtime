@@ -374,11 +374,11 @@ struct ResourceTable
 // Re-offers every pending paint image to hooks.prepImage, applying the ones
 // that are ready now to the live paint. Run once per replay, before the
 // resource pass can move that paint into a version alias. Defined in
-// src/deferred_cmd.cpp.
+// src/cmd/deferred_cmd.cpp.
 void retryPendingPaintImages(ResourceTable& table, const ReplayHooks& hooks);
 
 // Span form: replays raw stream bytes so a snapshot copy can replay without a
-// RenderCommandBuffer. Defined in src/deferred_cmd.cpp.
+// RenderCommandBuffer. Defined in src/cmd/deferred_cmd.cpp.
 void replayRenderCommands(
     Factory* factory,
     Renderer* renderer,

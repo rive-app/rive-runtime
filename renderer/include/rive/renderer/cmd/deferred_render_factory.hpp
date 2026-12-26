@@ -30,7 +30,7 @@ namespace rive::cmd
 
 // Cheap encoded image dimension sniff. Builds without RIVE_DECODERS still
 // need record time width and height for layout. Defined in
-// src/deferred_cmd.cpp.
+// src/cmd/deferred_cmd.cpp.
 bool sniffImageSize(Span<const uint8_t> b, int& w, int& h);
 
 class DeferredRouteHost;
@@ -67,7 +67,7 @@ public:
   // lane that draws them had nothing new in time.
   virtual void holdOutputs() {}
 #ifdef RIVE_SPLICED_SCENES
-  // Defined in src/threaded_scene.cpp. Only where a lane can be made, so a
+  // Defined in src/cmd/threaded_scene.cpp. Only where a lane can be made, so a
   // build that carries the recorder's headers alone still links.
   ArtboardLane* makeArtboardLane(
       Span<const uint8_t> bytes,

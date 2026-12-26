@@ -361,6 +361,7 @@ do
     files({ 'src/*.cpp', 'src/*.hpp', 'src/*.h', 'src/shaders/*.glsl',
             'src/shaders/*.frag', 'src/shaders/*.vert', 'src/shaders/*.comp',
             'include/**.hpp', 'include/**.h',
+            'src/cmd/*.cpp',
             'src/ore/ore_binding_map.cpp',
             'src/ore/ore_bind_group_layout.cpp' })
 
