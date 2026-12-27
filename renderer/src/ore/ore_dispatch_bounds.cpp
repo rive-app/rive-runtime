@@ -31,25 +31,27 @@ rcp<ComputePipeline> makeKernel(
   }
   rcp<ShaderModule> module;
   std::string entry;
-  visitShaderAssetModules(
-      context.shaderTarget(),
-      asset,
-      [&](const ShaderModuleDesc& desc,
-          uint32_t first,
-          uint32_t,
-          const std::vector<RstbEntryView>& entries) {
-        module = context.makeShaderModule(desc);
-        entry = entries[first].physical;
-        return module != nullptr;
-      },
-      true,
-      false);
+  {
+    const cmd::Unobserved unobserved;
+    visitShaderAssetModules(
+        context.shaderTarget(),
+        asset,
+        [&](const ShaderModuleDesc& desc,
+            uint32_t first,
+            uint32_t,
+            const std::vector<RstbEntryView>& entries) {
+          module = context.makeShaderModule(desc);
+          entry = entries[first].physical;
+          return module != nullptr;
+        });
+  }
   if (module == nullptr)
   {
     if (context.lastError().empty())
       context.setLastError("a kernel of the runtime's has no shader here");
     return nullptr;
   }
+  // Observed, as a script's layout of the same shape is this one.
   rcp<BindGroupLayout> layout = makeBindGroupLayoutFromBindingMap(
       context,
       bindingMapForComputeEntry(module.get(), entry.c_str()),
@@ -62,6 +64,7 @@ rcp<ComputePipeline> makeKernel(
   pipelineDesc.entryPoint = entry.c_str();
   pipelineDesc.bindGroupLayouts = layouts;
   pipelineDesc.bindGroupLayoutCount = 1;
+  const cmd::Unobserved unobserved;
   rcp<ComputePipeline> kernel = context.makeComputePipeline(pipelineDesc);
   if (kernel != nullptr)
     *outLayout = std::move(layout);
@@ -98,6 +101,7 @@ bool DispatchBounds::prepare(Context& context)
   groupDesc.layout = layout.get();
   groupDesc.storageBuffers = storage;
   groupDesc.storageBufferCount = 1;
+  const cmd::Unobserved unobserved;
   group = context.makeBindGroup(groupDesc);
   if (group == nullptr)
     return false;

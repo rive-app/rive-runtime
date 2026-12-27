@@ -4,6 +4,7 @@
 
 #include "rive/renderer/ore/ore_draw_bounds.hpp"
 
+#include "rive/renderer/ore/cmd/ore_creation_observer.hpp"
 #include "rive/renderer/ore/ore_context.hpp"
 #include "rive/renderer/ore/ore_dispatch_bounds.hpp"
 #include "draw_bounds_shaders.rstb.hpp"
@@ -84,6 +85,7 @@ BindGroup* IndirectDrawBounds::groupFor(
   desc.storageBufferCount = count;
   desc.ubos = limits;
   desc.uboCount = 1;
+  const cmd::Unobserved unobserved;
   made.group = context.makeBindGroup(desc);
   if (made.group == nullptr)
     return nullptr;

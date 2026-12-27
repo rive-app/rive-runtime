@@ -8,6 +8,7 @@
 #include "rive/renderer/ore/ore_types.hpp"
 
 #include <atomic>
+#include <cstdint>
 #include <vector>
 
 namespace rive
@@ -58,9 +59,28 @@ inline std::atomic<CreationObserver*>& creationObserverSlot()
   return slot;
 }
 
+inline uint32_t& unobservedDepth()
+{
+  static thread_local uint32_t depth = 0;
+  return depth;
+}
+
+// Held while Ore makes what only it uses, which an observer would take for a
+// script's.
+class Unobserved
+{
+public:
+  Unobserved() { ++unobservedDepth(); }
+  ~Unobserved() { --unobservedDepth(); }
+  Unobserved(const Unobserved&) = delete;
+  Unobserved& operator=(const Unobserved&) = delete;
+};
+
 inline CreationObserver* creationObserver()
 {
-  return creationObserverSlot().load(std::memory_order_acquire);
+  return unobservedDepth() != 0
+             ? nullptr
+             : creationObserverSlot().load(std::memory_order_acquire);
 }
 
 inline void setCreationObserver(CreationObserver* observer)

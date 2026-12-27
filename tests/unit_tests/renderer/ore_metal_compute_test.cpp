@@ -24,6 +24,8 @@
 #include "rive/renderer/ore/ore_binding_map.hpp"
 #include "rive/renderer/ore/ore_buffer.hpp"
 #include "rive/renderer/ore/ore_context.hpp"
+#include "rive/renderer/ore/ore_dispatch_bounds.hpp"
+#include "rive/renderer/ore/ore_draw_bounds.hpp"
 #include "rive/renderer/ore/ore_render_pass.hpp"
 #include "rive/renderer/ore/ore_rstb_entry_bindings.hpp"
 #include "rive/renderer/ore/ore_rstb_workgroups.hpp"
@@ -8358,41 +8360,76 @@ void computeReplayedInline(TestingWindow* window)
 #endif // ORE_TEST_COMPUTE
 } // namespace
 
-TEST_CASE("ore's own shaders stay out of a creation observer", "[ore]")
+TEST_CASE("ore's own resources stay out of a creation observer", "[ore]")
 {
   struct Counting : ore::cmd::CreationObserver
   {
-    int assets = 0;
+    int made = 0;
+    int layouts = 0;
     void onShaderAsset(const ShaderAsset&, const std::vector<RstbEntryView>&)
         override
     {
-      assets++;
+      made++;
+    }
+    void onShaderModule(const ShaderModule*, const ShaderModuleDesc&) override
+    {
+      made++;
+    }
+    void onBindGroupLayout(const BindGroupLayout*, const BindGroupLayoutDesc&)
+        override
+    {
+      layouts++;
+    }
+    void onComputePipeline(const ComputePipeline*, const ComputePipelineDesc&)
+        override
+    {
+      made++;
+    }
+    void onBindGroup(const BindGroup*, const BindGroupDesc&) override
+    {
+      made++;
     }
   } observer;
+  ReplayCaps caps;
+  caps.shaderTarget = ShaderTarget::msl;
+  ore::cmd::DeferredOreContext ctx(caps);
+  BufferDesc argsDesc{};
+  argsDesc.usage = BufferUsage::storage;
+  argsDesc.size = 16;
+  rcp<Buffer> args = ctx.makeBuffer(argsDesc);
+  REQUIRE(args != nullptr);
+
+  ore::cmd::setCreationObserver(&observer);
+  DispatchBounds dispatches;
+  const bool dispatchBound = dispatches.prepare(ctx);
+  IndirectDrawBounds draws;
+  const bool drawBound = draws.reserve(ctx, nullptr, args.get(), 0, {})
+                             .buffer != nullptr;
+  const int madeByOre = observer.made;
   ShaderAsset asset;
-  REQUIRE(decodeBareRstb(
+  const bool decoded = decodeBareRstb(
       asset,
       ore_compute_shaders::kShaderData,
-      ore_compute_shaders::kShaderOffsets[1]));
-  auto visit = [](const ShaderModuleDesc&,
-                  uint32_t,
-                  uint32_t,
-                  const std::vector<RstbEntryView>&) { return true; };
-  ore::cmd::setCreationObserver(&observer);
-  const bool asScript = visitShaderAssetModules(
+      ore_compute_shaders::kShaderOffsets[1]);
+  const bool visited = visitShaderAssetModules(
       ShaderTarget::msl,
       asset,
-      visit);
-  const bool asOre = visitShaderAssetModules(
-      ShaderTarget::msl,
-      asset,
-      visit,
-      true,
-      false);
+      [&](const ShaderModuleDesc& desc,
+          uint32_t,
+          uint32_t,
+          const std::vector<RstbEntryView>&) {
+        return ctx.makeShaderModule(desc) != nullptr;
+      });
   ore::cmd::setCreationObserver(nullptr);
-  CHECK(asScript);
-  CHECK(asOre);
-  CHECK(observer.assets == 1);
+
+  CHECK(dispatchBound);
+  CHECK(drawBound);
+  CHECK(madeByOre == 0);
+  // One a kernel, as scripts share layouts with them.
+  CHECK(observer.layouts == 2);
+  CHECK(decoded);
+  CHECK(visited);
+  CHECK(observer.made == 2);
 }
 
 #if defined(ORE_BACKEND_METAL)
