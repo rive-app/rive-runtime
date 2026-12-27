@@ -563,10 +563,9 @@ float Text::fitFontScale(float boxWidth, float boxHeight)
   float maxSize = 0.0f;
   for (TextValueRun* valueRun : m_allRuns)
   {
-    TextStylePaint* style = valueRun->style();
-    if (style != nullptr && style->font() != nullptr &&
-        !valueRun->text().empty())
+    if (valueRun->isShaped())
     {
+      TextStylePaint* style = valueRun->style();
       // No scale turns inf finite (inf * 0 is NaN). std::max drops NaN.
       if (std::isinf(style->fontSize()))
       {
@@ -2441,9 +2440,7 @@ bool Text::makeStyled(
   size_t styledRuns = 0;
   for (auto valueRun : m_allRuns)
   {
-    auto style = valueRun->style();
-    if (style != nullptr && style->font() != nullptr &&
-        !valueRun->text().empty())
+    if (valueRun->isShaped())
     {
       textBytes += valueRun->text().size();
       styledRuns++;
@@ -2453,13 +2450,13 @@ bool Text::makeStyled(
   uint16_t runIndex = 0;
   for (auto valueRun : m_allRuns)
   {
-    auto style = valueRun->style();
-    const std::string& text = valueRun->text();
-    if (style == nullptr || style->font() == nullptr || text.empty())
+    if (!valueRun->isShaped())
     {
       runIndex++;
       continue;
     }
+    auto style = valueRun->style();
+    const std::string& text = valueRun->text();
     // A custom line height (>= 0) is an absolute value that overrides the
     // font-metric spacing, so it must scale with the font to keep
     // fitFontScale a true uniform scale of the authored layout. The -1

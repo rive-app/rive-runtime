@@ -865,6 +865,34 @@ TEST_CASE("range mapper maps words", "[text]")
   REQUIRE(rangeMapper.unitCount() == 4);
 }
 
+TEST_CASE("a run modifier range follows only the runs shaped", "[text]")
+{
+  auto file = ReadRiveFile("assets/modifier_to_run.riv");
+  auto artboard = file->artboard();
+  auto text = artboard->find<rive::Text>("Characters");
+  REQUIRE(text != nullptr);
+  auto group = text->modifierGroups()[0];
+  auto run = group->ranges()[0]->run();
+  REQUIRE(run->offset() == 4);
+
+  text->runs()[0]->style(nullptr);
+  text->markShapeDirty();
+  artboard->advance(0.0f);
+  CHECK(run->offset() == 0);
+  for (int i = 0; i < 22; i++)
+  {
+    CHECK((group->coverage(i) != 0.0f) == (i < 5));
+  }
+
+  run->style(nullptr);
+  text->markShapeDirty();
+  artboard->advance(0.0f);
+  for (int i = 0; i < 17; i++)
+  {
+    CHECK(group->coverage(i) == 0.0f);
+  }
+}
+
 TEST_CASE("run modifier ranges select runs", "[text]")
 {
   auto file = ReadRiveFile("assets/modifier_to_run.riv");

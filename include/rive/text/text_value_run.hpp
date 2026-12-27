@@ -71,6 +71,8 @@ public:
     }
     return m_length;
   }
+  /// Whether the text shapes this run. One with no font or no text is left out.
+  bool isShaped();
   uint32_t offset() const;
 
   // Reset stored data for hit testing the run.

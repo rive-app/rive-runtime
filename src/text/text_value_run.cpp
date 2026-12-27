@@ -136,6 +136,12 @@ void TextValueRun::resolveStyle()
   }
 }
 
+bool TextValueRun::isShaped()
+{
+  TextStylePaint* paint = style();
+  return paint != nullptr && paint->font() != nullptr && !text().empty();
+}
+
 uint32_t TextValueRun::offset() const
 {
 #ifdef WITH_RIVE_TEXT
@@ -148,7 +154,10 @@ uint32_t TextValueRun::offset() const
     {
       break;
     }
-    offset += run->length();
+    if (run->isShaped())
+    {
+      offset += run->length();
+    }
   }
   return offset;
 #else

@@ -68,6 +68,10 @@ void TextModifierRange::computeRange(
   uint32_t end = (uint32_t)text.size();
   if (m_run != nullptr)
   {
+    if (!m_run->isShaped())
+    {
+      return;
+    }
     start = m_run->offset();
     end = start + m_run->length();
   }
