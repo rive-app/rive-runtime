@@ -19,6 +19,7 @@ private:
   TransformComponent* m_Target = nullptr;
 #ifdef WITH_RIVE_EDITOR
   CoreHandle m_TargetHandle;
+  bool m_targetChanged = false;
 #endif
 
 protected:
@@ -32,6 +33,7 @@ protected:
 
 public:
   void setTargetForEditor(TransformComponent* t);
+  void targetRelinkedForEditor();
 
 protected:
 #else

@@ -65,14 +65,16 @@ StatusCode Tendon::onAddedClean(CoreContext* context)
 #ifdef WITH_RIVE_EDITOR
 void Tendon::resolveBone(CoreContext* context)
 {
-  if (bone() != nullptr)
-  {
-    return;
-  }
   auto* core = context->resolve(boneId());
-  if (core != nullptr && core->is<Bone>())
+  auto* found = core != nullptr && core->is<Bone>() ? core->as<Bone>()
+                                                    : nullptr;
+  if (found != nullptr && found->artboard() != artboard())
   {
-    setBoneForEditor(static_cast<Bone*>(core));
+    found = nullptr;
+  }
+  if (found != bone())
+  {
+    setBoneForEditor(found);
     bindingChangedForEditor();
   }
 }

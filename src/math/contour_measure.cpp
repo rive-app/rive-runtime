@@ -177,6 +177,15 @@ static float ratioWithin(float from, float to, float distance)
   return std::isfinite(to) ? (distance - from) / (to - from) : 0.0f;
 }
 
+static Vec2D direction(Vec2D from, Vec2D to)
+{
+  const Vec2D whole = to - from;
+  if (std::isfinite(whole.lengthSquared()))
+    return whole.normalized();
+  // Squaring overflows, and so may subtracting unless each is halved.
+  return ((to * 0.5f - from * 0.5f) * 1e-20f).normalized();
+}
+
 ContourMeasure::PosTan ContourMeasure::getPosTan(float distance) const
 {
   // specal-case end of the contour
@@ -210,8 +219,8 @@ ContourMeasure::PosTan ContourMeasure::getPosTan(float distance) const
     auto p0 = m_points[seg.m_ptIndex + 0];
     auto p1 = m_points[seg.m_ptIndex + 1];
     return {
-        Vec2D::lerp(p0, p1, relD),
-        (p1 - p0).normalized(),
+        relD == 0 ? p0 : Vec2D::lerp(p0, p1, relD),
+        direction(p0, p1),
     };
   }
 

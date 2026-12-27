@@ -10,7 +10,6 @@ class TextFollowPathModifier : public TextFollowPathModifierBase
 {
 public:
   void buildDependencies() override;
-  StatusCode onAddedClean(CoreContext* context) override;
   void update(ComponentDirt value) override;
 
   void reset(const Mat2D* inverseText);

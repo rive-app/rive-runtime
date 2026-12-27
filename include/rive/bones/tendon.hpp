@@ -42,7 +42,7 @@ public:
   // exactly once; coop hydration can deliver a Tendon before its
   // Bone (bone added in a later batch, or an out-of-order single
   // batch where Pass-1 creation order puts the Tendon ahead of the
-  // Bone). No-op if `m_Bone` is already set — editor_native's
+  // Bone). Lets go of a bone in another artboard. editor_native's
   // `finalizeBatch` calls this across every Tendon before
   // `Skin::buildDependencies` runs, so a null `m_Bone` after Pass 3
   // is recoverable instead of crashing.

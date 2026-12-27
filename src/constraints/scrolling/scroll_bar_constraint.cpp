@@ -42,6 +42,10 @@ float ScrollBarConstraint::computedThumbHeight()
 std::vector<DraggableProxy*> ScrollBarConstraint::draggables()
 {
   std::vector<DraggableProxy*> items;
+  if (m_scrollConstraint == nullptr)
+  {
+    return items;
+  }
   ThumbDraggableProxy* thumbProxy = nullptr;
   if (parent()->is<LayoutComponent>())
   {

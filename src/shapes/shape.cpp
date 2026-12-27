@@ -41,10 +41,24 @@ void Shape::removePath(Path* path)
   m_Paths.erase(
       std::remove(m_Paths.begin(), m_Paths.end(), path),
       m_Paths.end());
+  markWorldBoundsDirty();
+  m_LocalBoundsClean = false;
   invalidateIntrinsicBounds();
+  // Only the composer, as what depends on it may be freed.
+  m_PathComposer.addDirt(ComponentDirt::Path);
 }
 
 #ifdef WITH_RIVE_EDITOR
+void Shape::pathsRelinkedForEditor()
+{
+  if (m_PathComposer.hasDirt(ComponentDirt::Path))
+  {
+    pathChanged();
+    // Already dirty, so that did not reach what depends on it.
+    m_PathComposer.pathCollapseChanged();
+  }
+}
+
 void Shape::releasePathsForEditor()
 {
   while (!m_Paths.empty())
@@ -330,27 +344,6 @@ void Shape::buildDependencies()
   if (artboard() != nullptr)
   {
     m_PathComposer.setArtboardForEditor(artboard());
-  }
-  // PathComposer isn't an arena Core (lives as a value member of
-  // Shape), so editor_native's Pass B-prep-dependents `forEachLive`
-  // sweep doesn't reach it — its `m_Dependents` accumulates entries
-  // across batches and never gets cleaned. Components that depend
-  // on PathComposer (e.g. ClippingShape, via
-  // `shape->pathComposer()->addDependent(this)` in their
-  // buildDependencies) leave dangling pointers after they're freed,
-  // and the next dirt cascade through pathComposer crashes on the
-  // stale entries. Mirror Pass B-prep's effect here so PathComposer
-  // also starts each batch with a clean dependents list — Pass B's
-  // buildDependencies loop re-adds the live edges (this calls
-  // `PathComposer::buildDependencies` below, and per-type editor
-  // overrides like `ClippingShape`, `Feather`, `FollowPathConstraint`,
-  // `TextFollowPathModifier` re-register themselves in their own
-  // buildDependencies calls).
-  // Runtime imports build this graph once, in file order. Clearing here
-  // can erase a clip's edge when its source shape follows it in the file.
-  if (editorArena() != nullptr)
-  {
-    m_PathComposer.editorClearDependents();
   }
 #endif
   m_PathComposer.buildDependencies();

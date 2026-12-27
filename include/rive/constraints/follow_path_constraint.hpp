@@ -10,7 +10,6 @@ class FollowPathConstraint : public FollowPathConstraintBase
 public:
   void distanceChanged() override;
   void orientChanged() override;
-  StatusCode onAddedClean(CoreContext* context) override;
   const Mat2D targetTransform(float distanceOffset = 1.0) const;
   void constrain(TransformComponent* component) override;
   void update(ComponentDirt value) override;

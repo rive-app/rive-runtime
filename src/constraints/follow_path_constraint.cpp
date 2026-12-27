@@ -143,34 +143,13 @@ void FollowPathConstraint::update(ComponentDirt value)
   {
     paths.push_back(tgt->as<Path>());
   }
-  if (paths.size() > 0)
+  m_rawPath.rewind();
+  for (auto path : paths)
   {
-    m_rawPath.rewind();
-    for (auto path : paths)
-    {
-      m_rawPath.addPath(path->rawPath(), &path->pathTransform());
-    }
-
-    m_pathMeasure = PathMeasure(&m_rawPath);
+    m_rawPath.addPath(path->rawPath(), &path->pathTransform());
   }
-}
 
-StatusCode FollowPathConstraint::onAddedClean(CoreContext* context)
-{
-  if (auto* tgt = target())
-  {
-    if (tgt->is<Shape>())
-    {
-      Shape* shape = static_cast<Shape*>(tgt);
-      shape->addFlags(PathFlags::followPath);
-    }
-    else if (tgt->is<Path>())
-    {
-      Path* path = static_cast<Path*>(tgt);
-      path->addFlags(PathFlags::followPath);
-    }
-  }
-  return Super::onAddedClean(context);
+  m_pathMeasure = PathMeasure(&m_rawPath);
 }
 
 void FollowPathConstraint::buildDependencies()
@@ -184,11 +163,13 @@ void FollowPathConstraint::buildDependencies()
   {
     // Follow path should update after the target's path composer.
     Shape* shape = static_cast<Shape*>(tgt);
+    shape->addFlags(PathFlags::followPath);
     shape->pathComposer()->addDependent(this);
   }
   else if (tgt != nullptr && tgt->is<Path>())
   {
     Path* path = static_cast<Path*>(tgt);
+    path->addFlags(PathFlags::followPath);
     Shape* shape = path->shape();
     if (shape != nullptr)
     {

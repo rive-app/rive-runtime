@@ -13,6 +13,10 @@ void ThumbDraggableProxy::takeDrag(float timeStamp)
   }
   barDragging(true);
   auto scroll = m_constraint->scrollConstraint();
+  if (scroll == nullptr)
+  {
+    return;
+  }
   scroll->isScrollBarDragging(true);
   if (scroll->physics() != nullptr)
   {
@@ -70,6 +74,10 @@ void ThumbDraggableProxy::endBarDrag()
   }
   barDragging(false);
   auto scroll = m_constraint->scrollConstraint();
+  if (scroll == nullptr)
+  {
+    return;
+  }
   scroll->isScrollBarDragging(false);
   scroll->clearVelocity();
 }

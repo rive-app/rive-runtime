@@ -62,6 +62,8 @@ public:
   void addToRawPath(RawPath& rawPath, const Mat2D* transform);
   std::vector<Path*>& paths() { return m_Paths; }
 #ifdef WITH_RIVE_EDITOR
+  // Dirties what depends on the paths, once that is linked again.
+  void pathsRelinkedForEditor();
   void releasePathsForEditor();
 #endif
 

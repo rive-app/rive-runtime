@@ -16,12 +16,14 @@ void TextFollowPathModifier::buildDependencies()
   if (tgt != nullptr && tgt->is<Shape>())
   {
     Shape* shape = static_cast<Shape*>(tgt);
+    shape->addFlags(PathFlags::followPath);
     shape->pathComposer()->addDependent(this);
   }
 
   else if (tgt != nullptr && tgt->is<Path>())
   {
     Path* path = static_cast<Path*>(tgt);
+    path->addFlags(PathFlags::followPath);
     path->addDependent(this);
   }
 
@@ -30,24 +32,6 @@ void TextFollowPathModifier::buildDependencies()
   {
     addDependent(text);
   }
-}
-
-StatusCode TextFollowPathModifier::onAddedClean(CoreContext* context)
-{
-  if (auto* tgt = target())
-  {
-    if (tgt->is<Shape>())
-    {
-      Shape* shape = static_cast<Shape*>(tgt);
-      shape->addFlags(PathFlags::followPath);
-    }
-    else if (tgt->is<Path>())
-    {
-      Path* path = static_cast<Path*>(tgt);
-      path->addFlags(PathFlags::followPath);
-    }
-  }
-  return Super::onAddedClean(context);
 }
 
 void TextFollowPathModifier::update(ComponentDirt value)
