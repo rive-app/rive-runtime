@@ -95,6 +95,14 @@ BindingMap bindingMapForEntries(
     const ShaderModule* fragment,
     const char* fragmentEntry);
 
+// The stages whose slots in `bindingMapForEntries`' map are only what their
+// entry point binds; an older bake's stage keeps its whole file's.
+uint8_t stagesNarrowedToEntries(
+    const ShaderModule* vertex,
+    const char* vertexEntry,
+    const ShaderModule* fragment,
+    const char* fragmentEntry);
+
 // Moves a pipeline's map from the file's numbers, which layouts keep, to the
 // registers each stage's entry reads, where a bake numbered them per entry.
 void applyEntryRegisters(

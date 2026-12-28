@@ -1614,12 +1614,15 @@ rcp<Pipeline> ContextGL::makePipeline(
             LayoutSlots::ignored,
             &err) ||
         // A bake that does not say what its entries bind maps its whole file.
-        (pipeline->m_entryUseKnown &&
-         !validateGLBindingPoints(
-             pipeline->m_bindingMap,
-             m_bindingPoints,
-             BindingMap::kStageVertex | BindingMap::kStageFragment,
-             &err)) ||
+        !validateGLBindingPoints(
+            pipeline->m_bindingMap,
+            m_bindingPoints,
+            stagesNarrowedToEntries(
+                desc.vertexModule,
+                desc.vertexEntryPoint,
+                desc.fragmentModule,
+                desc.fragmentEntryPoint),
+            &err) ||
         !validateUnclippedDepth(this, desc, &err))
     {
       if (outError)

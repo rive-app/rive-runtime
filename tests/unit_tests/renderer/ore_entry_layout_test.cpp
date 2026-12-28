@@ -647,6 +647,42 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "only a stage whose bake records its entry's use is narrowed to it",
+    "[ore][entry_layout]")
+{
+  const uint8_t kVertex = BindingMap::kStageVertex;
+  const uint8_t kFragment = BindingMap::kStageFragment;
+  Shader shader;
+  Shader old(false);
+  // Another file, as its texture is of another sample type.
+  Shader other(true, TextureSampleType::Uint);
+  Shader otherOld(false, TextureSampleType::Uint);
+  const auto stages = [](Shader& vertex, Shader& fragment) {
+    return stagesNarrowedToEntries(&vertex, "vs_tri", &fragment, "fs_tint");
+  };
+  CHECK(stages(shader, shader) == (kVertex | kFragment));
+  CHECK(stages(shader, other) == (kVertex | kFragment));
+  CHECK(stages(old, old) == 0);
+  CHECK(stages(old, otherOld) == 0);
+  CHECK(stages(shader, otherOld) == kVertex);
+  CHECK(stages(old, other) == kFragment);
+  // One file's map is narrowed for both stages or for neither.
+  CHECK(stages(shader, old) == 0);
+
+  // The older vertex file keeps its unused texture, the fragment stage does
+  // not gain it.
+  const BindingMap map = bindingMapForEntries(
+      &old,
+      "vs_tri",
+      &other,
+      "fs_tint");
+  const BindingMap::Entry* texture = map.lookupEntry(0, 1);
+  REQUIRE(texture != nullptr);
+  CHECK(texture->backendSlot[0] != BindingMap::kAbsent);
+  CHECK(texture->backendSlot[1] == BindingMap::kAbsent);
+}
+
+TEST_CASE(
     "a derived layout binds only what the entry points bind",
     "[ore][entry_layout]")
 {

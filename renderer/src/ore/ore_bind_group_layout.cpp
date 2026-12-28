@@ -261,6 +261,25 @@ BindingMap bindingMapForEntries(
   return merged;
 }
 
+uint8_t stagesNarrowedToEntries(
+    const ShaderModule* vertex,
+    const char* vertexEntry,
+    const ShaderModule* fragment,
+    const char* fragmentEntry)
+{
+  if (entryUseKnown(vertex, vertexEntry, fragment, fragmentEntry))
+    return BindingMap::kStageVertex | BindingMap::kStageFragment;
+  // One file's map narrows for both stages or for neither.
+  if (stagesFromOneFile(vertex, fragment))
+    return 0;
+  uint8_t stages = 0;
+  if (vertex->entryBindings(vertexEntry) != nullptr)
+    stages |= BindingMap::kStageVertex;
+  if (fragment->entryBindings(fragmentEntry) != nullptr)
+    stages |= BindingMap::kStageFragment;
+  return stages;
+}
+
 void applyEntryRegisters(
     BindingMap& map,
     const ShaderModule* vertex,
