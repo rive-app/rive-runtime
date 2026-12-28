@@ -33,6 +33,16 @@ struct PrelinkedAotModule
   bool hardwareBounds;
 };
 
+// What RiveScripts.framework exports per module, under aotFrameworkSymbol().
+struct AotFrameworkModule
+{
+  uint32_t version;
+  PrelinkedAotModule module;
+};
+// Raise when code compiled for an earlier runtime can no longer run here, or
+// when either struct above changes.
+constexpr uint32_t kAotFrameworkVersion = 1;
+
 void registerPrelinkedAotModule(const PrelinkedAotModule& module);
 const PrelinkedAotModule* findPrelinkedAotModule(
     uint64_t moduleKey,

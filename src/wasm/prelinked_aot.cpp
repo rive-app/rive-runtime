@@ -12,6 +12,11 @@
 #include "wasm_export.h"
 #include <cstdio>
 #include <cstring>
+#ifdef __APPLE__
+#include "rive/wasm/aot_artifact.hpp"
+#include <dlfcn.h>
+#define RIVE_AOT_FRAMEWORK 1
+#endif
 #endif
 
 #include <vector>
@@ -31,6 +36,56 @@ void registerPrelinkedAotModule(const PrelinkedAotModule& module)
   prelinkedRegistry().push_back(module);
 }
 
+#ifdef RIVE_AOT_FRAMEWORK
+static const PrelinkedAotModule* findFrameworkModule(
+    uint64_t moduleKey,
+    size_t wasmSize,
+    bool hardwareBounds)
+{
+  static void* const framework = []() {
+    std::string name = kAotFrameworkName;
+    return dlopen(
+        ("@rpath/" + name + ".framework/" + name).c_str(),
+        RTLD_LAZY | RTLD_LOCAL);
+  }();
+  if (framework == nullptr)
+  {
+    return nullptr;
+  }
+  std::string symbol = aotFrameworkSymbol(moduleKey, hardwareBounds);
+  auto found = (const AotFrameworkModule*)dlsym(framework, symbol.c_str());
+  bool matches = found != nullptr && found->version == kAotFrameworkVersion;
+  if (matches && found->module.wasmSize == wasmSize)
+  {
+    return &found->module;
+  }
+  // The caller tries the checked code next, so only that miss is final.
+  if (hardwareBounds)
+  {
+    return nullptr;
+  }
+  if (found != nullptr && !matches)
+  {
+    fprintf(
+        stderr,
+        "wasm aot: %s is version %u and this runtime takes %u; "
+        "run the rive aot that matches this runtime\n",
+        kAotFrameworkName,
+        found->version,
+        kAotFrameworkVersion);
+  }
+  else
+  {
+    fprintf(
+        stderr,
+        "wasm aot: %s has no code for module %016llx; run rive aot again\n",
+        kAotFrameworkName,
+        (unsigned long long)moduleKey);
+  }
+  return nullptr;
+}
+#endif
+
 const PrelinkedAotModule* findPrelinkedAotModule(
     uint64_t moduleKey,
     size_t wasmSize,
@@ -44,7 +99,11 @@ const PrelinkedAotModule* findPrelinkedAotModule(
       return &module;
     }
   }
+#ifdef RIVE_AOT_FRAMEWORK
+  return findFrameworkModule(moduleKey, wasmSize, hardwareBounds);
+#else
   return nullptr;
+#endif
 }
 
 #if !defined(__EMSCRIPTEN__) && WASM_ENABLE_PRELINKED_AOT != 0

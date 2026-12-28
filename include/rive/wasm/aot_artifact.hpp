@@ -77,6 +77,21 @@ inline std::string aotLibraryName(uint64_t moduleKey, const char* species = "")
 constexpr const char* kAotLibraryBegin = "rive_aot";
 constexpr const char* kAotLibraryEnd = "rive_aot_end";
 
+// The framework an iOS app ships its compiled modules in, and the symbol each
+// one is found by.
+constexpr const char* kAotFrameworkName = "RiveScripts";
+inline std::string aotFrameworkSymbol(uint64_t moduleKey, bool hardwareBounds)
+{
+  char name[64];
+  snprintf(
+      name,
+      sizeof(name),
+      "rive_aot_%016llx%s",
+      (unsigned long long)moduleKey,
+      hardwareBounds ? "_hw" : "");
+  return name;
+}
+
 // The pristine module wamrc compiles artifacts from.
 inline std::string wasmModuleName(uint64_t moduleKey)
 {
