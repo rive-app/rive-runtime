@@ -22,7 +22,7 @@ using namespace rive::ore::cmd;
 
 namespace
 {
-// What real bakes mark every row with.
+// What an older bake marks every row but a storage one with.
 constexpr uint8_t kAll = BindingMap::kStageVertex | BindingMap::kStageFragment |
                          BindingMap::kStageCompute;
 
@@ -760,6 +760,73 @@ TEST_CASE(
       validate("fs_tint", picture.get()),
       "layout has no entry for this binding"));
   CHECK(!validate("fs_picture", nullptr).empty());
+}
+
+TEST_CASE(
+    "a layout shows a binding to the stages the pipeline's entry points read "
+    "it from",
+    "[ore][entry_layout]")
+{
+  // A uniform the fragment stage reads, and the vertex stage in `vs_lit`.
+  struct Staged : ShaderModule
+  {
+    Staged(bool withUse)
+    {
+      m_bindingMap.push(
+          row(0,
+              0,
+              ResourceKind::UniformBuffer,
+              BindingMap::kStageVertex | BindingMap::kStageFragment));
+      m_bindingMap.finalize();
+      m_bindingMap.computeLayoutIds();
+      if (withUse)
+      {
+        m_entryBindings = {
+            uses(0, "vs_tri", {}),
+            uses(0, "vs_lit", {0x0000}),
+            uses(1, "fs_tint", {0x0000})};
+      }
+    }
+  };
+  Staged shader(true);
+  Staged old(false);
+  DeferredOreContext ctx(nullptr);
+  BindingMap fragmentOnly;
+  fragmentOnly.push(
+      row(0, 0, ResourceKind::UniformBuffer, BindingMap::kStageFragment));
+  fragmentOnly.finalize();
+  auto layout = makeBindGroupLayoutFromBindingMap(ctx, fragmentOnly, 0);
+  // What a pipeline of `module` with the layout is refused for; a null
+  // fragment entry point leaves the stage out.
+  auto refusal = [&](Staged& module,
+                     const char* vertexEntry,
+                     const char* fragmentEntry = "fs_tint") {
+    Staged* fragment = fragmentEntry != nullptr ? &module : nullptr;
+    BindGroupLayout* layouts[] = {layout.get()};
+    PipelineDesc desc;
+    desc.vertexModule = &module;
+    desc.vertexEntryPoint = vertexEntry;
+    desc.fragmentModule = fragment;
+    desc.fragmentEntryPoint = fragmentEntry;
+    desc.bindGroupLayouts = layouts;
+    desc.bindGroupLayoutCount = 1;
+    std::string error;
+    validatePipelineLayouts(
+        desc,
+        bindingMapForEntries(&module, vertexEntry, fragment, fragmentEntry),
+        &error);
+    return error;
+  };
+  const char* hidden = "hides this binding from the vertex stage";
+
+  // Another vertex entry point of the file reads it, which this draw leaves
+  // out.
+  CHECK(refusal(shader, "vs_tri").empty());
+  CHECK(contains(refusal(shader, "vs_lit"), hidden));
+  CHECK(refusal(shader, "vs_tri", nullptr).empty());
+  CHECK(contains(refusal(shader, "vs_lit", nullptr), hidden));
+  // An older bake does not say which entry point reads it.
+  CHECK(contains(refusal(old, "vs_tri"), hidden));
 }
 
 TEST_CASE(

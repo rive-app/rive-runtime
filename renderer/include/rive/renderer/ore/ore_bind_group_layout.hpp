@@ -188,6 +188,13 @@ bool validateLayoutsAgainstBindingMap(
     uint32_t layoutCount,
     std::string* outError);
 
+// The same for a draw's layouts, held to the stages its own entry points read
+// each binding from where the bake records them, as WebGPU holds them.
+bool validatePipelineLayouts(
+    const PipelineDesc& desc,
+    const BindingMap& map,
+    std::string* outError);
+
 // Buffers, textures and samplers each number their native slots apart.
 enum class SlotSpace : uint8_t
 {

@@ -653,13 +653,6 @@ static std::string bindingTag(uint32_t group, uint32_t binding)
          std::to_string(binding) + ")";
 }
 
-static std::string hexString(uint32_t value)
-{
-  char hex[9];
-  snprintf(hex, sizeof(hex), "%x", value);
-  return hex;
-}
-
 // A device reads no defined value from an integer texture through a float
 // declaration, or from a float one through an integer declaration.
 static bool integerSampleTypesAgree(
@@ -829,15 +822,18 @@ bool validateLayoutsAgainstBindingMap(
 
     // Visibility narrower than the shader's stageMask is rejected.
     // Layout broader than shader is fine (allowed by WebGPU spec).
-    const uint8_t shaderStageMask = shaderEntry.stageMask;
-    const uint8_t layoutVisibility = layoutEntry->visibility.mask;
-    if ((shaderStageMask & ~layoutVisibility) != 0)
+    const uint8_t hidden = shaderEntry.stageMask &
+                           ~layoutEntry->visibility.mask;
+    if (hidden != 0)
     {
+      const char* stage = hidden & BindingMap::kStageVertex     ? "vertex"
+                          : hidden & BindingMap::kStageFragment ? "fragment"
+                                                                : "compute";
       return fail(
-          bindingTag(group, binding) + ": layout visibility 0x" +
-          hexString(layoutVisibility) +
-          " missing stages required by shader (stageMask=0x" +
-          hexString(shaderStageMask) + ")");
+          bindingTag(group, binding) +
+          ": the layout hides this binding from the " + stage +
+          " stage, which reads it; build the layout from a shader that reads "
+          "it there, or use the pipeline's own getBindGroupLayout");
     }
 
     // A bind is held to the layout's minimum, so one under the shader's
@@ -1555,6 +1551,42 @@ bool validateColorTargets(const PipelineDesc& desc, std::string* outError)
   return true;
 }
 
+// `map` with each stage holding only what the pipeline's own entry point
+// reads, as WebGPU holds a layout's visibility to that and not to the file's.
+static BindingMap readByEntries(const PipelineDesc& desc, BindingMap map)
+{
+  const std::pair<const ShaderModule*, const char*> stages[] = {
+      {desc.vertexModule, desc.vertexEntryPoint},
+      {desc.fragmentModule, desc.fragmentEntryPoint},
+      {nullptr, nullptr}};
+  for (size_t stage = 0; stage < std::size(stages); ++stage)
+  {
+    const auto& [module, entry] = stages[stage];
+    map.replaceStage(
+        module != nullptr ? narrowedToEntry(module, entry) : BindingMap(),
+        static_cast<BindingMap::Stage>(stage),
+        BindingMap::StageRows::perResource);
+  }
+  return map;
+}
+
+bool validatePipelineLayouts(
+    const PipelineDesc& desc,
+    const BindingMap& map,
+    std::string* outError)
+{
+  const bool entriesKnown = entryUseKnown(
+      desc.vertexModule,
+      desc.vertexEntryPoint,
+      desc.fragmentModule,
+      desc.fragmentEntryPoint);
+  return validateLayoutsAgainstBindingMap(
+      entriesKnown ? readByEntries(desc, map) : map,
+      desc.bindGroupLayouts,
+      desc.bindGroupLayoutCount,
+      outError);
+}
+
 bool validatePipelineDesc(
     const PipelineDesc& desc,
     const BindingMap& mergedMap,
@@ -1576,11 +1608,7 @@ bool validatePipelineDesc(
   {
     return false;
   }
-  return validateLayoutsAgainstBindingMap(
-             mergedMap,
-             desc.bindGroupLayouts,
-             desc.bindGroupLayoutCount,
-             outError) &&
+  return validatePipelineLayouts(desc, mergedMap, outError) &&
          (layoutSlots == LayoutSlots::ignored || validateLayoutSlots(
                                                      mergedMap,
                                                      desc.bindGroupLayouts,

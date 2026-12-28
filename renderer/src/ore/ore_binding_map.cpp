@@ -354,7 +354,7 @@ void BindingMap::dropStorageStage(Stage stage)
   std::vector<uint8_t> changed;
   for (Entry& e : m_entries)
   {
-    // Every other kind is baked visible to all stages.
+    // Other kinds keep theirs, as an older bake shows them to every stage.
     const bool storage = e.kind == ResourceKind::StorageBufferRO ||
                          e.kind == ResourceKind::StorageBufferRW ||
                          e.kind == ResourceKind::StorageTexture;
