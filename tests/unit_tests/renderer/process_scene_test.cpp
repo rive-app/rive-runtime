@@ -412,6 +412,7 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
     Writer message(out, Kind::ack);
     message.pod(turn);
     message.pod<uint8_t>(stopped ? 1 : 0);
+    message.pod<uint8_t>(0);
     message.pod<uint32_t>(0);
     message.pod(cmd::SceneFrame::XR{});
     message.list(instances);
@@ -430,6 +431,7 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
   auto frame = [&](uint64_t turn, int list = -1, uint32_t bytes = 0) {
     Writer message(out, Kind::frame);
     message.pod(turn);
+    message.pod<uint8_t>(0);
     message.pod<uint8_t>(0);
     for (int i = 0; i < 11; i++)
     {
@@ -687,6 +689,7 @@ TEST_CASE("a scene's child process that lies", "[.scene-child-liar]")
               // Two changes, the first with a text it does not hold.
               Writer message(out, Kind::ack);
               message.pod(turn);
+              message.pod<uint8_t>(0);
               message.pod<uint8_t>(0);
               message.pod<uint32_t>(0);
               message.pod<uint32_t>(0);

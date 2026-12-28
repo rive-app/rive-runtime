@@ -387,6 +387,9 @@ public:
       std::chrono::microseconds patience = std::chrono::microseconds(0)) = 0;
   /// The frame last taken is the one the last flush asked for.
   virtual bool current() const = 0;
+  /// Steps since the lane's last frame recorded GPU passes, which its next
+  /// frame brings.
+  virtual bool holdsPasses() const { return false; }
 
   /// Marks the calling thread as an artboard lane's own, for good. Script
   /// VMs made on it take control's budget and heed it.

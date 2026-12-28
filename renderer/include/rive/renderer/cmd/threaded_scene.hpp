@@ -77,6 +77,8 @@ struct SceneFrame
   uint64_t turn = 0;
   bool stopped = false;
   bool drew = false;
+  // Passes recorded after the last frame wait for the next.
+  bool holdsPasses = false;
   XR xr;
   // How long the turn took the scene.
   uint32_t micros = 0;
@@ -257,6 +259,7 @@ public:
       std::chrono::microseconds patience) override;
   using ArtboardLane::draw;
   bool current() const override { return m_takenFrame >= m_frameTurn; }
+  bool holdsPasses() const override { return m_holdsPasses; }
   void grantXR(bool configures = true) override;
 
 protected:
@@ -438,6 +441,7 @@ private:
   // The newest frame taken drew into a canvas, which holds the host's frame
   // from when it is taken.
   bool m_takenHolds = false;
+  bool m_holdsPasses = false;
   // A frame was asked for since a draw last looked.
   bool m_asked = false;
   // One turn whose advances ask for no frame (see draw()): due, then begun

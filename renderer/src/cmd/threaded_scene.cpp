@@ -486,6 +486,7 @@ SceneFrame SceneBody::answer()
     }
   }
   finished.stopped = scriptsStopped(*m_file);
+  finished.holdsPasses = !m_recorder.oreSegments().empty();
   finished.micros = static_cast<uint32_t>(
       std::chrono::duration_cast<std::chrono::microseconds>(
           std::chrono::steady_clock::now() - m_began)
@@ -1247,6 +1248,7 @@ void SplicedScene::take(
     return;
   }
   m_heard = answer.turn;
+  m_holdsPasses = answer.holdsPasses;
   for (const SceneFrame::Instance& open : instances)
   {
     if (Hosted* found = hosted(open.id))

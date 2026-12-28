@@ -796,6 +796,7 @@ void ProcessScene::receive(const uint8_t* at)
       answer.drew = kind == Kind::frame;
       answer.turn = reader.pod<uint64_t>();
       answer.stopped = reader.pod<uint8_t>() != 0;
+      answer.holdsPasses = reader.pod<uint8_t>() != 0;
       answer.micros = reader.pod<uint32_t>();
       answer.xr = reader.pod<SceneFrame::XR>();
       // Small, and copied so they are aligned; the streams are read where
@@ -1420,6 +1421,7 @@ bool SceneChildRun::write(SceneFrame& frame)
   Writer message(m_head, frame.drew ? Kind::frame : Kind::ack);
   message.pod(frame.turn);
   message.pod(static_cast<uint8_t>(frame.stopped));
+  message.pod(static_cast<uint8_t>(frame.holdsPasses));
   message.pod(frame.micros);
   message.pod(frame.xr);
   message.list(frame.instances);
