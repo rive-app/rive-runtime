@@ -146,7 +146,6 @@ Artboard::Artboard(Factory* factory) : m_Factory(factory) { m_Clip = true; }
 
 Artboard::~Artboard()
 {
-  releaseDirtyOrder();
   // A body the import deferred and nothing decoded: none of it was imported,
   // so only its bytes go. What stood in for a body that failed goes too.
   if (ArtboardSourceState* state = m_sourceState.get())
@@ -1629,7 +1628,6 @@ bool Artboard::replaySourceDependencyOrder(const Artboard* source)
 
 void Artboard::sortDependencies()
 {
-  releaseDirtyOrder();
   // An instance replays its source's order instead of re-walking the graph;
   // see DependencyOrderEntry. Falls back to sorting whenever anything about
   // the instance doesn't line up.
@@ -2014,14 +2012,12 @@ void Artboard::onComponentDirty(Component* component)
   m_Dirt |= ComponentDirt::Components;
 
   auto order = component->graphOrder();
-  // Components outside the graph keep the unsorted order and are never
-  // visited by updateComponents.
-  if (order < m_DependencyOrder.size())
+  // Components outside the graph keep the unsorted order, whose block lies
+  // past the last one, and are never visited by updateComponents.
+  unsigned int block = order >> m_dirtyOrderShift;
+  if (block < 64)
   {
-    if (uint64_t* words = dirtyOrderWords())
-    {
-      words[order >> 6] |= uint64_t(1) << (order & 63);
-    }
+    m_dirtyOrder |= uint64_t(1) << block;
   }
 
   /// If the order of the component is less than the current dirt
@@ -2850,54 +2846,19 @@ void Artboard::verifyNoBindWorkBelow() const
 }
 #endif
 
-void Artboard::releaseDirtyOrder()
-{
-  if (m_DependencyOrder.size() > kInlineDirtyOrder)
-  {
-    delete[] dirtyOrderWords();
-  }
-  m_dirtyOrder = 0;
-}
-
 void Artboard::resetDirtyOrder()
 {
-  // Every slot starts marked: the order may be new, and components start
-  // filthy (or keep whatever dirt they had before the sort).
+  // The smallest power-of-two block that fits the order in 64 blocks.
   const size_t count = m_DependencyOrder.size();
-  if (count <= kInlineDirtyOrder)
+  unsigned int shift = 0;
+  while (((count + (size_t(1) << shift) - 1) >> shift) > 64)
   {
-    m_dirtyOrder = ~uint64_t(0);
-    return;
+    shift++;
   }
-  const size_t words = (count + 63) / 64;
-  auto* bits = new uint64_t[words];
-  std::fill(bits, bits + words, ~uint64_t(0));
-  m_dirtyOrder = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(bits));
-}
-
-unsigned int Artboard::nextDirtyOrder(unsigned int from, unsigned int count)
-    const
-{
-  const uint64_t* dirtyWords = dirtyOrderWords();
-  size_t word = from >> 6;
-  const size_t words = (count + 63) / 64;
-  if (dirtyWords == nullptr || word >= words)
-  {
-    return count;
-  }
-  uint64_t bits = dirtyWords[word] & (~uint64_t(0) << (from & 63));
-  while (bits == 0)
-  {
-    if (++word >= words)
-    {
-      return count;
-    }
-    bits = dirtyWords[word];
-  }
-  // The lowest set bit's index.
-  auto index = (unsigned int)(word << 6) +
-               (unsigned int)(63 - math::clz64(bits & (~bits + 1)));
-  return index < count ? index : count;
+  m_dirtyOrderShift = (uint8_t)shift;
+  // Every block starts marked: the order may be new, and components start
+  // filthy (or keep whatever dirt they had before the sort).
+  m_dirtyOrder = ~uint64_t(0);
 }
 
 bool Artboard::updateComponents()
@@ -2921,51 +2882,84 @@ bool Artboard::updateComponents()
     m_Dirt = m_Dirt & ~ComponentDirt::Components;
 
     // Track dirt depth here so that if something else marks
-    // dirty, we restart. Only the slots onComponentDirty marked are
-    // visited, in order; one dirtied during the pass after the current
-    // one is still reached, as its bit is read when the walk gets there.
-    for (unsigned int i = nextDirtyOrder(0, (unsigned int)count); i < count;
-         i = nextDirtyOrder(i + 1, (unsigned int)count))
+    // dirty, we restart. Each marked block is scanned in order, reading
+    // every component's dirt as the whole order once was; a block an
+    // update marks after the current one is reached when the walk gets
+    // there.
+    const unsigned int shift = m_dirtyOrderShift;
+    uint64_t blocks = m_dirtyOrder;
+    bool restart = false;
+    while (blocks != 0)
     {
-      dirtyOrderWords()[i >> 6] &= ~(uint64_t(1) << (i & 63));
+      // The lowest marked block.
+      auto block = (unsigned int)(63 - math::clz64(blocks & (~blocks + 1)));
+      unsigned int start = block << shift;
+      if (start >= count)
+      {
+        // resetDirtyOrder marks the blocks past the order's end too.
+        m_dirtyOrder &= ~(~uint64_t(0) << block);
+        break;
+      }
+      unsigned int end = std::min((unsigned int)count, (block + 1) << shift);
+      // A component that dirtied itself in its own update was marked after
+      // the scan read it, so its block stays marked for the next pass.
+      bool keepBlock = false;
+      for (unsigned int i = start; i < end; i++)
+      {
 #ifdef TESTING
-      sm_updateComponentVisits++;
+        sm_updateComponentVisits++;
 #endif
-      auto component = m_DependencyOrder[i];
-      m_DirtDepth = i;
-      auto d = component->m_Dirt;
-      if ((d & ComponentDirt::Collapsed) == ComponentDirt::Collapsed)
-      {
-        // Collapsed components aren't updated. The dirt stays, and
-        // uncollapsing marks the slot again (Component::collapse).
-        continue;
-      }
-      if (d == ComponentDirt::None)
-      {
-        continue;
-      }
-      component->m_Dirt = ComponentDirt::None;
+        auto component = m_DependencyOrder[i];
+        m_DirtDepth = i;
+        auto d = component->m_Dirt;
+        if ((d & ComponentDirt::Collapsed) == ComponentDirt::Collapsed)
+        {
+          // Collapsed components aren't updated. The dirt stays, and
+          // uncollapsing marks the block again (Component::collapse).
+          continue;
+        }
+        if (d == ComponentDirt::None)
+        {
+          continue;
+        }
+        component->m_Dirt = ComponentDirt::None;
 #ifdef WITH_RIVE_SCRIPTING
-      uint64_t serial = ++m_updateSerial;
+        uint64_t serial = ++m_updateSerial;
 #endif
-      component->update(d);
-      didUpdate = true;
+        component->update(d);
+        didUpdate = true;
 #ifdef WITH_RIVE_SCRIPTING
-      // Checked per component, as a scripted update earlier in this pass
-      // can be what starts tracking.
-      if (m_readTracker != nullptr && m_readTracker->isRead(i))
-      {
-        m_readTracker->updated(component, d, serial);
-      }
+        // Checked per component, as a scripted update earlier in this pass
+        // can be what starts tracking.
+        if (m_readTracker != nullptr && m_readTracker->isRead(i))
+        {
+          m_readTracker->updated(component, d, serial);
+        }
 #endif
 
-      // If the update changed the dirt depth by adding dirt
-      // to something before us (in the DAG), early out and
-      // re-run the update.
-      if (m_DirtDepth < i)
+        // If the update changed the dirt depth by adding dirt
+        // to something before us (in the DAG), early out and
+        // re-run the update. The block stays marked.
+        if (m_DirtDepth < i)
+        {
+          restart = true;
+          break;
+        }
+        if (component->m_Dirt != ComponentDirt::None)
+        {
+          keepBlock = true;
+        }
+      }
+      if (restart)
       {
         break;
       }
+      if (!keepBlock)
+      {
+        m_dirtyOrder &= ~(uint64_t(1) << block);
+      }
+      // Read again: the updates may have marked later blocks.
+      blocks = m_dirtyOrder & (~uint64_t(1) << block);
     }
     step++;
 #ifdef WITH_RIVE_SCRIPTING
@@ -2986,9 +2980,9 @@ bool Artboard::updateComponents()
   }
 #endif
 #ifdef TESTING
-  // Settled: whatever still has dirt is collapsed, or its slot is marked
+  // Settled: whatever still has dirt is collapsed, or its block is marked
   // for the next pass. A dirty component with neither was dirtied around
-  // onComponentDirty, and the bit walk above would never update it.
+  // onComponentDirty, and the block scan above would never update it.
   if (!hasDirt(ComponentDirt::Components))
   {
     for (unsigned int i = 0; i < count; i++)
@@ -2996,7 +2990,7 @@ bool Artboard::updateComponents()
       auto d = m_DependencyOrder[i]->m_Dirt;
       if (d != ComponentDirt::None &&
           (d & ComponentDirt::Collapsed) != ComponentDirt::Collapsed &&
-          (dirtyOrderWords()[i >> 6] & (uint64_t(1) << (i & 63))) == 0)
+          (m_dirtyOrder & (uint64_t(1) << (i >> m_dirtyOrderShift))) == 0)
       {
         fprintf(
             stderr,
@@ -6583,7 +6577,6 @@ void Artboard::editorPrepareForDestruction()
   m_advancingComponents.clear();
   leaveDirtyLayouts();
   m_host = nullptr;
-  releaseDirtyOrder();
   m_DependencyOrder.clear();
   m_editorResolver = nullptr;
   Component::editorPrepareForDestruction();

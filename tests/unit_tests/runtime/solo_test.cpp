@@ -128,7 +128,7 @@ TEST_CASE(
 
   // Green moved while hidden, alongside a move of the shown blue: blue
   // updates, green keeps its dirt until it is shown, and the update visits
-  // only what was dirtied, not the whole order.
+  // only the order blocks that were dirtied, not the whole order.
   auto scene = load();
   float blueX = scene.blue->worldTransform()[4];
   float greenX = scene.green->worldTransform()[4];
@@ -139,7 +139,9 @@ TEST_CASE(
   scene.artboard->advance(0.0f);
   auto visited = rive::Artboard::sm_updateComponentVisits.load() - visits;
   CHECK(visited > 0);
-  CHECK(visited <= rive::Artboard::sm_dirtNotifications.load() - notifications);
+  CHECK(
+      visited <= (rive::Artboard::sm_dirtNotifications.load() - notifications) *
+                     scene.artboard->dirtyOrderBlockSize());
   CHECK(visited < scene.artboard->dependencyOrder().size());
   CHECK(scene.blue->worldTransform()[4] == Approx(blueX + 10.0f));
   CHECK(scene.green->worldTransform()[4] == Approx(greenX));

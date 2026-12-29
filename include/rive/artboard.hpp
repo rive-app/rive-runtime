@@ -159,11 +159,11 @@ private:
   // lists aren't here at all -- they are source-only, so they live in
   // m_sourceState.
   std::vector<Component*> m_DependencyOrder;
-  // One bit per m_DependencyOrder slot, set when that component is dirtied
-  // (onComponentDirty), so updateComponents visits only the dirty ones
-  // instead of reading every component's dirt. For an order of up to
-  // kInlineDirtyOrder components this word holds the bits; for a longer one
-  // it holds the address of (size + 63) / 64 words. See dirtyOrderWords.
+  // One bit per block of 1 << m_dirtyOrderShift consecutive
+  // m_DependencyOrder slots, set when a component in the block is dirtied
+  // (onComponentDirty), so updateComponents reads the dirt of only the
+  // blocks that hold some. Blocks are sized so that 64 cover the order: one
+  // slot each for an order of up to 64 components.
   uint64_t m_dirtyOrder = 0;
   std::vector<Drawable*> m_Drawables;
   LazyVector<ClippingShape*> m_clippingShapes;
@@ -203,25 +203,11 @@ private:
   // Marks this artboard and the ones hosting it as having bind work below,
   // up to the first that already is.
   void markBindWork();
-  static constexpr size_t kInlineDirtyOrder = 64;
-  // The words holding m_dirtyOrder's bits. Null only while the order is
-  // being rebuilt (between releaseDirtyOrder and resetDirtyOrder).
-  uint64_t* dirtyOrderWords() const
-  {
-    if (m_DependencyOrder.size() <= kInlineDirtyOrder)
-    {
-      return const_cast<uint64_t*>(&m_dirtyOrder);
-    }
-    return reinterpret_cast<uint64_t*>(static_cast<uintptr_t>(m_dirtyOrder));
-  }
-  // Frees the words of a long order. Call before m_DependencyOrder changes,
-  // as which kind m_dirtyOrder holds follows the order's size. Leaves it 0,
-  // which reads as no bits and as no words.
-  void releaseDirtyOrder();
-  // Sizes the bits for the current order, with every slot marked.
+  // log2 of how many order slots share one bit of m_dirtyOrder. Sits in
+  // padding.
+  uint8_t m_dirtyOrderShift = 0;
+  // Sizes the blocks for the current order, with every block marked.
   void resetDirtyOrder();
-  // The first slot at or after `from` that is marked, else count.
-  unsigned int nextDirtyOrder(unsigned int from, unsigned int count) const;
 
   unsigned int m_DirtDepth = 0;
 #ifdef WITH_RIVE_SCRIPTING
@@ -506,10 +492,13 @@ public:
   // Atomic like sm_focusTreeBuilds: instances of one file can be made on
   // several threads at once, and initializing one reports dirt.
   static std::atomic<uint64_t> sm_dirtNotifications;
-  // Components updateComponents visited (marked slots, dirty or not).
-  // Atomic for the same reason as sm_dirtNotifications: separate artboards
-  // can update on several threads at once.
+  // Components updateComponents visited (every slot of a marked block,
+  // dirty or not). Atomic for the same reason as sm_dirtNotifications:
+  // separate artboards can update on several threads at once.
   static std::atomic<uint64_t> sm_updateComponentVisits;
+  // How many order slots share one dirty block (see m_dirtyOrder): the most
+  // components one dirtied component can make updateComponents visit.
+  unsigned int dirtyOrderBlockSize() const { return 1u << m_dirtyOrderShift; }
   // Focus trees built (buildFocusTree calls that had a manager) across every
   // artboard.
   static std::atomic<uint64_t> sm_focusTreeBuilds;
