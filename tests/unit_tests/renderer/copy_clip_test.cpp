@@ -44,6 +44,26 @@ rcp<RenderPath> makeRect(RenderContext* ctx, const AABB& bounds)
 }
 } // namespace
 
+TEST_CASE("a horizontal stroke clips to its thickness", "[RiveRenderer][clip]")
+{
+  auto ctx = RenderContextNULL::MakeContext();
+  ctx->beginFrame(s_frameDescriptor);
+  auto line = ctx->makeEmptyRenderPath();
+  line->moveTo(10, 50);
+  line->lineTo(90, 50);
+  auto shape = makeRect(ctx.get(), {0, 0, 100, 100});
+  auto paint = ctx->makeRenderPaint();
+  paint->color(0xffffffff);
+
+  RiveRenderer renderer(ctx.get());
+  renderer.save();
+  renderer.clipStroke(line.get(), {.thickness = 8});
+  renderer.drawPath(shape.get(), paint.get());
+  CHECK(ctx->getClipContentID() != 0);
+  renderer.restore();
+  flushFrame(ctx.get());
+}
+
 TEST_CASE("a copied clip path clips the copy's draws", "[RiveRenderer][clip]")
 {
   auto ctx = RenderContextNULL::MakeContext();
