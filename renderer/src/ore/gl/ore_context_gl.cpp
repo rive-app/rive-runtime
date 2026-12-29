@@ -1635,7 +1635,6 @@ rcp<Pipeline> ContextGL::makePipeline(
         &err);
     if (valid)
     {
-      // After the check above, which compares the numbers two files baked.
       pipeline->numberPerProgram();
       // A bake that does not say what its entries bind maps its whole file.
       valid = validateGLBindingPoints(

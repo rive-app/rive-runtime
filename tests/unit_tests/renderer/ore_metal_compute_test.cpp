@@ -3471,6 +3471,7 @@ void drawFromFilesNumberedApart(TestingWindow* window)
   INFO("frame: " << ctx.lastError());
   CHECK(ctx.lastError().empty());
   oreGM.endFrame(renderContext);
+  ore_gm::invalidateGLStateAfterOre(renderContext);
   window->endFrame();
   const uint8_t kShown[kDraws][3] = {{0, 102, 204}, {0, 102, 0}};
   for (uint32_t d = 0; d < kDraws; ++d)
@@ -10320,6 +10321,16 @@ TEST_CASE(
     "[ore][gl]")
 {
   if (ore_test::runOnBackends(ore_test::kGLBackends, numberPerProgram) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE(
+    "ore gl draws from files that number a shared uniform differently",
+    "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          drawFromFilesNumberedApart) == 0)
     WARN("no Ore GL backend available headless; skipping");
 }
 

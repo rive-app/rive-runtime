@@ -925,15 +925,15 @@ TEST_CASE("replaceStage clears baked layout ids", "[ore_binding_map]")
   CHECK(merged.layoutIdForGroup(0) == BindingMap::kNoLayoutId);
 }
 
-// Two bindings the two files each numbered from zero. Metal and D3D11 give
-// each stage its own namespace and bind both; Vulkan, D3D12 and GL cannot.
-static BindingMap collidingMergedMap()
+// Two bindings the two files each numbered from zero. Metal and Direct3D give
+// each stage its own namespace and bind both; Vulkan cannot, nor GL storage.
+static BindingMap collidingMergedMap(ResourceKind kind)
 {
   BindingMap m;
   m.push(makeEntry(
       0,
       0,
-      ResourceKind::UniformBuffer,
+      kind,
       0,
       BindingMap::kAbsent,
       BindingMap::kAbsent,
@@ -941,7 +941,7 @@ static BindingMap collidingMergedMap()
   m.push(makeEntry(
       1,
       0,
-      ResourceKind::UniformBuffer,
+      kind,
       BindingMap::kAbsent,
       0,
       BindingMap::kAbsent,
@@ -982,7 +982,7 @@ TEST_CASE(
     "split-stage slot collisions are rejected per scope",
     "[ore_binding_map]")
 {
-  SplitLayouts merged(collidingMergedMap());
+  SplitLayouts merged(collidingMergedMap(ResourceKind::StorageBufferRO));
   std::string error;
 
   CHECK(merged.check(true, NativeSlotScope::perStage, &error));
@@ -994,6 +994,10 @@ TEST_CASE(
   // Vulkan numbers within a descriptor set, so bindings in different
   // groups reusing slot 0 are fine there.
   CHECK(merged.check(true, NativeSlotScope::perGroup, &error));
+
+  // A GL program numbers its own uniform buffers.
+  SplitLayouts uniforms(collidingMergedMap(ResourceKind::UniformBuffer));
+  CHECK(uniforms.check(true, NativeSlotScope::perKind, &error));
 }
 
 TEST_CASE(
@@ -1067,32 +1071,42 @@ TEST_CASE(
   CHECK(validateStagesAgree(vertex, unreflected, &error));
 }
 
-// The vertex file declares two UBOs and the fragment file only the second,
-// so each numbers that shared UBO differently. Nothing collides — one
-// binding simply cannot be at two slots at once on a stage-shared backend.
-TEST_CASE(
-    "a shared binding numbered differently by each file is rejected",
-    "[ore_binding_map]")
+// The vertex file declares two buffers and the fragment file only the second,
+// so each numbers that shared buffer differently.
+static BindingMap numberedApartMap(ResourceKind kind)
 {
   BindingMap m;
   m.push(makeEntry(
       0,
       0,
-      ResourceKind::UniformBuffer,
+      kind,
       0,
       BindingMap::kAbsent,
       BindingMap::kAbsent,
       BindingMap::kStageVertex));
-  m.push(makeEntry(0, 1, ResourceKind::UniformBuffer, 1, 0));
+  m.push(makeEntry(0, 1, kind, 1, 0));
   m.finalize();
+  return m;
+}
 
-  SplitLayouts layouts(m);
+// Nothing collides — one binding simply cannot be at two slots at once on a
+// stage-shared backend.
+TEST_CASE(
+    "a shared binding numbered differently by each file is rejected",
+    "[ore_binding_map]")
+{
+  SplitLayouts layouts(numberedApartMap(ResourceKind::StorageBufferRO));
   std::string error;
   CHECK(layouts.check(true, NativeSlotScope::perStage, &error));
 
   CHECK(!layouts.check(true, NativeSlotScope::perKind, &error));
   CHECK(error.find("@binding(1)") != std::string::npos);
   CHECK(!layouts.check(true, NativeSlotScope::perGroup, &error));
+
+  // A GL program gives a uniform buffer one number for both stages.
+  SplitLayouts uniforms(numberedApartMap(ResourceKind::UniformBuffer));
+  CHECK(uniforms.check(true, NativeSlotScope::perKind, &error));
+  CHECK(!uniforms.check(true, NativeSlotScope::perGroup, &error));
 }
 
 TEST_CASE(
@@ -1103,7 +1117,7 @@ TEST_CASE(
   m.push(makeEntry(
       0,
       0,
-      ResourceKind::UniformBuffer,
+      ResourceKind::StorageBufferRO,
       0,
       BindingMap::kAbsent,
       BindingMap::kAbsent,
@@ -1111,7 +1125,7 @@ TEST_CASE(
   m.push(makeEntry(
       0,
       1,
-      ResourceKind::SampledTexture,
+      ResourceKind::StorageTexture,
       BindingMap::kAbsent,
       0,
       BindingMap::kAbsent,
