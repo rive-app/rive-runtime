@@ -17,6 +17,7 @@ public:
   // GLES3 has no texture views, so a sampled view's mip range is texture
   // state. Expects the texture bound at `unit`.
   void setSampledLevels(uint32_t unit, uint32_t base, uint32_t max);
+  void restoreSampledLevels();
   unsigned int glTexture() const { return m_glTexture; }
 
 private:
