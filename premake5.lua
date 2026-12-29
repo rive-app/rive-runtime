@@ -297,7 +297,12 @@ local function runtimeArchive(name, sources)
     if TESTING == true then
         filter({ 'toolset:not msc' })
         do
-            buildoptions({ '-Wshorten-64-to-32', '-fprofile-instr-generate', '-fcoverage-mapping' })
+            buildoptions({ '-Wshorten-64-to-32' })
+        end
+        -- Threads race on the coverage counters.
+        filter({ 'toolset:not msc', 'options:not with-tsan' })
+        do
+            buildoptions({ '-fprofile-instr-generate', '-fcoverage-mapping' })
         end
     end
     filter({ 'options:with_rive_scripting', 'options:not no-rive-decoders' })
