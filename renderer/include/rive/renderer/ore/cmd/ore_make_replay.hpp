@@ -638,10 +638,10 @@ inline bool replayOreLifecycle(
           bytesOf(pod.fragmentOutputBytes));
       d.fragmentOutputBytesSize = static_cast<uint32_t>(
           blob(pod.fragmentOutputBytes).size());
-      d.hlslRegisterBytes = static_cast<const uint8_t*>(
-          bytesOf(pod.hlslRegisterBytes));
-      d.hlslRegisterSize = static_cast<uint32_t>(
-          blob(pod.hlslRegisterBytes).size());
+      d.entryRegisterBytes = static_cast<const uint8_t*>(
+          bytesOf(pod.entryRegisterBytes));
+      d.entryRegisterSize = static_cast<uint32_t>(
+          blob(pod.entryRegisterBytes).size());
       d.entrySlotBytes = static_cast<const uint8_t*>(
           bytesOf(pod.entrySlotBytes));
       d.entrySlotSize = static_cast<uint32_t>(blob(pod.entrySlotBytes).size());

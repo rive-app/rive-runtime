@@ -589,9 +589,11 @@ static void glEnableCompute(
       {glInteger(GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS),
        glInteger(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS),
        glInteger(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS)});
-  if (stageBlocks < 8)
+  // A compute entry counts its storage buffers from 0, so eight points too.
+  const GLint storagePoints = glInteger(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS);
+  if (stageBlocks < 8 || storagePoints < 8)
     return;
-  points.storageBuffers = glInteger(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS);
+  points.storageBuffers = storagePoints;
   points.imageUnits = glInteger(GL_MAX_IMAGE_UNITS);
   f.computeShaders = true;
   f.storageBuffers = true;

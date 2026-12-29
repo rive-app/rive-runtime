@@ -115,10 +115,10 @@ inline void recordMakeShaderModule(
       desc.fragmentOutputBytes,
       desc.fragmentOutputBytesSize,
       !desc.fragmentOutputBytes);
-  pod.hlslRegisterBytes = cb.appendBlobRef(
-      desc.hlslRegisterBytes,
-      desc.hlslRegisterSize,
-      !desc.hlslRegisterBytes);
+  pod.entryRegisterBytes = cb.appendBlobRef(
+      desc.entryRegisterBytes,
+      desc.entryRegisterSize,
+      !desc.entryRegisterBytes);
   pod.entrySlotBytes = cb.appendBlobRef(
       desc.entrySlotBytes,
       desc.entrySlotSize,

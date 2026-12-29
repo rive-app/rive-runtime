@@ -87,7 +87,7 @@ struct ShaderModuleDescPOD
   BlobRef entryBindingBytes;
   BlobRef workgroupBytes;
   BlobRef fragmentOutputBytes;
-  BlobRef hlslRegisterBytes;
+  BlobRef entryRegisterBytes;
   BlobRef entrySlotBytes;
   uint32_t shaderAssetId;
   ShaderLanguage language;

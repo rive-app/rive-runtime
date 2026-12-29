@@ -1546,6 +1546,7 @@ struct BakedModule : ShaderModule
   }
 };
 
+constexpr size_t kDispatched = 7;
 constexpr size_t kThirteenth = 28;
 constexpr size_t kSeventeenth = 35;
 
@@ -1581,15 +1582,17 @@ struct BakedEntry
   rcp<ShaderModule> module;
 };
 
-// The HLSL module of each entry point of `rstb`, by the name it was written
-// with. Empty when the asset has no HLSL a runtime can read.
-std::vector<BakedEntry> hlslModules(const std::vector<uint8_t>& rstb)
+// The `target` module of each entry point of `rstb`, by the name it was
+// written with. Empty when the asset has none a runtime can read.
+std::vector<BakedEntry> entryModules(
+    ShaderTarget target,
+    const std::vector<uint8_t>& rstb)
 {
   ShaderAsset asset;
   REQUIRE(decodeBareRstb(asset, rstb.data(), (uint32_t)rstb.size()));
   std::vector<BakedEntry> modules;
   const bool visited = visitShaderAssetModules(
-      ShaderTarget::hlsl,
+      target,
       asset,
       [&](const ShaderModuleDesc& desc,
           uint32_t first,
@@ -1604,6 +1607,16 @@ std::vector<BakedEntry> hlslModules(const std::vector<uint8_t>& rstb)
   if (!visited)
     modules.clear();
   return modules;
+}
+
+std::vector<BakedEntry> hlslModules(const std::vector<uint8_t>& rstb)
+{
+  return entryModules(ShaderTarget::hlsl, rstb);
+}
+
+std::vector<BakedEntry> glslModules(const std::vector<uint8_t>& rstb)
+{
+  return entryModules(ShaderTarget::glsl, rstb);
 }
 
 ShaderModule* named(const std::vector<BakedEntry>& modules, const char* entry)
@@ -1868,6 +1881,53 @@ TEST_CASE(
   CHECK(
       hlslModules(withUnreadableMap(baked, kHlslEntryRegistersTarget)).empty());
   CHECK(hlslModules(withAnotherWrittenName(baked, kHlslEntryRegistersTarget))
+            .empty());
+}
+
+// The file's count puts `ran` on the second storage buffer binding point.
+TEST_CASE(
+    "a gl compute pipeline reads at its entry's own numbers",
+    "[ore][entry_layout]")
+{
+  const auto modules = glslModules(bakedFixture(kDispatched));
+  ShaderModule* compute = named(modules, "cs_ran");
+  REQUIRE(compute != nullptr);
+  using Stage = BindingMap::Stage;
+  const ResourceKind kStorage = ResourceKind::StorageBufferRW;
+  BindingMap map = bindingMapForComputeEntry(compute, "main");
+  CHECK(map.lookup(0, 1, kStorage, Stage::CS) == 1);
+  applyEntryRegisters(map, nullptr, nullptr, nullptr, nullptr, compute, "main");
+  CHECK(map.size() == 1);
+  CHECK(map.lookup(0, 1, kStorage, Stage::CS) == 0);
+
+  // A draw's storage stays at the file's, which both of its stages read.
+  ShaderModule* fragment = named(modules, "fs_ran");
+  REQUIRE(fragment != nullptr);
+  CHECK(!fragment->m_entryRegisters);
+  CHECK(
+      fragment->m_bindingMap
+          .lookup(0, 2, ResourceKind::StorageBufferRO, Stage::FS) == 2);
+}
+
+TEST_CASE(
+    "an asset from before per entry gl numbers reads at its file's",
+    "[ore][entry_layout]")
+{
+  const auto older = glslModules(
+      retargeted(bakedFixture(kDispatched), kGlslEntryNumbersTarget, 200));
+  ShaderModule* compute = named(older, "cs_ran");
+  REQUIRE(compute != nullptr);
+  CHECK(!compute->m_entryRegisters);
+}
+
+TEST_CASE(
+    "an asset whose gl entry numbers do not parse has no glsl to bind",
+    "[ore][entry_layout]")
+{
+  const std::vector<uint8_t> baked = bakedFixture(kDispatched);
+  REQUIRE(!glslModules(baked).empty());
+  CHECK(glslModules(withUnreadableMap(baked, kGlslEntryNumbersTarget)).empty());
+  CHECK(glslModules(withAnotherWrittenName(baked, kGlslEntryNumbersTarget))
             .empty());
 }
 

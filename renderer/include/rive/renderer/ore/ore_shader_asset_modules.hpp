@@ -142,6 +142,19 @@ inline bool registersMatchEntries(
              });
 }
 
+// The compute entries among `entries`, the ones GLSL numbers per entry.
+inline std::vector<RstbEntryView> computeEntries(
+    const std::vector<RstbEntryView>& entries)
+{
+  std::vector<RstbEntryView> compute;
+  for (const RstbEntryView& entry : entries)
+  {
+    if (entry.stage == 2)
+      compute.push_back(entry);
+  }
+  return compute;
+}
+
 // Calls visit(desc, first, count, entries) once per module the asset's variant
 // for target builds: one per entry on per entry targets (GLSL, HLSL), else
 // one shared by entries [first, first + count). visit returns false to stop.
@@ -175,6 +188,19 @@ bool visitShaderAssetModules(
       {
         return false;
       }
+    }
+  }
+  else if (target == ShaderTarget::glsl)
+  {
+    // An older bake has none, and its compute text counts over the file.
+    registers = asset.findShader(kGlslEntryNumbersTarget);
+    ownRegisters = !registers.empty();
+    if (ownRegisters && !parsePerEntryContainer(
+                            registers.data(),
+                            static_cast<uint32_t>(registers.size()),
+                            entryRegisters))
+    {
+      return false;
     }
   }
   if (blob.empty())
@@ -217,16 +243,24 @@ bool visitShaderAssetModules(
   const uint32_t blobSize = static_cast<uint32_t>(blob.size());
   if (target == ShaderTarget::glsl || target == ShaderTarget::hlsl)
   {
-    if (!parsePerEntryContainer(blob.data(), blobSize, entries) ||
-        (ownRegisters && !registersMatchEntries(entryRegisters, entries)))
+    if (!parsePerEntryContainer(blob.data(), blobSize, entries))
+    {
+      return false;
+    }
+    if (ownRegisters &&
+        !registersMatchEntries(
+            entryRegisters,
+            target == ShaderTarget::glsl ? computeEntries(entries) : entries))
     {
       return false;
     }
     if (cmd::CreationObserver* observer = cmd::creationObserver())
       observer->onShaderAsset(asset, entries);
+    uint32_t computeIndex = 0;
     for (uint32_t i = 0; i < entries.size(); i++)
     {
       const auto& entry = entries[i];
+      const uint32_t computeAt = entry.stage == 2 ? computeIndex++ : 0;
       // A context that cannot run compute entries passes `compute` false, as
       // it could not build their modules either.
       if (entry.stage > (compute ? 2 : 1))
@@ -246,8 +280,8 @@ bool visitShaderAssetModules(
         entryDesc.hlslEntryPoint = entry.physical.c_str();
         if (ownRegisters)
         {
-          entryDesc.hlslRegisterBytes = entryRegisters[i].source;
-          entryDesc.hlslRegisterSize = entryRegisters[i].sourceSize;
+          entryDesc.entryRegisterBytes = entryRegisters[i].source;
+          entryDesc.entryRegisterSize = entryRegisters[i].sourceSize;
         }
       }
       else
@@ -260,6 +294,11 @@ bool visitShaderAssetModules(
                          : Span<const uint8_t>{};
         entryDesc.glFixupBytes = fixup.empty() ? nullptr : fixup.data();
         entryDesc.glFixupSize = static_cast<uint32_t>(fixup.size());
+        if (ownRegisters && entry.stage == 2)
+        {
+          entryDesc.entryRegisterBytes = entryRegisters[computeAt].source;
+          entryDesc.entryRegisterSize = entryRegisters[computeAt].sourceSize;
+        }
       }
       std::vector<uint8_t> entryBindingBytes = moduleEntryBindingBytes(
           assetEntries,

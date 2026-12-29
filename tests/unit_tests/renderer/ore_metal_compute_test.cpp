@@ -286,8 +286,8 @@ Shader bakedShaderAt(
         ShaderModuleDesc numbered = desc;
         if (registers == Registers::perFile)
         {
-          numbered.hlslRegisterBytes = nullptr;
-          numbered.hlslRegisterSize = 0;
+          numbered.entryRegisterBytes = nullptr;
+          numbered.entryRegisterSize = 0;
         }
         // Direct3D compiles each entry point as a module of its own.
         rcp<ShaderModule> module = ctx.makeShaderModule(numbered);

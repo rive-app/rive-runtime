@@ -111,7 +111,7 @@ public:
   // fragment modules at construction.
   BindingMap m_bindingMap;
 
-  // The registers an HLSL entry reads its bindings from, where its bake
+  // Where an HLSL or GLSL compute entry reads its bindings, where its bake
   // numbered them per entry. Layouts still come from m_bindingMap, the file's.
   std::optional<BindingMap> m_entryRegisters;
 
@@ -163,11 +163,11 @@ public:
         &m_bindingMap);
     assert(ok && "binding-map sidecar failed to parse");
     (void)ok;
-    if (desc.hlslRegisterBytes != nullptr)
+    if (desc.entryRegisterBytes != nullptr)
     {
       const bool parsed = BindingMap::fromBlob(
-          desc.hlslRegisterBytes,
-          desc.hlslRegisterSize,
+          desc.entryRegisterBytes,
+          desc.entryRegisterSize,
           &m_entryRegisters.emplace());
       assert(parsed && "entry register sidecar failed to parse");
       (void)parsed;

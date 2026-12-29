@@ -152,7 +152,7 @@ TEST_CASE(
 TEST_CASE("shader module desc fields are all accounted for", "[ore][cmd]")
 {
   ShaderModuleDesc desc{};
-  auto& [code, codeSize, language, stage, label, hlslSource, hlslSourceSize, hlslEntryPoint, hlslRegisterBytes, hlslRegisterSize, entrySlotBytes, entrySlotSize, bindingMapBytes, bindingMapSize, texSamplerPairBytes, texSamplerPairSize, entryBindingBytes, entryBindingSize, workgroupBytes, workgroupBytesSize, fragmentOutputBytes, fragmentOutputBytesSize, glFixupBytes, glFixupSize, shaderAssetId, deferBuildCheck] =
+  auto& [code, codeSize, language, stage, label, hlslSource, hlslSourceSize, hlslEntryPoint, entryRegisterBytes, entryRegisterSize, entrySlotBytes, entrySlotSize, bindingMapBytes, bindingMapSize, texSamplerPairBytes, texSamplerPairSize, entryBindingBytes, entryBindingSize, workgroupBytes, workgroupBytesSize, fragmentOutputBytes, fragmentOutputBytesSize, glFixupBytes, glFixupSize, shaderAssetId, deferBuildCheck] =
       desc;
   (void)code;
   (void)codeSize;
@@ -162,8 +162,8 @@ TEST_CASE("shader module desc fields are all accounted for", "[ore][cmd]")
   (void)hlslSource;
   (void)hlslSourceSize;
   (void)hlslEntryPoint;
-  (void)hlslRegisterBytes;
-  (void)hlslRegisterSize;
+  (void)entryRegisterBytes;
+  (void)entryRegisterSize;
   (void)entrySlotBytes;
   (void)entrySlotSize;
   (void)bindingMapBytes;
@@ -215,7 +215,7 @@ public:
     copy(d.workgroupBytes, d.workgroupBytesSize, workgroups);
     copy(d.fragmentOutputBytes, d.fragmentOutputBytesSize, fragmentOutputs);
     copy(d.glFixupBytes, d.glFixupSize, glFixup);
-    copy(d.hlslRegisterBytes, d.hlslRegisterSize, hlslRegisters);
+    copy(d.entryRegisterBytes, d.entryRegisterSize, hlslRegisters);
     copy(d.entrySlotBytes, d.entrySlotSize, entrySlots);
     label = d.label != nullptr ? d.label : "";
     hlslSource = d.hlslSource != nullptr ? d.hlslSource : "";
@@ -296,8 +296,8 @@ TEST_CASE(
   sent.hlslSource = "float4 main() : SV_Target { return 0; }";
   sent.hlslSourceSize = (uint32_t)strlen(sent.hlslSource);
   sent.hlslEntryPoint = "main";
-  sent.hlslRegisterBytes = registers;
-  sent.hlslRegisterSize = sizeof(registers);
+  sent.entryRegisterBytes = registers;
+  sent.entryRegisterSize = sizeof(registers);
   sent.entrySlotBytes = slots;
   sent.entrySlotSize = sizeof(slots);
   sent.bindingMapBytes = bmap;
@@ -342,7 +342,7 @@ TEST_CASE(
   CHECK(ctx.label == "every_field");
   CHECK(ctx.hlslSource == sent.hlslSource);
   CHECK(ctx.hlslEntryPoint == "main");
-  CHECK(got.hlslRegisterSize == sent.hlslRegisterSize);
+  CHECK(got.entryRegisterSize == sent.entryRegisterSize);
   CHECK(
       ctx.hlslRegisters ==
       std::vector<uint8_t>(registers, registers + sizeof(registers)));

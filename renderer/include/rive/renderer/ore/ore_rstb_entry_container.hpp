@@ -42,6 +42,10 @@ constexpr uint8_t kHlslEntryRegistersTarget = 19;
 constexpr uint8_t kMslEntriesTarget = 20;
 constexpr uint8_t kMslEntrySlotsTarget = 21;
 
+// The numbers each GLSL compute entry counts alone in target 1's text, as a
+// binding map blob per compute entry in that target's order.
+constexpr uint8_t kGlslEntryNumbersTarget = 22;
+
 // ---------------------------------------------------------------------------
 // Encode (producer)
 // ---------------------------------------------------------------------------

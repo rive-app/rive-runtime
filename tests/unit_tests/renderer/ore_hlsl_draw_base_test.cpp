@@ -167,8 +167,8 @@ TEST_CASE("a vertex entry is rewritten whatever else its file binds", "[ore]")
             &file));
         BindingMap own;
         REQUIRE(BindingMap::fromBlob(
-            desc.hlslRegisterBytes,
-            desc.hlslRegisterSize,
+            desc.entryRegisterBytes,
+            desc.entryRegisterSize,
             &own));
         const std::string baked(desc.hlslSource, desc.hlslSourceSize);
         std::string hlsl = baked;

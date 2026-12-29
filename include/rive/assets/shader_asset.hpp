@@ -30,6 +30,7 @@ namespace rive
 ///   14, 15 = GL program-link fixup tables (VS, FS)
 ///   18, 19 = HLSL SM5 numbered per entry point, and each entry's registers
 ///   20, 21 = MSL numbered per entry point, and each entry's slots
+///   22 = each GLSL compute entry's own binding numbers
 class ShaderAsset : public ShaderAssetBase
 {
 public:

@@ -113,7 +113,7 @@ inline void moveBlobs(ShaderModuleDescPOD& p, const BlobMover& move)
   move(p.entryBindingBytes);
   move(p.workgroupBytes);
   move(p.fragmentOutputBytes);
-  move(p.hlslRegisterBytes);
+  move(p.entryRegisterBytes);
   move(p.entrySlotBytes);
 }
 inline void moveBlobs(BindGroupLayoutDescPOD& p, const BlobMover& move)

@@ -686,10 +686,10 @@ struct ShaderModuleDesc
   uint32_t hlslSourceSize = 0;
   const char* hlslEntryPoint = nullptr;
 
-  // D3D only: the registers that entry reads its bindings from, as a binding
-  // map blob. Absent where the entries read at the file's.
-  const uint8_t* hlslRegisterBytes = nullptr;
-  uint32_t hlslRegisterSize = 0;
+  // D3D and GL compute: where this module's entry reads its bindings, as a
+  // binding map blob. Absent where the entries read at the file's.
+  const uint8_t* entryRegisterBytes = nullptr;
+  uint32_t entryRegisterSize = 0;
 
   // Metal only: each entry's own slots, as a per entry container of binding
   // map blobs. Absent where the entries read at the file's.
