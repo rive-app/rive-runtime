@@ -650,18 +650,53 @@ uint32_t laneModuleId(const std::vector<uint8_t>& bytes)
   return first + count++;
 }
 #endif
+
+struct LaneSection
+{
+  Span<const uint8_t> module;
+  Span<const uint8_t> names;
+};
+
+// A kind's lane modules in the order a main module carries them, each with
+// the names section that follows it. A module linked with libraries carries
+// theirs ahead of its own.
+std::vector<LaneSection> laneSections(Span<const uint8_t> module, LaneKind kind)
+{
+  constexpr uint8_t kCustomSection = 0;
+  std::vector<LaneSection> found;
+  visitSections(module, [&](uint8_t id, Span<const uint8_t> section) {
+    size_t at = 0;
+    std::string_view name;
+    if (id != kCustomSection || !readName(section, at, name))
+    {
+      return false;
+    }
+    Span<const uint8_t> body = section.subset(at, section.size() - at);
+    if (name == kLaneSections[(int)kind])
+    {
+      found.push_back({body, Span<const uint8_t>()});
+    }
+    else if (
+        name == kLaneNameSections[(int)kind] && !found.empty() &&
+        found.back().names.empty())
+    {
+      found.back().names = body;
+    }
+    return false;
+  });
+  return found;
+}
 } // namespace
 
 std::vector<std::vector<uint8_t>> rive::laneModules(
     Span<const uint8_t> mainModule)
 {
   std::vector<std::vector<uint8_t>> modules;
-  for (const char* name : kLaneSections)
+  for (size_t kind = 0; kind < std::size(kLaneSections); kind++)
   {
-    Span<const uint8_t> section = findLaneSection(mainModule, name);
-    if (!section.empty())
+    for (const LaneSection& section : laneSections(mainModule, (LaneKind)kind))
     {
-      modules.push_back(liftStart(section));
+      modules.push_back(liftStart(section.module));
     }
   }
   return modules;
@@ -1220,17 +1255,13 @@ static bool checkLaneImports(
 
 #endif
 
-rcp<WasmLaneModule> rive::loadLaneModule(
-    Span<const uint8_t> mainModule,
+static rcp<WasmLaneModule> loadLaneModule(
+    const LaneSection& carried,
     LaneKind kind,
     std::string& error)
 {
   const LaneSpec& spec = laneSpec(kind);
-  Span<const uint8_t> section = findLaneSection(mainModule, spec.section);
-  if (section.empty())
-  {
-    return nullptr;
-  }
+  Span<const uint8_t> section = carried.module;
   auto lane = make_rcp<WasmLaneModule>();
   lane->entryCount = laneEntryCount(section, spec.prefix);
   if (lane->entryCount == 0)
@@ -1238,9 +1269,7 @@ rcp<WasmLaneModule> rive::loadLaneModule(
     error = std::string(spec.module) + ": it exports no entries";
     return nullptr;
   }
-  lane->scriptNames = readScriptNames(
-      findLaneSection(mainModule, kLaneNameSections[(int)kind]),
-      lane->entryCount);
+  lane->scriptNames = readScriptNames(carried.names, lane->entryCount);
   std::vector<uint8_t> lifted = liftStart(section);
 #ifdef __EMSCRIPTEN__
   lane->bytes = std::move(lifted);
@@ -1278,6 +1307,26 @@ rcp<WasmLaneModule> rive::loadLaneModule(
   }
   return lane;
 #endif
+}
+
+std::vector<rcp<WasmLaneModule>> rive::loadLaneModules(
+    Span<const uint8_t> mainModule,
+    LaneKind kind,
+    std::string& error)
+{
+  std::vector<rcp<WasmLaneModule>> lanes;
+  for (const LaneSection& section : laneSections(mainModule, kind))
+  {
+    rcp<WasmLaneModule> lane = loadLaneModule(section, kind, error);
+    if (lane == nullptr)
+    {
+      // Entries number across the modules, so none runs without them all.
+      return {};
+    }
+    lanes.push_back(std::move(lane));
+    lanes.back()->vm = lanes.front().get();
+  }
+  return lanes;
 }
 
 #endif

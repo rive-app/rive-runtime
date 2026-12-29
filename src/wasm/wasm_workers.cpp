@@ -316,9 +316,9 @@ private:
           (worker->m_pin != nullptr && worker->m_pin != runner) ||
 #ifdef __EMSCRIPTEN__
           (worker->m_pin == nullptr && pinsLocked(runner) &&
-           mayOwnRunnerLocked(worker->m_module.get())) ||
+           mayOwnRunnerLocked(worker->m_module->vm)) ||
 #endif
-          overShareLocked(worker->m_module.get()) || !worker->due(now, next))
+          overShareLocked(worker->m_module->vm) || !worker->due(now, next))
       {
         continue;
       }
@@ -357,7 +357,7 @@ private:
       {
         continue;
       }
-      runner->slice = promotedLocked(runner->stepping->m_module.get()) <
+      runner->slice = promotedLocked(runner->stepping->m_module->vm) <
                               m_promotedPerVM
                           ? Slice::promoted
                           : Slice::kept;
@@ -377,7 +377,7 @@ private:
         m_workers.end(),
         [this](const rcp<WasmWorker>& worker) {
           return worker->m_pin == nullptr &&
-                 mayOwnRunnerLocked(worker->m_module.get());
+                 mayOwnRunnerLocked(worker->m_module->vm);
         });
     uint32_t idle = (uint32_t)std::count_if(
         m_runners.begin(),
@@ -406,7 +406,7 @@ private:
               m_workers.end(),
               [&](const rcp<WasmWorker>& worker) {
                 return worker->m_pin == runner.get() &&
-                       worker->m_module.get() == module;
+                       worker->m_module->vm == module;
               });
         });
     return owned < lane_timing::kWebWorkerThreadsPerVM;
@@ -429,7 +429,7 @@ private:
         m_runners.end(),
         [slice, module](const auto& runner) {
           return runner->slice == slice &&
-                 runner->stepping->m_module.get() == module;
+                 runner->stepping->m_module->vm == module;
         });
   }
 
@@ -445,10 +445,9 @@ private:
     std::vector<const WasmLaneModule*> vms;
     for (const rcp<WasmWorker>& worker : m_workers)
     {
-      if (std::find(vms.begin(), vms.end(), worker->m_module.get()) ==
-          vms.end())
+      if (std::find(vms.begin(), vms.end(), worker->m_module->vm) == vms.end())
       {
-        vms.push_back(worker->m_module.get());
+        vms.push_back(worker->m_module->vm);
       }
     }
     return vms.empty() ? m_threads : m_threads / (uint32_t)vms.size();
@@ -477,7 +476,7 @@ private:
         serving++;
         continue;
       }
-      const WasmLaneModule* module = runner->stepping->m_module.get();
+      const WasmLaneModule* module = runner->stepping->m_module->vm;
       if (std::find(counted.begin(), counted.end(), module) == counted.end())
       {
         counted.push_back(module);
@@ -1229,12 +1228,13 @@ rcp<WasmWorker> WasmWorkers::spawn(
     Span<const uint32_t> holds,
     uint32_t pageThreadBudgetMs)
 {
-  if (entry >= entryCount())
+  rcp<WasmLaneModule> module = owner(entry);
+  if (module == nullptr)
   {
     return nullptr;
   }
   auto worker = add(
-      make_rcp<WasmWorker>(m_module, entry, std::move(input)),
+      make_rcp<WasmWorker>(std::move(module), entry, std::move(input)),
       holds);
   worker->setPageThreadBudgetMs(pageThreadBudgetMs);
 #if RIVE_POOL_THREADS()

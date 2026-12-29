@@ -102,6 +102,9 @@ public:
   /// The most 64 KiB pages a job's instance may have grown to for another
   /// job to reuse it, as memory never shrinks.
   uint32_t reuseMaxPages = 0;
+  /// The first module of its kind its VM loaded, which stands for the VM
+  /// where lanes of every VM share threads. Compared, never read.
+  const WasmLaneModule* vm = nullptr;
 #ifndef __EMSCRIPTEN__
   /// Each entry's export name, so a run builds none.
   std::vector<std::string> entryNames;
@@ -140,9 +143,11 @@ Span<const uint8_t> findLaneSection(
 /// compile the bytes the runtime looks artifacts up by.
 std::vector<std::vector<uint8_t>> laneModules(Span<const uint8_t> mainModule);
 
-/// A kind's lane module from its main module's section, null with no error
-/// without one. It may import only what bindings.py allows its kind.
-rcp<WasmLaneModule> loadLaneModule(
+/// A kind's lane modules from its main module's sections, in the order
+/// their entries number: those of the libraries it was linked with, then its
+/// own. None with no error without one, none with an error when one fails to
+/// load. Each may import only what bindings.py allows its kind.
+std::vector<rcp<WasmLaneModule>> loadLaneModules(
     Span<const uint8_t> mainModule,
     LaneKind kind,
     std::string& error);
@@ -386,12 +391,13 @@ private:
   std::atomic<uint32_t> m_failureLength{0};
 };
 
-/// A VM's lanes of one kind: the module its main module's section carries,
+/// A VM's lanes of one kind: the modules its main module's sections carry,
 /// and every lane the VM started.
 template <class T> class WasmLaneSet
 {
 public:
-  explicit WasmLaneSet(rcp<WasmLaneModule> module) : m_module(std::move(module))
+  explicit WasmLaneSet(std::vector<rcp<WasmLaneModule>> modules)
+      : m_modules(std::move(modules))
   {}
 
   /// On the VM's thread, the only one that adds or prunes them.
@@ -419,15 +425,24 @@ public:
   {
     m_ffiBridge = std::move(bridge);
   }
-  uint32_t entryCount() const { return m_module->entryCount; }
 #ifndef __EMSCRIPTEN__
   /// True when its lanes run compiled code rather than the interpreter.
-  bool compiled() const { return m_module->runsCompiled(); }
-  /// The tier its lanes run on, as a host's log names it.
-  const std::string& tier() const { return m_module->currentTier(); }
-  bool hardwareBounds() const { return m_module->hardwareBounds(); }
+  bool compiled() const { return every(&WasmLaneModule::runsCompiled); }
+  /// The tier its lanes run on, as a host's log names it: its own module's.
+  const std::string& tier() const { return m_modules.back()->currentTier(); }
+  bool hardwareBounds() const { return every(&WasmLaneModule::hardwareBounds); }
 #else
-  bool compiled() const { return m_module->compiled; }
+  bool compiled() const
+  {
+    for (const rcp<WasmLaneModule>& module : m_modules)
+    {
+      if (!module->compiled)
+      {
+        return false;
+      }
+    }
+    return true;
+  }
 #endif
   /// Drops lanes that are over and that no script holds, once their
   /// output is out.
@@ -471,7 +486,36 @@ protected:
     return lane;
   }
 
-  rcp<WasmLaneModule> m_module;
+  /// The module that holds an entry, which becomes its number there; null
+  /// past the last entry.
+  rcp<WasmLaneModule> owner(uint32_t& entry) const
+  {
+    for (const rcp<WasmLaneModule>& module : m_modules)
+    {
+      if (entry < module->entryCount)
+      {
+        return module;
+      }
+      entry -= module->entryCount;
+    }
+    return nullptr;
+  }
+
+#ifndef __EMSCRIPTEN__
+  bool every(bool (WasmLaneModule::*holds)() const) const
+  {
+    for (const rcp<WasmLaneModule>& module : m_modules)
+    {
+      if (!(module.get()->*holds)())
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+#endif
+
+  std::vector<rcp<WasmLaneModule>> m_modules;
   mutable std::mutex m_lanesMutex;
   std::vector<rcp<T>> m_lanes;
   uint64_t m_sharedOwner = 0;

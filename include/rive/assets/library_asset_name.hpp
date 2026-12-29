@@ -63,6 +63,26 @@ inline bool isLibraryNumber(std::string_view text)
 
 // The <label>[#<digits>]@<digits> a library's asset name starts with, none
 // for the project's.
+inline std::string_view libraryAssetPrefix(std::string_view name);
+
+// Whether two library prefixes, or none for the project, name one scope: the
+// same, or one of them lib<id>@<version>, which a module linked at load names
+// its library by whatever a file elects, and the other of that version.
+inline bool isSameLibraryPrefix(std::string_view a, std::string_view b)
+{
+  if (a == b || a.empty() || b.empty())
+  {
+    return a == b;
+  }
+  size_t versionA = a.rfind('@');
+  size_t versionB = b.rfind('@');
+  return a.substr(versionA) == b.substr(versionB) &&
+         ((a.substr(0, 3) == "lib" &&
+           isLibraryNumber(a.substr(3, versionA - 3))) ||
+          (b.substr(0, 3) == "lib" &&
+           isLibraryNumber(b.substr(3, versionB - 3))));
+}
+
 inline std::string_view libraryAssetPrefix(std::string_view name)
 {
   size_t slash = name.find('/');

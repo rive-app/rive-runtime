@@ -96,6 +96,7 @@
 #include "rive/assets/script_asset.hpp"
 #include "rive/assets/script_module_asset.hpp"
 #ifdef WITH_RIVE_SCRIPTING_WASM
+#include "rive/wasm/wasm_link.hpp"
 #include "rive/wasm/wasm_scripting_vm.hpp"
 #include "rive/wasm/wasm_runtime.hpp"
 #ifdef __EMSCRIPTEN__
@@ -252,6 +253,7 @@ void File::adoptWasmScriptingVM(std::unique_ptr<WasmScriptingVM> vm)
   // They point at the VMs being replaced.
   m_deferredScripts.clear();
 #endif
+  m_waitingModules.clear();
   m_wasmVMs.clear();
   vm->viewModels(&m_ViewModels);
   vm->file(this);
@@ -399,6 +401,14 @@ File::~File()
 #ifdef __EMSCRIPTEN__
   m_deferredScripts.clear();
 #endif
+  // An asset can outlive the file in whoever is still loading it.
+  for (auto& asset : m_fileAssets)
+  {
+    if (asset->is<ScriptModuleAsset>())
+    {
+      asset->as<ScriptModuleAsset>()->file(nullptr);
+    }
+  }
   m_wasmVMs.clear();
   // Each VM snapshotted its grants at start, so none still reads the set.
   if (m_ffiGrants != 0)
@@ -1011,6 +1021,9 @@ ImportResult File::readObjects(
             m_assetLoader,
             m_factory);
         stackType = FileAsset::typeKey;
+#ifdef WITH_RIVE_SCRIPTING_WASM
+        object->as<ScriptModuleAsset>()->file(this);
+#endif
         break;
       case ShaderAsset::typeKey:
       {
@@ -1917,6 +1930,70 @@ void File::startScripts()
 #endif
 #endif
 
+#ifdef WITH_RIVE_SCRIPTING_WASM
+WasmScriptingVM* File::startScriptModule(ScriptModuleAsset* module)
+{
+  std::string error;
+  if (!module->link(error))
+  {
+    m_scriptLibraryError = error;
+    fprintf(
+        stderr,
+        "%s%s\n",
+        WasmScriptingVM::kModuleStartFailed,
+        error.c_str());
+    return nullptr;
+  }
+  auto vm = startModule(module, m_factory, m_ffiGrants);
+  if (vm == nullptr)
+  {
+    return nullptr;
+  }
+  vm->viewModels(&m_ViewModels);
+  vm->file(this);
+  m_wasmVMs.push_back(std::move(vm));
+  return m_wasmVMs.back().get();
+}
+
+void File::registerScriptOn(WasmScriptingVM* vm, ScriptAsset* script)
+{
+#ifdef __EMSCRIPTEN__
+  m_deferredScripts.push_back({vm, script});
+#else
+  registerWasmScriptOn(vm, script, script->moduleName());
+#endif
+}
+
+bool File::startWaitingScripts()
+{
+  bool started = true;
+  std::vector<WaitingModule> waiting;
+  waiting.swap(m_waitingModules);
+  for (WaitingModule& entry : waiting)
+  {
+    if (entry.module->awaitsLibraries())
+    {
+      m_waitingModules.push_back(std::move(entry));
+      continue;
+    }
+    WasmScriptingVM* vm = startScriptModule(entry.module);
+    started = started && vm != nullptr;
+    for (ScriptAsset* script : entry.scripts)
+    {
+      if (vm == nullptr)
+      {
+        script->generatorFunctionRef(0);
+      }
+      else
+      {
+        registerScriptOn(vm, script);
+      }
+    }
+  }
+  return started;
+}
+#endif
+
 bool File::acceptsScript(bool verified, bool requireSignedScripts)
 {
   if (requireSignedScripts)
@@ -1940,6 +2017,11 @@ bool File::acceptsScript(bool verified, bool requireSignedScripts)
 
 void File::registerScripts()
 {
+  // A bundle lends its libraries to the file that links them and runs none.
+  if (ScriptModuleAsset::importingBundle())
+  {
+    return;
+  }
   if (m_requireSignedScripts)
   {
     // Registration assigns the generator of every script that runs. The
@@ -1959,51 +2041,69 @@ void File::registerScripts()
   // arrive grouped, each module followed by its scripts; scripts before the
   // first module belong to it, which keeps older single-module files
   // working. The scripts of a module that fails to start register nowhere.
-#ifdef __EMSCRIPTEN__
-  auto registerOn = [this](WasmScriptingVM* vm, ScriptAsset* script) {
-    m_deferredScripts.push_back({vm, script});
-  };
-#else
-  auto registerOn = [](WasmScriptingVM* vm, ScriptAsset* script) {
-    registerWasmScriptOn(vm, script, script->moduleName());
-  };
-#endif
   std::vector<ScriptAsset*> pending;
   WasmScriptingVM* current = nullptr;
   bool orphaned = false;
+  // The module being read waits for a library, and its scripts with it.
+  bool waiting = false;
+  std::vector<ScriptModuleAsset*> bundles;
+  for (auto& asset : m_fileAssets)
+  {
+    if (asset->is<ScriptModuleAsset>() &&
+        asset->as<ScriptModuleAsset>()->isBundle())
+    {
+      bundles.push_back(asset->as<ScriptModuleAsset>());
+    }
+  }
   for (auto& asset : m_fileAssets)
   {
     if (asset->is<ScriptModuleAsset>())
     {
-      auto vm = startModule(
-          asset->as<ScriptModuleAsset>(),
-          m_factory,
-          m_ffiGrants);
-      orphaned = vm == nullptr;
-      if (orphaned)
+      auto module = asset->as<ScriptModuleAsset>();
+      // Neither a bundle nor a library's own module, which a bundle holds,
+      // is a program.
+#ifdef WITH_RIVE_SCRIPT_LIBRARIES
+      if (wasmModuleIsLibrary(module->module()))
       {
-        // A generator ref the file carries would run on another module.
-        for (auto* script : pending)
-        {
-          script->generatorFunctionRef(0);
-        }
+        continue;
+      }
+#endif
+      if (module->isBundle())
+      {
+        continue;
+      }
+      module->bundles(bundles);
+      waiting = module->awaitsLibraries();
+      if (waiting)
+      {
+        m_waitingModules.push_back({module, std::move(pending)});
         pending.clear();
         continue;
       }
-      vm->viewModels(&m_ViewModels);
-      vm->file(this);
-      current = vm.get();
-      m_wasmVMs.push_back(std::move(vm));
+      current = startScriptModule(module);
+      orphaned = current == nullptr;
       for (auto* script : pending)
       {
-        registerOn(current, script);
+        if (orphaned)
+        {
+          // A generator ref the file carries would run on another module.
+          script->generatorFunctionRef(0);
+        }
+        else
+        {
+          registerScriptOn(current, script);
+        }
       }
       pending.clear();
     }
     else if (asset->is<ScriptAsset>())
     {
       auto script = asset->as<ScriptAsset>();
-      if (orphaned)
+      if (waiting)
+      {
+        m_waitingModules.back().scripts.push_back(script);
+      }
+      else if (orphaned)
       {
         script->generatorFunctionRef(0);
       }
@@ -2013,7 +2113,7 @@ void File::registerScripts()
       }
       else
       {
-        registerOn(current, script);
+        registerScriptOn(current, script);
       }
     }
   }

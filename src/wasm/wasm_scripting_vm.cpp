@@ -8,6 +8,7 @@
 #include "rive/wasm/wasm_jobs.hpp"
 #include "rive/wasm/wasm_parallel.hpp"
 #include "rive/wasm/wasm_lane.hpp"
+#include "rive/wasm/wasm_link.hpp"
 #include "rive/wasm/wasm_shared.hpp"
 #include "rive/wasm/wasm_workers.hpp"
 #include "rive/wasm/wasm_processors.hpp"
@@ -69,6 +70,7 @@ extern "C" EM_IMPORT(riveWebFfiFinishWake) void riveWebFfiFinishWake(
 #include "rive/assets/font_asset.hpp"
 #include "rive/assets/image_asset.hpp"
 #include "rive/assets/library_asset_name.hpp"
+#include "rive/assets/script_module_asset.hpp"
 #include "rive/assets/shader_asset.hpp"
 #include "rive/async/work_pool.hpp"
 #include "rive/data_bind/data_context.hpp"
@@ -165,6 +167,7 @@ extern "C" EM_IMPORT(riveWebFfiFinishWake) void riveWebFfiFinishWake(
 #include "rive/renderer/cmd/deferred_render_resource.hpp"
 
 #include <algorithm>
+#include <array>
 #include <vector>
 #include <atomic>
 #include <unordered_map>
@@ -538,7 +541,7 @@ struct WasmScriptingVM::WamrState
 
   // The module's __riveCall globals: state of the call in progress, which
   // a trap unwinds without restoring.
-  static constexpr uint32_t kMaxCallState = 8;
+  static constexpr uint32_t kMaxCallState = kWasmCallStateMax;
   uint32_t* callState[kMaxCallState] = {};
   uint32_t callStateCount = 0;
 
@@ -576,7 +579,8 @@ struct WasmScriptingVM::WamrState
       wasm_runtime_get_export_type(module, i, &entry);
       wasm_global_inst_t global;
       if (entry.kind != WASM_IMPORT_EXPORT_KIND_GLOBAL ||
-          strncmp(entry.name, "__riveCall", 10) != 0 ||
+          strncmp(entry.name, kWasmCallState, sizeof(kWasmCallState) - 1) !=
+              0 ||
           !wasm_runtime_get_export_global_inst(instance, entry.name, &global) ||
           global.kind != WASM_I32 || !global.is_mutable)
       {
@@ -2834,14 +2838,14 @@ static bool answersTo(
   {
     return path == name;
   }
-  std::string_view library = scope.substr(0, scope.size() - 1);
-  if (libraryAssetPrefix(path) != library)
+  std::string_view held = libraryAssetPrefix(path);
+  if (!isSameLibraryPrefix(held, scope.substr(0, scope.size() - 1)))
   {
     return false;
   }
   std::string_view rest = name.substr(scope.size());
   return bare == rest ||
-         path.substr(library.empty() ? 0 : scope.size()) == rest;
+         path.substr(held.empty() ? 0 : held.size() + 1) == rest;
 }
 
 // A shader's path is its folder and name, as a module's, and any other
@@ -2859,28 +2863,21 @@ static bool answersTo(const FileAsset* asset, std::string_view name)
   return answersTo(asset->name(), asset->name(), name);
 }
 
-// The object's first file asset of type T that answers name; accept skips
-// matches that carry nothing, the way the Luau lookups keep scanning past
-// them.
-FileAsset* findFileAsset(
+// The object's file, or, for a script the host runs outside any file
+// object (an editor's document view, handle 0), the file the host gave
+// the VM, then the host's own file behind it.
+static std::array<const File*, 2> filesOf(
     WasmScriptingVM* vm,
-    uint32_t objectHandle,
-    const char* name,
-    uint32_t length,
-    uint16_t typeKey,
-    bool (*accept)(FileAsset*))
+    uint32_t objectHandle)
 {
+  std::array<const File*, 2> files = {nullptr, nullptr};
   if (vm == nullptr)
   {
-    return nullptr;
+    return files;
   }
   auto object = static_cast<ScriptedObject*>(vm->handles().resolve(
       objectHandle,
       WasmScriptingVM::HandleTable::Tag::object));
-  // The object's file, or, for a script the host runs outside any file
-  // object (an editor's document view, handle 0), the file the host gave
-  // the VM, then the host's own file behind it.
-  const File* files[2] = {nullptr, nullptr};
   if (object != nullptr && object->scriptAsset() != nullptr)
   {
     files[0] = object->scriptAsset()->file();
@@ -2890,9 +2887,65 @@ FileAsset* findFileAsset(
     files[0] = vm->file();
     files[1] = vm->hostFile();
   }
+  return files;
+}
+
+// A file's first asset of a type that answers name; accept skips matches
+// that carry nothing, the way the Luau lookups keep scanning past them.
+static FileAsset* findAssetIn(
+    const File* file,
+    std::string_view name,
+    uint16_t typeKey,
+    bool (*accept)(FileAsset*))
+{
+  for (const auto& asset : file->assets())
+  {
+    if (asset->isTypeOf(typeKey) && answersTo(asset.get(), name) &&
+        (accept == nullptr || accept(asset.get())))
+    {
+      return asset.get();
+    }
+  }
+  return nullptr;
+}
+
+// The same in the bundles a file loaded, which hold what its referenced
+// libraries ship.
+static FileAsset* findBundledAsset(
+    const File* file,
+    std::string_view name,
+    uint16_t typeKey,
+    bool (*accept)(FileAsset*))
+{
+  for (const auto& asset : file->assets())
+  {
+    const File* bundle = asset->is<ScriptModuleAsset>()
+                             ? asset->as<ScriptModuleAsset>()->bundle()
+                             : nullptr;
+    FileAsset* found = bundle != nullptr
+                           ? findAssetIn(bundle, name, typeKey, accept)
+                           : nullptr;
+    if (found != nullptr)
+    {
+      return found;
+    }
+  }
+  return nullptr;
+}
+
+// Each file's, then its bundles'.
+FileAsset* findFileAsset(
+    WasmScriptingVM* vm,
+    uint32_t objectHandle,
+    const char* name,
+    uint32_t length,
+    uint16_t typeKey,
+    bool (*accept)(FileAsset*))
+{
   std::string_view key(name, length);
+  std::array<const File*, 2> files = filesOf(vm, objectHandle);
   static constexpr std::string_view kDesign = "core:";
-  if (key.substr(0, kDesign.size()) == kDesign)
+  if (vm != nullptr && key.substr(0, kDesign.size()) == kDesign)
   {
     key.remove_prefix(kDesign.size());
     files[0] = vm->designFile();
@@ -2904,13 +2957,14 @@ FileAsset* findFileAsset(
     {
       continue;
     }
-    for (const auto& asset : file->assets())
+    FileAsset* found = findAssetIn(file, key, typeKey, accept);
+    if (found == nullptr)
     {
-      if (asset->isTypeOf(typeKey) && answersTo(asset.get(), key) &&
-          (accept == nullptr || accept(asset.get())))
-      {
-        return asset.get();
-      }
+      found = findBundledAsset(file, key, typeKey, accept);
+    }
+    if (found != nullptr)
+    {
+      return found;
     }
   }
   return nullptr;
@@ -5739,6 +5793,36 @@ static uint32_t copyShaderBytes(
   return (uint32_t)rstb.size();
 }
 
+// The shader a name finds. The file keeps a record with no bytes of one a
+// library's bundle ships, and the bundle's at the record's path stands for it.
+static ShaderAsset* findShaderAsset(
+    WasmScriptingVM* vm,
+    uint32_t objectHandle,
+    const char* name,
+    uint32_t nameLength)
+{
+  auto found = findFileAsset<ShaderAsset>(vm, objectHandle, name, nameLength);
+  if (found == nullptr || !found->rstb().empty() || found->folderPath().empty())
+  {
+    return found;
+  }
+  std::string path = found->folderPath() + "/" + found->name();
+  for (const File* file : filesOf(vm, objectHandle))
+  {
+    FileAsset* shipped = file != nullptr ? findBundledAsset(
+                                               file,
+                                               path,
+                                               ShaderAsset::typeKey,
+                                               nullptr)
+                                         : nullptr;
+    if (shipped != nullptr)
+    {
+      return shipped->as<ShaderAsset>();
+    }
+  }
+  return found;
+}
+
 uint32_t gpuShaderAssetBytesImpl(
     WasmScriptingVM* vm,
     uint32_t objectHandle,
@@ -5767,7 +5851,7 @@ uint32_t gpuShaderAssetBytesImpl(
     }
   }
 #endif
-  auto asset = findFileAsset<ShaderAsset>(vm, objectHandle, name, nameLength);
+  auto asset = findShaderAsset(vm, objectHandle, name, nameLength);
   return asset == nullptr
              ? 0
              : copyShaderBytes(named, asset->rstb(), out, outCount);
@@ -5779,7 +5863,7 @@ uint32_t gpuShaderAssetIdImpl(
     const char* name,
     uint32_t nameLength)
 {
-  auto asset = findFileAsset<ShaderAsset>(vm, objectHandle, name, nameLength);
+  auto asset = findShaderAsset(vm, objectHandle, name, nameLength);
   return asset != nullptr ? asset->assetId() : 0;
 }
 
@@ -5798,7 +5882,7 @@ uint32_t gpuShaderAssetVersionImpl(
     const char* name,
     uint32_t nameLength)
 {
-  auto asset = findFileAsset<ShaderAsset>(vm, objectHandle, name, nameLength);
+  auto asset = findShaderAsset(vm, objectHandle, name, nameLength);
   uint32_t version = asset != nullptr ? asset->version() : 0;
 #ifdef WITH_RIVE_TOOLS
   // A shader the host registered shadows the file's (the natives consult
@@ -5897,7 +5981,7 @@ uint32_t gpuShaderModuleFromAssetImpl(
   {
     return 0;
   }
-  const ShaderAsset* fileAsset = findFileAsset<ShaderAsset>(
+  const ShaderAsset* fileAsset = findShaderAsset(
       vm,
       objectHandle,
       name,
@@ -17565,25 +17649,28 @@ void WasmScriptingVM::attachLanes(Span<const uint8_t> module)
   // Not generic, so the three kinds share one copy.
   auto load = [&](LaneKind kind) {
     std::string& error = m_laneLoadErrors[(int)kind];
-    rcp<WasmLaneModule> lanes = loadLaneModule(module, kind, error);
+    std::vector<rcp<WasmLaneModule>> lanes = loadLaneModules(
+        module,
+        kind,
+        error);
     if (!error.empty())
     {
       consoleWrite(
           this,
           std::string("script ") + laneNoun(kind) + "s unavailable: " + error);
     }
-    if (lanes != nullptr)
+    for (const rcp<WasmLaneModule>& lane : lanes)
     {
       // A wasm32 memory has at most 65536 pages.
-      lanes->reuseMaxPages = (uint32_t)std::min<uint64_t>(
+      lane->reuseMaxPages = (uint32_t)std::min<uint64_t>(
           m_limits.jobReuseBytes >> 16,
           65536);
     }
     return lanes;
   };
   auto attach = [&](auto& set, LaneKind kind) {
-    rcp<WasmLaneModule> lanes = load(kind);
-    if (lanes != nullptr)
+    std::vector<rcp<WasmLaneModule>> lanes = load(kind);
+    if (!lanes.empty())
     {
       set.reset(new std::remove_reference_t<decltype(*set)>(std::move(lanes)));
       set->setSharedOwner(sharedOwner());

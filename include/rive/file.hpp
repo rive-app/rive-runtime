@@ -54,6 +54,7 @@ class ScriptingVM;
 class ScriptingContext;
 #ifdef WITH_RIVE_SCRIPTING_WASM
 class ScriptAsset;
+class ScriptModuleAsset;
 class WasmScriptingVM;
 #endif
 class ScriptedInterpolator;
@@ -808,6 +809,19 @@ public:
     return m_wasmVMs;
   }
 
+  /// Whether a script module was read before a library it links to had
+  /// loaded. Its scripts start when the last of them arrives, so artboard
+  /// instances made before then run none of them.
+  bool scriptsAwaitLibraries() const { return !m_waitingModules.empty(); }
+  /// Starts each script module whose libraries have all loaded since the file
+  /// was read. A library's module calls it as its bytes arrive. On the web
+  /// the host then prepares and starts the scripts as it does after a load.
+  /// False when one of them did not start.
+  bool startWaitingScripts();
+  /// Why a script module did not link with its libraries, empty when each
+  /// did. Its scripts never run.
+  const std::string& scriptLibraryError() const { return m_scriptLibraryError; }
+
   /// Per-frame arena rewind, handle reap and leak check for every wasm VM.
   /// Returns their warnings a line each, or null, valid until the next call.
   const char* frameBoundary();
@@ -820,6 +834,20 @@ public:
 #endif
 
 private:
+  // A module read before its libraries loaded, and the scripts that are its.
+  struct WaitingModule
+  {
+    ScriptModuleAsset* module;
+    std::vector<ScriptAsset*> scripts;
+  };
+  std::vector<WaitingModule> m_waitingModules;
+  std::string m_scriptLibraryError;
+  // Links a module's libraries into it and makes its VM, null when it
+  // cannot start.
+  WasmScriptingVM* startScriptModule(ScriptModuleAsset* module);
+  // Hands a script to its module's VM: at once natively, when the scripts
+  // start on the web.
+  void registerScriptOn(WasmScriptingVM* vm, ScriptAsset* script);
 #ifdef __EMSCRIPTEN__
   struct DeferredScript
   {

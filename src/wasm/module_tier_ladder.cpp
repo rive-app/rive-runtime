@@ -120,7 +120,7 @@ static uint64_t processId()
 #endif
 }
 
-static void makeDir(const std::string& path)
+void makeCacheDir(const std::string& path)
 {
 #ifdef RIVE_NX
   // Our NX libc++ has no std::filesystem directory ops.
@@ -135,7 +135,7 @@ static void makeDir(const std::string& path)
     size_t slash = path.find_last_of('/');
     if (slash != std::string::npos && slash != 0)
     {
-      makeDir(path.substr(0, slash));
+      makeCacheDir(path.substr(0, slash));
       mkdir(path.c_str(), 0700);
     }
   }
@@ -166,9 +166,7 @@ static std::string absolutePath(const std::string& path)
 #endif
 }
 
-// Artifacts run as native code, so a cache another user can write is never
-// read. One that does not exist yet gets created private.
-static bool trustedCacheDir(const std::string& path)
+bool trustedCacheDir(const std::string& path)
 {
 #if defined(_WIN32) || defined(RIVE_NX)
   return true;
@@ -180,30 +178,32 @@ static bool trustedCacheDir(const std::string& path)
 #endif
 }
 
-#ifndef RIVE_NX
 // The temp dir is per user on Apple and Windows but shared on Linux, where
 // the user's own cache dir holds the artifacts instead.
-static std::string defaultCacheDir()
+std::string userCacheDir(const char* kind)
 {
-#if defined(_WIN32) || defined(__APPLE__)
-  return (std::filesystem::temp_directory_path() / "rive_aot_cache").string();
+#ifdef RIVE_NX
+  // No temp_directory_path in this libc++: a cache here is only ever named.
+  return std::string();
+#elif defined(_WIN32) || defined(__APPLE__)
+  return (std::filesystem::temp_directory_path() /
+          (std::string("rive_") + kind))
+      .string();
 #else
   const char* xdg = getenv("XDG_CACHE_HOME");
   if (xdg != nullptr && xdg[0] == '/')
   {
-    return std::string(xdg) + "/rive/aot_cache";
+    return std::string(xdg) + "/rive/" + kind;
   }
   const char* home = getenv("HOME");
   return home != nullptr && home[0] == '/'
-             ? std::string(home) + "/.cache/rive/aot_cache"
+             ? std::string(home) + "/.cache/rive/" + kind
              : std::string();
 #endif
 }
-#endif
 
-// Windows refuses to rename over an existing file, and another compile of
-// the same artifact landing first is still a success.
-static bool publishFile(const std::string& tmpPath, const std::string& path)
+// Windows refuses to rename over an existing file.
+bool publishCacheFile(const std::string& tmpPath, const std::string& path)
 {
   if (rename(tmpPath.c_str(), path.c_str()) == 0)
   {
@@ -712,7 +712,7 @@ void ModuleTierLadder::configure(
     // directory explicitly.
     m_cacheDir = dirEnv != nullptr ? dirEnv : "";
 #else
-    m_cacheDir = dirEnv != nullptr ? dirEnv : defaultCacheDir();
+    m_cacheDir = dirEnv != nullptr ? dirEnv : userCacheDir("aot_cache");
 #endif
   }
 }
@@ -937,9 +937,9 @@ std::string ModuleTierLadder::artifactDir(const std::string& target)
 
 void ModuleTierLadder::createArtifactDir(const std::string& target)
 {
-  makeDir(m_cacheDir);
-  makeDir(keyedCacheDir());
-  makeDir(artifactDir(target));
+  makeCacheDir(m_cacheDir);
+  makeCacheDir(keyedCacheDir());
+  makeCacheDir(artifactDir(target));
 }
 
 std::string ModuleTierLadder::artifactName(
@@ -1131,7 +1131,7 @@ static bool writeFileAtomic(
     std::remove(tmpPath.c_str());
     return false;
   }
-  return publishFile(tmpPath, path);
+  return publishCacheFile(tmpPath, path);
 }
 
 TierCompile ModuleTierLadder::compileSync(
@@ -1590,7 +1590,7 @@ std::string ModuleTierLadder::runWamrc(Job& job)
     return "wamrc could not compile the module";
   }
   // Atomic arrival: a partial artifact can never carry the final name.
-  if (!publishFile(tmpPath, finalPath))
+  if (!publishCacheFile(tmpPath, finalPath))
   {
     return "could not write the artifact into the aot cache " + cacheDir;
   }

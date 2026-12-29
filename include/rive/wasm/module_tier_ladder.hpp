@@ -71,6 +71,17 @@ struct TierCompile
 };
 
 #ifdef RIVE_WASM_TIER_LADDER
+// This user's directory for cached artifacts of one kind, empty where the
+// platform names none.
+std::string userCacheDir(const char* kind);
+// Creates a cache directory, private to this user from the start.
+void makeCacheDir(const std::string& path);
+// What a cache holds is run or shipped, so one another user can write is
+// never read. One that does not exist yet gets created private.
+bool trustedCacheDir(const std::string& path);
+// Moves a finished file into a cache. Another writer landing the same file
+// first is still a success.
+bool publishCacheFile(const std::string& tmpPath, const std::string& path);
 
 // The absolute path of the binary holding the ladder, whose stat keys
 // rejected markers, or empty where the platform cannot say.

@@ -72,6 +72,12 @@ filter({ 'options:with_rive_scriptnet' })
 do
     defines({ 'WITH_RIVE_SCRIPTNET' })
 end
+-- Links a script module with the libraries its file references. Without it
+-- such a module is refused.
+filter({ 'options:with_rive_script_libraries' })
+do
+    defines({ 'WITH_RIVE_SCRIPT_LIBRARIES' })
+end
 -- Rooms over UDP on native (src/scriptnet/datagram_netcode.cpp). A host that
 -- asks for it links rive_netcode.
 if _OPTIONS['with_rive_netcode'] then
@@ -412,7 +418,7 @@ if splitEngines and _OPTIONS['with_rive_scripting'] then
     end
     if _OPTIONS['scripting_vm'] == 'both' or _OPTIONS['scripting_vm'] == 'wasm' then
         runtimeArchive('rive_animascript', { 'src/wasm/**.cpp' })
-        removefiles({ 'src/wasm/wasm_ffi_common.cpp' })
+        removefiles({ 'src/wasm/wasm_ffi_common.cpp', 'src/wasm/wasm_link.cpp' })
     end
 end
 runtimeArchive('rive', { 'src/**.cpp', 'include/**.h', 'include/**.hpp' })
@@ -421,6 +427,8 @@ if splitEngines then
     removefiles({ 'src/scripted/linked_engines.cpp', 'src/lua/**', 'src/wasm/**' })
     -- Hosts explain a failed registration without an engine.
     files({ 'src/wasm/wasm_ffi_common.cpp' })
+    -- Script module assets link libraries whichever engine runs them.
+    files({ 'src/wasm/wasm_link.cpp' })
 end
 
 newoption({
@@ -496,6 +504,12 @@ newoption({
 newoption({
     trigger = 'with_rive_scriptnet',
     description = 'Compiles in script networking (fetch). Requires scripting.',
+})
+
+newoption({
+    trigger = 'with_rive_script_libraries',
+    description = 'Compiles in the linker for script libraries a file '
+        .. 'references. Requires scripting_vm=wasm or both.',
 })
 
 newoption({

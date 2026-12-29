@@ -636,7 +636,8 @@ rcp<WasmProcessor> WasmProcessors::start(
     Span<const uint32_t> holds,
     uint32_t hardBlocks)
 {
-  if (entry >= entryCount())
+  rcp<WasmLaneModule> module = owner(entry);
+  if (module == nullptr)
   {
     return nullptr;
   }
@@ -647,7 +648,7 @@ rcp<WasmProcessor> WasmProcessors::start(
     hardBlocks = 0;
   }
   auto processor = make_rcp<WasmProcessor>(
-      m_module,
+      std::move(module),
       entry,
       std::move(input),
       target.format,
