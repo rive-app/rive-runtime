@@ -80,6 +80,10 @@ private:
     // A layout or its proxy, whose clip brackets like a clip's out of the
     // layout's own pass.
     drawingPassLayout = 1 << 4,
+    // Shape only: whether zeroSize holds Shape::isZeroSizeParametric() as it
+    // stands, and that answer.
+    zeroSizeKnown = 1 << 5,
+    zeroSize = 1 << 6,
   };
   RuntimeFlags m_runtimeFlags = RuntimeFlags::needsSaveOperation;
 
@@ -96,6 +100,22 @@ protected:
   bool needsSaveOperation() const
   {
     return runtimeFlag(RuntimeFlags::needsSaveOperation);
+  }
+  // Shape's isZeroSizeParametric(), kept beside the flags its draw already
+  // reads. Unknown until set, and again after forgetCachedZeroSize().
+  bool hasCachedZeroSize() const
+  {
+    return runtimeFlag(RuntimeFlags::zeroSizeKnown);
+  }
+  bool cachedZeroSize() const { return runtimeFlag(RuntimeFlags::zeroSize); }
+  void cachedZeroSize(bool value)
+  {
+    runtimeFlag(RuntimeFlags::zeroSize, value);
+    runtimeFlag(RuntimeFlags::zeroSizeKnown, true);
+  }
+  void forgetCachedZeroSize()
+  {
+    runtimeFlag(RuntimeFlags::zeroSizeKnown, false);
   }
   // Set once, by a constructor, for what a drawing pass walk must treat
   // differently from a plain drawable.

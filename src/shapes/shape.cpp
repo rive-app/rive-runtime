@@ -18,6 +18,10 @@
 #include "rive/profiler/profiler_macros.h"
 #include <algorithm>
 #include <limits>
+#ifdef TESTING
+#include <cstdio>
+#include <cstdlib>
+#endif
 
 using namespace rive;
 
@@ -28,6 +32,7 @@ void Shape::addPath(Path* path)
   // Make sure the path is not already in the shape.
   assert(std::find(m_Paths.begin(), m_Paths.end(), path) == m_Paths.end());
   m_Paths.push_back(path);
+  zeroSizeChanged();
   if (path->is<PointsPath>() && path->as<PointsPath>()->skin() != nullptr)
   {
     // Bones deform a skinned path whether or not the shape is visible.
@@ -41,6 +46,7 @@ void Shape::removePath(Path* path)
   m_Paths.erase(
       std::remove(m_Paths.begin(), m_Paths.end(), path),
       m_Paths.end());
+  zeroSizeChanged();
   markWorldBoundsDirty();
   m_LocalBoundsClean = false;
   invalidateIntrinsicBounds();
@@ -191,7 +197,18 @@ void Shape::draw(Renderer* renderer)
   RIVE_PROF_SCOPE_L(2)
   auto needsSaveOperation = Drawable::needsSaveOperation() ||
                             m_ShapePaints.size() > 1;
-  const bool zeroSize = isZeroSizeParametric();
+  if (!hasCachedZeroSize())
+  {
+    cachedZeroSize(isZeroSizeParametric());
+  }
+#ifdef TESTING
+  if (cachedZeroSize() != isZeroSizeParametric())
+  {
+    fprintf(stderr, "Shape::draw kept a stale zero-size answer\n");
+    abort();
+  }
+#endif
+  const bool zeroSize = cachedZeroSize();
   for (auto shapePaint : m_ShapePaints)
   {
     // A paint whose color or gradient is fully transparent draws nothing,
@@ -413,6 +430,7 @@ StatusCode Shape::onAddedClean(CoreContext* context)
 
 void Shape::linkDeformer()
 {
+  zeroSizeChanged();
   m_deformer = nullptr;
   for (auto currentParent = parent(); currentParent != nullptr;
        currentParent = currentParent->parent())

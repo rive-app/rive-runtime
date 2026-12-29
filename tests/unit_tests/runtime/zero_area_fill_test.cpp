@@ -204,6 +204,26 @@ TEST_CASE(
   CHECK(drawn.drew(scene.stroke));
 }
 
+// The shape remembers whether its fills cover anything, but a path raises
+// Shape::pathChanged() only once until it updates, so a second size change in
+// that time must still reach it.
+TEST_CASE(
+    "a size set again before its path updates still decides the fill",
+    "[zero-area-fill]")
+{
+  ShapeScene scene;
+  scene.path->width(0.0f);
+  // Drawn before the path updates, so the shape answers for no width now.
+  PaintRecorder early;
+  scene.artboard.draw(&early);
+  CHECK_FALSE(early.drew(scene.fill));
+
+  scene.path->width(10.0f);
+  PaintRecorder drawn = scene.draw();
+  CHECK(drawn.drew(scene.fill));
+  CHECK(drawn.drew(scene.stroke));
+}
+
 TEST_CASE("an ellipse with no height doesn't fill", "[zero-area-fill]")
 {
   ShapeScene scene(new Ellipse());

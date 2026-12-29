@@ -89,6 +89,10 @@ public:
   /// Whether every path of the shape is a parametric path with no width or no
   /// height, leaving its fills nothing to cover. Never for a deformed shape.
   bool isZeroSizeParametric() const;
+  /// Forgets the isZeroSizeParametric() answer draw() keeps (in Drawable's
+  /// runtime flags): its inputs are which paths the shape has, their width and
+  /// height, and the deformer, and one of them changed.
+  void zeroSizeChanged() { forgetCachedZeroSize(); }
   void pathCollapseChanged();
 
   float length() override;

@@ -67,10 +67,24 @@ void ParametricPath::markPathDirty(bool sendToLayout)
 #endif
 }
 
-void ParametricPath::widthChanged() { markPathDirty(!m_layoutControllingSize); }
+void ParametricPath::widthChanged()
+{
+  sizeChanged();
+  markPathDirty(!m_layoutControllingSize);
+}
 void ParametricPath::heightChanged()
 {
+  sizeChanged();
   markPathDirty(!m_layoutControllingSize);
+}
+// Told here rather than through Shape::pathChanged(), which a path raises only
+// once per update.
+void ParametricPath::sizeChanged()
+{
+  if (shape() != nullptr)
+  {
+    shape()->zeroSizeChanged();
+  }
 }
 void ParametricPath::originXChanged() { markPathDirty(); }
 void ParametricPath::originYChanged() { markPathDirty(); }

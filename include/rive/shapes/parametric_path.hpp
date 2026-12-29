@@ -39,6 +39,10 @@ protected:
   void heightChanged() override;
   void originXChanged() override;
   void originYChanged() override;
+
+private:
+  // Tells the shape its fills may cover something now, or nothing.
+  void sizeChanged();
 };
 } // namespace rive
 
