@@ -92,4 +92,17 @@ void BufferWGPU::update(const void* data, uint32_t size, uint32_t offset)
       .WriteBuffer(current(), begin, m_shadow.data() + begin, end - begin);
 }
 
+void BufferWGPU::writeUnsynchronized(
+    const void* data, uint32_t size, uint32_t offset, bool)
+{
+  assert(offset + size <= m_size);
+  if (gpuOwned() || ((offset | size) & 3u) != 0)
+    return update(data, size, offset);
+  if (m_shadow.empty())
+    m_shadow.resize(backingSize(), 0);
+  memcpy(m_shadow.data() + offset, data, size);
+  noteWritten(offset + size);
+  m_wgpuQueue.WriteBuffer(current(), offset, data, size);
+}
+
 } // namespace rive::ore
