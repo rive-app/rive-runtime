@@ -376,6 +376,53 @@ void BindingMap::dropStorageStage(Stage stage)
   }
 }
 
+static bool readByAStage(const BindingMap::Entry& e)
+{
+  for (uint16_t slot : e.backendSlot)
+  {
+    if (slot != BindingMap::kAbsent)
+      return true;
+  }
+  return false;
+}
+
+void BindingMap::renumber(ResourceKind kind)
+{
+  uint16_t next = 0;
+  uint16_t number = 0;
+  const Entry* previous = nullptr;
+  for (Entry& e : m_entries)
+  {
+    if (e.kind != kind || !readByAStage(e))
+      continue;
+    // Entries on one binding share its number.
+    if (previous == nullptr || previous->group != e.group ||
+        previous->binding != e.binding)
+      number = next++;
+    for (uint16_t& slot : e.backendSlot)
+    {
+      if (slot != kAbsent)
+        slot = number;
+    }
+    previous = &e;
+  }
+  m_groupLayouts.clear();
+}
+
+const BindingMap::Entry* BindingMap::entryAtSlot(
+    ResourceKind kind,
+    uint16_t slot) const
+{
+  for (const Entry& e : m_entries)
+  {
+    if (e.kind == kind &&
+        std::find(std::begin(e.backendSlot), std::end(e.backendSlot), slot) !=
+            std::end(e.backendSlot))
+      return &e;
+  }
+  return nullptr;
+}
+
 // True when one layout entry can describe both; block size may differ.
 static bool sameResource(const BindingMap::Entry& a, const BindingMap::Entry& b)
 {

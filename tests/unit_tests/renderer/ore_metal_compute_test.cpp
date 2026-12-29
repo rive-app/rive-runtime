@@ -10159,6 +10159,170 @@ static void linkStagesOfTwoVersions(TestingWindow* window)
   CHECK(vertexOnlyPipeline != nullptr);
 }
 
+// The uniform buffer binding points and texture units the current program
+// reads, each sorted.
+struct ProgramNumbers
+{
+  std::vector<GLint> points;
+  std::vector<GLint> units;
+};
+
+static ProgramNumbers currentProgramNumbers()
+{
+  GLint program = 0;
+  glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+  ProgramNumbers numbers;
+  GLint blocks = 0;
+  glGetProgramiv(program, GL_ACTIVE_UNIFORM_BLOCKS, &blocks);
+  for (GLint i = 0; i < blocks; ++i)
+  {
+    GLint point = -1;
+    glGetActiveUniformBlockiv(program, i, GL_UNIFORM_BLOCK_BINDING, &point);
+    numbers.points.push_back(point);
+  }
+  GLint uniforms = 0;
+  glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &uniforms);
+  for (GLint i = 0; i < uniforms; ++i)
+  {
+    char name[128] = {};
+    GLint size = 0;
+    GLenum type = 0;
+    glGetActiveUniform(program, i, sizeof(name), nullptr, &size, &type, name);
+    if (type != GL_SAMPLER_2D)
+      continue;
+    GLint unit = -1;
+    glGetUniformiv(program, glGetUniformLocation(program, name), &unit);
+    numbers.units.push_back(unit);
+  }
+  std::sort(numbers.points.begin(), numbers.points.end());
+  std::sort(numbers.units.begin(), numbers.units.end());
+  return numbers;
+}
+
+// A program counts its uniform buffers and textures from 0, whatever number
+// they have in its file, and a group kept across a pipeline switch moves to
+// where the next program reads it.
+static void numberPerProgram(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  constexpr uint32_t kGroups = 2;
+  // Both of each, then the second alone.
+  constexpr uint32_t kPipelines = 2;
+  const char* const kFragments[kPipelines] = {"fs_both", "fs_second"};
+
+  const Shader shader = bakedShaderAt(ctx, 37);
+  rcp<BindGroupLayout> layouts[kPipelines][kGroups];
+  rcp<Pipeline> pipelines[kPipelines];
+  for (uint32_t p = 0; p < kPipelines; ++p)
+  {
+    pipelines[p] = drawPipelineFor(
+        ctx,
+        shader.moduleFor("vs_cover"),
+        shader.physical("vs_cover"),
+        shader.moduleFor(kFragments[p]),
+        shader.physical(kFragments[p]),
+        layouts[p],
+        kGroups);
+  }
+
+  rcp<Buffer> values[kGroups];
+  rcp<ore::Texture> textures[kGroups];
+  rcp<TextureView> views[kGroups];
+  rcp<BindGroup> groups[kGroups];
+  for (uint32_t g = 0; g < kGroups; ++g)
+  {
+    const float value[4] = {static_cast<float>(g + 1), 0, 0, 0};
+    values[g] = makeBuffer(ctx, BufferUsage::uniform, value, sizeof(value));
+    TextureDesc textureDesc{};
+    textureDesc.width = 1;
+    textureDesc.height = 1;
+    textureDesc.format = TextureFormat::rgba8unorm;
+    textures[g] = ctx.makeTexture(textureDesc);
+    REQUIRE(textures[g] != nullptr);
+    TextureViewDesc viewDesc{};
+    viewDesc.texture = textures[g].get();
+    views[g] = ctx.makeTextureView(viewDesc);
+    REQUIRE(views[g] != nullptr);
+    const BindGroupDesc::UBOEntry uniform = {0, values[g].get(), 0, 0};
+    const BindGroupDesc::TexEntry texture = {1, views[g].get()};
+    BindGroupDesc desc;
+    desc.layout = layouts[0][g].get();
+    desc.ubos = &uniform;
+    desc.uboCount = 1;
+    desc.textures = &texture;
+    desc.textureCount = 1;
+    ctx.clearLastError();
+    groups[g] = ctx.makeBindGroup(desc);
+    INFO("makeBindGroup " << g << ": " << ctx.lastError());
+    REQUIRE(groups[g] != nullptr);
+  }
+
+  // Each canvas ends on the other pipeline, with the second group kept.
+  rcp<RenderCanvas> canvases[kPipelines];
+  rcp<TextureView> targets[kPipelines];
+  for (uint32_t c = 0; c < kPipelines; ++c)
+  {
+    canvases[c] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvases[c] != nullptr);
+    targets[c] = ctx.wrapCanvasTexture(canvases[c].get());
+    REQUIRE(targets[c] != nullptr);
+  }
+  beginOreFrame(window, oreGM, renderContext);
+  for (uint32_t g = 0; g < kGroups; ++g)
+  {
+    const uint8_t texel[4] = {static_cast<uint8_t>(g * 255), 0, 0, 255};
+    TextureDataDesc data{};
+    data.data = texel;
+    data.width = 1;
+    data.height = 1;
+    data.bytesPerRow = 4;
+    data.rowsPerImage = 1;
+    textures[g]->upload(data);
+  }
+  for (uint32_t c = 0; c < kPipelines; ++c)
+  {
+    INFO("canvas " << c);
+    auto pass = ctx.beginRenderPass(clearInto(targets[c].get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(pipelines[c].get());
+    pass->setBindGroup(1, groups[1].get());
+    if (c == 0)
+      pass->setBindGroup(0, groups[0].get());
+    pass->draw(3);
+    pass->setPipeline(pipelines[1 - c].get());
+    if (c == 1)
+      pass->setBindGroup(0, groups[0].get());
+    pass->draw(3);
+    const ProgramNumbers numbers = currentProgramNumbers();
+    const std::vector<GLint> want = c == 0 ? std::vector<GLint>{0}
+                                           : std::vector<GLint>{0, 1};
+    CHECK(numbers.points == want);
+    CHECK(numbers.units == want);
+    pass->finish();
+  }
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  for (uint32_t c = 0; c < kPipelines; ++c)
+    expectCenterPixel(window, canvases[c].get(), kGreen);
+}
+
+TEST_CASE(
+    "ore gl numbers uniform buffers and textures per program",
+    "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, numberPerProgram) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
 TEST_CASE("ore gl links stages our bake wrote at two versions", "[ore][gl]")
 {
   if (ore_test::runOnBackends(ore_test::kGLBackends, linkStagesOfTwoVersions) ==

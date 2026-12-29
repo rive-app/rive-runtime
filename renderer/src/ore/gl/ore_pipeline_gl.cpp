@@ -47,7 +47,8 @@ static uint32_t firstFreeTextureUnit(const BindingMap& map)
   for (size_t i = 0; i < map.size(); ++i)
   {
     const BindingMap::Entry& e = map.at(i);
-    if (slotSpace(e.kind) != SlotSpace::texture)
+    // An image unit is not a texture unit.
+    if (e.kind != ResourceKind::SampledTexture)
       continue;
     for (uint16_t slot : e.backendSlot)
     {

@@ -66,6 +66,15 @@ private:
   friend class ContextGL;
   friend class RenderPassGL;
 
+  // A uniform block's binding point and a sampler's unit are set after link,
+  // so a program counts its own from 0, however many its file holds.
+  void numberPerProgram()
+  {
+    m_bindingMap.renumber(ResourceKind::UniformBuffer);
+    m_bindingMap.renumber(ResourceKind::SampledTexture);
+    indexGroupSlots();
+  }
+
   unsigned int m_glProgram = 0; // GLuint; 0 = unlinked
   GLShadowUnits m_units;
 

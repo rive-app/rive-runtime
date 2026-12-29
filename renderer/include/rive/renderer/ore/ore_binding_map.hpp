@@ -364,6 +364,13 @@ public:
   // pipeline that does not run it. Their groups' layout ids change.
   void dropStorageStage(Stage stage);
 
+  // Numbers `kind`'s bindings from 0 in binding order, for a backend that sets
+  // them per pipeline. Clears the baked layout ids, which cover the old ones.
+  void renumber(ResourceKind kind);
+
+  // The entry of `kind` some stage reads at `slot`, or null.
+  const Entry* entryAtSlot(ResourceKind kind, uint16_t slot) const;
+
   // First entry in `group` whose kind or texture shape differs from another
   // entry on its binding, or null.
   const Entry* sharedBindingConflict(uint32_t group) const;

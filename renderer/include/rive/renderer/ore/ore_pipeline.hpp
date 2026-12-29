@@ -92,6 +92,24 @@ protected:
         desc.fragmentModule,
         desc.fragmentEntryPoint);
     m_textureSamplerPairs = pipelineSamplerPairs(desc);
+    indexGroupSlots();
+
+    // Stash the user-supplied layouts. Backends overwrite NULL
+    // entries (groups the shader doesn't bind) with a no-op
+    // BindGroupLayout if needed for empty-set semantics.
+    const uint32_t count = std::min(
+        desc.bindGroupLayoutCount,
+        static_cast<uint32_t>(kMaxBindGroups));
+    for (uint32_t i = 0; i < count; ++i)
+    {
+      m_layouts[i] = ref_rcp(desc.bindGroupLayouts[i]);
+    }
+    ownVertexLayout();
+  }
+
+  // Again after a backend renumbers m_bindingMap.
+  void indexGroupSlots()
+  {
     for (size_t i = 0; i < m_bindingMap.size(); ++i)
     {
       const BindingMap::Entry& e = m_bindingMap.at(i);
@@ -105,18 +123,6 @@ protected:
           e.backendSlot[static_cast<size_t>(BindingMap::Stage::FS)],
           slotSpace(e.kind)};
     }
-
-    // Stash the user-supplied layouts. Backends overwrite NULL
-    // entries (groups the shader doesn't bind) with a no-op
-    // BindGroupLayout if needed for empty-set semantics.
-    const uint32_t count = std::min(
-        desc.bindGroupLayoutCount,
-        static_cast<uint32_t>(kMaxBindGroups));
-    for (uint32_t i = 0; i < count; ++i)
-    {
-      m_layouts[i] = ref_rcp(desc.bindGroupLayouts[i]);
-    }
-    ownVertexLayout();
   }
 
   PipelineDesc m_desc;

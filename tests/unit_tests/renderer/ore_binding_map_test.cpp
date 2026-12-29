@@ -1263,4 +1263,71 @@ TEST_CASE(
   CHECK(validateGLBindingPoints(storage, noStorage, kDraw, &error));
 }
 
+TEST_CASE("a kind renumbers from 0 in binding order", "[ore_binding_map]")
+{
+  const uint16_t kAbsent = BindingMap::kAbsent;
+  BindingMap map;
+  // Never read, so it takes no number.
+  map.push(makeEntry(0, 0, ResourceKind::UniformBuffer, kAbsent, kAbsent));
+  // A sampler carries its texture's unit.
+  map.push(makeEntry(0, 2, ResourceKind::Sampler, 7, 7));
+  map.push(makeEntry(0, 3, ResourceKind::UniformBuffer, 9, 9));
+  map.push(makeEntry(0, 4, ResourceKind::SampledTexture, kAbsent, 7));
+  map.push(makeEntry(1, 0, ResourceKind::StorageBufferRO, 6, 6));
+  // Two of a kind on one binding share its number.
+  map.push(makeEntry(1, 1, ResourceKind::UniformBuffer, 30, 30));
+  map.push(makeEntry(1, 1, ResourceKind::UniformBuffer, 30, 30));
+  map.push(makeEntry(2, 0, ResourceKind::UniformBuffer, 31, 31));
+  map.finalize();
+  map.computeLayoutIds();
+  REQUIRE(map.layoutIdForGroup(1) != BindingMap::kNoLayoutId);
+
+  const BindingMap::Entry* baked = map.entryAtSlot(
+      ResourceKind::UniformBuffer,
+      30);
+  REQUIRE(baked != nullptr);
+  CHECK(baked->group == 1);
+  CHECK(baked->binding == 1);
+  CHECK(map.entryAtSlot(ResourceKind::SampledTexture, 30) == nullptr);
+  const BindingMap::Entry* texture = map.entryAtSlot(
+      ResourceKind::SampledTexture,
+      7);
+  REQUIRE(texture != nullptr);
+  CHECK(texture->binding == 4);
+
+  map.renumber(ResourceKind::UniformBuffer);
+  const uint16_t kWant[][2] = {
+      {kAbsent, kAbsent},
+      {7, 7},
+      {0, 0},
+      {kAbsent, 7},
+      {6, 6},
+      {1, 1},
+      {1, 1},
+      {2, 2},
+  };
+  REQUIRE(map.size() == std::size(kWant));
+  for (size_t i = 0; i < map.size(); ++i)
+  {
+    INFO("entry " << i);
+    CHECK(map.at(i).backendSlot[0] == kWant[i][0]);
+    CHECK(map.at(i).backendSlot[1] == kWant[i][1]);
+  }
+  // The ids covered the numbers the file had.
+  CHECK(map.layoutIdForGroup(1) == BindingMap::kNoLayoutId);
+
+  // A file numbers past a small context's points what a pipeline does not.
+  GLBindingPoints points;
+  points.uniformBuffers = 24;
+  points.textureUnits = 32;
+  BindingMap file;
+  file.push(makeEntry(3, 5, ResourceKind::UniformBuffer, 29, 29));
+  file.finalize();
+  const uint8_t kDraw = BindingMap::kStageVertex | BindingMap::kStageFragment;
+  std::string error;
+  CHECK(!validateGLBindingPoints(file, points, kDraw, &error));
+  file.renumber(ResourceKind::UniformBuffer);
+  CHECK(validateGLBindingPoints(file, points, kDraw, &error));
+}
+
 } // namespace rive::ore

@@ -223,6 +223,7 @@ public:
       SamplerUniform = 1,
     };
     Kind kind;
+    // As the file numbers it; each program maps it to a number of its own.
     uint8_t slot;
     std::string name;
   };

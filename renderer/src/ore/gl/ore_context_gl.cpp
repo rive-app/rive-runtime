@@ -1483,9 +1483,8 @@ rcp<ShaderModule> ContextGL::makeShaderModule(const ShaderModuleDesc& desc)
 /// Fix up UBO block bindings and sampler texture unit assignments for a
 /// linked GL program. Driven entirely by the RSTB-baked fixup tables
 /// carried on each `ShaderModule` (sidecar targets 14 = VS, 15 = FS).
-/// The runtime never parses the emitted GLSL names — the shader-side
-/// allocator and the runtime-side `BindingMap::lookup` agree on a single
-/// set of GL slots via the allocator's output.
+/// The runtime never parses the emitted GLSL names — a row carries the
+/// allocator's slot for the file, which each pipeline maps to its own.
 ///
 /// Calls `glUniformBlockBinding` / `glUniform1i` by name: redundant
 /// calls (a UBO declared in both VS and FS, which shows up in both
@@ -1558,39 +1557,58 @@ static std::string attachGLShader(
   return error;
 }
 
+// Puts each uniform `module`'s table names on the number `pipeline` gives its
+// binding, which the table knows by the number it has in the module's file.
+static void applyGLFixup(
+    GLuint program,
+    const Pipeline& pipeline,
+    const ShaderModule* module)
+{
+  if (module == nullptr)
+    return;
+  for (const ShaderModule::GLFixupEntry& e : module->m_glFixup)
+  {
+    const bool block = e.kind == ShaderModule::GLFixupEntry::Kind::UBOBlock;
+    const ResourceKind kind = block ? ResourceKind::UniformBuffer
+                                    : ResourceKind::SampledTexture;
+    const BindingMap::Entry* baked = module->m_bindingMap.entryAtSlot(
+        kind,
+        e.slot);
+    // A malformed map may name a group the pipeline has no table for.
+    if (baked == nullptr || baked->group >= kMaxBindGroups)
+      continue;
+    const Pipeline::StageSlots slots = pipeline.slots(
+        baked->group,
+        baked->binding,
+        slotSpace(kind));
+    const uint16_t slot = slots.vs != BindingMap::kAbsent ? slots.vs : slots.fs;
+    if (slot == BindingMap::kAbsent)
+      continue;
+    if (block)
+    {
+      GLuint idx = glGetUniformBlockIndex(program, e.name.c_str());
+      if (idx != GL_INVALID_INDEX)
+        glUniformBlockBinding(program, idx, slot);
+    }
+    else
+    {
+      GLint loc = glGetUniformLocation(program, e.name.c_str());
+      if (loc >= 0)
+        glUniform1i(loc, slot);
+    }
+  }
+}
+
 static void oreGLFixupProgramBindings(
     GLuint program,
+    const Pipeline& pipeline,
     const ShaderModule* vsModule,
     const ShaderModule* fsModule)
 {
   glUseProgram(program);
-
-  auto applyEntry = [&](const ShaderModule::GLFixupEntry& e) {
-    if (e.kind == ShaderModule::GLFixupEntry::Kind::UBOBlock)
-    {
-      GLuint idx = glGetUniformBlockIndex(program, e.name.c_str());
-      if (idx != GL_INVALID_INDEX)
-        glUniformBlockBinding(program, idx, e.slot);
-    }
-    else // SamplerUniform
-    {
-      GLint loc = glGetUniformLocation(program, e.name.c_str());
-      if (loc >= 0)
-        glUniform1i(loc, e.slot);
-    }
-  };
-
-  if (vsModule != nullptr)
-  {
-    for (const auto& e : vsModule->m_glFixup)
-      applyEntry(e);
-  }
-  if (fsModule != nullptr && fsModule != vsModule)
-  {
-    for (const auto& e : fsModule->m_glFixup)
-      applyEntry(e);
-  }
-
+  applyGLFixup(program, pipeline, vsModule);
+  if (fsModule != vsModule)
+    applyGLFixup(program, pipeline, fsModule);
   glUseProgram(0);
 }
 
@@ -1607,23 +1625,29 @@ rcp<Pipeline> ContextGL::makePipeline(
   // --- Validate user-supplied layouts against shader binding map ---
   {
     std::string err;
-    if (!validatePipelineDesc(
-            desc,
-            pipeline->m_bindingMap,
-            NativeSlotScope::perKind,
-            LayoutSlots::ignored,
-            &err) ||
-        // A bake that does not say what its entries bind maps its whole file.
-        !validateGLBindingPoints(
-            pipeline->m_bindingMap,
-            m_bindingPoints,
-            stagesNarrowedToEntries(
-                desc.vertexModule,
-                desc.vertexEntryPoint,
-                desc.fragmentModule,
-                desc.fragmentEntryPoint),
-            &err) ||
-        !validateUnclippedDepth(this, desc, &err))
+    bool valid = validatePipelineDesc(
+        desc,
+        pipeline->m_bindingMap,
+        NativeSlotScope::perKind,
+        LayoutSlots::ignored,
+        &err);
+    if (valid)
+    {
+      // After the check above, which compares the numbers two files baked.
+      pipeline->numberPerProgram();
+      // A bake that does not say what its entries bind maps its whole file.
+      valid = validateGLBindingPoints(
+                  pipeline->m_bindingMap,
+                  m_bindingPoints,
+                  stagesNarrowedToEntries(
+                      desc.vertexModule,
+                      desc.vertexEntryPoint,
+                      desc.fragmentModule,
+                      desc.fragmentEntryPoint),
+                  &err) &&
+              validateUnclippedDepth(this, desc, &err);
+    }
+    if (!valid)
     {
       if (outError)
         *outError = err;
@@ -1750,7 +1774,7 @@ BuildStatus ContextGL::finishLink(
   glGetProgramiv(program, GL_LINK_STATUS, &status);
   if (status)
   {
-    oreGLFixupProgramBindings(program, vsModule, fsModule);
+    oreGLFixupProgramBindings(program, *pipeline, vsModule, fsModule);
     return pipeline->m_units.separate(program, pipeline->m_bindingMap, outError)
                ? BuildStatus::ready
                : BuildStatus::failed;
