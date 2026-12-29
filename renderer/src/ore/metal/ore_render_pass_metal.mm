@@ -113,13 +113,9 @@ void RenderPassMetal::setPipeline(Pipeline* pipeline)
   m_dirtyVertexSlots = kAllVertexSlotsDirty;
   m_sizesStale = true;
 
-  if (desc.depthStencil.depthBias != 0 ||
-      desc.depthStencil.depthBiasSlopeScale != 0.0f)
-  {
-    [m_mtlEncoder setDepthBias:(float)desc.depthStencil.depthBias
-                    slopeScale:desc.depthStencil.depthBiasSlopeScale
-                         clamp:desc.depthStencil.depthBiasClamp];
-  }
+  [m_mtlEncoder setDepthBias:(float)desc.depthStencil.depthBias
+                  slopeScale:desc.depthStencil.depthBiasSlopeScale
+                       clamp:desc.depthStencil.depthBiasClamp];
 }
 
 void RenderPassMetal::setVertexBuffer(
