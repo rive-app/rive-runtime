@@ -339,9 +339,15 @@ void RenderPassD3D11::applyBindGroup(uint32_t groupIndex)
         tex.binding,
         SlotSpace::texture);
     if (slots.vs != BindingMap::kAbsent)
+    {
       m_d3d11Context->VSSetShaderResources(slots.vs, 1, &tex.srv);
+      m_d3d11StorageVS.push_back(slots.vs);
+    }
     if (slots.fs != BindingMap::kAbsent)
+    {
       m_d3d11Context->PSSetShaderResources(slots.fs, 1, &tex.srv);
+      m_d3d11StoragePS.push_back(slots.fs);
+    }
   }
 
   for (const auto& samp : bg->m_d3d11Samplers)
