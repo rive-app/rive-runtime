@@ -107,11 +107,14 @@ function nextTurn() {
 // failure carries, debug probes, which only matter where a debugger runs
 // everything on the page's thread, and the check in only part 0 makes.
 // Anything else the build refused.
-function memberImports(module, memory, state, offset) {
-    const imports = {};
+export function memberImports(module, memory, state, offset) {
+    // A module picks the names it imports, so none may reach Object.prototype.
+    const imports = Object.create(null);
     const stopped = () => state.view !== null && Atomics.load(state.view, state.stop) !== 0;
     const known = {
+        '__proto__': null,
         'rive_rt_v1': {
+            '__proto__': null,
             'now': () => {
                 // A fuel check reads the clock, so a stopped call ends there.
                 if (stopped()) {
@@ -131,11 +134,12 @@ function memberImports(module, memory, state, offset) {
             'debug_leave': () => {},
         },
         'rive_parallel_v1': {
+            '__proto__': null,
             'waiting': () => {},
         },
     };
     for (const wanted of WebAssembly.Module.imports(module)) {
-        const space = (imports[wanted['module']] ??= {});
+        const space = (imports[wanted['module']] ??= Object.create(null));
         if (wanted['kind'] === 'memory') {
             space[wanted['name']] = memory;
         } else if (wanted['kind'] === 'function') {

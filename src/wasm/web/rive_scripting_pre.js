@@ -7689,6 +7689,15 @@ function laneConsole(memory, log, timers = new Map()) {
 
 const noFuelCheck = () => {};
 
+// A module picks the names it imports, so none may reach Object.prototype.
+function ownNames(imports) {
+    const own = Object.create(null);
+    for (const name of Object.keys(imports)) {
+        own[name] = Object.assign(Object.create(null), imports[name]);
+    }
+    return own;
+}
+
 // An instance of lane.module whose imports reach the lane's own natives, log,
 // timers, clock and fuel check. Returns { exports, memory, failure } or
 // { error }.
@@ -7696,7 +7705,7 @@ function instantiateLane(lane) {
     let memory = null;
     let thrown = null;
     const failure = (error) => thrown ?? errorText(error);
-    const imports = {
+    const provided = {
         'env': laneConsole(() => memory, lane.log, lane.timers),
         'rive_shared_v1': lane.shared(() => memory),
         'rive_rt_v1': { 'now': lane.now ?? monotonicNow },
@@ -7709,18 +7718,19 @@ function instantiateLane(lane) {
         },
     };
     if (lane.natives !== undefined) {
-        imports[lane.natives] = lane.own(() => memory);
+        provided[lane.natives] = lane.own(() => memory);
     }
     if (lane.extraImports !== undefined) {
         const extra = lane.extraImports(() => memory);
         for (const modName of Object.keys(extra)) {
-            imports[modName] = extra[modName];
+            provided[modName] = extra[modName];
         }
     }
+    const imports = ownNames(provided);
     if (lane.unlinked !== undefined) {
         for (const wanted of WebAssembly.Module.imports(lane.module)) {
             if (wanted['kind'] === 'function') {
-                const space = (imports[wanted['module']] ??= {});
+                const space = (imports[wanted['module']] ??= Object.create(null));
                 space[wanted['name']] ??= lane.unlinked(wanted['module'], wanted['name']);
             }
         }
@@ -8198,10 +8208,13 @@ function nextTurn() {
 // everything on the page's thread, and the check in only part 0 makes.
 // Anything else the build refused.
 function memberImports(module, memory, state, offset) {
-    const imports = {};
+    // A module picks the names it imports, so none may reach Object.prototype.
+    const imports = Object.create(null);
     const stopped = () => state.view !== null && Atomics.load(state.view, state.stop) !== 0;
     const known = {
+        '__proto__': null,
         'rive_rt_v1': {
+            '__proto__': null,
             'now': () => {
                 // A fuel check reads the clock, so a stopped call ends there.
                 if (stopped()) {
@@ -8221,11 +8234,12 @@ function memberImports(module, memory, state, offset) {
             'debug_leave': () => {},
         },
         'rive_parallel_v1': {
+            '__proto__': null,
             'waiting': () => {},
         },
     };
     for (const wanted of WebAssembly.Module.imports(module)) {
-        const space = (imports[wanted['module']] ??= {});
+        const space = (imports[wanted['module']] ??= Object.create(null));
         if (wanted['kind'] === 'memory') {
             space[wanted['name']] = memory;
         } else if (wanted['kind'] === 'function') {
@@ -11025,15 +11039,16 @@ function installRiveScripting(Module) {
                 }
             },
         };
+        const linked = ownNames(imports);
         // The browser refuses a module with an import nothing provides.
         const unlinked = ffiUnlinkedImport(entry.ffi);
         for (const wanted of WebAssembly.Module.imports(module)) {
             if (wanted['kind'] === 'function') {
-                const space = (imports[wanted['module']] ??= {});
+                const space = (linked[wanted['module']] ??= Object.create(null));
                 space[wanted['name']] ??= unlinked(wanted['module'], wanted['name']);
             }
         }
-        return imports;
+        return linked;
     }
 
     // A module picks its export names and they go on librive's stack. No flag

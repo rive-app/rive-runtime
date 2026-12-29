@@ -263,8 +263,9 @@ extern "C"
   /// Mints a handle for `object`, whose ownership passes to the runtime.
   /// Minting an object that is already live (the same pointer, from any VM)
   /// shares that ownership instead: its destroy still runs once, after the
-  /// last handle and pin are gone. Returns 0 when object == NULL and
-  /// nullable != 0; traps on NULL when !nullable, on an unknown type id, or
+  /// last handle and pin are gone. Returning an object while its last handle
+  /// or pin goes on another thread is unsafe. Returns 0 when object == NULL
+  /// and nullable != 0; traps on NULL when !nullable, on an unknown type id, or
   /// on a live object minted under a different type.
   uint32_t rive_ffi_mint_resource(
       const rive_ffi_call_ctx* ctx,

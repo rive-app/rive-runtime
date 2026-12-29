@@ -28,6 +28,8 @@ guarded node web_host_test.mjs
 # JS FFI extension runner and shared AnimaScript FFI conformance module.
 guarded node ffi_runner_test.mjs
 guarded node ../ffi_conformance/conformance_js_test.mjs
+guarded node ../../../runtime_extensions/filesystem/test/test_web.mjs
+guarded node ../../../runtime_extensions/battery/test/test_web.mjs
 # The browser audio runner when a browser exits early or cannot start.
 node browser_audio_test.mjs
 

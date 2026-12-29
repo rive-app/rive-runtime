@@ -236,6 +236,40 @@ TEST_CASE(
   CHECK(destroyed == 2);
 }
 
+TEST_CASE(
+    "FFI pin whose object a newer pin took over leaves its destroy to it",
+    "[wasm][ffi][ffi_abi]")
+{
+  size_t baseline = ffiLiveResourceCount();
+  int destroyed = 0;
+  // As a dying pin is once another thread minted its object again.
+  auto* dying = new FfiResourcePin(&destroyed, &dummyDestroy, 5);
+  dying->tracked = true;
+  const char* error = nullptr;
+  rcp<FfiResourcePin> newer = ffiAcquireResourcePin(
+      &destroyed,
+      5,
+      &dummyDestroy,
+      &error);
+  REQUIRE(newer != nullptr);
+
+  SECTION("still live")
+  {
+    dying->unref();
+    CHECK(destroyed == 0);
+    CHECK(ffiLiveResourceCount() == baseline + 1);
+    newer = nullptr;
+  }
+  SECTION("already gone")
+  {
+    newer = nullptr;
+    CHECK(destroyed == 1);
+    dying->unref();
+  }
+  CHECK(destroyed == 1);
+  CHECK(ffiLiveResourceCount() == baseline);
+}
+
 TEST_CASE("FFI UTF-16 to UTF-8 single-pass transcoding", "[wasm][ffi]")
 {
   // "Hi 😀" in UTF-16LE: 'H', 'i', ' ', 0xD83D, 0xDE00

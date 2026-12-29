@@ -888,6 +888,15 @@ function laneConsole(memory, log, timers = new Map()) {
 
 const noFuelCheck = () => {};
 
+// A module picks the names it imports, so none may reach Object.prototype.
+function ownNames(imports) {
+    const own = Object.create(null);
+    for (const name of Object.keys(imports)) {
+        own[name] = Object.assign(Object.create(null), imports[name]);
+    }
+    return own;
+}
+
 // An instance of lane.module whose imports reach the lane's own natives, log,
 // timers, clock and fuel check. Returns { exports, memory, failure } or
 // { error }.
@@ -895,7 +904,7 @@ function instantiateLane(lane) {
     let memory = null;
     let thrown = null;
     const failure = (error) => thrown ?? errorText(error);
-    const imports = {
+    const provided = {
         'env': laneConsole(() => memory, lane.log, lane.timers),
         'rive_shared_v1': lane.shared(() => memory),
         'rive_rt_v1': { 'now': lane.now ?? monotonicNow },
@@ -908,18 +917,19 @@ function instantiateLane(lane) {
         },
     };
     if (lane.natives !== undefined) {
-        imports[lane.natives] = lane.own(() => memory);
+        provided[lane.natives] = lane.own(() => memory);
     }
     if (lane.extraImports !== undefined) {
         const extra = lane.extraImports(() => memory);
         for (const modName of Object.keys(extra)) {
-            imports[modName] = extra[modName];
+            provided[modName] = extra[modName];
         }
     }
+    const imports = ownNames(provided);
     if (lane.unlinked !== undefined) {
         for (const wanted of WebAssembly.Module.imports(lane.module)) {
             if (wanted['kind'] === 'function') {
-                const space = (imports[wanted['module']] ??= {});
+                const space = (imports[wanted['module']] ??= Object.create(null));
                 space[wanted['name']] ??= lane.unlinked(wanted['module'], wanted['name']);
             }
         }

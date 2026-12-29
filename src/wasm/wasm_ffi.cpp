@@ -861,10 +861,12 @@ FfiResourcePin::~FfiResourcePin()
     PinMap& map = pinMap();
     std::lock_guard<std::mutex> lock(map.mutex);
     auto it = map.live.find(object);
-    if (it != map.live.end() && it->second == this)
+    if (it == map.live.end() || it->second != this)
     {
-      map.live.erase(it);
+      // A newer pin took the object over and destroys it.
+      return;
     }
+    map.live.erase(it);
   }
   if (object != nullptr && destroy != nullptr)
   {
@@ -883,7 +885,7 @@ rcp<FfiResourcePin> rive::ffiAcquireResourcePin(
     *outError = nullptr;
   }
   PinMap& map = pinMap();
-  std::lock_guard<std::mutex> lock(map.mutex);
+  std::unique_lock<std::mutex> lock(map.mutex);
   auto it = map.live.find(object);
   if (it != map.live.end())
   {
@@ -892,6 +894,8 @@ rcp<FfiResourcePin> rive::ffiAcquireResourcePin(
     {
       if (live->typeId != typeId)
       {
+        // The last reference takes the lock as it goes.
+        lock.unlock();
         live->unref();
         if (outError != nullptr)
         {
@@ -902,8 +906,8 @@ rcp<FfiResourcePin> rive::ffiAcquireResourcePin(
       }
       return rcp<FfiResourcePin>(live);
     }
-    // Its last reference is going on another thread; the object is the
-    // extension's again once its destroy runs, so this is a new one.
+    // Its last reference is going on another thread, before its destroy, so
+    // a new pin takes the object over.
     map.live.erase(it);
   }
   auto* pin = new FfiResourcePin(object, destroy, typeId);

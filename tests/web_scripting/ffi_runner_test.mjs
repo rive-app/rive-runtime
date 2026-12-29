@@ -3,7 +3,8 @@
 import assert from 'assert';
 import { installRiveScripting } from '../../src/wasm/web/rive_script_runner.mjs';
 import { laneImportRefusal } from '../../src/wasm/web/rive_lane_imports.mjs';
-import { errorText } from '../../src/wasm/web/rive_lane.mjs';
+import { errorText, instantiateLane } from '../../src/wasm/web/rive_lane.mjs';
+import { memberImports } from '../../src/wasm/web/rive_parallel.mjs';
 import { simulateThread, until } from './ffi_thread_sim.mjs';
 
 function leb(value) {
@@ -1772,6 +1773,86 @@ function hasProbe(runner, mock) {
     runner.register(1, wasm, 0);
     assert.equal(runner.start(1), null);
     assert.deepEqual([...asked], ['acme.none']);
+}
+
+// ---------------------------------------------------------------------------
+// A module that imports from __proto__ or constructor changes no object of the
+// page
+// ---------------------------------------------------------------------------
+{
+    const runner = installRiveScripting({});
+    const mock = createMockHost();
+    runner.attach(mock.host);
+    const wasm = bridgeModule(
+        ['__proto__', 'constructor'].map((mod) => ({
+            mod,
+            name: 'polluted',
+            exportName: 'from ' + mod,
+            params: [],
+            results: [I32],
+        }))
+    );
+    runner.register(1, wasm, 0);
+    assert.equal(runner.start(1), null);
+    assert.equal({}.polluted, undefined);
+    assert.equal(Object.polluted, undefined);
+
+    const freezer = new WebAssembly.Module(
+        bridgeModule([{ mod: 'constructor', name: 'freeze', params: [], results: [I32] }])
+    );
+    const member = memberImports(freezer, null, {}, 0);
+    assert.notEqual(member['constructor']['freeze'], Object.freeze);
+}
+
+// ---------------------------------------------------------------------------
+// A name every object inherits is still unlinked, in a namespace the host
+// provides or one it does not
+// ---------------------------------------------------------------------------
+{
+    const inherited = ['rive_rt_v1', 'acme.none'].map((mod) => ({
+        mod,
+        name: 'hasOwnProperty',
+        exportName: 'from ' + mod,
+        params: [],
+        results: [I32],
+    }));
+    const wasm = bridgeModule(inherited);
+    const module = new WebAssembly.Module(wasm);
+    const trap = /unlinked/;
+
+    const asked = [];
+    const lane = instantiateLane({
+        module,
+        log: () => {},
+        shared: () => ({}),
+        unlinked: (mod, name) => {
+            asked.push(`${mod}.${name}`);
+            return () => {
+                throw new Error('unlinked');
+            };
+        },
+    });
+    assert.equal(lane.error, undefined);
+    assert.deepEqual(
+        asked,
+        inherited.map(({ mod, name }) => `${mod}.${name}`)
+    );
+    const member = memberImports(module, null, {}, 0);
+    for (const { mod, name, exportName } of inherited) {
+        assert.throws(() => lane.exports[exportName](), trap);
+        assert.throws(() => member[mod][name](), /called the host/);
+    }
+
+    const runner = installRiveScripting({});
+    const mock = createMockHost();
+    runner.attach(mock.host);
+    runner.register(1, wasm, 0);
+    assert.equal(runner.start(1), null);
+    for (const { mod, name, exportName } of inherited) {
+        const at = mock.allocString(exportName);
+        assert.equal(runner.call(1, at, 0, 0, 0, 1024, 256), kTrapped);
+        assert.ok(mock.strings.get(1024).includes(name), mod);
+    }
 }
 
 // ---------------------------------------------------------------------------

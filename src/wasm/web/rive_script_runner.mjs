@@ -51,6 +51,7 @@ import {
     errorText,
     instantiateLane,
     monotonicNow,
+    ownNames,
     startLane,
     startProcessorLane,
 } from './rive_lane.mjs';
@@ -2298,15 +2299,16 @@ export function installRiveScripting(Module) {
                 }
             },
         };
+        const linked = ownNames(imports);
         // The browser refuses a module with an import nothing provides.
         const unlinked = ffiUnlinkedImport(entry.ffi);
         for (const wanted of WebAssembly.Module.imports(module)) {
             if (wanted['kind'] === 'function') {
-                const space = (imports[wanted['module']] ??= {});
+                const space = (linked[wanted['module']] ??= Object.create(null));
                 space[wanted['name']] ??= unlinked(wanted['module'], wanted['name']);
             }
         }
-        return imports;
+        return linked;
     }
 
     // A module picks its export names and they go on librive's stack. No flag
