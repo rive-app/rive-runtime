@@ -422,9 +422,9 @@ uint32_t sizeWord(size_t size, size_t holdCount)
          (holdCount != 0 ? kRecordHolds : 0);
 }
 
-// A publisher may overwrite the copy meanwhile and the version check then
-// discards it, so tsan_suppressions.txt names this race.
-void copyTorn(void* to, const void* from, size_t size)
+// The version check discards a copy a publisher overwrote. Never inlined, as
+// tsan_suppressions.txt matches this name.
+RIVE_NEVER_INLINE void copyTorn(void* to, const void* from, size_t size)
 {
   memcpy(to, from, size);
 }

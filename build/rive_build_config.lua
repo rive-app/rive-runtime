@@ -287,7 +287,7 @@ end
 -- Premake beta2, which some workflows install, has no Thread value for sanitize.
 filter({ 'options:with-tsan', 'system:not windows' })
 do
-    buildoptions({ '-fsanitize=thread' })
+    buildoptions({ '-fsanitize=thread', '-O1' })
     linkoptions({ '-fsanitize=thread' })
 end
 
@@ -314,6 +314,13 @@ filter('options:config=debug')
 do
     defines({ 'DEBUG' })
     symbols('On')
+end
+
+-- Race reports only need line tables, and -g would override them.
+filter({ 'options:with-tsan', 'system:not windows' })
+do
+    symbols('Off')
+    buildoptions({ '-gline-tables-only' })
 end
 
 filter('options:config=release')
