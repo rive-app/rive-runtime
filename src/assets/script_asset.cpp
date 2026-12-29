@@ -177,10 +177,6 @@ bool ScriptAsset::initScriptedObjectWith(ScriptedObject* object)
   int ref = scriptBackend->resolveGeneratorRef(generatorFunctionRef());
   if (ref == 0)
   {
-    fprintf(
-        stderr,
-        "ScriptAsset doesn't have a generator function %s\n",
-        name().c_str());
     return false;
   }
 
