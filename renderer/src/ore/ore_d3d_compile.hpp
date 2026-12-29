@@ -20,12 +20,16 @@ inline bool oreD3DCompile(
     const char* entry,
     const char* target,
     std::vector<uint8_t>* bytecode,
-    std::string* error)
+    std::string* error,
+    UINT optimizationLevel = D3DCOMPILE_OPTIMIZATION_LEVEL3)
 {
   static const D3DShaderDiskStore store;
   // Names how the bytecode was made, so a change here drops what an older
   // build stored.
-  const std::string storeKey = "O3 ieee " + key;
+  const std::string storeKey =
+      (optimizationLevel == D3DCOMPILE_OPTIMIZATION_LEVEL1 ? "O1 ieee "
+                                                          : "O3 ieee ") +
+      key;
   // A file cut short would otherwise fail on this machine for good: a DXBC
   // container opens with its tag and holds its own size.
   uint32_t storedSize = 0;
@@ -57,7 +61,7 @@ inline bool oreD3DCompile(
         compiled.ReleaseAndGetAddressOf(),
         log);
   };
-  HRESULT hr = compile(D3DCOMPILE_OPTIMIZATION_LEVEL3, errors.GetAddressOf());
+  HRESULT hr = compile(optimizationLevel, errors.GetAddressOf());
   // fxc's optimizer aborts on some shaders it compiles fine without it, and
   // a slower shader beats a missing one.
   const bool unoptimized = FAILED(hr);

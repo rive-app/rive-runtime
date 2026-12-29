@@ -61,7 +61,8 @@ void ShaderModuleD3D11::ensureD3DShadersImpl(
           entry,
           target,
           &m_bytecode,
-          &compileError))
+          &compileError,
+          D3DCOMPILE_OPTIMIZATION_LEVEL1))
   {
     if (outError)
     {
