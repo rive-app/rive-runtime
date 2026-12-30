@@ -2485,12 +2485,6 @@ rcp<ShaderModule> ContextD3D12::d3d12MakeShaderModule(
   // Normalize line endings (SPIRV-Cross emits \r\n on Windows).
   std::string source(desc.hlslSource, desc.hlslSourceSize);
   source.erase(std::remove(source.begin(), source.end(), '\r'), source.end());
-  if (oreD3DDeclaresStorage2D(source))
-  {
-    setLastError("GPUShaderModule: this shader was baked before Direct3D "
-                 "stored to textures; export it again");
-    return nullptr;
-  }
 
   const char* target = oreD3DShaderProfile(desc.stage);
   const char* entry = (desc.hlslEntryPoint && *desc.hlslEntryPoint)

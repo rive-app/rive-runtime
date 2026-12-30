@@ -2852,8 +2852,7 @@ rcp<ComputePipeline> ContextGL::makeComputePipelineImpl(
   }
   auto pipeline = rcp<ComputePipelineGL>(new ComputePipelineGL(desc));
   std::string error;
-  if (module->entryBindings(desc.entryPoint) != nullptr &&
-      !validateGLBindingPoints(
+  if (!validateGLBindingPoints(
           pipeline->m_bindingMap,
           m_bindingPoints,
           BindingMap::kStageCompute,

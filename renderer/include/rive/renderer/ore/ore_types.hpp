@@ -829,8 +829,8 @@ enum class BindingKind : uint8_t
   comparisonSampler,
 };
 
-// Stage-visibility bits. Bitwise-OR of `kStageVS` / `kStageFS` (compute is
-// reserved for future use). Mirrors WebGPU's `GPUShaderStage` flagset.
+// Stage-visibility bits. Bitwise-OR of `kVertex` / `kFragment` / `kCompute`.
+// Mirrors WebGPU's `GPUShaderStage` flagset.
 struct StageVisibility
 {
   static constexpr uint8_t kVertex = 1u << 0;

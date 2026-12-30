@@ -992,12 +992,6 @@ rcp<ShaderModule> ContextD3D11::d3d11MakeShaderModule(
       desc.hlslSource && desc.hlslSourceSize > 0 &&
       "ShaderModuleDesc::hlslSource is required for the D3D11 backend");
   module->m_hlslSource = std::string(desc.hlslSource, desc.hlslSourceSize);
-  if (oreD3DDeclaresStorage2D(module->m_hlslSource))
-  {
-    setLastError("GPUShaderModule: this shader was baked before Direct3D "
-                 "stored to textures; export it again");
-    return nullptr;
-  }
   if (desc.hlslEntryPoint)
     module->m_hlslEntryPoint = desc.hlslEntryPoint;
 
