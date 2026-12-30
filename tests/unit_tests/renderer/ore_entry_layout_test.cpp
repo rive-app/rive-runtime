@@ -1910,25 +1910,23 @@ TEST_CASE(
 }
 
 TEST_CASE(
-    "an asset from before per entry gl numbers reads at its file's",
-    "[ore][entry_layout]")
-{
-  const auto older = glslModules(
-      retargeted(bakedFixture(kDispatched), kGlslEntryNumbersTarget, 200));
-  ShaderModule* compute = named(older, "cs_ran");
-  REQUIRE(compute != nullptr);
-  CHECK(!compute->m_entryRegisters);
-}
-
-TEST_CASE(
-    "an asset whose gl entry numbers do not parse has no glsl to bind",
+    "an asset whose gl entry numbers are missing or do not parse has no glsl "
+    "to bind",
     "[ore][entry_layout]")
 {
   const std::vector<uint8_t> baked = bakedFixture(kDispatched);
   REQUIRE(!glslModules(baked).empty());
+  CHECK(glslModules(retargeted(baked, kGlslEntryNumbersTarget, 200)).empty());
   CHECK(glslModules(withUnreadableMap(baked, kGlslEntryNumbersTarget)).empty());
   CHECK(glslModules(withAnotherWrittenName(baked, kGlslEntryNumbersTarget))
             .empty());
+}
+
+TEST_CASE(
+    "an asset without compute needs no gl entry numbers",
+    "[ore][entry_layout]")
+{
+  CHECK(!glslModules(bakedFixture(kThirteenth)).empty());
 }
 
 TEST_CASE("an asset whose binding map does not parse is refused", "[ore]")

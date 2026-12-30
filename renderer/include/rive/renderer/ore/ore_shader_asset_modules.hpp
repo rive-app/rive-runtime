@@ -192,13 +192,14 @@ bool visitShaderAssetModules(
   }
   else if (target == ShaderTarget::glsl)
   {
-    // An older bake has none, and its compute text counts over the file.
+    // Compute text is numbered per entry, so only a file without compute has
+    // none.
     registers = asset.findShader(kGlslEntryNumbersTarget);
-    ownRegisters = !registers.empty();
-    if (ownRegisters && !parsePerEntryContainer(
-                            registers.data(),
-                            static_cast<uint32_t>(registers.size()),
-                            entryRegisters))
+    ownRegisters = true;
+    if (!registers.empty() && !parsePerEntryContainer(
+                                  registers.data(),
+                                  static_cast<uint32_t>(registers.size()),
+                                  entryRegisters))
     {
       return false;
     }
@@ -294,7 +295,7 @@ bool visitShaderAssetModules(
                          : Span<const uint8_t>{};
         entryDesc.glFixupBytes = fixup.empty() ? nullptr : fixup.data();
         entryDesc.glFixupSize = static_cast<uint32_t>(fixup.size());
-        if (ownRegisters && entry.stage == 2)
+        if (entry.stage == 2)
         {
           entryDesc.entryRegisterBytes = entryRegisters[computeAt].source;
           entryDesc.entryRegisterSize = entryRegisters[computeAt].sourceSize;
