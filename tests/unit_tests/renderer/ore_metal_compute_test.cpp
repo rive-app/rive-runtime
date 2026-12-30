@@ -7991,7 +7991,10 @@ void loadedTexel(TextureFormat format, const uint8_t* texel, void* out)
 
 // Every storage format: a kernel stores to a texture that is then read back
 // as bytes, and another loads from an uploaded one into a buffer.
-void storeAndLoadFormats(TestingWindow* window, bool recorded)
+void storeAndLoadFormats(
+    TestingWindow* window,
+    bool recorded,
+    bool readsSnorm = true)
 {
   ReadbackFrames frames(window, recorded);
   Context& ctx = frames.ctx;
@@ -8119,19 +8122,23 @@ void storeAndLoadFormats(TestingWindow* window, bool recorded)
     auto pass = make.beginComputePass({}, &error);
     INFO("beginComputePass: " << error);
     REQUIRE(pass != nullptr);
-    pass->setPipeline(store.get());
-    pass->setBindGroup(0, storeGroup.get());
-    pass->dispatchWorkgroups(1);
+    // Loads first, as a load bound where the stores were would read the same
+    // texels.
     if (loads)
     {
       pass->setPipeline(load.get());
       pass->setBindGroup(0, loadGroup.get());
       pass->dispatchWorkgroups(1);
     }
+    pass->setPipeline(store.get());
+    pass->setBindGroup(0, storeGroup.get());
+    pass->dispatchWorkgroups(1);
     pass->finish();
     rcp<BufferRead> storedReads[3];
     for (uint32_t k = 0; readsBytes && k < 3; ++k)
     {
+      if (!readsSnorm && file.formats[k] == TextureFormat::rgba8snorm)
+        continue;
       const uint32_t rowBytes = static_cast<uint32_t>(texels[k].size()) / kSide;
       BufferDesc backDesc{};
       backDesc.usage = BufferUsage::readback;
@@ -8158,6 +8165,8 @@ void storeAndLoadFormats(TestingWindow* window, bool recorded)
     for (uint32_t k = 0; readsBytes && k < 3; ++k)
     {
       INFO("stored format " << static_cast<int>(file.formats[k]));
+      if (storedReads[k] == nullptr)
+        continue;
       const std::vector<uint8_t> bytes = frames.bytesOf(*storedReads[k]);
       const size_t rowBytes = texels[k].size() / kSide;
       REQUIRE(bytes.size() == 256 * (kSide - 1) + rowBytes);
@@ -8220,6 +8229,16 @@ void storeAndLoadFormatsAtOnce(TestingWindow* window)
 void storeAndLoadFormatsRecorded(TestingWindow* window)
 {
   storeAndLoadFormats(window, true);
+}
+
+// GL reads no snorm texture back.
+void storeAndLoadFormatsOnGL(TestingWindow* window)
+{
+  storeAndLoadFormats(window, false, false);
+}
+void storeAndLoadFormatsRecordedOnGL(TestingWindow* window)
+{
+  storeAndLoadFormats(window, true, false);
 }
 
 // One recorded pass writes the counts and dispatches by them, so replay runs
@@ -10396,6 +10415,24 @@ TEST_CASE("ore gl dispatches by counts a dispatch wrote", "[ore][gl]")
   if (ore_test::runOnBackends(
           ore_test::kGLBackends,
           dispatchWithComputedCounts) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl stores to and loads from every storage format", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, storeAndLoadFormatsOnGL) ==
+      0)
+    WARN("no Ore GL backend available headless; skipping");
+  ore_test::runOnBackends(
+      ore_test::kGLBackends,
+      storeAndLoadFormatsRecordedOnGL);
+}
+
+TEST_CASE("ore gl replays a recorded indirect dispatch", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          dispatchByRecordedCounts) == 0)
     WARN("no Ore GL backend available headless; skipping");
 }
 
