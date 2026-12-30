@@ -34,6 +34,13 @@ newoption({
 RIVE_BUILD_OUT = _WORKING_DIR .. '/' .. (_OPTIONS['out'] or ('out/' .. RIVE_BUILD_CONFIG))
 
 newoption({
+    trigger = 'ios_version_min',
+    value = 'version',
+    description = 'The oldest iOS version to run on',
+    default = '13.0.0',
+})
+
+newoption({
     trigger = 'toolset',
     value = 'type',
     description = 'Choose which toolchain to build with',
@@ -807,8 +814,8 @@ if _OPTIONS['os'] == 'ios' then
 
         defines({ 'RIVE_IOS' })
         buildoptions({
-            '--target=arm64-apple-ios13.0.0',
-            '-mios-version-min=13.0.0',
+            '--target=arm64-apple-ios' .. _OPTIONS['ios_version_min'],
+            '-mios-version-min=' .. _OPTIONS['ios_version_min'],
             '-isysroot ' .. iphoneos_sysroot,
         })
     elseif _OPTIONS['variant'] == 'emulator' then
@@ -821,8 +828,8 @@ if _OPTIONS['os'] == 'ios' then
 
         defines({ 'RIVE_IOS_SIMULATOR' })
         buildoptions({
-            '--target=arm64-apple-ios13.0.0-simulator',
-            '-mios-version-min=13.0.0',
+            '--target=arm64-apple-ios' .. _OPTIONS['ios_version_min'] .. '-simulator',
+            '-mios-version-min=' .. _OPTIONS['ios_version_min'],
             '-isysroot ' .. iphonesimulator_sysroot,
         })
     elseif _OPTIONS['variant'] == 'xros' then
