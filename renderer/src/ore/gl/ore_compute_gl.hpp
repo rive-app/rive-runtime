@@ -30,7 +30,7 @@ private:
   friend class ComputePassGL;
 
   unsigned int m_glProgram = 0; // GLuint
-  GLShadowUnits m_units;
+  GLSamplerUnits m_units;
   std::vector<TextureSamplerPair> m_textureSamplerPairs;
 };
 

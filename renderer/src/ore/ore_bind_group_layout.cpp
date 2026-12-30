@@ -1239,45 +1239,6 @@ bool validateSplitStageSlots(
   return checkSplitStageUses(uses, scope, outError);
 }
 
-// A GL unit holds one sampler, so stages no longer refused for the numbers
-// their files baked cannot sample one texture through two of a kind.
-static bool validateSplitStageSamplers(
-    const PipelineDesc& desc,
-    const BindingMap& mergedMap,
-    std::string* outError)
-{
-  for (const TextureSamplerPair& v :
-       desc.vertexModule->samplerPairs(desc.vertexEntryPoint))
-  {
-    for (const TextureSamplerPair& f :
-         desc.fragmentModule->samplerPairs(desc.fragmentEntryPoint))
-    {
-      if (v.textureGroup != f.textureGroup ||
-          v.textureBinding != f.textureBinding || v == f)
-        continue;
-      const BindingMap::Entry* vertexSampler = mergedMap.lookupEntry(
-          v.samplerGroup,
-          v.samplerBinding);
-      const BindingMap::Entry* fragmentSampler = mergedMap.lookupEntry(
-          f.samplerGroup,
-          f.samplerBinding);
-      if (vertexSampler == nullptr || fragmentSampler == nullptr ||
-          vertexSampler->kind != fragmentSampler->kind)
-        continue;
-      if (outError != nullptr)
-        *outError = bindingTag(v.textureGroup, v.textureBinding) +
-                    ": the vertex module samples it through " +
-                    bindingTag(v.samplerGroup, v.samplerBinding) +
-                    " and the fragment module through " +
-                    bindingTag(f.samplerGroup, f.samplerBinding) +
-                    ", and this backend binds a texture with one sampler. "
-                    "Sample it through the same sampler in both stages";
-      return false;
-    }
-  }
-  return true;
-}
-
 bool validateColorRequiresFragment(
     uint32_t colorCount,
     bool hasFragmentModule,
@@ -1673,8 +1634,6 @@ bool validatePipelineDesc(
              desc.fragmentModule != nullptr,
              outError) &&
          validateColorTargets(desc, outError) &&
-         (!stagesCompiledApart || scope != NativeSlotScope::perKind ||
-          validateSplitStageSamplers(desc, mergedMap, outError)) &&
          (layoutSlots == LayoutSlots::bound ? validateSplitStageSlots(
                                                   stagesCompiledApart,
                                                   desc.bindGroupLayouts,

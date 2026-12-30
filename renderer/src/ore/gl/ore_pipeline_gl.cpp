@@ -41,7 +41,10 @@ static bool isPlainDepthSampler(GLenum type)
          type == GL_SAMPLER_CUBE;
 }
 
-static uint32_t firstFreeTextureUnit(const BindingMap& map)
+// Past every texture `map` binds and every twin `twins` hold.
+static uint32_t firstFreeTextureUnit(
+    const BindingMap& map,
+    const std::vector<GLSamplerUnits::UnitTwin>& twins)
 {
   uint32_t free = 0;
   for (size_t i = 0; i < map.size(); ++i)
@@ -56,11 +59,20 @@ static uint32_t firstFreeTextureUnit(const BindingMap& map)
         free = slot + 1u;
     }
   }
+  for (const GLSamplerUnits::UnitTwin& twin : twins)
+    free = std::max(free, twin.twin + 1u);
   return free;
 }
 
 namespace
 {
+struct ActiveUniform
+{
+  std::string name;
+  GLenum type;
+  GLint size;
+};
+
 struct SamplerUniform
 {
   std::string name;
@@ -68,27 +80,190 @@ struct SamplerUniform
   GLint location = -1;
   GLint unit = 0;
 };
+
+// A sampler uniform a stage's fixup table names that the program kept.
+struct StageRead
+{
+  const std::string* name;
+  uint8_t group;
+  uint8_t binding;
+  bool shadow;
+};
 } // namespace
 
-bool GLShadowUnits::separate(
-    GLuint program,
-    const BindingMap& map,
-    std::string* error)
+static std::vector<ActiveUniform> activeUniforms(GLuint program)
 {
   GLint count = 0;
   glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
-  std::vector<SamplerUniform> uniforms;
-  bool anyShadow = false;
+  std::vector<ActiveUniform> uniforms;
   for (GLint i = 0; i < count; ++i)
   {
     char name[256] = {};
     GLint size = 0;
     GLenum type = 0;
     glGetActiveUniform(program, i, sizeof(name), nullptr, &size, &type, name);
-    const bool shadow = isShadowSampler(type);
-    if (size != 1 || (!shadow && !isPlainDepthSampler(type)))
+    uniforms.push_back({name, type, size});
+  }
+  return uniforms;
+}
+
+static std::vector<StageRead> stageReads(
+    const ShaderModule* module,
+    const std::vector<ActiveUniform>& active)
+{
+  std::vector<StageRead> reads;
+  for (const ShaderModule::GLFixupEntry& row : module->m_glFixup)
+  {
+    if (row.kind != ShaderModule::GLFixupEntry::Kind::SamplerUniform)
       continue;
-    uniforms.push_back({name, shadow});
+    const BindingMap::Entry* texture = module->m_bindingMap.entryAtSlot(
+        ResourceKind::SampledTexture,
+        row.slot);
+    // A malformed map may name a group the pipeline has no table for.
+    if (texture == nullptr || texture->group >= kMaxBindGroups)
+      continue;
+    for (const ActiveUniform& uniform : active)
+    {
+      if (uniform.name == row.name)
+        reads.push_back(
+            {&row.name,
+             texture->group,
+             texture->binding,
+             isShadowSampler(uniform.type)});
+    }
+  }
+  return reads;
+}
+
+// The first of `count` pairs giving the texture a sampler that `layouts` hold
+// as one that compares, or as one that does not.
+static const TextureSamplerPair* pairedSampler(
+    const TextureSamplerPair* pairs,
+    size_t count,
+    const rcp<BindGroupLayout>* layouts,
+    const StageRead& texture)
+{
+  const BindingKind kind = texture.shadow ? BindingKind::comparisonSampler
+                                          : BindingKind::sampler;
+  for (size_t i = 0; i < count; ++i)
+  {
+    const TextureSamplerPair& pair = pairs[i];
+    if (pair.textureGroup != texture.group ||
+        pair.textureBinding != texture.binding ||
+        pair.samplerGroup >= kMaxBindGroups)
+      continue;
+    const BindGroupLayout* layout = layouts[pair.samplerGroup].get();
+    const BindGroupLayoutEntry* entry = layout != nullptr
+                                            ? layout->findEntry(
+                                                  pair.samplerBinding)
+                                            : nullptr;
+    if (entry != nullptr && entry->kind == kind)
+      return &pair;
+  }
+  return nullptr;
+}
+
+static bool pairTextureApart(
+    const TextureSamplerPair* vertex,
+    size_t vertexCount,
+    const TextureSamplerPair* fragment,
+    size_t fragmentCount)
+{
+  for (size_t v = 0; v < vertexCount; ++v)
+  {
+    for (size_t f = 0; f < fragmentCount; ++f)
+    {
+      if (vertex[v].textureGroup == fragment[f].textureGroup &&
+          vertex[v].textureBinding == fragment[f].textureBinding &&
+          !(vertex[v] == fragment[f]))
+        return true;
+    }
+  }
+  return false;
+}
+
+static std::string pastTextureUnits(const char* read, GLint units)
+{
+  return std::string(read) + " needs a second texture unit, past the " +
+         std::to_string(units) + " this GL context has";
+}
+
+bool GLSamplerUnits::separateStages(
+    GLuint program,
+    const Pipeline& pipeline,
+    size_t fragmentPairsAt,
+    const ShaderModule* fragment,
+    std::string* error)
+{
+  const TextureSamplerPair* vertexPairs = pipeline.m_textureSamplerPairs.data();
+  const TextureSamplerPair* fragmentPairs = vertexPairs + fragmentPairsAt;
+  const size_t fragmentCount = pipeline.m_textureSamplerPairs.size() -
+                               fragmentPairsAt;
+  // Listing a program's uniforms is a round trip each on WebGL, so only where
+  // it can matter.
+  if (!pairTextureApart(
+          vertexPairs,
+          fragmentPairsAt,
+          fragmentPairs,
+          fragmentCount))
+    return true;
+  const std::vector<ActiveUniform> active = activeUniforms(program);
+  GLint units = 0;
+  glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
+  uint32_t next = firstFreeTextureUnit(pipeline.m_bindingMap, twins);
+  // Emscripten resolves a uniform location against the current program, not
+  // the one passed in, so the program is current before the first query.
+  glUseProgram(program);
+  for (const StageRead& read : stageReads(fragment, active))
+  {
+    const TextureSamplerPair* own = pairedSampler(
+        fragmentPairs,
+        fragmentCount,
+        pipeline.m_layouts,
+        read);
+    const TextureSamplerPair* other = pairedSampler(
+        vertexPairs,
+        fragmentPairsAt,
+        pipeline.m_layouts,
+        read);
+    const uint16_t unit = glUnit(
+        pipeline.slots(read.group, read.binding, SlotSpace::texture));
+    // Also where the program dropped the vertex stage's uniform, as the
+    // texture's own unit still takes the vertex stage's sampler.
+    if (own == nullptr || other == nullptr || *own == *other ||
+        unit == BindingMap::kAbsent)
+      continue;
+    if (next >= static_cast<uint32_t>(units))
+    {
+      glUseProgram(0);
+      *error = pastTextureUnits(
+          "a texture the vertex and fragment stages sample through "
+          "different samplers",
+          units);
+      return false;
+    }
+    glUniform1i(
+        glGetUniformLocation(program, read.name->c_str()),
+        static_cast<GLint>(next));
+    twins.push_back({unit, static_cast<uint16_t>(next++), true});
+  }
+  glUseProgram(0);
+  return true;
+}
+
+bool GLSamplerUnits::separate(
+    GLuint program,
+    const BindingMap& map,
+    std::string* error)
+{
+  std::vector<SamplerUniform> uniforms;
+  bool anyShadow = false;
+  for (const ActiveUniform& uniform : activeUniforms(program))
+  {
+    const bool shadow = isShadowSampler(uniform.type);
+    if (uniform.size != 1 || (!shadow && !isPlainDepthSampler(uniform.type)))
+      continue;
+    uniforms.push_back({uniform.name, shadow});
     anyShadow |= shadow;
   }
   // Querying a uniform is a round trip on WebGL, so only where it can matter.
@@ -105,7 +280,7 @@ bool GLShadowUnits::separate(
 
   GLint units = 0;
   glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
-  uint32_t next = firstFreeTextureUnit(map);
+  uint32_t next = firstFreeTextureUnit(map, twins);
   for (const SamplerUniform& shadow : uniforms)
   {
     const auto unit = static_cast<uint16_t>(shadow.unit);
@@ -120,9 +295,9 @@ bool GLShadowUnits::separate(
       if (next >= static_cast<uint32_t>(units))
       {
         glUseProgram(0);
-        *error = "a depth texture read with and without a comparison needs "
-                 "a second texture unit, past the " +
-                 std::to_string(units) + " this GL context has";
+        *error = pastTextureUnits(
+            "a depth texture read with and without a comparison",
+            units);
         return false;
       }
       glUniform1i(plain.location, static_cast<GLint>(next));

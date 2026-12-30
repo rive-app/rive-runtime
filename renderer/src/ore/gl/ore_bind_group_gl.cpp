@@ -22,13 +22,15 @@ BindGroupGL::~BindGroupGL()
 
 SamplerGL* glPairedSampler(
     const std::vector<TextureSamplerPair>& pairs,
+    size_t first,
     const rcp<BindGroup>* groups,
     uint32_t group,
     uint32_t binding,
     bool comparison)
 {
-  for (const auto& pair : pairs)
+  for (size_t i = first; i < pairs.size(); ++i)
   {
+    const TextureSamplerPair& pair = pairs[i];
     if (pair.textureGroup != group || pair.textureBinding != binding ||
         pair.samplerGroup >= kMaxBindGroups)
       continue;

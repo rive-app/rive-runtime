@@ -1583,7 +1583,7 @@ static void applyGLFixup(
         baked->group,
         baked->binding,
         slotSpace(kind));
-    const uint16_t slot = slots.vs != BindingMap::kAbsent ? slots.vs : slots.fs;
+    const uint16_t slot = glUnit(slots);
     if (slot == BindingMap::kAbsent)
       continue;
     if (block)
@@ -1776,7 +1776,16 @@ BuildStatus ContextGL::finishLink(
   if (status)
   {
     oreGLFixupProgramBindings(program, *pipeline, vsModule, fsModule);
-    return pipeline->m_units.separate(program, pipeline->m_bindingMap, outError)
+    return pipeline->m_units.separateStages(
+               program,
+               *pipeline,
+               pipeline->m_fragmentPairsAt,
+               fsModule,
+               outError) &&
+                   pipeline->m_units.separate(
+                       program,
+                       pipeline->m_bindingMap,
+                       outError)
                ? BuildStatus::ready
                : BuildStatus::failed;
   }

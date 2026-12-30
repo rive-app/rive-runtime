@@ -676,12 +676,6 @@ void RenderPassGL::setIndexBuffer(
   m_glIndexOffset = offset;
 }
 
-// GL numbers each kind once per program, so either stage's slot is the unit.
-static uint16_t glUnit(Pipeline::StageSlots slots)
-{
-  return slots.vs != BindingMap::kAbsent ? slots.vs : slots.fs;
-}
-
 void RenderPassGL::setBindGroup(
     uint32_t groupIndex,
     BindGroup* bg,
@@ -759,9 +753,11 @@ void RenderPassGL::applyBindGroup(uint32_t groupIndex)
     if (unit == BindingMap::kAbsent)
       continue;
     bindUnitTexture(unit, tex.target, tex.texture);
-    const uint16_t twin = pipeline->twinOf(unit);
-    if (twin != BindingMap::kAbsent)
-      bindUnitTexture(twin, tex.target, tex.texture);
+    for (const GLSamplerUnits::UnitTwin& twin : pipeline->m_units.twins)
+    {
+      if (twin.unit == unit)
+        bindUnitTexture(twin.twin, tex.target, tex.texture);
+    }
   }
 }
 
@@ -816,15 +812,25 @@ void RenderPassGL::applySamplerBindings()
           unit,
           glPairedSampler(
               pairs,
+              0,
               m_boundGroups,
               group,
               tex.binding,
               pipeline->comparesAt(unit)));
-      const uint16_t twin = pipeline->twinOf(unit);
-      if (twin != BindingMap::kAbsent)
+      for (const GLSamplerUnits::UnitTwin& twin : pipeline->m_units.twins)
+      {
+        if (twin.unit != unit)
+          continue;
         bindUnitSampler(
-            twin,
-            glPairedSampler(pairs, m_boundGroups, group, tex.binding, false));
+            twin.twin,
+            glPairedSampler(
+                pairs,
+                twin.fragment ? pipeline->m_fragmentPairsAt : 0,
+                m_boundGroups,
+                group,
+                tex.binding,
+                pipeline->comparesAt(twin.twin)));
+      }
     }
   }
 }

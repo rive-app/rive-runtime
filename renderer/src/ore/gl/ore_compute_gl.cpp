@@ -133,6 +133,7 @@ void ComputePassGL::bind()
           texture,
           glPairedSampler(
               pairs,
+              0,
               m_groups,
               g,
               texture.binding,
@@ -145,12 +146,14 @@ void ComputePassGL::bind()
             whole ? 0 : texture.baseLevel,
             whole ? texture.owned->numMipmaps() - 1 : texture.maxLevel);
       }
-      const uint16_t twin = pipeline->m_units.twinOf(unit);
-      if (twin != BindingMap::kAbsent)
-        bindUnit(
-            twin,
-            texture,
-            glPairedSampler(pairs, m_groups, g, texture.binding, false));
+      for (const GLSamplerUnits::UnitTwin& twin : pipeline->m_units.twins)
+      {
+        if (twin.unit == unit)
+          bindUnit(
+              twin.twin,
+              texture,
+              glPairedSampler(pairs, 0, m_groups, g, texture.binding, false));
+      }
     }
   }
   glActiveTexture(GL_TEXTURE0);

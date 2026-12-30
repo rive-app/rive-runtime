@@ -3478,6 +3478,105 @@ void drawFromFilesNumberedApart(TestingWindow* window)
     expectCenterPixel(window, canvases[d].get(), kShown[d]);
 }
 
+// Each stage samples one texture through a sampler of its own, whether or not
+// the program keeps what the vertex stage samples.
+void sampleThroughEachStagesSampler(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  constexpr uint32_t kDraws = 2;
+  const char* const kVertices[kDraws] = {"vs_pointed", "vs_idle"};
+
+  const Shader shader = bakedShaderAt(ctx, 38);
+  rcp<BindGroupLayout> layouts[kDraws];
+  rcp<Pipeline> pipelines[kDraws];
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    pipelines[d] = drawPipelineFor(
+        ctx,
+        shader.moduleFor(kVertices[d]),
+        shader.physical(kVertices[d]),
+        shader.moduleFor("fs_filtered"),
+        shader.physical("fs_filtered"),
+        layouts[d]);
+  }
+
+  TextureDesc textureDesc{};
+  textureDesc.width = 2;
+  textureDesc.height = 1;
+  textureDesc.format = TextureFormat::rgba8unorm;
+  rcp<ore::Texture> texture = ctx.makeTexture(textureDesc);
+  REQUIRE(texture != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = texture.get();
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  rcp<Sampler> pointed = ctx.makeSampler(SamplerDesc{});
+  SamplerDesc filteredDesc{};
+  filteredDesc.minFilter = Filter::linear;
+  filteredDesc.magFilter = Filter::linear;
+  rcp<Sampler> filtered = ctx.makeSampler(filteredDesc);
+  REQUIRE(pointed != nullptr);
+  REQUIRE(filtered != nullptr);
+  const BindGroupDesc::TexEntry sampled = {0, view.get()};
+  const BindGroupDesc::SampEntry samplers[] = {
+      {1, pointed.get()},
+      {2, filtered.get()}};
+  rcp<BindGroup> groups[kDraws];
+  rcp<RenderCanvas> canvases[kDraws];
+  rcp<TextureView> targets[kDraws];
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    BindGroupDesc groupDesc;
+    groupDesc.layout = layouts[d].get();
+    groupDesc.textures = &sampled;
+    groupDesc.textureCount = 1;
+    groupDesc.samplers = samplers;
+    groupDesc.samplerCount = 2;
+    groups[d] = ctx.makeBindGroup(groupDesc);
+    INFO("makeBindGroup: " << ctx.lastError());
+    REQUIRE(groups[d] != nullptr);
+    canvases[d] = renderContext->makeRenderCanvas(kSize, kSize);
+    REQUIRE(canvases[d] != nullptr);
+    targets[d] = ctx.wrapCanvasTexture(canvases[d].get());
+    REQUIRE(targets[d] != nullptr);
+  }
+
+  beginOreFrame(window, oreGM, renderContext);
+  const uint8_t texels[8] = {0, 0, 0, 255, 255, 0, 0, 255};
+  TextureDataDesc data{};
+  data.data = texels;
+  data.width = 2;
+  data.height = 1;
+  data.bytesPerRow = 8;
+  data.rowsPerImage = 1;
+  texture->upload(data);
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    auto pass = ctx.beginRenderPass(clearInto(targets[d].get()));
+    REQUIRE(pass != nullptr);
+    pass->setViewport(0, 0, kSize, kSize);
+    pass->setPipeline(pipelines[d].get());
+    pass->setBindGroup(0, groups[d].get());
+    pass->draw(3);
+    pass->finish();
+  }
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  for (uint32_t d = 0; d < kDraws; ++d)
+  {
+    INFO("vertex entry " << kVertices[d]);
+    expectCenterPixel(window, canvases[d].get(), kGreen);
+  }
+}
+
 // WebGPU lets a compute pipeline take a layout reflected from another shader
 // file, whose registers a backend may number differently.
 void computeThroughBorrowedLayout(TestingWindow* window)
@@ -8594,6 +8693,14 @@ TEST_CASE(
 }
 
 TEST_CASE(
+    "ore metal samples a texture through each stage's own sampler",
+    "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, sampleThroughEachStagesSampler) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
+TEST_CASE(
     "ore metal draws from files that number a shared uniform differently",
     "[ore]")
 {
@@ -10350,6 +10457,16 @@ TEST_CASE(
   if (ore_test::runOnBackends(
           ore_test::kGLBackends,
           drawFromFilesNumberedApart) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE(
+    "ore gl samples a texture through each stage's own sampler",
+    "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          sampleThroughEachStagesSampler) == 0)
     WARN("no Ore GL backend available headless; skipping");
 }
 
