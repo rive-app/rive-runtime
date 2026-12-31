@@ -20487,6 +20487,7 @@ bool WasmScriptingVM::callPointerEvent(
     uint32_t modifiers,
     HitResult* outResult)
 {
+  CallerScope caller(this, object);
   // Modules built before _v3 take no button or modifiers.
   if (!m_pointerEventV3)
   {

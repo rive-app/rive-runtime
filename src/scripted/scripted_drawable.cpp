@@ -106,6 +106,21 @@ bool ScriptedDrawable::gamepadDispatch(const ListenerInvocation& inv)
   return true;
 }
 
+// Scripts number buttons as the W3C does, which PointerButton does not.
+static int scriptButton(PointerButton button)
+{
+  switch (button)
+  {
+    case PointerButton::primary:
+      return 0;
+    case PointerButton::middle:
+      return 1;
+    case PointerButton::secondary:
+      return 2;
+  }
+  return 0;
+}
+
 HitResult HitScriptedDrawable::processEvent(
     Vec2D position,
     ListenerType hitType,
@@ -227,6 +242,9 @@ HitResult HitScriptedDrawable::processEvent(
           localPos,
           canHit ? hitType : ListenerType::exit,
           timeStamp,
+          // An exit is no button's, even where it stands in for a press.
+          canHit ? scriptButton(button) : 0,
+          /*modifiers=*/0,
           &hitResult))
   {
     drawable->wakeAdvance();

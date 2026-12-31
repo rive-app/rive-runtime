@@ -299,19 +299,20 @@ void SceneBody::take(Reader& reader)
       auto pointer = reader.pod<ArtboardLane::Pointer>();
       auto position = reader.pod<Vec2D>();
       auto id = reader.pod<int32_t>();
+      auto button = reader.pod<PointerButton>();
       HitResult hit = HitResult::none;
       if (machine != nullptr)
       {
         switch (pointer)
         {
           case ArtboardLane::Pointer::down:
-            hit = machine->pointerDown(position, id);
+            hit = machine->pointerDown(position, id, button);
             break;
           case ArtboardLane::Pointer::move:
             hit = machine->pointerMove(position, 0, id);
             break;
           case ArtboardLane::Pointer::up:
-            hit = machine->pointerUp(position, id);
+            hit = machine->pointerUp(position, id, button);
             break;
           case ArtboardLane::Pointer::exit:
             hit = machine->pointerExit(position, id);
@@ -936,12 +937,14 @@ void SplicedScene::pointer(
     Instance instance,
     Pointer kind,
     Vec2D position,
-    int id)
+    int id,
+    PointerButton button)
 {
   Writer message = say(Kind::pointer, instance);
   message.pod(kind);
   message.pod(position);
   message.pod(static_cast<int32_t>(id));
+  message.pod(button);
   message.finish();
 }
 

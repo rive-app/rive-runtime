@@ -225,8 +225,12 @@ public:
   bool frameOrigin(Instance instance) const override;
   void frameOrigin(Instance instance, bool on) override;
   Answers answers(Instance instance) const override;
-  void pointer(Instance instance, Pointer kind, Vec2D position, int id = 0)
-      override;
+  void pointer(
+      Instance instance,
+      Pointer kind,
+      Vec2D position,
+      int id = 0,
+      PointerButton button = PointerButton::primary) override;
   void canLockPointer(Instance instance, bool value) override;
   void pointerLockChanged(Instance instance, bool locked) override;
   void deviceScale(Instance instance, Vec2D scale) override;

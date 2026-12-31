@@ -4,6 +4,7 @@
 #include "rive/file.hpp"
 #include "rive/input/focusable.hpp"
 #include "rive/math/vec2d.hpp"
+#include "rive/pointer_button.hpp"
 #include "rive/refcnt.hpp"
 #include "rive/span.hpp"
 #include "rive/viewmodel/viewmodel_instance_value.hpp"
@@ -320,12 +321,14 @@ public:
   virtual void frameOrigin(Instance instance, bool on) = 0;
   virtual Answers answers(Instance instance) const = 0;
 
-  /// Input, which the instance hears once the next flush sends it.
+  /// Input, which the instance hears once the next flush sends it. `button`
+  /// is the one a down or an up is for.
   virtual void pointer(
       Instance instance,
       Pointer kind,
       Vec2D position,
-      int id = 0) = 0;
+      int id = 0,
+      PointerButton button = PointerButton::primary) = 0;
   /// As StateMachineInstance's: the host opts in, answers what
   /// Answers::pointerLockWanted asks, and gives device pixels per artboard
   /// unit.
