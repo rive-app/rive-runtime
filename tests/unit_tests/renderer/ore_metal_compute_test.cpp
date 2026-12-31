@@ -3581,6 +3581,109 @@ void sampleThroughEachStagesSampler(TestingWindow* window)
   }
 }
 
+// A compute entry reads one texture through two samplers and by a fetch.
+void computeThroughEachSampler(TestingWindow* window)
+{
+  window->resize(kSize, kSize);
+  RenderContext* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  Context& ctx = *renderContext->getOreContext();
+  if (lacksCompute(ctx))
+    return;
+  rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
+  REQUIRE(canvas != nullptr);
+  rcp<TextureView> target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  const Shader shader = bakedShaderAt(ctx, 39);
+  rcp<BindGroupLayout> readLayout, showLayout;
+  rcp<ComputePipeline> read = computePipelineFor(
+      ctx,
+      shader.moduleFor("cs_both"),
+      shader.physical("cs_both"),
+      readLayout);
+  rcp<Pipeline> show = drawPipelineFor(
+      ctx,
+      shader.moduleFor("vs_cover"),
+      shader.physical("vs_cover"),
+      shader.moduleFor("fs_shown"),
+      shader.physical("fs_shown"),
+      showLayout);
+
+  TextureDesc textureDesc{};
+  textureDesc.width = 2;
+  textureDesc.height = 1;
+  textureDesc.format = TextureFormat::rgba8unorm;
+  rcp<ore::Texture> texture = ctx.makeTexture(textureDesc);
+  REQUIRE(texture != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = texture.get();
+  rcp<TextureView> view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  rcp<Sampler> pointed = ctx.makeSampler(SamplerDesc{});
+  SamplerDesc filteredDesc{};
+  filteredDesc.minFilter = Filter::linear;
+  filteredDesc.magFilter = Filter::linear;
+  rcp<Sampler> filtered = ctx.makeSampler(filteredDesc);
+  REQUIRE(pointed != nullptr);
+  REQUIRE(filtered != nullptr);
+  const float kUnread[4] = {};
+  rcp<Buffer> reads = makeBuffer(
+      ctx,
+      BufferUsage::storage,
+      kUnread,
+      sizeof(kUnread));
+  const BindGroupDesc::TexEntry sampled = {0, view.get()};
+  const BindGroupDesc::SampEntry samplers[] = {
+      {1, pointed.get()},
+      {2, filtered.get()}};
+  const BindGroupDesc::StorageEntry written = {3, reads.get(), 0, 0};
+  BindGroupDesc readDesc;
+  readDesc.layout = readLayout.get();
+  readDesc.textures = &sampled;
+  readDesc.textureCount = 1;
+  readDesc.samplers = samplers;
+  readDesc.samplerCount = 2;
+  readDesc.storageBuffers = &written;
+  readDesc.storageBufferCount = 1;
+  rcp<BindGroup> readGroup = ctx.makeBindGroup(readDesc);
+  INFO("makeBindGroup: " << ctx.lastError());
+  REQUIRE(readGroup != nullptr);
+  const BindGroupDesc::StorageEntry shown = {4, reads.get(), 0, 0};
+  rcp<BindGroup> showGroup = storageGroup(ctx, showLayout, &shown, 1);
+
+  beginOreFrame(window, oreGM, renderContext);
+  const uint8_t texels[8] = {64, 0, 0, 255, 255, 0, 0, 255};
+  TextureDataDesc data{};
+  data.data = texels;
+  data.width = 2;
+  data.height = 1;
+  data.bytesPerRow = 8;
+  data.rowsPerImage = 1;
+  texture->upload(data);
+  auto computePass = ctx.beginComputePass({});
+  REQUIRE(computePass != nullptr);
+  computePass->setPipeline(read.get());
+  computePass->setBindGroup(0, readGroup.get());
+  computePass->dispatchWorkgroups(1);
+  computePass->finish();
+  auto pass = ctx.beginRenderPass(clearInto(target.get()));
+  REQUIRE(pass != nullptr);
+  pass->setViewport(0, 0, kSize, kSize);
+  pass->setPipeline(show.get());
+  pass->setBindGroup(0, showGroup.get());
+  pass->draw(3);
+  pass->finish();
+  INFO("frame: " << ctx.lastError());
+  CHECK(ctx.lastError().empty());
+  oreGM.endFrame(renderContext);
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+  const uint8_t kGreen[3] = {0, 255, 0};
+  expectCenterPixel(window, canvas.get(), kGreen);
+}
+
 // WebGPU lets a compute pipeline take a layout reflected from another shader
 // file, whose registers a backend may number differently.
 void computeThroughBorrowedLayout(TestingWindow* window)
@@ -8720,6 +8823,12 @@ TEST_CASE(
     WARN("Metal is not available headless; skipping");
 }
 
+TEST_CASE("ore metal computes through each sampler of one texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kMetal, computeThroughEachSampler) == 0)
+    WARN("Metal is not available headless; skipping");
+}
+
 TEST_CASE("ore metal reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kMetal, sampleLayersThrough2DViews) == 0)
@@ -9059,6 +9168,12 @@ TEST_CASE(
     "[ore]")
 {
   if (ore_test::runOnBackends(kVulkan, computeThroughBorrowedLayout) == 0)
+    WARN("Vulkan is not available headless; skipping");
+}
+
+TEST_CASE("ore vulkan computes through each sampler of one texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kVulkan, computeThroughEachSampler) == 0)
     WARN("Vulkan is not available headless; skipping");
 }
 
@@ -9407,6 +9522,12 @@ TEST_CASE(
     WARN("Direct3D 11 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d11 computes through each sampler of one texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D11, computeThroughEachSampler) == 0)
+    WARN("Direct3D 11 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d11 reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D11, sampleLayersThrough2DViews) == 0)
@@ -9748,6 +9869,12 @@ TEST_CASE(
     WARN("Direct3D 12 is not available headless; skipping");
 }
 
+TEST_CASE("ore d3d12 computes through each sampler of one texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kD3D12, computeThroughEachSampler) == 0)
+    WARN("Direct3D 12 is not available headless; skipping");
+}
+
 TEST_CASE("ore d3d12 reads a layer and a cube face through 2d views", "[ore]")
 {
   if (ore_test::runOnBackends(kD3D12, sampleLayersThrough2DViews) == 0)
@@ -10038,6 +10165,12 @@ TEST_CASE("ore wgpu samples a canvas the renderer drew", "[ore]")
 TEST_CASE("ore wgpu computes from canvases the renderer drew", "[ore]")
 {
   if (ore_test::runOnBackends(kWGPU, computeFromCanvasesTheRendererDrew) == 0)
+    WARN("WebGPU is not available; skipping");
+}
+
+TEST_CASE("ore wgpu computes through each sampler of one texture", "[ore]")
+{
+  if (ore_test::runOnBackends(kWGPU, computeThroughEachSampler) == 0)
     WARN("WebGPU is not available; skipping");
 }
 
@@ -10471,6 +10604,14 @@ TEST_CASE(
   if (ore_test::runOnBackends(
           ore_test::kGLBackends,
           sampleThroughEachStagesSampler) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE("ore gl computes through each sampler of one texture", "[ore][gl]")
+{
+  if (ore_test::runOnBackends(
+          ore_test::kGLBackends,
+          computeThroughEachSampler) == 0)
     WARN("no Ore GL backend available headless; skipping");
 }
 

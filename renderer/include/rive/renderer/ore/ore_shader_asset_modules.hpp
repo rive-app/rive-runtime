@@ -155,6 +155,9 @@ inline std::vector<RstbEntryView> computeEntries(
   return compute;
 }
 
+// A stage's GL fixup table, by the stage's number.
+inline constexpr uint8_t kGLFixupTargets[] = {14, 15, kGlslComputeFixupTarget};
+
 // Calls visit(desc, first, count, entries) once per module the asset's variant
 // for target builds: one per entry on per entry targets (GLSL, HLSL), else
 // one shared by entries [first, first + count). visit returns false to stop.
@@ -195,6 +198,18 @@ bool visitShaderAssetModules(
     if (auto twinned = asset.findShader(kGlslSamplerTwinsTarget);
         !twinned.empty())
       blob = twinned;
+    // A table cut short would leave its uniforms on the wrong numbers.
+    for (uint8_t fixupTarget : kGLFixupTargets)
+    {
+      auto fixup = asset.findShader(fixupTarget);
+      if (fixup.data() != nullptr && !ShaderModule::parseGLFixup(
+                                         fixup.data(),
+                                         static_cast<uint32_t>(fixup.size()),
+                                         nullptr))
+      {
+        return false;
+      }
+    }
     // Compute text is numbered per entry, so only a file without compute has
     // none.
     registers = asset.findShader(kGlslEntryNumbersTarget);
@@ -294,11 +309,7 @@ bool visitShaderAssetModules(
         entryDesc.codeSize = entry.sourceSize;
         // GLSL ES 3.10 compute binds by layout, so it has a table only where
         // it has sampler twins.
-        static const uint8_t kFixupTargets[] = {
-            14,
-            15,
-            kGlslComputeFixupTarget};
-        auto fixup = asset.findShader(kFixupTargets[entry.stage]);
+        auto fixup = asset.findShader(kGLFixupTargets[entry.stage]);
         entryDesc.glFixupBytes = fixup.empty() ? nullptr : fixup.data();
         entryDesc.glFixupSize = static_cast<uint32_t>(fixup.size());
         if (entry.stage == 2)

@@ -246,7 +246,7 @@ public:
   static bool parseGLFixup(
       const uint8_t* bytes,
       uint32_t size,
-      std::vector<GLFixupEntry>& out)
+      std::vector<GLFixupEntry>* out)
   {
     if (bytes == nullptr || size < 3)
       return false;
@@ -256,30 +256,36 @@ public:
       return false;
     uint16_t count = uint16_t(p[0]) | (uint16_t(p[1]) << 8);
     p += 2;
-    out.reserve(out.size() + count);
+    if (out != nullptr)
+      out->reserve(out->size() + count);
     for (uint16_t i = 0; i < count; ++i)
     {
       if (end - p < 4)
         return false;
-      GLFixupEntry e;
-      e.kind = static_cast<GLFixupEntry::Kind>(*p++);
-      e.slot = *p++;
-      uint16_t nameLen = uint16_t(p[0]) | (uint16_t(p[1]) << 8);
-      p += 2;
-      if (end - p < nameLen)
+      const auto kind = static_cast<GLFixupEntry::Kind>(p[0]);
+      const uint8_t slot = p[1];
+      const uint16_t nameLen = uint16_t(p[2]) | (uint16_t(p[3]) << 8);
+      p += 4;
+      const bool twin = kind == GLFixupEntry::Kind::SamplerTwin;
+      const int rest = nameLen + (twin ? 4 : 0);
+      if (kind > GLFixupEntry::Kind::SamplerTwin || end - p < rest)
         return false;
-      e.name.assign(reinterpret_cast<const char*>(p), nameLen);
-      p += nameLen;
-      if (e.kind == GLFixupEntry::Kind::SamplerTwin)
+      if (out != nullptr)
       {
-        if (end - p < 4)
-          return false;
-        e.pair = {p[0], p[1], p[2], p[3]};
-        p += 4;
+        GLFixupEntry e;
+        e.kind = kind;
+        e.slot = slot;
+        e.name.assign(reinterpret_cast<const char*>(p), nameLen);
+        if (twin)
+        {
+          const uint8_t* pair = p + nameLen;
+          e.pair = {pair[0], pair[1], pair[2], pair[3]};
+        }
+        out->push_back(std::move(e));
       }
-      out.push_back(std::move(e));
+      p += rest;
     }
-    return true;
+    return p == end;
   }
 
   static std::vector<uint8_t> encodeGLFixup(
@@ -315,7 +321,9 @@ public:
   // sidecar is absent or malformed.
   void applyGLFixupFromDesc(const ShaderModuleDesc& desc)
   {
-    parseGLFixup(desc.glFixupBytes, desc.glFixupSize, m_glFixup);
+    const size_t kept = m_glFixup.size();
+    if (!parseGLFixup(desc.glFixupBytes, desc.glFixupSize, &m_glFixup))
+      m_glFixup.erase(m_glFixup.begin() + kept, m_glFixup.end());
   }
 
   virtual ~ShaderModule() = default;

@@ -1976,6 +1976,26 @@ TEST_CASE("an asset whose binding map does not parse is refused", "[ore]")
   }
 }
 
+TEST_CASE("an asset whose gl fixup table is cut short is refused", "[ore]")
+{
+  std::vector<uint8_t> rstb = bakedFixture(kStageSamplers);
+  CHECK(loads(rstb, ShaderTarget::glsl));
+  // A table opens with its version, then how many rows follow.
+  const size_t table = variantOf(rstb, 15);
+  for (size_t byte : {table, table + 1})
+  {
+    // One row fewer leaves bytes past the last row.
+    for (int by : {1, -1})
+    {
+      const uint8_t was = rstb[byte];
+      rstb[byte] = static_cast<uint8_t>(was + by);
+      CHECK(!loads(rstb, ShaderTarget::glsl));
+      CHECK(loads(rstb, ShaderTarget::msl));
+      rstb[byte] = was;
+    }
+  }
+}
+
 // Signed in production, so a failure here is a published file that no longer
 // loads.
 TEST_CASE("a published file's shaders load for every backend", "[ore]")
