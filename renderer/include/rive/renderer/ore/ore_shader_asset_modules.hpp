@@ -192,6 +192,9 @@ bool visitShaderAssetModules(
   }
   else if (target == ShaderTarget::glsl)
   {
+    if (auto twinned = asset.findShader(kGlslSamplerTwinsTarget);
+        !twinned.empty())
+      blob = twinned;
     // Compute text is numbered per entry, so only a file without compute has
     // none.
     registers = asset.findShader(kGlslEntryNumbersTarget);
@@ -289,10 +292,13 @@ bool visitShaderAssetModules(
       {
         entryDesc.code = entry.source;
         entryDesc.codeSize = entry.sourceSize;
-        // GLSL ES 3.10 compute binds by layout and has no fixup table.
-        auto fixup = entry.stage < 2
-                         ? asset.findShader(entry.stage == 0 ? 14 : 15)
-                         : Span<const uint8_t>{};
+        // GLSL ES 3.10 compute binds by layout, so its table holds only
+        // sampler twins.
+        static const uint8_t kFixupTargets[] = {
+            14,
+            15,
+            kGlslComputeFixupTarget};
+        auto fixup = asset.findShader(kFixupTargets[entry.stage]);
         entryDesc.glFixupBytes = fixup.empty() ? nullptr : fixup.data();
         entryDesc.glFixupSize = static_cast<uint32_t>(fixup.size());
         if (entry.stage == 2)

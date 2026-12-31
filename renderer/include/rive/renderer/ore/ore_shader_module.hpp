@@ -221,23 +221,28 @@ public:
     {
       UBOBlock = 0,
       SamplerUniform = 1,
+      // One sampler's own uniform of a texture its entry point samples
+      // through several.
+      SamplerTwin = 2,
     };
     Kind kind;
     // As the file numbers it; each program maps it to a number of its own.
     uint8_t slot;
     std::string name;
+    // What a sampler twin reads.
+    TextureSamplerPair pair{};
   };
 
   // Parsed fixup table. Populated from the stage's RSTB sidecar (target
-  // 14 = VS, target 15 = FS). Empty for non-GL backends, where these
-  // sidecars are not part of the variant set.
+  // 14 = VS, target 15 = FS, target 24 = compute). Empty for non-GL backends,
+  // where these sidecars are not part of the variant set.
   // `oreGLFixupProgramBindings` iterates both stages' tables at
   // `glLinkProgram` time.
   std::vector<GLFixupEntry> m_glFixup;
 
   // The RSTB GL fixup blob: version(u8) = 1, count(u16), then per entry
-  // kind(u8), slot(u8), name_len(u16), name. Rows already decoded stay
-  // in `out` when the blob ends early.
+  // kind(u8), slot(u8), name_len(u16), name, and a sampler twin's four pair
+  // bytes. Rows already decoded stay in `out` when the blob ends early.
   static bool parseGLFixup(
       const uint8_t* bytes,
       uint32_t size,
@@ -265,6 +270,13 @@ public:
         return false;
       e.name.assign(reinterpret_cast<const char*>(p), nameLen);
       p += nameLen;
+      if (e.kind == GLFixupEntry::Kind::SamplerTwin)
+      {
+        if (end - p < 4)
+          return false;
+        e.pair = {p[0], p[1], p[2], p[3]};
+        p += 4;
+      }
       out.push_back(std::move(e));
     }
     return true;
@@ -286,6 +298,15 @@ public:
       blob.push_back(nameLen & 0xFF);
       blob.push_back((nameLen >> 8) & 0xFF);
       blob.insert(blob.end(), e.name.begin(), e.name.end());
+      if (e.kind == GLFixupEntry::Kind::SamplerTwin)
+      {
+        blob.insert(
+            blob.end(),
+            {e.pair.textureGroup,
+             e.pair.textureBinding,
+             e.pair.samplerGroup,
+             e.pair.samplerBinding});
+      }
     }
     return blob;
   }

@@ -22,16 +22,23 @@ inline uint16_t glUnit(Pipeline::StageSlots slots)
 // that reads a unit through two sampler types and a unit holds one sampler.
 struct GLSamplerUnits
 {
-  // A texture shadow samplers read at `unit` and plain samplers at `twin`, or
-  // one the fragment stage samples at `twin` through a sampler of its own.
+  // A texture read at `unit` that its program also reads at `twin`: plainly
+  // beside shadow samplers, or through another sampler than `unit` takes.
   struct UnitTwin
   {
     uint16_t unit;
     uint16_t twin;
     bool fragment = false;
+    // Whether `twin` reads through the one sampler at samplerGroup and
+    // samplerBinding, as a stage sampling the texture through several does.
+    bool ownSampler = false;
+    uint8_t samplerGroup = 0;
+    uint8_t samplerBinding = 0;
     bool operator==(const UnitTwin& o) const
     {
-      return unit == o.unit && twin == o.twin && fragment == o.fragment;
+      return unit == o.unit && twin == o.twin && fragment == o.fragment &&
+             ownSampler == o.ownSampler && samplerGroup == o.samplerGroup &&
+             samplerBinding == o.samplerBinding;
     }
   };
 
@@ -39,6 +46,15 @@ struct GLSamplerUnits
   {
     return std::find(shadows.begin(), shadows.end(), unit) != shadows.end();
   }
+
+  // Gives each uniform `module` has for one sampler of a texture its stage
+  // samples through several a unit of its own.
+  bool pairSamplers(
+      unsigned int program,
+      const BindingMap& map,
+      const ShaderModule* module,
+      BindingMap::Stage stage,
+      std::string* error);
 
   // Moves the fragment stage's sampler uniforms to units of their own where
   // the vertex stage samples the same texture through another sampler.

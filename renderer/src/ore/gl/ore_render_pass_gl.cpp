@@ -823,13 +823,18 @@ void RenderPassGL::applySamplerBindings()
           continue;
         bindUnitSampler(
             twin.twin,
-            glPairedSampler(
-                pairs,
-                twin.fragment ? pipeline->m_fragmentPairsAt : 0,
-                m_boundGroups,
-                group,
-                tex.binding,
-                pipeline->comparesAt(twin.twin)));
+            twin.ownSampler
+                ? glBoundSampler(
+                      m_boundGroups,
+                      twin.samplerGroup,
+                      twin.samplerBinding)
+                : glPairedSampler(
+                      pairs,
+                      twin.fragment ? pipeline->m_fragmentPairsAt : 0,
+                      m_boundGroups,
+                      group,
+                      tex.binding,
+                      pipeline->comparesAt(twin.twin)));
       }
     }
   }

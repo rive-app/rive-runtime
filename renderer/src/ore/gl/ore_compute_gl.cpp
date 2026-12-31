@@ -126,7 +126,7 @@ void ComputePassGL::bind()
       if (unit == BindingMap::kAbsent)
         continue;
       // GLSL reads a texture and its sampler as one uniform at the texture's
-      // unit, and a depth texture's plain reads at its twin.
+      // unit, and its reads of another kind or sampler at its twins.
       const auto& pairs = pipeline->m_textureSamplerPairs;
       bindUnit(
           unit,
@@ -152,7 +152,17 @@ void ComputePassGL::bind()
           bindUnit(
               twin.twin,
               texture,
-              glPairedSampler(pairs, 0, m_groups, g, texture.binding, false));
+              twin.ownSampler ? glBoundSampler(
+                                    m_groups,
+                                    twin.samplerGroup,
+                                    twin.samplerBinding)
+                              : glPairedSampler(
+                                    pairs,
+                                    0,
+                                    m_groups,
+                                    g,
+                                    texture.binding,
+                                    false));
       }
     }
   }

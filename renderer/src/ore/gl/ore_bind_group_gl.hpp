@@ -64,13 +64,10 @@ private:
   friend class ContextGL;
   friend class RenderPassGL;
   friend class ComputePassGL;
-  friend SamplerGL* glPairedSampler(
-      const std::vector<TextureSamplerPair>& pairs,
-      size_t first,
+  friend SamplerGL* glBoundSampler(
       const rcp<BindGroup>* groups,
       uint32_t group,
-      uint32_t binding,
-      bool comparison);
+      uint32_t binding);
   std::vector<GLUBOBinding> m_glUBOs;
   std::vector<GLStorageBinding> m_glStorage;
   std::vector<GLImageBinding> m_glImages;
@@ -79,6 +76,12 @@ private:
   std::vector<GLTexBinding> m_glTextures;
   std::vector<GLSamplerBinding> m_glSamplers;
 };
+// The sampler the bound `groups` hold at (group, binding), or null.
+SamplerGL* glBoundSampler(
+    const rcp<BindGroup>* groups,
+    uint32_t group,
+    uint32_t binding);
+
 // The first sampler `pairs` give the texture at (group, binding) from `first`
 // on that compares, or that does not, among the bound `groups`.
 SamplerGL* glPairedSampler(

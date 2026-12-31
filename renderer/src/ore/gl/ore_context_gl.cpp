@@ -1570,6 +1570,9 @@ static void applyGLFixup(
     return;
   for (const ShaderModule::GLFixupEntry& e : module->m_glFixup)
   {
+    // GLSamplerUnits::pairSamplers gives each a unit of its own.
+    if (e.kind == ShaderModule::GLFixupEntry::Kind::SamplerTwin)
+      continue;
     const bool block = e.kind == ShaderModule::GLFixupEntry::Kind::UBOBlock;
     const ResourceKind kind = block ? ResourceKind::UniformBuffer
                                     : ResourceKind::SampledTexture;
@@ -1776,16 +1779,27 @@ BuildStatus ContextGL::finishLink(
   if (status)
   {
     oreGLFixupProgramBindings(program, *pipeline, vsModule, fsModule);
-    return pipeline->m_units.separateStages(
+    GLSamplerUnits& units = pipeline->m_units;
+    const BindingMap& map = pipeline->m_bindingMap;
+    return units.pairSamplers(
                program,
-               *pipeline,
-               pipeline->m_fragmentPairsAt,
-               fsModule,
+               map,
+               vsModule,
+               BindingMap::Stage::VS,
                outError) &&
-                   pipeline->m_units.separate(
+                   units.pairSamplers(
                        program,
-                       pipeline->m_bindingMap,
-                       outError)
+                       map,
+                       fsModule,
+                       BindingMap::Stage::FS,
+                       outError) &&
+                   units.separateStages(
+                       program,
+                       *pipeline,
+                       pipeline->m_fragmentPairsAt,
+                       fsModule,
+                       outError) &&
+                   units.separate(program, map, outError)
                ? BuildStatus::ready
                : BuildStatus::failed;
   }
@@ -2868,7 +2882,12 @@ rcp<ComputePipeline> ContextGL::makeComputePipelineImpl(
   glGetProgramiv(pipeline->m_glProgram, GL_LINK_STATUS, &linked);
   if (!linked)
     error = glLinkError(pipeline->m_glProgram, {module->m_glShader});
-  else
+  else if (pipeline->m_units.pairSamplers(
+               pipeline->m_glProgram,
+               pipeline->m_bindingMap,
+               module,
+               BindingMap::Stage::CS,
+               &error))
     pipeline->m_units.separate(
         pipeline->m_glProgram,
         pipeline->m_bindingMap,

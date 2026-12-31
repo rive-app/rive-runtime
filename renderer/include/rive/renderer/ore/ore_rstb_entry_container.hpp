@@ -46,6 +46,11 @@ constexpr uint8_t kMslEntrySlotsTarget = 21;
 // binding map blob per compute entry in that target's order.
 constexpr uint8_t kGlslEntryNumbersTarget = 22;
 
+// GLSL where an entry point samples a texture through several samplers, in
+// place of target 1 so an older runtime finds none, and its compute table.
+constexpr uint8_t kGlslSamplerTwinsTarget = 23;
+constexpr uint8_t kGlslComputeFixupTarget = 24;
+
 // ---------------------------------------------------------------------------
 // Encode (producer)
 // ---------------------------------------------------------------------------

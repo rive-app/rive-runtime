@@ -1549,6 +1549,7 @@ struct BakedModule : ShaderModule
 constexpr size_t kDispatched = 7;
 constexpr size_t kThirteenth = 28;
 constexpr size_t kSeventeenth = 35;
+constexpr size_t kStageSamplers = 38;
 
 std::vector<uint8_t> bakedFixture(size_t index)
 {
@@ -1927,6 +1928,34 @@ TEST_CASE(
     "[ore][entry_layout]")
 {
   CHECK(!glslModules(bakedFixture(kThirteenth)).empty());
+}
+
+TEST_CASE(
+    "an asset whose entry samples a texture through two samplers loads glsl "
+    "with a uniform for each",
+    "[ore][entry_layout]")
+{
+  const std::vector<uint8_t> baked = bakedFixture(kStageSamplers);
+  ShaderAsset asset;
+  REQUIRE(decodeBareRstb(asset, baked.data(), (uint32_t)baked.size()));
+  // A runtime from before these uniforms finds no GLSL to misread.
+  CHECK(asset.findShader(1).empty());
+  const auto modules = glslModules(baked);
+  std::vector<TextureSamplerPair> pairs;
+  for (const ShaderModule::GLFixupEntry& row :
+       named(modules, "fs_both")->m_glFixup)
+  {
+    if (row.kind == ShaderModule::GLFixupEntry::Kind::SamplerTwin)
+      pairs.push_back(row.pair);
+  }
+  REQUIRE(pairs.size() == 2);
+  CHECK(pairs[0].samplerBinding + pairs[1].samplerBinding == 3);
+  for (const TextureSamplerPair& pair : pairs)
+  {
+    CHECK(pair.textureGroup == 0);
+    CHECK(pair.textureBinding == 0);
+    CHECK(pair.samplerGroup == 0);
+  }
 }
 
 TEST_CASE("an asset whose binding map does not parse is refused", "[ore]")

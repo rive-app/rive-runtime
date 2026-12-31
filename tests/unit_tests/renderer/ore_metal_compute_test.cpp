@@ -3479,7 +3479,8 @@ void drawFromFilesNumberedApart(TestingWindow* window)
 }
 
 // Each stage samples one texture through a sampler of its own, whether or not
-// the program keeps what the vertex stage samples.
+// the program keeps what the vertex stage samples, and one fragment stage
+// through both.
 void sampleThroughEachStagesSampler(TestingWindow* window)
 {
   window->resize(kSize, kSize);
@@ -3487,8 +3488,11 @@ void sampleThroughEachStagesSampler(TestingWindow* window)
   ore_gm::OreGMContext oreGM;
   REQUIRE(oreGM.ensureContext(renderContext));
   Context& ctx = *renderContext->getOreContext();
-  constexpr uint32_t kDraws = 2;
-  const char* const kVertices[kDraws] = {"vs_pointed", "vs_idle"};
+  constexpr uint32_t kDraws = 4;
+  const char* const kVertices[kDraws] =
+      {"vs_pointed", "vs_idle", "vs_pointed", "vs_idle"};
+  const char* const kFragments[kDraws] =
+      {"fs_filtered", "fs_filtered", "fs_both", "fs_both"};
 
   const Shader shader = bakedShaderAt(ctx, 38);
   rcp<BindGroupLayout> layouts[kDraws];
@@ -3499,8 +3503,8 @@ void sampleThroughEachStagesSampler(TestingWindow* window)
         ctx,
         shader.moduleFor(kVertices[d]),
         shader.physical(kVertices[d]),
-        shader.moduleFor("fs_filtered"),
-        shader.physical("fs_filtered"),
+        shader.moduleFor(kFragments[d]),
+        shader.physical(kFragments[d]),
         layouts[d]);
   }
 
@@ -3572,7 +3576,7 @@ void sampleThroughEachStagesSampler(TestingWindow* window)
   const uint8_t kGreen[3] = {0, 255, 0};
   for (uint32_t d = 0; d < kDraws; ++d)
   {
-    INFO("vertex entry " << kVertices[d]);
+    INFO("entries " << kVertices[d] << " and " << kFragments[d]);
     expectCenterPixel(window, canvases[d].get(), kGreen);
   }
 }

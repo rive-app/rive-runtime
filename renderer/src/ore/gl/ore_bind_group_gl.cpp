@@ -20,6 +20,24 @@ BindGroupGL::~BindGroupGL()
 }
 #endif
 
+SamplerGL* glBoundSampler(
+    const rcp<BindGroup>* groups,
+    uint32_t group,
+    uint32_t binding)
+{
+  if (group >= kMaxBindGroups)
+    return nullptr;
+  auto* glBg = lite_rtti_cast<BindGroupGL*>(groups[group].get());
+  if (glBg == nullptr)
+    return nullptr;
+  for (const auto& samp : glBg->m_glSamplers)
+  {
+    if (samp.binding == binding)
+      return samp.sampler;
+  }
+  return nullptr;
+}
+
 SamplerGL* glPairedSampler(
     const std::vector<TextureSamplerPair>& pairs,
     size_t first,
@@ -31,19 +49,14 @@ SamplerGL* glPairedSampler(
   for (size_t i = first; i < pairs.size(); ++i)
   {
     const TextureSamplerPair& pair = pairs[i];
-    if (pair.textureGroup != group || pair.textureBinding != binding ||
-        pair.samplerGroup >= kMaxBindGroups)
+    if (pair.textureGroup != group || pair.textureBinding != binding)
       continue;
-    auto* glBg = lite_rtti_cast<BindGroupGL*>(groups[pair.samplerGroup].get());
-    if (glBg == nullptr)
-      continue;
-    for (const auto& samp : glBg->m_glSamplers)
-    {
-      if (samp.binding != pair.samplerBinding)
-        continue;
-      if (samp.sampler == nullptr || samp.sampler->comparison() == comparison)
-        return samp.sampler;
-    }
+    SamplerGL* sampler = glBoundSampler(
+        groups,
+        pair.samplerGroup,
+        pair.samplerBinding);
+    if (sampler != nullptr && sampler->comparison() == comparison)
+      return sampler;
   }
   return nullptr;
 }

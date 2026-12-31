@@ -188,6 +188,58 @@ static std::string pastTextureUnits(const char* read, GLint units)
          std::to_string(units) + " this GL context has";
 }
 
+bool GLSamplerUnits::pairSamplers(
+    GLuint program,
+    const BindingMap& map,
+    const ShaderModule* module,
+    BindingMap::Stage stage,
+    std::string* error)
+{
+  if (module == nullptr)
+    return true;
+  GLint units = 0;
+  for (const ShaderModule::GLFixupEntry& row : module->m_glFixup)
+  {
+    if (row.kind != ShaderModule::GLFixupEntry::Kind::SamplerTwin)
+      continue;
+    if (units == 0)
+    {
+      glGetIntegerv(GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &units);
+      // Emscripten resolves a uniform location against the current program.
+      glUseProgram(program);
+    }
+    const GLint location = glGetUniformLocation(program, row.name.c_str());
+    const uint16_t unit = map.lookup(
+        row.pair.textureGroup,
+        row.pair.textureBinding,
+        ResourceKind::SampledTexture,
+        stage);
+    // One table serves every entry of a stage, so a row may be another's.
+    if (location < 0 || unit == BindingMap::kAbsent)
+      continue;
+    const uint32_t next = firstFreeTextureUnit(map, twins);
+    if (next >= static_cast<uint32_t>(units))
+    {
+      glUseProgram(0);
+      *error = pastTextureUnits(
+          "a texture one stage samples through several samplers",
+          units);
+      return false;
+    }
+    glUniform1i(location, static_cast<GLint>(next));
+    twins.push_back(
+        {unit,
+         static_cast<uint16_t>(next),
+         false,
+         true,
+         row.pair.samplerGroup,
+         row.pair.samplerBinding});
+  }
+  if (units != 0)
+    glUseProgram(0);
+  return true;
+}
+
 bool GLSamplerUnits::separateStages(
     GLuint program,
     const Pipeline& pipeline,
