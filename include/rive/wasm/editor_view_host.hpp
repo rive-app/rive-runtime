@@ -63,6 +63,10 @@ public:
   void designFile(rcp<File> file);
   File* designFile() const { return m_designFile.get(); }
 
+  /// Collect the playback files held by the views once the editor module's
+  /// entire call stack has unwound.
+  void finishPlaybackFrames();
+
   /// How many views are open on this module.
   size_t viewCount() const { return m_views.size(); }
 
@@ -116,6 +120,9 @@ public:
 
   const rcp<EditorModule>& module() const { return m_module; }
   WasmScriptingVM* vm() const { return m_vm; }
+
+  /// A declared artboard that follows the project's main playback root.
+  static constexpr const char* kMainArtboard = "host:main";
 
   /// The module's files (EditorModule::file, hostFile): set here, they
   /// change for every view on the module.
@@ -188,6 +195,8 @@ public:
   bool takeCursor(std::string& name);
   /// The clipboard's text, answering a paste request.
   void pasted(const std::string& text);
+  /// Whether scripts in this view's host:main artboard may start audio.
+  bool previewPlaying() const;
   /// What the view wants back when it is made again (EditorView.keep), for a
   /// host that remakes views as their script is rebuilt. Hand it to the next
   /// view with `kept`, before its first frame.
@@ -254,10 +263,26 @@ protected:
   /// The index of the contribution of `kind` registered under `scriptId`
   /// (or `scriptId#Class`), or -1 when the module has none.
   int findContribution(const std::string& kind, const std::string& scriptId);
+  // A panel's constructor can instance its playback artboard before there
+  // is a live view to ask whether it is playing.
+  class PlaybackScope
+  {
+  public:
+    explicit PlaybackScope(const EditorViewHost& view);
+    PlaybackScope(const EditorViewHost& view, bool playing);
+    PlaybackScope(File* file, bool playing);
+    ~PlaybackScope();
+
+  private:
+    File* m_file;
+  };
+
   /// Hands the view the subject is about to create the artboards its
   /// declaration names, instanced from the module's own file, one call per
   /// name.
-  void handArtboards(const std::vector<std::string>& names);
+  void handArtboards(
+      const std::vector<std::string>& names,
+      bool playing = true);
   /// Tells the view the subject is about to create which surfaces the
   /// editor offers, when the module asks.
   void sendSurfaces();
@@ -284,6 +309,8 @@ private:
   void hostFileChanged();
   void retryDeclinedArtboards();
 
+  // A view can still be showing an earlier build after the module moves on.
+  rcp<File> m_playbackFile;
   int m_viewRef = 0;
   float m_width = -1;
   float m_height = -1;

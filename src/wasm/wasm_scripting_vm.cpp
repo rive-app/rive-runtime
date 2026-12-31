@@ -9418,6 +9418,8 @@ struct HostArtboard : public RefCnt<HostArtboard>
   std::unique_ptr<StateMachineInstance> stateMachine;
   rcp<ViewModelInstance> viewModelInstance;
   rcp<DataContext> parentDataContext;
+  // Only preview roots play the first animation without a state machine.
+  std::unique_ptr<LinearAnimationInstance> fallback;
   // Set on a RiveFile.artboard root, which pins its file.
   rcp<File> decodedFile;
   // Set instead of all the above on an artboard of a file on a lane of its
@@ -9468,13 +9470,18 @@ struct HostArtboard : public RefCnt<HostArtboard>
     }
   }
 
-  HostArtboard(rcp<File> decoded, DecodedRoot&& root)
+  HostArtboard(rcp<File> decoded, DecodedRoot&& root, bool preview = false)
       : file(decoded.get())
       , artboard(std::move(root.artboard))
       , stateMachine(std::move(root.stateMachine))
       , viewModelInstance(std::move(root.viewModel))
       , decodedFile(std::move(decoded))
-  {}
+  {
+    if (preview && !stateMachine && artboard->animationCount() > 0)
+    {
+      fallback = artboard->animationAt(0);
+    }
+  }
 
   HostArtboard(std::shared_ptr<HostArtboardLane> lane, size_t index)
       : apart(std::move(lane))
@@ -9502,11 +9509,16 @@ struct HostArtboard : public RefCnt<HostArtboard>
     }
     // State machine before artboard; its destructor touches the artboard.
     stateMachine = nullptr;
+    fallback = nullptr;
     artboard = nullptr;
   }
 
   bool advance(float seconds)
   {
+    if (fallback)
+    {
+      return fallback->advanceAndApply(seconds);
+    }
     if (decodedFile != nullptr)
     {
       return advanceDecodedRoot(*artboard, stateMachine.get(), seconds);
@@ -10019,7 +10031,10 @@ uint32_t artboardInstanceImpl(
     }
     return vm->handles().mint(
         WasmScriptingVM::HandleTable::Tag::artboard,
-        new HostArtboard(host->decodedFile, std::move(root)));
+        new HostArtboard(
+            host->decodedFile,
+            std::move(root),
+            host->fallback != nullptr));
   }
   // From the artboard's definition, as the file instances it, not from the
   // live instance: a clone copies its source's current state and data
@@ -21266,6 +21281,22 @@ void WasmScriptingVM::setInputArtboard(
     releaseHostHandle(this, handle, HandleTable::Tag::artboard);
   }
   guestFree(owned);
+}
+
+uint32_t WasmScriptingVM::previewArtboard(File* file)
+{
+  if (!valid() || !file)
+  {
+    return 0;
+  }
+  auto root = decodedRoot(*file, size_t(0));
+  if (!root.artboard)
+  {
+    return 0;
+  }
+  return m_handles.mint(
+      HandleTable::Tag::artboard,
+      new HostArtboard(ref_rcp(file), std::move(root), true));
 }
 
 uint32_t WasmScriptingVM::adoptArtboard(

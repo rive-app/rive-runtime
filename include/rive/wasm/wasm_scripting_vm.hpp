@@ -497,6 +497,10 @@ public:
       std::unique_ptr<ArtboardInstance> artboard,
       bool authored = false);
 
+  /// A private playback root for an editor view, with the file's default
+  /// bindings and first animation when there is no state machine.
+  uint32_t previewArtboard(File* file);
+
   /// FFI grant set id attached before module start (0 grants nothing).
   uint32_t ffiGrants() const { return m_ffiGrants; }
   void setFfiGrants(uint32_t grants) { m_ffiGrants = grants; }

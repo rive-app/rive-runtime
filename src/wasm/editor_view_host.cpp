@@ -11,6 +11,7 @@
 #include "rive/listener_type.hpp"
 #include "rive/renderer.hpp"
 #include "rive/scroll_event.hpp"
+#include "rive/scripted/decoded_file.hpp"
 #include "rive/wasm/wasm_scripting_vm.hpp"
 
 #include <algorithm>
@@ -22,6 +23,35 @@ namespace rive
 using editor_calls::GuestBytes;
 using editor_calls::guestString;
 using editor_calls::moduleText;
+
+// Playback instances share a file's script VMs. Allow audio starts only
+// during the playing view's call, including when it instances the root.
+EditorViewHost::PlaybackScope::PlaybackScope(const EditorViewHost& view)
+    : PlaybackScope(view, view.m_playbackFile && view.previewPlaying())
+{}
+
+EditorViewHost::PlaybackScope::PlaybackScope(
+    const EditorViewHost& view,
+    bool playing)
+    : PlaybackScope(view.m_playbackFile.get(), playing)
+{}
+
+EditorViewHost::PlaybackScope::PlaybackScope(File* file, bool playing)
+    : m_file(playing ? file : nullptr)
+{
+  if (m_file)
+  {
+    scriptsPlaying(*m_file, true);
+  }
+}
+
+EditorViewHost::PlaybackScope::~PlaybackScope()
+{
+  if (m_file)
+  {
+    scriptsPlaying(*m_file, false);
+  }
+}
 
 namespace
 {
@@ -51,6 +81,25 @@ EditorModule::~EditorModule()
   // Every view holds the module, so none is left; the VM goes before the
   // files its artboard instances came from.
   m_vm.reset();
+}
+
+void EditorModule::finishPlaybackFrames()
+{
+  // These files were imported directly, outside the editor VM's tree of
+  // decoded files. Collect each build once even when several views share it.
+  std::vector<rcp<File>> files;
+  for (const auto* view : m_views)
+  {
+    const auto& file = view->m_playbackFile;
+    if (file && std::find(files.begin(), files.end(), file) == files.end())
+    {
+      files.push_back(file);
+    }
+  }
+  for (const auto& file : files)
+  {
+    scriptsFrameBoundary(*file);
+  }
 }
 
 void EditorModule::say(const std::string& line)
@@ -219,7 +268,9 @@ int EditorViewHost::findContribution(
   return -1;
 }
 
-void EditorViewHost::handArtboards(const std::vector<std::string>& names)
+void EditorViewHost::handArtboards(
+    const std::vector<std::string>& names,
+    bool playing)
 {
   if (m_vm == nullptr || m_module == nullptr ||
       !m_vm->hasExport("host_view_artboard"))
@@ -236,18 +287,28 @@ void EditorViewHost::handArtboards(const std::vector<std::string>& names)
     {
       continue;
     }
-    auto instance = from->artboardNamed(
-        design ? name.substr(kDesign.size()) : name);
-    if (instance == nullptr)
+    uint32_t handle;
+    if (name == kMainArtboard)
     {
-      say("no artboard '" + name + "' in the " +
-          (design ? "design system" : "module's file"));
-      continue;
+      PlaybackScope playback(from, playing);
+      handle = m_vm->previewArtboard(from);
+      if (handle != 0)
+      {
+        m_playbackFile = ref_rcp(from);
+      }
     }
-    const uint32_t handle = m_vm->adoptArtboard(
-        from,
-        std::move(instance),
-        design);
+    else
+    {
+      auto instance = from->artboardNamed(
+          design ? name.substr(kDesign.size()) : name);
+      if (instance == nullptr)
+      {
+        say("no artboard '" + name + "' in the " +
+            (design ? "design system" : "module's file"));
+        continue;
+      }
+      handle = m_vm->adoptArtboard(from, std::move(instance), design);
+    }
     if (handle == 0)
     {
       continue;
@@ -338,6 +399,7 @@ void EditorViewHost::resize(float width, float height)
   }
   m_width = width;
   m_height = height;
+  PlaybackScope playback(*this);
   m_vm->callLayoutResize(nullptr, m_viewRef, Vec2D(width, height));
 }
 
@@ -347,6 +409,7 @@ bool EditorViewHost::advance(float seconds)
   {
     return false;
   }
+  PlaybackScope playback(*this);
   return m_vm->callAdvance(nullptr, m_viewRef, seconds);
 }
 
@@ -356,6 +419,7 @@ void EditorViewHost::draw(Renderer* renderer)
   {
     return;
   }
+  PlaybackScope playback(*this);
   m_vm->callDraw(nullptr, m_viewRef, renderer);
 }
 
@@ -371,6 +435,7 @@ bool EditorViewHost::pointer(
     return false;
   }
   HitResult hit = HitResult::none;
+  PlaybackScope playback(*this);
   return m_vm->callPointerEvent(
       nullptr,
       m_viewRef,
@@ -393,6 +458,7 @@ void EditorViewHost::scroll(int pointerId, Vec2D position, Vec2D delta)
   ScrollEvent event;
   event.delta = delta;
   HitResult hit = HitResult::none;
+  PlaybackScope playback(*this);
   m_vm->callScrollEvent(
       nullptr,
       m_viewRef,
@@ -409,6 +475,7 @@ bool EditorViewHost::key(int key, int modifiers, bool isPressed, bool isRepeat)
   {
     return false;
   }
+  PlaybackScope playback(*this);
   return m_vm->callKeyboardEvent(
       nullptr,
       m_viewRef,
@@ -424,6 +491,7 @@ void EditorViewHost::text(const std::string& utf8)
   {
     return;
   }
+  PlaybackScope playback(*this);
   m_vm->callTextEvent(nullptr, m_viewRef, utf8);
 }
 
@@ -663,6 +731,20 @@ void EditorViewHost::pasted(const std::string& text)
   m_vm->callModule("host_view_pasted", 3, args);
 }
 
+bool EditorViewHost::previewPlaying() const
+{
+  if (m_vm == nullptr || m_viewRef == 0 || m_vm->poisoned())
+  {
+    return false;
+  }
+  if (!m_vm->hasExport("host_view_preview_playing"))
+  {
+    return true;
+  }
+  uint32_t args[1] = {(uint32_t)m_viewRef};
+  return m_vm->callModule("host_view_preview_playing", 1, args) != 0;
+}
+
 std::string EditorViewHost::keep()
 {
   if (m_vm == nullptr || m_viewRef == 0 || !m_vm->hasExport("host_view_keep"))
@@ -846,6 +928,12 @@ void EditorViewHost::close()
     uint32_t args[1] = {(uint32_t)m_viewRef};
     m_vm->callModule("host_view_dispose", 1, args);
     m_vm->releaseRef(m_viewRef);
+  }
+  if (m_playbackFile)
+  {
+    // Disposal can be the last call on a build, outside the frame loop.
+    scriptsFrameBoundary(*m_playbackFile);
+    m_playbackFile = nullptr;
   }
   m_viewRef = 0;
   m_width = m_height = -1;

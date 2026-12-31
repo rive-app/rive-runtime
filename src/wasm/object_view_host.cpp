@@ -145,7 +145,8 @@ bool ObjectViewHost::openCommand(
 
 bool ObjectViewHost::openPanel(
     const std::string& panelScriptId,
-    const std::vector<std::string>& artboards)
+    const std::vector<std::string>& artboards,
+    bool playing)
 {
   close();
   m_status.clear();
@@ -161,7 +162,8 @@ bool ObjectViewHost::openPanel(
     m_status = "the editor module registers no panel " + panelScriptId;
     return false;
   }
-  handArtboards(artboards);
+  handArtboards(artboards, playing);
+  PlaybackScope playback(*this, playing);
   sendSurfaces();
   uint32_t args[2] = {(uint32_t)index, 0u};
   adoptView(

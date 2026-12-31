@@ -195,10 +195,12 @@ public:
   /// Makes the view of the panel registered under `panelScriptId` (or
   /// `id#Class`), handing it `artboards` first. It draws itself and its edits
   /// wait in `takeEdit`. False with `status()` set when the module has no
-  /// such panel or it shows nothing.
+  /// such panel or it shows nothing. Pass the previous previewPlaying()
+  /// value on a rebuild so a paused root stays silent during initialization.
   bool openPanel(
       const std::string& panelScriptId,
-      const std::vector<std::string>& artboards);
+      const std::vector<std::string>& artboards,
+      bool playing = true);
 
   /// Activates the tool registered under `toolScriptId` (or `id#Class`) on
   /// `objects`, handing it `artboards` first, `artboard` when one is being
