@@ -1781,23 +1781,17 @@ BuildStatus ContextGL::finishLink(
     oreGLFixupProgramBindings(program, *pipeline, vsModule, fsModule);
     GLSamplerUnits& units = pipeline->m_units;
     const BindingMap& map = pipeline->m_bindingMap;
-    return units.pairSamplers(
+    return units.separateStages(
                program,
-               map,
-               vsModule,
-               BindingMap::Stage::VS,
+               *pipeline,
+               pipeline->m_fragmentPairsAt,
+               fsModule,
                outError) &&
                    units.pairSamplers(
                        program,
                        map,
-                       fsModule,
-                       BindingMap::Stage::FS,
-                       outError) &&
-                   units.separateStages(
-                       program,
-                       *pipeline,
-                       pipeline->m_fragmentPairsAt,
-                       fsModule,
+                       {{vsModule, BindingMap::Stage::VS},
+                        {fsModule, BindingMap::Stage::FS}},
                        outError) &&
                    units.separate(program, map, outError)
                ? BuildStatus::ready
@@ -2885,8 +2879,7 @@ rcp<ComputePipeline> ContextGL::makeComputePipelineImpl(
   else if (pipeline->m_units.pairSamplers(
                pipeline->m_glProgram,
                pipeline->m_bindingMap,
-               module,
-               BindingMap::Stage::CS,
+               {{module, BindingMap::Stage::CS}},
                &error))
     pipeline->m_units.separate(
         pipeline->m_glProgram,

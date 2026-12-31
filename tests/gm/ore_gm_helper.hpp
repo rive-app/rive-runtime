@@ -318,6 +318,8 @@ enum OreGMShader : uint32_t
   kUnitDeadPlain = 22,
   kMultisampledRead = 23,
   kVolumeSlices = 24,
+  kUnitSamplerPair = 25,
+  kUnitSamplerPairStages = 26,
 };
 
 struct OreGMShaderResult

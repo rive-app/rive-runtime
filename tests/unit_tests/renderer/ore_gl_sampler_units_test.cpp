@@ -361,6 +361,108 @@ void runCompareAndFetchScenario(TestingWindow* window)
   ore_gm::invalidateGLStateAfterOre(renderContext);
   window->endFrame();
 }
+
+// A texture sampled through two samplers reads on a unit for each, the first
+// its own, whether one stage samples it so or both.
+void runSamplerPairScenario(TestingWindow* window)
+{
+  auto* renderContext = window->renderContext();
+  ore_gm::OreGMContext oreGM;
+  REQUIRE(oreGM.ensureContext(renderContext));
+  auto& ctx = *renderContext->getOreContext();
+  TextureDesc textureDesc{};
+  textureDesc.width = 1;
+  textureDesc.height = 1;
+  textureDesc.format = TextureFormat::rgba8unorm;
+  auto texture = ctx.makeTexture(textureDesc);
+  REQUIRE(texture != nullptr);
+  TextureViewDesc viewDesc{};
+  viewDesc.texture = texture.get();
+  auto view = ctx.makeTextureView(viewDesc);
+  REQUIRE(view != nullptr);
+  auto pointed = ctx.makeSampler(SamplerDesc{});
+  SamplerDesc filteredDesc{};
+  filteredDesc.magFilter = Filter::linear;
+  auto filtered = ctx.makeSampler(filteredDesc);
+  REQUIRE(pointed != nullptr);
+  REQUIRE(filtered != nullptr);
+  auto canvas = renderContext->makeRenderCanvas(4, 4);
+  REQUIRE(canvas != nullptr);
+  auto target = ctx.wrapCanvasTexture(canvas.get());
+  REQUIRE(target != nullptr);
+
+  auto renderer = window->beginFrame(
+      {.name = "ore_gl_sampler_units_pair", .doClear = true});
+  oreGM.beginFrame(renderContext);
+  RenderPassDesc passDesc{};
+  passDesc.colorAttachments[0].view = target.get();
+  passDesc.colorAttachments[0].loadOp = LoadOp::clear;
+  passDesc.colorAttachments[0].storeOp = StoreOp::store;
+  passDesc.colorCount = 1;
+  auto pass = ctx.beginRenderPass(passDesc);
+  REQUIRE(pass != nullptr);
+
+  struct PairDraw
+  {
+    uint32_t shader;
+    size_t uniforms;
+  };
+  const PairDraw draws[] = {
+      {ore_gm::kUnitSamplerPair, 2},
+      {ore_gm::kUnitSamplerPairStages, 4},
+  };
+  std::vector<rcp<Pipeline>> pipelines;
+  std::vector<rcp<BindGroup>> groups;
+  for (const PairDraw& draw : draws)
+  {
+    INFO("shader " << draw.shader);
+    auto shader = ore_gm::loadShader(ctx, draw.shader);
+    REQUIRE(shader.vsModule);
+    auto layout = ore_gm::makeLayoutFromShader(ctx, shader.vsModule.get(), 0);
+    const BindGroupDesc::TexEntry sampled = {0, view.get()};
+    const BindGroupDesc::SampEntry samplers[] = {
+        {1, pointed.get()},
+        {2, filtered.get()}};
+    BindGroupDesc groupDesc{};
+    groupDesc.layout = layout.get();
+    groupDesc.textures = &sampled;
+    groupDesc.textureCount = 1;
+    groupDesc.samplers = samplers;
+    groupDesc.samplerCount = 2;
+    groups.push_back(ctx.makeBindGroup(groupDesc));
+    REQUIRE(groups.back() != nullptr);
+    pipelines.push_back(makeFullscreenPipeline(ctx, shader, layout.get()));
+
+    while (glGetError() != GL_NO_ERROR)
+    {
+    }
+    pass->setPipeline(pipelines.back().get());
+    pass->setBindGroup(0, groups.back().get());
+    pass->draw(3);
+    CHECK(glGetError() == GL_NO_ERROR);
+    const auto units = programSamplerUnits();
+    REQUIRE(units.size() == draw.uniforms);
+    std::set<GLint> distinct;
+    std::set<GLint> filters;
+    for (const SamplerUnit& unit : units)
+    {
+      distinct.insert(unit.unit);
+      CHECK(unit.texture == units[0].texture);
+      REQUIRE(unit.sampler != 0);
+      GLint filter = 0;
+      glGetSamplerParameteriv(unit.sampler, GL_TEXTURE_MAG_FILTER, &filter);
+      filters.insert(filter);
+    }
+    CHECK(distinct == std::set<GLint>{0, 1});
+    CHECK(filters == std::set<GLint>{GL_NEAREST, GL_LINEAR});
+  }
+
+  pass->finish();
+  oreGM.endFrame(renderContext);
+  ore_gm::invalidateGLStateAfterOre(renderContext);
+  window->endFrame();
+}
+
 struct Multisampled
 {
   rcp<Texture> texture;
@@ -547,6 +649,15 @@ TEST_CASE(
   if (ore_test::runOnBackends(
           ore_test::kGLBackends,
           &runFetchAfterCompareScenario) == 0)
+    WARN("no Ore GL backend available headless; skipping");
+}
+
+TEST_CASE(
+    "ore GL gives a texture sampled through two samplers a unit for each",
+    "[ore][gl]")
+{
+  if (ore_test::runOnBackends(ore_test::kGLBackends, &runSamplerPairScenario) ==
+      0)
     WARN("no Ore GL backend available headless; skipping");
 }
 

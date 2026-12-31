@@ -128,16 +128,11 @@ void ComputePassGL::bind()
       // GLSL reads a texture and its sampler as one uniform at the texture's
       // unit, and its reads of another kind or sampler at its twins.
       const auto& pairs = pipeline->m_textureSamplerPairs;
+      const GLSamplerUnits& units = pipeline->m_units;
       bindUnit(
           unit,
           texture,
-          glPairedSampler(
-              pairs,
-              0,
-              m_groups,
-              g,
-              texture.binding,
-              pipeline->m_units.comparesAt(unit)));
+          units.sampler(unit, pairs, 0, m_groups, g, texture.binding));
       if (texture.owned != nullptr)
       {
         const bool whole = samplesOtherLevels(texture);
@@ -146,23 +141,13 @@ void ComputePassGL::bind()
             whole ? 0 : texture.baseLevel,
             whole ? texture.owned->numMipmaps() - 1 : texture.maxLevel);
       }
-      for (const GLSamplerUnits::UnitTwin& twin : pipeline->m_units.twins)
+      for (const GLSamplerUnits::UnitTwin& twin : units.twins)
       {
         if (twin.unit == unit)
           bindUnit(
               twin.twin,
               texture,
-              twin.ownSampler ? glBoundSampler(
-                                    m_groups,
-                                    twin.samplerGroup,
-                                    twin.samplerBinding)
-                              : glPairedSampler(
-                                    pairs,
-                                    0,
-                                    m_groups,
-                                    g,
-                                    texture.binding,
-                                    false));
+              units.sampler(twin.twin, pairs, 0, m_groups, g, texture.binding));
       }
     }
   }

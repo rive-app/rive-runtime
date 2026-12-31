@@ -808,33 +808,23 @@ void RenderPassGL::applySamplerBindings()
       // A unit takes a sampler of the type its uniform has after link, or none,
       // since WebGL rejects a depth read through a sampler of the other type.
       const auto& pairs = pipeline->m_textureSamplerPairs;
+      const GLSamplerUnits& units = pipeline->m_units;
       bindUnitSampler(
           unit,
-          glPairedSampler(
-              pairs,
-              0,
-              m_boundGroups,
-              group,
-              tex.binding,
-              pipeline->comparesAt(unit)));
-      for (const GLSamplerUnits::UnitTwin& twin : pipeline->m_units.twins)
+          units.sampler(unit, pairs, 0, m_boundGroups, group, tex.binding));
+      for (const GLSamplerUnits::UnitTwin& twin : units.twins)
       {
         if (twin.unit != unit)
           continue;
         bindUnitSampler(
             twin.twin,
-            twin.ownSampler
-                ? glBoundSampler(
-                      m_boundGroups,
-                      twin.samplerGroup,
-                      twin.samplerBinding)
-                : glPairedSampler(
-                      pairs,
-                      twin.fragment ? pipeline->m_fragmentPairsAt : 0,
-                      m_boundGroups,
-                      group,
-                      tex.binding,
-                      pipeline->comparesAt(twin.twin)));
+            units.sampler(
+                twin.twin,
+                pairs,
+                twin.fragment ? pipeline->m_fragmentPairsAt : 0,
+                m_boundGroups,
+                group,
+                tex.binding));
       }
     }
   }

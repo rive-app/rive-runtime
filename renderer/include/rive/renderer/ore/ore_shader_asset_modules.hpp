@@ -292,8 +292,8 @@ bool visitShaderAssetModules(
       {
         entryDesc.code = entry.source;
         entryDesc.codeSize = entry.sourceSize;
-        // GLSL ES 3.10 compute binds by layout, so its table holds only
-        // sampler twins.
+        // GLSL ES 3.10 compute binds by layout, so it has a table only where
+        // it has sampler twins.
         static const uint8_t kFixupTargets[] = {
             14,
             15,
