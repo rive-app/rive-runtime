@@ -448,6 +448,7 @@ ContextWGPU::~ContextWGPU()
 {
   for (const WaitingRead& waiting : m_wgpuWaitingReads)
     waiting.read->failOnDevice();
+  m_manager->shutdown();
 }
 
 std::unique_ptr<ContextWGPU> ContextWGPU::Make(
@@ -588,6 +589,8 @@ void ContextWGPU::beginFrame(const FrameDescriptor& desc)
   m_wgpuFrameHasPass = false;
   // A host submits one Ore frame before it opens the next.
   earlierFramesSubmitted();
+  const uint64_t submitted = m_manager->currentFrameNumber();
+  m_manager->advanceFrameNumber(submitted + 1, submitted);
 }
 
 void ContextWGPU::earlierFramesSubmitted()
@@ -595,6 +598,8 @@ void ContextWGPU::earlierFramesSubmitted()
   for (const WaitingRead& waiting : m_wgpuWaitingReads)
     wgpuMapForRead(waiting);
   m_wgpuWaitingReads.clear();
+  const uint64_t submitted = m_manager->currentFrameNumber();
+  m_manager->advanceFrameNumber(submitted, submitted);
 }
 
 void ContextWGPU::waitForGPU() {} // WGPU submit is synchronous for Dawn.
@@ -1108,7 +1113,7 @@ rcp<Texture> ContextWGPU::makeTexture(const TextureDesc& desc)
     setLastError("makeTexture: %s formats need the %s feature", family, family);
     return nullptr;
   }
-  auto texture = rcp<TextureWGPU>(new TextureWGPU(desc));
+  auto texture = rcp<TextureWGPU>(new TextureWGPU(m_manager, desc));
   texture->m_wgpuQueue = m_wgpuQueue;
   texture->m_wgpuOreContext = this;
 

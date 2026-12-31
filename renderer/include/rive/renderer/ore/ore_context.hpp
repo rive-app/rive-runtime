@@ -1351,8 +1351,8 @@ protected:
 
   // Back-pointer to the GPUResourceManager for GPUResource lifecycle
   // this is actually owned by the render context impl that created the given
-  // ore context but its held here for convenience of ore resources that need
-  // to defer cleanup until a safe frame is reached.
+  // ore context (WebGPU's makes its own) but its held here for convenience of
+  // ore resources that need to defer cleanup until a safe frame is reached.
   rcp<rive::gpu::GPUResourceManager> m_manager;
 };
 

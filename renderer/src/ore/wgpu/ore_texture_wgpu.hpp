@@ -20,8 +20,15 @@ class ContextWGPU;
 class TextureWGPU : public LITE_RTTI_OVERRIDE(Texture, TextureWGPU)
 {
 public:
+  // Borrows another owner's texture.
   TextureWGPU(const TextureDesc& desc) : lite_rtti_override(desc) {}
-  ~TextureWGPU() override = default; // wgpu::Texture RAII destructor releases
+  // Owns its texture. The manager keeps it until its last submit.
+  TextureWGPU(
+      rcp<rive::gpu::GPUResourceManager> manager,
+      const TextureDesc& desc)
+      : lite_rtti_override(std::move(manager), desc)
+  {}
+  ~TextureWGPU() override;
   void uploadImpl(const TextureDataDesc& data) override;
 
 private:

@@ -95,11 +95,9 @@ public:
 
   // External-encoder mode: Ore records into the host's wgpu::CommandEncoder
   // (already created by the caller) instead of owning its own. The host
-  // retains ownership of Finish()/Submit() and frame sequencing. Unlike
-  // Vulkan and D3D12, no deferred-destroy queue is needed: wgpu handles are
-  // refcounted and command encoders / buffers pin referenced resources
-  // until GPU completion, so dropping the C++ wrapper while the encoder
-  // still references the resource is safe by WebGPU semantics.
+  // retains ownership of Finish()/Submit() and frame sequencing. Command
+  // encoders keep what they reference alive, but can't be submitted with a
+  // destroyed texture, so a released one waits in m_manager for the submit.
   //
   // Enables cross-engine read-after-write (e.g. Rive renders into a canvas
   // then Ore samples it) that the owned-encoder model cannot support —
@@ -126,7 +124,7 @@ private:
   friend class BufferWGPU;
   friend class TextureWGPU;
 
-  ContextWGPU() : Context(nullptr) {}
+  ContextWGPU() : Context(make_rcp<rive::gpu::GPUResourceManager>()) {}
 
   enum class WGPUBackend
   {

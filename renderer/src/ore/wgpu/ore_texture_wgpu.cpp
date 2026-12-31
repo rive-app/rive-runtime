@@ -12,6 +12,13 @@
 namespace rive::ore
 {
 
+TextureWGPU::~TextureWGPU()
+{
+  // A browser frees a dropped handle's memory only once it collects garbage.
+  if (manager() != nullptr && m_wgpuTexture != nullptr)
+    m_wgpuTexture.Destroy();
+}
+
 void TextureWGPU::uploadImpl(const TextureDataDesc& data)
 {
   assert(m_wgpuTexture != nullptr);
