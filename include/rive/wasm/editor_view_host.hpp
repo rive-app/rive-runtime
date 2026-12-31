@@ -124,6 +124,10 @@ public:
   /// A declared artboard that follows the project's main playback root.
   static constexpr const char* kMainArtboard = "host:main";
 
+  /// Additional playback roots scoped to one view. Files are borrowed during
+  /// open. Each instance keeps its own file alive without rebinding the module.
+  using PreviewFiles = std::vector<std::pair<std::string, File*>>;
+
   /// The module's files (EditorModule::file, hostFile): set here, they
   /// change for every view on the module.
   void file(rcp<File> file);
@@ -270,11 +274,11 @@ protected:
   public:
     explicit PlaybackScope(const EditorViewHost& view);
     PlaybackScope(const EditorViewHost& view, bool playing);
-    PlaybackScope(File* file, bool playing);
+    PlaybackScope(Span<const rcp<File>> files, bool playing);
     ~PlaybackScope();
 
   private:
-    File* m_file;
+    Span<const rcp<File>> m_files;
   };
 
   /// Hands the view the subject is about to create the artboards its
@@ -282,7 +286,8 @@ protected:
   /// name.
   void handArtboards(
       const std::vector<std::string>& names,
-      bool playing = true);
+      bool playing = true,
+      const PreviewFiles& previews = {});
   /// Tells the view the subject is about to create which surfaces the
   /// editor offers, when the module asks.
   void sendSurfaces();
@@ -310,7 +315,7 @@ private:
   void retryDeclinedArtboards();
 
   // A view can still be showing an earlier build after the module moves on.
-  rcp<File> m_playbackFile;
+  std::vector<rcp<File>> m_playbackFiles;
   int m_viewRef = 0;
   float m_width = -1;
   float m_height = -1;

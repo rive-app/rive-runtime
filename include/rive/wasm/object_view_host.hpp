@@ -200,7 +200,8 @@ public:
   bool openPanel(
       const std::string& panelScriptId,
       const std::vector<std::string>& artboards,
-      bool playing = true);
+      bool playing = true,
+      const PreviewFiles& previews = {});
 
   /// Activates the tool registered under `toolScriptId` (or `id#Class`) on
   /// `objects`, handing it `artboards` first, `artboard` when one is being

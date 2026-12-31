@@ -27,29 +27,33 @@ using editor_calls::moduleText;
 // Playback instances share a file's script VMs. Allow audio starts only
 // during the playing view's call, including when it instances the root.
 EditorViewHost::PlaybackScope::PlaybackScope(const EditorViewHost& view)
-    : PlaybackScope(view, view.m_playbackFile && view.previewPlaying())
+    : PlaybackScope(
+          view,
+          !view.m_playbackFiles.empty() && view.previewPlaying())
 {}
 
 EditorViewHost::PlaybackScope::PlaybackScope(
     const EditorViewHost& view,
     bool playing)
-    : PlaybackScope(view.m_playbackFile.get(), playing)
+    : PlaybackScope(view.m_playbackFiles, playing)
 {}
 
-EditorViewHost::PlaybackScope::PlaybackScope(File* file, bool playing)
-    : m_file(playing ? file : nullptr)
+EditorViewHost::PlaybackScope::PlaybackScope(
+    Span<const rcp<File>> files,
+    bool playing)
+    : m_files(playing ? files : Span<const rcp<File>>{})
 {
-  if (m_file)
+  for (const auto& file : m_files)
   {
-    scriptsPlaying(*m_file, true);
+    scriptsPlaying(*file, true);
   }
 }
 
 EditorViewHost::PlaybackScope::~PlaybackScope()
 {
-  if (m_file)
+  for (const auto& file : m_files)
   {
-    scriptsPlaying(*m_file, false);
+    scriptsPlaying(*file, false);
   }
 }
 
@@ -90,10 +94,12 @@ void EditorModule::finishPlaybackFrames()
   std::vector<rcp<File>> files;
   for (const auto* view : m_views)
   {
-    const auto& file = view->m_playbackFile;
-    if (file && std::find(files.begin(), files.end(), file) == files.end())
+    for (const auto& file : view->m_playbackFiles)
     {
-      files.push_back(file);
+      if (std::find(files.begin(), files.end(), file) == files.end())
+      {
+        files.push_back(file);
+      }
     }
   }
   for (const auto& file : files)
@@ -270,13 +276,40 @@ int EditorViewHost::findContribution(
 
 void EditorViewHost::handArtboards(
     const std::vector<std::string>& names,
-    bool playing)
+    bool playing,
+    const PreviewFiles& previews)
 {
   if (m_vm == nullptr || m_module == nullptr ||
       !m_vm->hasExport("host_view_artboard"))
   {
     return;
   }
+  auto hand = [&](const std::string& name, uint32_t handle) {
+    if (handle == 0)
+    {
+      return;
+    }
+    GuestBytes text(*m_vm, moduleText(*m_vm, name));
+    uint32_t args[3] = {text.ptr, text.size, handle};
+    m_vm->callModule("host_view_artboard", 3, args);
+  };
+  // Live and frozen roots use the same audio gate and frame boundaries.
+  auto preview = [&](File* from) -> uint32_t {
+    if (from == nullptr)
+    {
+      return 0;
+    }
+    auto file = ref_rcp(from);
+    PlaybackScope playback({&file, 1}, playing);
+    const uint32_t handle = m_vm->previewArtboard(from);
+    if (handle != 0 &&
+        std::find(m_playbackFiles.begin(), m_playbackFiles.end(), file) ==
+            m_playbackFiles.end())
+    {
+      m_playbackFiles.push_back(file);
+    }
+    return handle;
+  };
   static const std::string kDesign = "core:";
   for (const std::string& name : names)
   {
@@ -290,12 +323,7 @@ void EditorViewHost::handArtboards(
     uint32_t handle;
     if (name == kMainArtboard)
     {
-      PlaybackScope playback(from, playing);
-      handle = m_vm->previewArtboard(from);
-      if (handle != 0)
-      {
-        m_playbackFile = ref_rcp(from);
-      }
+      handle = preview(from);
     }
     else
     {
@@ -309,13 +337,11 @@ void EditorViewHost::handArtboards(
       }
       handle = m_vm->adoptArtboard(from, std::move(instance), design);
     }
-    if (handle == 0)
-    {
-      continue;
-    }
-    GuestBytes text(*m_vm, moduleText(*m_vm, name));
-    uint32_t args[3] = {text.ptr, text.size, handle};
-    m_vm->callModule("host_view_artboard", 3, args);
+    hand(name, handle);
+  }
+  for (const auto& entry : previews)
+  {
+    hand(entry.first, preview(entry.second));
   }
 }
 
@@ -929,12 +955,12 @@ void EditorViewHost::close()
     m_vm->callModule("host_view_dispose", 1, args);
     m_vm->releaseRef(m_viewRef);
   }
-  if (m_playbackFile)
+  // Disposal can be the last call on a build, outside the frame loop.
+  for (const auto& file : m_playbackFiles)
   {
-    // Disposal can be the last call on a build, outside the frame loop.
-    scriptsFrameBoundary(*m_playbackFile);
-    m_playbackFile = nullptr;
+    scriptsFrameBoundary(*file);
   }
+  m_playbackFiles.clear();
   m_viewRef = 0;
   m_width = m_height = -1;
   m_editPending = false;
