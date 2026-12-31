@@ -459,6 +459,7 @@ std::unique_ptr<ContextVulkan> ContextVulkan::Make(
       }
     }
     f.storageTextureRead = f.storageTextures;
+    fillDrawStageStorage(f);
     // Without the feature a first instance other than 0 is undefined, and
     // nothing can check one the GPU wrote.
     f.indirectDraw = enabled.drawIndirectFirstInstance;

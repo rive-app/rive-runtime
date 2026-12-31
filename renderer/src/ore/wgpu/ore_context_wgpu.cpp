@@ -553,6 +553,7 @@ std::unique_ptr<ContextWGPU> ContextWGPU::Make(
     f.maxComputeWorkgroupsPerDimension = limits
                                              .maxComputeWorkgroupsPerDimension;
     clampComputeLimits(f);
+    fillDrawStageStorage(f);
   }
   f.bc = ctx->m_wgpuDevice.HasFeature(wgpu::FeatureName::TextureCompressionBC);
   f.etc2 = ctx->m_wgpuDevice.HasFeature(

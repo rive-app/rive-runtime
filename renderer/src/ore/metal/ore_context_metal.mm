@@ -457,6 +457,7 @@ inline void ContextMetal::mtlPopulateFeatures(id<MTLDevice> device)
   f.multisampledTextureRead = true;
   f.computeShaders = true;
   f.storageBuffers = true;
+  fillDrawStageStorage(f);
   // An A8 reads no arguments from a buffer, nor does the simulator.
   const bool indirect = [device supportsFamily:MTLGPUFamilyApple3] ||
                         [device supportsFamily:MTLGPUFamilyMac2];

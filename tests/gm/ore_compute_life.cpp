@@ -54,7 +54,9 @@ public:
 
 #ifdef ORE_COMPUTE_LIFE_ACTIVE
     auto& ctx = *renderContext->getOreContext();
-    if (!ctx.features().computeShaders || !ctx.features().storageBuffers)
+    // The fragment stage reads the cells from a storage buffer.
+    if (!ctx.features().computeShaders ||
+        ctx.features().maxStorageBuffersInFragmentStage == 0)
       return;
 
     ctx.clearLastError();

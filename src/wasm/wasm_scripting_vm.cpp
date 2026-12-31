@@ -4101,7 +4101,16 @@ uint32_t gpuFeaturesImpl(WasmScriptingVM* vm, uint32_t* out, uint32_t outCount)
     return 42;
   }
   out[42] = f.depthSlice ? 1 : 0;
-  return 43;
+  // Guests built before the draw stage storage limits ask for 43.
+  if (outCount < 47)
+  {
+    return 43;
+  }
+  out[43] = f.maxStorageBuffersInVertexStage;
+  out[44] = f.maxStorageBuffersInFragmentStage;
+  out[45] = f.maxStorageTexturesInVertexStage;
+  out[46] = f.maxStorageTexturesInFragmentStage;
+  return 47;
 }
 
 uint32_t gpuPassBeginImpl(

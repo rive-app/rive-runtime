@@ -393,7 +393,9 @@ public:
 protected:
   bool supported(const rive::ore::Features& features) const override
   {
-    return !m_indirect || features.indirectDispatch;
+    // The fragment stage reads what ran from a storage buffer.
+    return features.maxStorageBuffersInFragmentStage != 0 &&
+           (!m_indirect || features.indirectDispatch);
   }
 
   // The column past the limit asks for 0xffffffff, which a device with that

@@ -2712,6 +2712,7 @@ std::unique_ptr<ContextD3D11> ContextD3D11::Make(
     }
     // The r32 formats are the ones every device loads through such a view.
     f.storageTextureRead = f.storageTextures;
+    fillDrawStageStorage(f);
   }
   f.textureCopy = true;
   f.textureCopyPastLevelEdge = true;

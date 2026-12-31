@@ -1316,6 +1316,54 @@ bool validateStagesAgree(
   return true;
 }
 
+enum StageLimit : uint32_t
+{
+  kUniformBuffers,
+  kStorageBuffers,
+  kSampledTextures,
+  kStorageTextures,
+  kSamplers,
+  kStageLimitCount,
+};
+
+static StageLimit stageLimitOf(BindingKind kind)
+{
+  switch (kind)
+  {
+    case BindingKind::uniformBuffer:
+      return kUniformBuffers;
+    case BindingKind::storageBufferRO:
+    case BindingKind::storageBufferRW:
+      return kStorageBuffers;
+    case BindingKind::sampledTexture:
+      return kSampledTextures;
+    case BindingKind::storageTexture:
+      return kStorageTextures;
+    case BindingKind::sampler:
+    case BindingKind::comparisonSampler:
+      return kSamplers;
+  }
+  return kUniformBuffers;
+}
+
+static void countStageBindings(
+    BindGroupLayout* const* layouts,
+    uint32_t layoutCount,
+    uint8_t stage,
+    uint32_t counts[kStageLimitCount])
+{
+  for (uint32_t g = 0; g < layoutCount && layouts != nullptr; ++g)
+  {
+    if (layouts[g] == nullptr)
+      continue;
+    for (const BindGroupLayoutEntry& e : layouts[g]->entries())
+    {
+      if (e.visibility.mask & stage)
+        counts[stageLimitOf(e.kind)]++;
+    }
+  }
+}
+
 bool validateStageLimits(
     BindGroupLayout* const* layouts,
     uint32_t layoutCount,
@@ -1326,30 +1374,12 @@ bool validateStageLimits(
     const char* what;
     uint32_t max;
   };
-  static constexpr Limit kLimits[] = {
+  static constexpr Limit kLimits[kStageLimitCount] = {
       {"uniform buffers", 12},
       {"storage buffers", 8},
       {"sampled textures", 16},
       {"storage textures", 4},
       {"samplers", 16},
-  };
-  auto limitIndex = [](BindingKind kind) {
-    switch (kind)
-    {
-      case BindingKind::uniformBuffer:
-        return 0;
-      case BindingKind::storageBufferRO:
-      case BindingKind::storageBufferRW:
-        return 1;
-      case BindingKind::sampledTexture:
-        return 2;
-      case BindingKind::storageTexture:
-        return 3;
-      case BindingKind::sampler:
-      case BindingKind::comparisonSampler:
-        return 4;
-    }
-    return 0;
   };
   constexpr uint32_t kMaxDynamicUniformBuffers = 8;
   char message[192];
@@ -1405,17 +1435,8 @@ bool validateStageLimits(
       {StageVisibility::kCompute, "compute"}};
   for (const auto& [stage, stageName] : kStages)
   {
-    uint32_t counts[std::size(kLimits)] = {};
-    for (uint32_t g = 0; g < layoutCount && layouts != nullptr; ++g)
-    {
-      if (layouts[g] == nullptr)
-        continue;
-      for (const BindGroupLayoutEntry& e : layouts[g]->entries())
-      {
-        if (e.visibility.mask & stage)
-          counts[limitIndex(e.kind)]++;
-      }
-    }
+    uint32_t counts[kStageLimitCount] = {};
+    countStageBindings(layouts, layoutCount, stage, counts);
     for (size_t i = 0; i < std::size(kLimits); ++i)
     {
       if (counts[i] <= kLimits[i].max)
@@ -2500,6 +2521,54 @@ bool validateStorageTextureLayouts(
           problem);
       return scriptGuardFailed(message, outError);
     }
+  }
+  return true;
+}
+
+bool validateDrawStageStorage(
+    const Context* context,
+    BindGroupLayout* const* layouts,
+    uint32_t layoutCount,
+    std::string* outError)
+{
+  if (context == nullptr || !context->featuresKnown())
+    return true;
+  const Features& f = context->features();
+  struct Stage
+  {
+    uint8_t visibility;
+    const char* name;
+    uint32_t buffers;
+    uint32_t textures;
+  };
+  const Stage stages[] = {
+      {StageVisibility::kVertex,
+       "vertex",
+       f.maxStorageBuffersInVertexStage,
+       f.maxStorageTexturesInVertexStage},
+      {StageVisibility::kFragment,
+       "fragment",
+       f.maxStorageBuffersInFragmentStage,
+       f.maxStorageTexturesInFragmentStage}};
+  for (const Stage& stage : stages)
+  {
+    uint32_t counts[kStageLimitCount] = {};
+    countStageBindings(layouts, layoutCount, stage.visibility, counts);
+    const bool pastBuffers = counts[kStorageBuffers] > stage.buffers;
+    if (!pastBuffers && counts[kStorageTextures] <= stage.textures)
+      continue;
+    char message[192];
+    snprintf(
+        message,
+        sizeof(message),
+        "the layouts give the %s stage %u storage %s, and this device binds "
+        "%u in a %s stage",
+        stage.name,
+        counts[pastBuffers ? kStorageBuffers : kStorageTextures],
+        pastBuffers ? "buffers" : "textures",
+        pastBuffers ? stage.buffers : stage.textures,
+        stage.name);
+    return scriptGuardFailed(message, outError);
   }
   return true;
 }
@@ -3792,6 +3861,11 @@ bool validateScriptPipeline(
          validateVertexLayout(context, desc, outError) &&
          validateColorTargetFeatures(context, desc, outError) &&
          validateStorageTextureLayouts(
+             context,
+             desc.bindGroupLayouts,
+             desc.bindGroupLayoutCount,
+             outError) &&
+         validateDrawStageStorage(
              context,
              desc.bindGroupLayouts,
              desc.bindGroupLayoutCount,

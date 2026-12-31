@@ -2978,6 +2978,7 @@ struct RecordedReadback : RecordedCompute
     caps.featuresKnown = known;
     caps.features.computeShaders = true;
     caps.features.storageBuffers = true;
+    fillDrawStageStorage(caps.features);
     caps.features.indirectDraw = true;
     caps.features.bufferReadback = true;
     caps.features.maxComputeWorkgroupsPerDimension = 65535;

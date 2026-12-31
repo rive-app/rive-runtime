@@ -55,6 +55,14 @@ bool validateTextureFormat(
     uint32_t sampleCount,
     std::string* outError);
 
+// A draw's layouts give its vertex and fragment stages no more storage
+// buffers and storage textures than a known device binds in them.
+bool validateDrawStageStorage(
+    const Context* context,
+    BindGroupLayout* const* layouts,
+    uint32_t layoutCount,
+    std::string* outError);
+
 // A pipeline's layouts hold a storage texture only as a bake declares one,
 // and only on a device not known to lack storageTextures.
 bool validateStorageTextureLayouts(

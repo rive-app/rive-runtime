@@ -580,15 +580,16 @@ static void glEnableCompute(
 {
   const bool es31 = caps.isGLES ? caps.isContextVersionAtLeast(3, 1)
                                 : caps.isContextVersionAtLeast(4, 5);
-  if (!es31 || !caps.ARB_compute_shader ||
-      !caps.ARB_shader_storage_buffer_object)
+  // Not the renderer's storage buffer flag, which is off where a vertex stage
+  // binds fewer than it needs. These versions have storage buffers in core.
+  if (!es31 || !caps.ARB_compute_shader)
     return;
-  // Both or neither, as on Vulkan: where they are on, every stage binds
+  // Both or neither, as on Vulkan: where they are on, a compute stage binds
   // WebGPU's eight storage buffers.
+  const GLint programBlocks = glInteger(GL_MAX_COMBINED_SHADER_STORAGE_BLOCKS);
   const GLint stageBlocks = std::min(
-      {glInteger(GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS),
-       glInteger(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS),
-       glInteger(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS)});
+      glInteger(GL_MAX_COMPUTE_SHADER_STORAGE_BLOCKS),
+      programBlocks);
   // A compute entry counts its storage buffers from 0, so eight points too.
   const GLint storagePoints = glInteger(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS);
   if (stageBlocks < 8 || storagePoints < 8)
@@ -608,6 +609,19 @@ static void glEnableCompute(
   // A vertex stage may read them too.
   f.storageTextureRead = f.storageTextures &&
                          glInteger(GL_MAX_VERTEX_IMAGE_UNIFORMS) >= 4;
+  fillDrawStageStorage(f);
+  // Mali gives a vertex stage no storage blocks and older Adreno four. A
+  // draw's two stages share the program's count, the fragment stage first.
+  const GLint fragmentBlocks = std::clamp(
+      glInteger(GL_MAX_FRAGMENT_SHADER_STORAGE_BLOCKS),
+      0,
+      8);
+  const GLint vertexBlocks = std::clamp(
+      glInteger(GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS),
+      0,
+      std::min(8, programBlocks - fragmentBlocks));
+  f.maxStorageBuffersInVertexStage = static_cast<uint32_t>(vertexBlocks);
+  f.maxStorageBuffersInFragmentStage = static_cast<uint32_t>(fragmentBlocks);
   f.maxComputeWorkgroupSizeX = glIndexedInteger(
       GL_MAX_COMPUTE_WORK_GROUP_SIZE,
       0);
@@ -1648,6 +1662,11 @@ rcp<Pipeline> ContextGL::makePipeline(
                       desc.vertexEntryPoint,
                       desc.fragmentModule,
                       desc.fragmentEntryPoint),
+                  &err) &&
+              validateDrawStageStorage(
+                  this,
+                  desc.bindGroupLayouts,
+                  desc.bindGroupLayoutCount,
                   &err) &&
               validateUnclippedDepth(this, desc, &err);
     }

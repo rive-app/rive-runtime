@@ -1197,7 +1197,25 @@ struct Features
   // Bytes of var<workgroup> one entry point may use.
   uint32_t maxComputeWorkgroupStorageSize = 0;
   uint32_t maxComputeWorkgroupsPerDimension = 0;
+
+  // What a draw's stages bind, WebGPU's limits of these names. GL may give a
+  // draw stage fewer than a compute stage.
+  uint32_t maxStorageBuffersInVertexStage = 0;
+  uint32_t maxStorageBuffersInFragmentStage = 0;
+  uint32_t maxStorageTexturesInVertexStage = 0;
+  uint32_t maxStorageTexturesInFragmentStage = 0;
 };
+
+// Draw stages that bind what WebGPU gives every stage. A vertex stage only
+// reads a storage texture.
+inline void fillDrawStageStorage(Features& f)
+{
+  const uint32_t buffers = f.storageBuffers ? 8 : 0;
+  f.maxStorageBuffersInVertexStage = buffers;
+  f.maxStorageBuffersInFragmentStage = buffers;
+  f.maxStorageTexturesInVertexStage = f.storageTextureRead ? 4 : 0;
+  f.maxStorageTexturesInFragmentStage = f.storageTextures ? 4 : 0;
+}
 
 // WebGPU's defaults at most, so no device takes a workgroup the lint refuses.
 inline void clampComputeLimits(Features& f)

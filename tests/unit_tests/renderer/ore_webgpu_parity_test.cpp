@@ -584,6 +584,64 @@ TEST_CASE(
   CHECK(contains(error, "compute stage 9 storage buffers"));
 }
 
+TEST_CASE(
+    "a draw's layouts stay within what the device binds in its stages",
+    "[ore][webgpu]")
+{
+  ReplayCaps caps;
+  caps.featuresKnown = true;
+  caps.features.maxStorageBuffersInFragmentStage = 4;
+  caps.features.maxStorageTexturesInFragmentStage = 4;
+  // As GL on a Mali, whose vertex stage binds neither.
+  DeferredOreContext mali(caps);
+  DeferredOreContext unknown(nullptr);
+  auto refusal = [](DeferredOreContext& ctx,
+                    const std::vector<BindGroupLayoutEntry>& entries) {
+    auto layout = layoutOf(ctx, entries);
+    BindGroupLayout* layouts[] = {layout.get()};
+    std::string error;
+    validateDrawStageStorage(&ctx, layouts, 1, &error);
+    return error;
+  };
+
+  std::vector<BindGroupLayoutEntry> buffers;
+  for (uint32_t i = 0; i < 4; ++i)
+  {
+    buffers.push_back(entry(i, BindingKind::storageBufferRO));
+    buffers.back().visibility.mask = StageVisibility::kFragment |
+                                     StageVisibility::kCompute;
+  }
+  CHECK(refusal(mali, buffers).empty());
+  buffers.push_back(entry(4, BindingKind::storageBufferRW));
+  buffers.back().visibility.mask = StageVisibility::kFragment;
+  CHECK(contains(
+      refusal(mali, buffers),
+      "the layouts give the fragment stage 5 storage buffers, and this "
+      "device binds 4 in a fragment stage"));
+  CHECK(refusal(unknown, buffers).empty());
+  // A compute stage is counted against WebGPU's eight alone.
+  buffers.back().visibility.mask = StageVisibility::kCompute;
+  CHECK(refusal(mali, buffers).empty());
+
+  std::vector<BindGroupLayoutEntry> read = {
+      entry(0, BindingKind::storageBufferRO)};
+  read[0].visibility.mask = StageVisibility::kVertex;
+  CHECK(contains(
+      refusal(mali, read),
+      "the layouts give the vertex stage 1 storage buffers, and this device "
+      "binds 0 in a vertex stage"));
+  CHECK(refusal(unknown, read).empty());
+
+  BindGroupLayoutEntry loaded = storageEntry(0, TextureFormat::r32float, 2);
+  loaded.visibility.mask = StageVisibility::kVertex;
+  CHECK(contains(
+      refusal(mali, {loaded}),
+      "the layouts give the vertex stage 1 storage textures, and this device "
+      "binds 0 in a vertex stage"));
+  loaded.visibility.mask = StageVisibility::kFragment;
+  CHECK(refusal(mali, {loaded}).empty());
+}
+
 // Following WebGPU's auto layout, so a 32 bit float texture read only with
 // textureLoad binds on the web.
 TEST_CASE(

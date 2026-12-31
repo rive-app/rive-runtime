@@ -513,8 +513,13 @@ rcp<Buffer> makeBuffer(
 }
 
 // Only an old Android driver or a GL context below OpenGL ES 3.1 may keep
-// compute off, and the tests skip there.
-bool lacksCompute(Context& ctx)
+// compute off, and the tests skip there. GL may also give a draw stage fewer
+// storage buffers than the test's draw reads, one in its fragment stage unless
+// told otherwise.
+bool lacksCompute(
+    Context& ctx,
+    uint32_t vertexBuffers = 0,
+    uint32_t fragmentBuffers = 1)
 {
   const Features& features = ctx.features();
   REQUIRE(features.computeShaders == features.storageBuffers);
@@ -525,12 +530,20 @@ bool lacksCompute(Context& ctx)
                        TestingWindow::backend() ==
                            TestingWindow::Backend::angle;
 #endif
-  if (mayLack && !features.computeShaders)
+  const bool draws = features.maxStorageBuffersInVertexStage >= vertexBuffers &&
+                     features.maxStorageBuffersInFragmentStage >=
+                         fragmentBuffers;
+  if (mayLack && !(features.computeShaders && draws))
   {
-    WARN("this driver keeps compute and storage off; skipping");
+    WARN("this driver keeps compute or a draw's storage off; skipping");
     return true;
   }
   REQUIRE(features.computeShaders);
+  if (!mayLack)
+  {
+    REQUIRE(features.maxStorageBuffersInVertexStage == 8);
+    REQUIRE(features.maxStorageBuffersInFragmentStage == 8);
+  }
   return false;
 }
 
@@ -1886,7 +1899,7 @@ void sizeArraysFromWhatIsBound(TestingWindow* window)
   ore_gm::OreGMContext oreGM;
   REQUIRE(oreGM.ensureContext(renderContext));
   Context& ctx = *renderContext->getOreContext();
-  if (lacksCompute(ctx))
+  if (lacksCompute(ctx, 1, 2))
     return;
   rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
   REQUIRE(canvas != nullptr);
@@ -2066,7 +2079,7 @@ void writeAcrossPipelines(TestingWindow* window)
   ore_gm::OreGMContext oreGM;
   REQUIRE(oreGM.ensureContext(renderContext));
   Context& ctx = *renderContext->getOreContext();
-  if (lacksCompute(ctx))
+  if (lacksCompute(ctx, 0, 3))
     return;
   rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
   REQUIRE(canvas != nullptr);
@@ -2526,7 +2539,7 @@ void drawFromCrowdedRegisters(TestingWindow* window)
   ore_gm::OreGMContext oreGM;
   REQUIRE(oreGM.ensureContext(renderContext));
   Context& ctx = *renderContext->getOreContext();
-  if (lacksCompute(ctx))
+  if (lacksCompute(ctx, 0, 8))
     return;
   rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
   REQUIRE(canvas != nullptr);
@@ -7154,7 +7167,7 @@ void traceBvh(TestingWindow* window, bool inFragment)
   ore_gm::OreGMContext oreGM;
   REQUIRE(oreGM.ensureContext(renderContext));
   Context& ctx = *renderContext->getOreContext();
-  if (lacksCompute(ctx))
+  if (lacksCompute(ctx, 0, 3))
     return;
   rcp<RenderCanvas> canvas = renderContext->makeRenderCanvas(kSize, kSize);
   REQUIRE(canvas != nullptr);
