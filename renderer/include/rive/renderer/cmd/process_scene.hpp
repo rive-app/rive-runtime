@@ -9,6 +9,7 @@
 #include "rive/scriptnet/net.hpp"
 #include <unordered_map>
 #endif
+#include <atomic>
 #include <deque>
 #include <functional>
 #include <memory>
@@ -55,7 +56,8 @@ public:
   };
   static void setChildStarter(std::function<StartedChild()> start);
   // A sandboxed child can read no cache of compiled scripts, so the app
-  // may give it a file's: what this returns for the file crosses with it.
+  // may give it a file's. Called off the host's thread, and its answer goes
+  // unused once stopped is set.
   struct CompiledModule
   {
     uint64_t moduleKey = 0;
@@ -63,8 +65,9 @@ public:
     std::vector<uint8_t> artifact;
   };
   static void setCompiledModules(
-      std::function<std::vector<CompiledModule>(Span<const uint8_t> file)>
-          compiled);
+      std::function<std::vector<CompiledModule>(
+          Span<const uint8_t> file,
+          const std::atomic<bool>& stopped)> compiled);
 #endif
 
   bool inProcess() const override { return true; }

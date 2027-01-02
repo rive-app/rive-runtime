@@ -3,6 +3,7 @@
  */
 
 #include "rive/renderer/cmd/scene_wire.hpp"
+#include <algorithm>
 #include <catch.hpp>
 
 using namespace rive::cmd::scene_wire;
@@ -139,4 +140,30 @@ TEST_CASE("a scene's empty message has no kind", "[deferred][splice][wire]")
   Reader reader(messages[0]);
   CHECK(reader.pod<Kind>() != Kind::frame);
   CHECK(reader.failed());
+}
+
+TEST_CASE("a scene's blobs are aligned wherever they lie", "[deferred][wire]")
+{
+  for (size_t ahead = 0; ahead < 8; ahead++)
+  {
+    std::vector<uint8_t> bytes;
+    Writer message(bytes, Kind::frame);
+    const uint8_t blobs[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
+    message.bytes(blobs, ahead);
+    for (uint8_t blob : blobs)
+    {
+      message.pod(blob);
+    }
+    message.finish();
+    Reader reader(messagesOf(bytes)[0]);
+    reader.pod<Kind>();
+    reader.bytes();
+    std::vector<uint64_t> held;
+    rive::Span<const uint8_t> read = reader.blobs(sizeof(blobs), held);
+    CHECK(reader.whole());
+    CHECK(reinterpret_cast<uintptr_t>(read.data()) % 8 == 0);
+    CHECK(std::equal(read.begin(), read.end(), blobs, blobs + sizeof(blobs)));
+    CHECK(reader.blobs(1, held).empty());
+    CHECK(reader.failed());
+  }
 }

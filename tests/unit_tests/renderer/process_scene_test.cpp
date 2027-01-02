@@ -307,6 +307,90 @@ TEST_CASE("a scene's child process", "[.scene-child]")
   _exit(cmd::runSceneChild());
 }
 
+// Its host's stream behind a message of compiled scripts, with the load cut
+// inside its size. Each part comes in a step of its own.
+class CompiledAhead : public cmd::SceneLink
+{
+public:
+  explicit CompiledAhead(bool malformed)
+  {
+    cmd::scene_wire::Writer message(
+        m_compiled,
+        cmd::scene_wire::Kind::compiled);
+    message.pod(uint32_t(1));
+    if (!malformed)
+    {
+      const uint8_t artifact[] = {1, 2, 3};
+      message.pod(uint64_t(1));
+      message.pod(uint8_t(0));
+      message.bytes(artifact, sizeof(artifact));
+    }
+    message.finish();
+  }
+
+  ptrdiff_t read(uint8_t* into, size_t room) override
+  {
+    if (!m_readable)
+    {
+      return -1;
+    }
+    m_readable = false;
+    switch (m_part++)
+    {
+      case 0:
+        REQUIRE(room >= m_compiled.size());
+        std::copy(m_compiled.begin(), m_compiled.end(), into);
+        return m_compiled.size();
+      case 1:
+        room = 3;
+        break;
+    }
+    return std::max<ptrdiff_t>(childRead(into, room), 0);
+  }
+  ptrdiff_t write(const uint8_t* from, size_t size) override
+  {
+    return childWrite(from, size);
+  }
+  bool writeAll(const Bytes* parts, size_t count) override
+  {
+    for (size_t i = 0; i < count; i++)
+    {
+      for (size_t at = 0; at < parts[i].size;)
+      {
+        ptrdiff_t wrote = write(parts[i].data + at, parts[i].size - at);
+        if (wrote <= 0)
+        {
+          return false;
+        }
+        at += wrote;
+      }
+    }
+    return true;
+  }
+  void awaitReadable(std::chrono::microseconds) override { m_readable = true; }
+
+private:
+  std::vector<uint8_t> m_compiled;
+  int m_part = 0;
+  bool m_readable = false;
+};
+
+TEST_CASE(
+    "a scene's child process sent compiled scripts",
+    "[.scene-child-compiled]")
+{
+  CompiledAhead host(false);
+  _exit(cmd::runSceneChild(host));
+}
+
+TEST_CASE(
+    "a scene's child process sent malformed compiled scripts",
+    "[.scene-child-miscompiled]")
+{
+  CompiledAhead host(true);
+  _exit(cmd::runSceneChild(host));
+}
+
 // A child with an import of its own, which logs its host's note as an error,
 // with " (unsigned)" after it where the host lets the file run unsigned
 // scripts.
@@ -993,6 +1077,26 @@ TEST_CASE(
   // Its process going is not the scene being stopped.
   CHECK_FALSE(alive(child));
   CHECK(scene->state() == ArtboardLane::State::failed);
+}
+
+TEST_CASE(
+    "a scene loads behind its compiled scripts, and not if they are malformed",
+    "[deferred][splice][process]")
+{
+  bool malformed = GENERATE(false, true);
+  cmd::ProcessScene::setChildArguments(
+      {malformed ? "[scene-child-miscompiled]" : "[scene-child-compiled]"});
+  cmd::DeferredFactory host;
+  ArtboardLane::Options options;
+  options.process = true;
+  std::unique_ptr<ArtboardLane> scene(
+      host.makeArtboardLane(read(kGame), options));
+  REQUIRE(scene != nullptr);
+  REQUIRE(scene->inProcess());
+  untilLoaded(*scene);
+  CHECK(
+      scene->state() ==
+      (malformed ? ArtboardLane::State::failed : ArtboardLane::State::ready));
 }
 
 TEST_CASE(

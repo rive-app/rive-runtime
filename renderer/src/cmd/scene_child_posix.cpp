@@ -3,6 +3,7 @@
  */
 
 #include "rive/renderer/cmd/process_scene.hpp"
+#include "rive/renderer/cmd/scene_wire.hpp"
 
 // A scene's child as a process of this executable, over a socket.
 #if defined(RIVE_PROCESS_SCENE) && !defined(__EMSCRIPTEN__) && !defined(_WIN32)
@@ -234,6 +235,47 @@ protected:
   int m_socket;
 };
 
+#ifdef __ANDROID__
+using CompiledModules = std::function<std::vector<ProcessScene::CompiledModule>(
+    Span<const uint8_t>,
+    const std::atomic<bool>&)>;
+
+CompiledModules& compiledModules()
+{
+  static CompiledModules compiled;
+  return compiled;
+}
+
+// The message a file's compiled scripts cross in, empty with none to send.
+std::vector<uint8_t> compiledMessage(
+    const std::vector<uint8_t>& file,
+    const std::atomic<bool>& stopped)
+{
+  std::vector<uint8_t> out;
+  if (!compiledModules())
+  {
+    return out;
+  }
+  std::vector<ProcessScene::CompiledModule> compiled = compiledModules()(
+      file,
+      stopped);
+  if (stopped.load())
+  {
+    return out;
+  }
+  scene_wire::Writer message(out, scene_wire::Kind::compiled);
+  message.pod(static_cast<uint32_t>(compiled.size()));
+  for (const ProcessScene::CompiledModule& module : compiled)
+  {
+    message.pod(module.moduleKey);
+    message.pod(static_cast<uint8_t>(module.hardwareBounds));
+    message.bytes(module.artifact.data(), module.artifact.size());
+  }
+  message.finish();
+  return out;
+}
+#endif
+
 class ProcessChild : public OverSocket<SceneChild>
 {
 public:
@@ -244,11 +286,21 @@ public:
       std::vector<uint8_t>&& file)
       : OverSocket(socket)
       , m_child(child)
-      // Megabytes the host's thread must not wait on the socket to take.
+      // Megabytes the host's thread must not wait on the socket to take, and
+      // on Android scripts it must not wait on to compile.
       , m_loader([socket,
                   sent = &m_sent,
+#ifdef __ANDROID__
+                  stopped = &m_stopped,
+#endif
                   head = std::move(head),
                   file = std::move(file)] {
+#ifdef __ANDROID__
+        std::vector<uint8_t> compiled = compiledMessage(file, *stopped);
+        Bytes ahead{compiled.data(), compiled.size()};
+        writeAllTo(socket, &ahead, 1);
+        compiled = std::vector<uint8_t>();
+#endif
         Bytes parts[] = {
             {head.data(), head.size()},
             {file.data(), file.size()},
@@ -264,6 +316,7 @@ public:
   ~ProcessChild() override
   {
 #ifdef __ANDROID__
+    m_stopped.store(true);
     // The child is the system's to end, which it does on losing its host.
     shutdown(m_socket, SHUT_RDWR);
 #else
@@ -290,6 +343,9 @@ public:
 private:
   pid_t m_child;
   std::atomic<bool> m_sent{false};
+#ifdef __ANDROID__
+  std::atomic<bool> m_stopped{false};
+#endif
   std::thread m_loader;
 };
 } // namespace
@@ -325,6 +381,11 @@ static std::function<ProcessScene::StartedChild()>& childStarter()
 {
   static std::function<ProcessScene::StartedChild()> starter;
   return starter;
+}
+
+void ProcessScene::setCompiledModules(CompiledModules compiled)
+{
+  compiledModules() = std::move(compiled);
 }
 
 void ProcessScene::setChildStarter(std::function<StartedChild()> start)

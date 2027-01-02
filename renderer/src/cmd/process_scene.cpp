@@ -315,22 +315,6 @@ void ProcessScene::giveBack(Inbox& inbox, size_t spare)
   }
 }
 
-#ifdef __ANDROID__
-using CompiledModules = std::function<std::vector<ProcessScene::CompiledModule>(
-    Span<const uint8_t>)>;
-
-static CompiledModules& compiledModules()
-{
-  static CompiledModules compiled;
-  return compiled;
-}
-
-void ProcessScene::setCompiledModules(CompiledModules compiled)
-{
-  compiledModules() = std::move(compiled);
-}
-#endif
-
 std::unique_ptr<ProcessScene> ProcessScene::start(
     DeferredFactory& host,
     std::vector<uint8_t>& bytes,
@@ -347,20 +331,6 @@ std::unique_ptr<ProcessScene> ProcessScene::start(
 #ifdef WITH_RIVE_SCRIPTNET
   // What its own policy starts from. This process checks each request again.
   putLimits(load, scriptnet::limits());
-#endif
-#ifdef __ANDROID__
-  std::vector<CompiledModule> compiled;
-  if (compiledModules())
-  {
-    compiled = compiledModules()(bytes);
-  }
-  load.pod(static_cast<uint32_t>(compiled.size()));
-  for (const CompiledModule& module : compiled)
-  {
-    load.pod(module.moduleKey);
-    load.pod(static_cast<uint8_t>(module.hardwareBounds));
-    load.bytes(module.artifact.data(), module.artifact.size());
-  }
 #endif
   load.pod(static_cast<uint32_t>(bytes.size()));
   load.finish(bytes.size());
@@ -851,6 +821,7 @@ void ProcessScene::receive(const uint8_t* at)
       std::vector<SplicedFrame::Canvas> images;
       std::vector<uint64_t> retired;
       std::vector<uint32_t> groups;
+      std::vector<uint64_t> blobs, oreBlobs;
       if (answer.drew)
       {
         reader.list(images, kMessageBytes);
@@ -863,9 +834,9 @@ void ProcessScene::receive(const uint8_t* at)
           size = reader.pod<uint32_t>();
         }
         frame.commands = reader.raw(sizes[0]);
-        frame.blobs = reader.raw(sizes[1]);
+        frame.blobs = reader.blobs(sizes[1], blobs);
         frame.oreCommands = reader.raw(sizes[2]);
-        frame.oreBlobs = reader.raw(sizes[3]);
+        frame.oreBlobs = reader.blobs(sizes[3], oreBlobs);
         frame.images = Span<const SplicedFrame::Canvas>(
             images.data(),
             images.size());
@@ -1159,6 +1130,25 @@ bool SceneChildRun::step()
   return !m_over;
 }
 
+static void takeCompiled(Reader& reader)
+{
+  for (uint32_t left = reader.count(13); left > 0; left--)
+  {
+    [[maybe_unused]] auto moduleKey = reader.pod<uint64_t>();
+    [[maybe_unused]] bool hardwareBounds = reader.pod<uint8_t>() != 0;
+    [[maybe_unused]] Span<const uint8_t> artifact = reader.bytes();
+#if defined(__ANDROID__) && defined(WITH_RIVE_SCRIPTING_WASM)
+    if (auto* engine = wasmProvider().resolve())
+    {
+      engine->provideAotArtifact(
+          moduleKey,
+          hardwareBounds,
+          std::vector<uint8_t>(artifact.begin(), artifact.end()));
+    }
+#endif
+  }
+}
+
 // Imports the file once its host has sent all of it, and says what came of
 // that.
 void SceneChildRun::load()
@@ -1170,7 +1160,17 @@ void SceneChildRun::load()
   bool sent = false;
   takeMessages(m_incoming, [&](const uint8_t* at) {
     Reader reader(at);
-    if (sent || reader.pod<Kind>() != Kind::load)
+    auto kind = reader.pod<Kind>();
+    if (!sent && kind == Kind::compiled)
+    {
+      takeCompiled(reader);
+      if (reader.failed())
+      {
+        end(1);
+      }
+      return true;
+    }
+    if (sent || kind != Kind::load)
     {
       return false;
     }
@@ -1182,23 +1182,6 @@ void SceneChildRun::load()
     m_options.note = reader.text();
 #ifdef WITH_RIVE_SCRIPTNET
     scriptnet::setLimits(takeLimits(reader));
-#endif
-#ifdef __ANDROID__
-    for (uint32_t left = reader.count(13); left > 0; left--)
-    {
-      [[maybe_unused]] auto moduleKey = reader.pod<uint64_t>();
-      [[maybe_unused]] bool hardwareBounds = reader.pod<uint8_t>() != 0;
-      [[maybe_unused]] Span<const uint8_t> artifact = reader.bytes();
-#ifdef WITH_RIVE_SCRIPTING_WASM
-      if (auto* engine = wasmProvider().resolve())
-      {
-        engine->provideAotArtifact(
-            moduleKey,
-            hardwareBounds,
-            std::vector<uint8_t>(artifact.begin(), artifact.end()));
-      }
-#endif
-    }
 #endif
     Span<const uint8_t> bytes = reader.bytes();
     file.assign(bytes.begin(), bytes.end());

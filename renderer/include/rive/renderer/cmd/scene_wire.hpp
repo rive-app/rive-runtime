@@ -19,6 +19,8 @@ enum class Kind : uint8_t
   // To the lane. Each batch is a turn, ended by a tick that says what the
   // host wants of it (see Want). Those after tick name an instance first.
   load,
+  // Ahead of load on Android, whose child can read no cache of them.
+  compiled,
   playing,
   scale,
   // The size of an image of the lane's, once its host has decoded it.
@@ -158,6 +160,21 @@ public:
     const uint8_t* at = m_at;
     m_at += size;
     return Span<const uint8_t>(at, size);
+  }
+  // Arrays are read out of a stream's blobs in place, which faults on 32 bit
+  // ARM unless they are aligned: copied into held when they are not.
+  Span<const uint8_t> blobs(size_t size, std::vector<uint64_t>& held)
+  {
+    Span<const uint8_t> data = raw(size);
+    if (reinterpret_cast<uintptr_t>(data.data()) % sizeof(uint64_t) == 0)
+    {
+      return data;
+    }
+    held.resize((data.size() + sizeof(uint64_t) - 1) / sizeof(uint64_t));
+    memcpy(held.data(), data.data(), data.size());
+    return Span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(held.data()),
+        data.size());
   }
   Span<const uint8_t> bytes() { return raw(pod<uint32_t>()); }
   // How many items of at least each bytes follow: none, failing the reader,
